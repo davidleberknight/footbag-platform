@@ -289,7 +289,10 @@ describe('closing registration', () => {
     expect(auditCount(ev.id, 'event.registration_closed')).toBe(1);
     const closed = one<{ metadata_json: string }>(
       "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.registration_closed'", ev.id);
-    expect(JSON.parse(closed.metadata_json)).toEqual({ before: 'reg_open', after: 'closed' });
+    // The deadline it was closed ahead of, or the start date where none is set.
+    const { cutoff } = one<{ cutoff: string }>(
+      'SELECT substr(COALESCE(registration_deadline, start_date), 1, 10) AS cutoff FROM events WHERE id = ?', ev.id);
+    expect(JSON.parse(closed.metadata_json)).toEqual({ before: 'reg_open', after: 'closed', cutoff });
     expect((await get(eve, `${ev.base}/register`)).status).toBe(303);
     expect(registrationCount(ev.id, eve)).toBe(0);
     await post(olive, `${ev.base}/close-registration`, { confirmed: '1' });

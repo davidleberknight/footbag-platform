@@ -365,6 +365,79 @@ cmd_web_logs()    { service_logs "web logs" "${1:-80}" web; }
 cmd_nginx_logs()  { service_logs "nginx logs" "${1:-80}" nginx; }
 cmd_all_logs()    { service_logs "all logs" "${1:-80}"; }
 
+# The application's own lines read `{"ts":...,"level":...,"msg":...`, in that
+# order. One row per level and message: level, count, first time, last time,
+# service, message. The coverage line for the service goes to the file named in
+# `cov`. The message is printed as it was logged, and no other field is, since
+# the fields differ line by line and can name a member.
+LOG_PROBLEMS_AWK='
+{ if ($0 == "") next; lines++ }
+!/^\{"ts":"[^"]*","level":"[a-z]+","msg":"/ { other++; next }
+{
+  split($0, q, "\"")
+  ts = q[4]; level = q[8]
+  if (from == "" || ts < from) from = ts
+  if (level != "warn" && level != "error") next
+  msg = $0
+  sub(/^\{"ts":"[^"]*","level":"[a-z]+","msg":"/, "", msg)
+  match(msg, /^([^"\\]|\\.)*/)
+  key = toupper(level) "\t" substr(msg, 1, RLENGTH)
+  n[key]++
+  if (!(key in first) || ts < first[key]) first[key] = ts
+  if (ts > last[key]) last[key] = ts
+}
+END {
+  for (key in n) {
+    split(key, k, "\t")
+    printf "%s\t%d\t%s\t%s\t%s\t%s\n", k[1], n[key], first[key], last[key], svc, k[2]
+  }
+  if (!lines) said = "no lines in this window"
+  else if (from != "") said = lines " lines, the earliest at " from
+  else said = lines " lines"
+  if (other) said = said ", " other " line" (other == 1 ? "" : "s") " of other text not summed up; read them with a log subcommand"
+  printf "  %s: %s\n", svc, said >> cov
+}'
+
+cmd_log_problems() {
+  # Each kind of warning and error the application logged in the last hours,
+  # once, with its count and first and last time. Only an error line raises an
+  # alarm, so a warning that keeps repeating is noticed here or nowhere.
+  local hours="$1" service log rows cov last rc unread=0
+  if ! [[ "$hours" =~ ^[0-9]{1,3}$ ]] || (( 10#$hours < 1 || 10#$hours > 720 )); then
+    crr_error "log-problems: the hours must be a whole number from 1 to 720 (got '${hours}')"
+    return 2
+  fi
+  hours="$((10#$hours))"
+  banner "warnings and errors logged in the last ${hours}h, one row per kind"
+  rows="${DIAG_TMP}/log-problems.rows"
+  cov="${DIAG_TMP}/log-problems.coverage"
+  : > "$rows"
+  : > "$cov"
+  for service in web worker image; do
+    log="${DIAG_TMP}/log-problems.${service}"
+    rc=0
+    compose_logs_redacted --no-color --no-log-prefix --since="${hours}h" "$service" > "$log" || rc=$?
+    if (( rc != 0 )); then
+      last="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1 || [[ $? == 1 ]])"
+      crr_error "log-problems: docker compose logs ${service}: ${last:-exit ${rc}, with no message}"
+      printf '  %s: NOT READ\n' "$service" >> "$cov"
+      unread=1
+      continue
+    fi
+    awk -v svc="$service" -v cov="$cov" "$LOG_PROBLEMS_AWK" "$log" >> "$rows"
+  done
+  if [[ -s "$rows" ]]; then
+    printf '%-5s %6s  %-24s  %-24s  %-6s  %s\n' LEVEL COUNT FIRST LAST SOURCE MESSAGE
+    LC_ALL=C sort -t $'\t' -k1,1 -k2,2nr -k5,5 -k6,6 "$rows" \
+      | awk -F '\t' '{ printf "%-5s %6d  %-24s  %-24s  %-6s  %s\n", $1, $2, $3, $4, $5, $6 }'
+  elif (( unread == 0 )); then
+    echo "No warning or error in the lines read."
+  fi
+  echo
+  echo "What was read (a deploy starts each log again, so it can begin inside the window):"
+  cat "$cov"
+}
+
 # The units an operator reads during an incident: the container monitor and
 # crash-loop breaker, the backup and its weekly restore test, the burst monitor,
 # and the certificate renewal. Any other unit is refused, so the read stays the one the runbook
@@ -2363,6 +2436,9 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
     web-logs [n]             tail web logs
     nginx-logs [n]           tail nginx logs
     all-logs [n]             tail all services
+    log-problems [hours]     each kind of warning and error the web, worker and
+                             image services logged, once, with its count and
+                             first and last time (default 24 hours)
 
   Host
     mem                      free -h
@@ -2528,6 +2604,7 @@ main() {
     web-logs)             cmd_web_logs "${1:-80}" ;;
     nginx-logs)           cmd_nginx_logs "${1:-80}" ;;
     all-logs)             cmd_all_logs "${1:-80}" ;;
+    log-problems)         cmd_log_problems "${1:-24}" ;;
 
     mem)                  cmd_mem ;;
     memory-detail)        cmd_memory_detail "$@" ;;

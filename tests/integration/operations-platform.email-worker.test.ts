@@ -131,18 +131,18 @@ describe('OperationsPlatformService.runEmailWorker', () => {
   });
 
   // Outbox worker per-email observability.
-  // PII allowlist for log output: outboxId, memberId, deliveryResult,
-  // attemptCount, errorClass. Forbidden: recipientEmail, bodyText, subject,
+  // PII allowlist for log output: outboxId, memberId, templateKey,
+  // deliveryResult, attemptCount, errorClass. Forbidden: recipientEmail, bodyText, subject,
   // raw err.message.
   //
   // These assertions close the exact gap that made the first staging
   // registration impossible to diagnose without hand-reading the database.
 
-  const ALLOWED_META_KEYS_SUCCESS = new Set(['outboxId', 'memberId', 'deliveryResult']);
+  const ALLOWED_META_KEYS_SUCCESS = new Set(['outboxId', 'memberId', 'templateKey', 'deliveryResult']);
   // The retrying line additionally carries its computed backoff delay; the
   // dead-letter line has no next attempt to describe.
-  const ALLOWED_META_KEYS_RETRYING = new Set(['outboxId', 'memberId', 'deliveryResult', 'attemptCount', 'errorClass', 'retryDelaySeconds']);
-  const ALLOWED_META_KEYS_FAILURE = new Set(['outboxId', 'memberId', 'deliveryResult', 'attemptCount', 'errorClass']);
+  const ALLOWED_META_KEYS_RETRYING = new Set(['outboxId', 'memberId', 'templateKey', 'deliveryResult', 'attemptCount', 'errorClass', 'retryDelaySeconds']);
+  const ALLOWED_META_KEYS_FAILURE = new Set(['outboxId', 'memberId', 'templateKey', 'deliveryResult', 'attemptCount', 'errorClass']);
 
   it('logs outbox sent with allowlisted metadata on success', async () => {
     const infoSpy = vi.spyOn(logger, 'info');

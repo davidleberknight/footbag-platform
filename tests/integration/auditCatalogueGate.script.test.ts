@@ -151,6 +151,28 @@ describe('check_audit_catalogue.sh', () => {
     expect(r.stderr).toContain('src/deeply/nested/demoService.ts');
   });
 
+  it.each([
+    ['a constant under any name', "const NUDGE_ACTION = 'demo.unlisted_thing';\nappendAuditEntry({ actionType: NUDGE_ACTION });\n"],
+    ['a conditional', "appendAuditEntry({\n  actionType: gone\n    ? 'demo.known_thing'\n    : 'demo.unlisted_thing',\n});\n"],
+    ['a local variable', "const auditActionType = 'demo.unlisted_thing';\nappendAuditEntry({ actionType: auditActionType });\n"],
+    ['a positional helper argument', "audit(adminId, 'demo.unlisted_thing', clubId);\n"],
+  ])('catches a name written as %s', (_form, source) => {
+    // Defect caught: an audit name that reaches the ledger while the inventory
+    // readers rely on never mentions it, because of how the call was written.
+    const r = inFixtureRepo(catalogue(ONE_ENTRY), { 'services/demoService.ts': source });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('demo.unlisted_thing');
+  });
+
+  it.each([
+    ['a filter on the action type', "if (row.actionType === 'demo.unlisted_thing') skip();\n"],
+    ['the condition that picks one', "const actionType = code === 'demo.unlisted_thing' ? 'demo.known_thing' : 'demo.other_thing';\n"],
+  ])('does not mistake a compared value for a written one: %s', (_form, source) => {
+    // Defect caught: a reader's own filter failing the build as if it wrote rows.
+    const r = inFixtureRepo(catalogue(ONE_ENTRY), { 'services/demoService.ts': source });
+    expect(r.exitCode, r.stderr).toBe(0);
+  });
+
   it('ignores a name assembled at its call site rather than guessing at it', () => {
     // A partial name is not a name. This mirrors the shape rule's own blind
     // spot deliberately; the catalogue records those cases in prose.

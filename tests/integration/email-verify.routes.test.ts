@@ -618,7 +618,7 @@ describe('POST /verify/resend — verify-email enqueue failure', () => {
   async function expectOperatorAlarmAndNoAuditRow(email: string): Promise<void> {
     const { logger } = await import('../../src/config/logger');
     const lines = vi.mocked(logger.error).mock.calls.map((args) => String(args[0]));
-    expect(lines).toContain('audit: auth.register_notification_failed');
+    expect(lines).toContain('alarm: auth.register_notification_failed');
     const db = new BetterSqlite3(dbPath, { readonly: true });
     const member = db.prepare('SELECT id FROM members WHERE login_email_normalized = ?')
       .get(email) as { id: string };
@@ -636,7 +636,7 @@ describe('POST /verify/resend — verify-email enqueue failure', () => {
   });
 
   it('enqueueEmailOrFail throws → 200 + audit row (anti-enumeration; recovers after outbox heals)', async () => {
-    expectLoggedError('audit: auth.register_notification_failed');
+    expectLoggedError('alarm: auth.register_notification_failed');
     const { ServiceUnavailableError } = await import('../../src/services/serviceErrors');
 
     // Seed a fresh unverified member through a real registration first, while
@@ -679,7 +679,7 @@ describe('POST /verify/resend — verify-email enqueue failure', () => {
   // outbox leaves a live token behind, and the member's immediate retry is
   // taken for a double submit, so nothing at all is sent to them for a day.
   it('a registration retried after its verification email failed to queue still sends', async () => {
-    expectLoggedError('audit: auth.register_notification_failed');
+    expectLoggedError('alarm: auth.register_notification_failed');
     const { ServiceUnavailableError } = await import('../../src/services/serviceErrors');
     const app = createApp();
     const targetEmail = 'register-retry-after-fail@example.com';
@@ -713,7 +713,7 @@ describe('POST /verify/resend — verify-email enqueue failure', () => {
   });
 
   it('issueToken throws (token-store failure) → 200 + audit row (token-issue path is audited, not silently swallowed)', async () => {
-    expectLoggedError('audit: auth.register_notification_failed');
+    expectLoggedError('alarm: auth.register_notification_failed');
     const { ServiceUnavailableError } = await import('../../src/services/serviceErrors');
     const tokenSvc = await import('../../src/services/accountTokenService');
 

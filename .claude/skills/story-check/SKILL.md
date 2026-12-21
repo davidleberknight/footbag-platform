@@ -22,8 +22,8 @@ description. Typed as `/story-check prepare <topic>` or `/story-check sitting <t
   database rebuild while anyone uses the site. One topic may be prepared while the maintainer sits
   on another; it writes only its own folder and rows, and a walker repeats any surprise that a fix
   going on beside it could have caused.
-- **Agents** run on Opus at medium effort; copying, grouping and recording on Sonnet; never Fable,
-  and the model is named on every call. Each writes its result to the topic's folder and returns
+- **Agents** run on Opus at medium effort, except a hunt pack whose summary names Sonnet; copying,
+  grouping and recording on Sonnet; never Fable, and the model is named on every call. Each writes its result to the topic's folder and returns
   counts and the path only. End a session near 60% of its context: everything is on disk.
 
 ## Commands
@@ -69,11 +69,17 @@ recorded.
 3. **Walk.** One agent for each journey of about three stories, one after another, follows
    [WALK.md](WALK.md) on the local stack (`./run_dev.sh`; stories that read migrated data need
    `./run_dev.sh --all-data` first, which the maintainer starts before the session). Tell it which pages earlier walks covered, so a shared
-   page is walked once.
-4. **Hunt.** Read `.claude/skills/bug-hunt/SKILL.md` and follow it over the trace.
-5. **One findings file,** `C/findings.json`: `{ "topic", "findings": [...] }`, the walk's, the
-   hunt's and the rows' suspects and gaps, with duplicates joined and the worst first. Check each
-   against its governing passage first; drop, saying so, what does not hold. Record `prepare`.
+   page is walked once. When a walk has used up personas or hourly limits the next one needs, the
+   maintainer restarts the site with `./run_dev.sh` between them, after step 4.
+4. **Check both logs** after each walk, before the site restarts or its personas are reset. Two agents
+   side by side, whatever the topic: one follows [LOG_CHECK.md](LOG_CHECK.md) on the newest
+   `logs/dev-*.log` and writes `C/log-<walk>.json`, the other [AUDIT_CHECK.md](AUDIT_CHECK.md) and
+   writes `C/audit-<walk>.json`. They judge by their own rules, never the story's outcomes.
+5. **Hunt.** Read `.claude/skills/bug-hunt/SKILL.md` and follow it over the trace.
+6. **One findings file,** `C/findings.json`: `{ "topic", "findings": [...] }`, the walk's, the two
+   log checks', the hunt's and the rows' suspects and gaps, with duplicates joined and the worst
+   first. Check each against its governing passage first; drop, saying so, what does not hold. Record
+   `prepare`.
 
 **A finding** holds `id`, `title`, `severity` (catastrophic, high, medium, low), `story`, and:
 - `kind`: wording only, story wrong, site wrong, or improvement; `change`: document, site, or both;
@@ -95,7 +101,8 @@ recorded.
 4. When a ruling changes an outcome, one agent checks that outcome's code again before the topic
    closes.
 5. Fix, each with its own tests, checked for every topic that uses the changed file. Then walk the
-   changed pages again, and prove through the job registry what a page cannot show.
+   changed pages again, check both logs of that walk, and prove through the job registry what a page
+   cannot show.
 6. New tests: at most five a topic, through `write-tests` Step 3, and none for a low-risk topic
    beyond those that come with fixes.
 7. What is real but not fixed here goes to `footbag_private_repo/BUGS.md` or a tracker card, and is

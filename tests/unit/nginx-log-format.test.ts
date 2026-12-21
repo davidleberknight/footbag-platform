@@ -2,9 +2,10 @@
  * The nginx access log carries each request's timing.
  *
  * The origin-latency alarm reads CloudFront, which cannot say whether a slow
- * response was spent in nginx or in the app; the access log's last two fields
- * can. Appended rather than inserted, so a reader of the earlier fields keeps
- * its positions.
+ * response was spent in nginx or in the app; the access log's two timing
+ * fields can. The request id after them is the one the application writes on
+ * its own lines. Appended rather than inserted, so a reader of the earlier
+ * fields keeps its positions.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -78,15 +79,28 @@ describe('nginx access log: account tokens', () => {
 });
 
 describe('nginx log_format main', () => {
-  it('ends with the request time and the upstream response time, after the original fields', () => {
+  it('ends with the request time, the upstream response time and the request id, after the original fields', () => {
     // Defect caught: a slow-response investigation with no way to place the
-    // time, or the fields inserted mid-line and every earlier field shifted.
+    // time or to find the application lines of the same request, or the fields
+    // inserted mid-line and every earlier field shifted.
     const fields = mainFormat.replace(/'\s+'/g, '').replace(/^'|'$/g, '');
     expect(fields).toMatch(/^\$remote_addr - \$remote_user \[\$time_local\] "\$loggable_request" \$status \$body_bytes_sent "\$http_referer" "\$http_user_agent" /);
-    expect(fields).toMatch(/ \$request_time \$upstream_response_time$/);
+    expect(fields).toMatch(/ \$request_time \$upstream_response_time \$request_id$/);
   });
 
   it('is the format the access log is written in', () => {
     expect(template).toMatch(/^\s*access_log \/var\/log\/nginx\/access\.log main;/m);
+  });
+});
+
+describe('nginx request id', () => {
+  it('sends its own request id to the application from every proxied location', () => {
+    // Defect caught: a location that forwards the client's own header, or none,
+    // so a request's application lines cannot be found from its access-log line.
+    const proxied = template.split(/^\s*location /m).slice(1).filter((block) => block.includes('proxy_pass'));
+    expect(proxied.length).toBeGreaterThan(0);
+    for (const block of proxied) {
+      expect(block, block.split('\n')[0]).toMatch(/proxy_set_header\s+X-Request-Id\s+\$request_id;/);
+    }
   });
 });

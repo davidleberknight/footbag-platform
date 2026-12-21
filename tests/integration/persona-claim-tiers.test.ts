@@ -47,7 +47,7 @@ beforeAll(async () => {
   for (const [slug, { memberId, row }] of Object.entries(claimants)) {
     // The claim's own two steps, in its order, inside one transaction.
     transaction(() => {
-      applyLegacyClaimGrantInTx(memberId, memberId, {
+      applyLegacyClaimGrantInTx({ type: 'member', id: memberId }, memberId, {
         hasHof: Boolean(row.is_hof),
         hasBap: Boolean(row.is_bap),
         everPaidTier2: Boolean(row.legacy_ever_paid_tier2),

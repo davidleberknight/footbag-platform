@@ -23,7 +23,6 @@
  * per-submit limits; nothing is written to disk.
  */
 import { Request, Response, NextFunction } from 'express';
-import { logger } from '../config/logger';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
 import {
   getDefaultCuratorMediaService,
@@ -184,14 +183,10 @@ export const memberMediaUploadController = {
             renderImageWorkerUnavailable(res, 'member share: image worker unavailable', err);
             return;
           }
-          logger.error('member share error', { error: err instanceof Error ? err.message : String(err) });
           next(err);
         });
       },
-      (err) => {
-        logger.error('busboy parse error', { error: err.message });
-        next(err);
-      },
+      next,
     );
   },
 };

@@ -211,6 +211,9 @@ export function renderImageWorkerUnavailable(
  *
  * ValidationError intentionally renders 404 on public pages so validation
  * detail is never leaked to visitors.
+ *
+ * It writes no log line: the final error handler writes the one line a failure
+ * gets, naming the context given here.
  */
 export function handleControllerError(
   err: unknown,
@@ -226,8 +229,6 @@ export function handleControllerError(
     renderServiceUnavailable(res);
     return;
   }
-  logger.error(`unexpected error in ${context}`, {
-    error: err instanceof Error ? err.message : String(err),
-  });
+  res.locals.errorContext = context;
   next(err);
 }

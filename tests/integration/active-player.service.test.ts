@@ -39,6 +39,7 @@ const PAST_AP = '2020-01-01T00:00:00.000Z';
 const FUTURE_AP = '2099-01-01T00:00:00.000Z';
 const NEAR_FUTURE_AP = isoDaysFromNow(30);
 const ACTOR_ID = 'member-ap-actor';
+const ORGANIZER = { type: 'member' as const, id: ACTOR_ID };
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
@@ -316,7 +317,7 @@ describe('applyAttendance', () => {
     const regId = buildRegistration(eventId, id);
 
     // Attended yesterday: the grant it earns must still be running today.
-    const result = aps.applyAttendance(ACTOR_ID, id, regId, isoDaysFromNow(-1).slice(0, 10));
+    const result = aps.applyAttendance(ORGANIZER, id, regId, isoDaysFromNow(-1).slice(0, 10));
 
     expect(result.status).toBe('granted');
     const rows = apGrants(id);
@@ -337,8 +338,8 @@ describe('applyAttendance', () => {
     const { eventId: e2 } = buildEvent();
     const r2 = buildRegistration(e2, id);
 
-    aps.applyAttendance(ACTOR_ID, id, r1, '2026-06-03');
-    const result = aps.applyAttendance(ACTOR_ID, id, r2, '2027-06-03');
+    aps.applyAttendance(ORGANIZER, id, r1, '2026-06-03');
+    const result = aps.applyAttendance(ORGANIZER, id, r2, '2027-06-03');
 
     expect(result.status).toBe('extended');
     const rows = apGrants(id);
@@ -354,9 +355,9 @@ describe('applyAttendance', () => {
     const { eventId: e2 } = buildEvent();
     const r2 = buildRegistration(e2, id);
 
-    aps.applyAttendance(ACTOR_ID, id, r1, '2027-06-03');
+    aps.applyAttendance(ORGANIZER, id, r1, '2027-06-03');
     const auditBefore = allAuditCount(id);
-    const result = aps.applyAttendance(ACTOR_ID, id, r2, '2026-06-03');
+    const result = aps.applyAttendance(ORGANIZER, id, r2, '2026-06-03');
 
     expect(result).toEqual({ status: 'noop', reason: 'no_shorten' });
     expect(apGrants(id)).toHaveLength(1);
@@ -370,8 +371,8 @@ describe('applyAttendance', () => {
     const { eventId } = buildEvent();
     const regId = buildRegistration(eventId, id);
 
-    aps.applyAttendance(ACTOR_ID, id, regId, '2026-06-03');
-    const result = aps.applyAttendance(ACTOR_ID, id, regId, '2030-06-03');
+    aps.applyAttendance(ORGANIZER, id, regId, '2026-06-03');
+    const result = aps.applyAttendance(ORGANIZER, id, regId, '2030-06-03');
 
     expect(result).toEqual({ status: 'noop', reason: 'already_processed' });
     expect(apGrants(id)).toHaveLength(1);
@@ -384,7 +385,7 @@ describe('applyAttendance', () => {
     const regId = buildRegistration(eventId, id);
     const auditBefore = allAuditCount(id);
 
-    const result = aps.applyAttendance(ACTOR_ID, id, regId, '2026-06-03');
+    const result = aps.applyAttendance(ORGANIZER, id, regId, '2026-06-03');
 
     expect(result).toEqual({ status: 'noop', reason: 'tier1_plus_no_op' });
     expect(apGrants(id)).toHaveLength(0);
@@ -394,7 +395,7 @@ describe('applyAttendance', () => {
   it('rejects an unknown registrationId', () => {
     const id = freshMember();
     expect(() =>
-      aps.applyAttendance(ACTOR_ID, id, 'reg-bogus', '2026-06-03'),
+      aps.applyAttendance(ORGANIZER, id, 'reg-bogus', '2026-06-03'),
     ).toThrow(/registration .* not found/);
   });
 
@@ -403,7 +404,7 @@ describe('applyAttendance', () => {
     const idB = freshMember();
     const { eventId } = buildEvent();
     const regA = buildRegistration(eventId, idA);
-    expect(() => aps.applyAttendance(ACTOR_ID, idB, regA, '2026-06-03')).toThrow(
+    expect(() => aps.applyAttendance(ORGANIZER, idB, regA, '2026-06-03')).toThrow(
       /does not belong to member/,
     );
   });
@@ -412,7 +413,7 @@ describe('applyAttendance', () => {
     const id = freshMember();
     const { eventId } = buildEvent();
     const regId = buildRegistration(eventId, id);
-    expect(() => aps.applyAttendance(ACTOR_ID, id, regId, 'not-a-date')).toThrow(
+    expect(() => aps.applyAttendance(ORGANIZER, id, regId, 'not-a-date')).toThrow(
       /invalid eventEndDate/,
     );
   });
@@ -647,7 +648,7 @@ describe('the one-time club-join Active Player grant', () => {
     const id = freshMember();
     const affId = buildAffiliation(id);
 
-    const result = dbMod.transaction(() => aps.applyClubJoinInTx(ACTOR_ID, id, affId));
+    const result = dbMod.transaction(() => aps.applyClubJoinInTx(ORGANIZER, id, affId));
 
     expect(result.status).toBe('granted');
     const rows = apGrants(id);
@@ -658,6 +659,25 @@ describe('the one-time club-join Active Player grant', () => {
       related_club_affiliation_id: affId,
     });
     expect(rows[0].related_club_id).toBeTruthy();
+  });
+
+  // Defect caught: a grant a person caused reads as the system's act while
+  // naming that person, so the row contradicts itself about who did it.
+  it('a club join and an attendance are audited as the act of whoever did them', () => {
+    const joiner = freshMember();
+    const affId = buildAffiliation(joiner);
+    dbMod.transaction(() => aps.applyClubJoinInTx({ type: 'member', id: joiner }, joiner, affId));
+    const attendee = freshMember();
+    const regId = buildRegistration(buildEvent().eventId, attendee);
+    aps.applyAttendance({ type: 'admin', id: ACTOR_ID }, attendee, regId, isoDaysFromNow(-1).slice(0, 10));
+
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const actorOf = (memberId: string): unknown => db.prepare(
+      "SELECT actor_type, actor_member_id FROM audit_entries WHERE entity_id = ? AND action_type = 'active_player.grant'",
+    ).all(memberId);
+    expect(actorOf(joiner)).toEqual([{ actor_type: 'member', actor_member_id: joiner }]);
+    expect(actorOf(attendee)).toEqual([{ actor_type: 'admin', actor_member_id: ACTOR_ID }]);
+    db.close();
   });
 
   it('lifetime idempotency: second call after a prior AP row is a no-op (broader than schema unique)', () => {
@@ -673,7 +693,7 @@ describe('the one-time club-join Active Player grant', () => {
     db.close();
     const affId = buildAffiliation(id);
 
-    const result = dbMod.transaction(() => aps.applyClubJoinInTx(ACTOR_ID, id, affId));
+    const result = dbMod.transaction(() => aps.applyClubJoinInTx(ORGANIZER, id, affId));
 
     expect(result).toEqual({
       status: 'noop',
@@ -705,7 +725,7 @@ describe('the one-time club-join Active Player grant', () => {
     db.close();
     const affId = buildAffiliation(id);
 
-    const result = dbMod.transaction(() => aps.applyClubJoinInTx(ACTOR_ID, id, affId));
+    const result = dbMod.transaction(() => aps.applyClubJoinInTx(ORGANIZER, id, affId));
 
     expect(result.status).toBe('noop');
   });
@@ -715,7 +735,7 @@ describe('the one-time club-join Active Player grant', () => {
     setMemberTier(id, 'tier1');
     const affId = buildAffiliation(id);
 
-    const result = dbMod.transaction(() => aps.applyClubJoinInTx(ACTOR_ID, id, affId));
+    const result = dbMod.transaction(() => aps.applyClubJoinInTx(ORGANIZER, id, affId));
 
     expect(result).toEqual({ status: 'noop', reason: 'tier1_plus_no_op' });
     expect(apGrants(id)).toHaveLength(0);
@@ -725,14 +745,14 @@ describe('the one-time club-join Active Player grant', () => {
     const idA = freshMember();
     const idB = freshMember();
     const affA = buildAffiliation(idA);
-    expect(() => dbMod.transaction(() => aps.applyClubJoinInTx(ACTOR_ID, idB, affA))).toThrow(
+    expect(() => dbMod.transaction(() => aps.applyClubJoinInTx(ORGANIZER, idB, affA))).toThrow(
       /does not belong to member/,
     );
   });
 
   it('rejects an unknown affiliationId', () => {
     const id = freshMember();
-    expect(() => dbMod.transaction(() => aps.applyClubJoinInTx(ACTOR_ID, id, 'aff-bogus'))).toThrow(
+    expect(() => dbMod.transaction(() => aps.applyClubJoinInTx(ORGANIZER, id, 'aff-bogus'))).toThrow(
       /not found/,
     );
   });
@@ -741,7 +761,7 @@ describe('the one-time club-join Active Player grant', () => {
     const id = freshMember();
     const affId = buildAffiliation(id);
     dbMod.transaction(() => {
-      aps.applyClubJoinInTx(ACTOR_ID, id, affId);
+      aps.applyClubJoinInTx(ORGANIZER, id, affId);
     });
     const rows = apGrants(id);
     expect(rows).toHaveLength(1);
@@ -753,7 +773,7 @@ describe('the one-time club-join Active Player grant', () => {
     const affId = buildAffiliation(id);
     expect(() =>
       dbMod.transaction(() => {
-        aps.applyClubJoinInTx(ACTOR_ID, id, affId);
+        aps.applyClubJoinInTx(ORGANIZER, id, affId);
         throw new Error('caller fails after the grant');
       }),
     ).toThrow('caller fails');

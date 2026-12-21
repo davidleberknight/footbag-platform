@@ -9,10 +9,14 @@
 # never mentioned, whole namespaces among them, and nothing surfaced it until
 # someone read both lists side by side.
 #
-# A value assembled at its call site rather than written as a literal is
-# invisible here, exactly as it is to the shape check that runs alongside this
-# one. That is deliberate rather than an oversight: a partial name is not a name,
-# and the catalogue records those cases in prose instead.
+# A name is read wherever it is written whole: on the actionType field, in a
+# conditional, in a local variable or constant passed to it, and as the second
+# argument of a positional audit() helper.
+#
+# A value assembled at its call site from parts is invisible here, exactly as it
+# is to the shape check that runs alongside this one. That is deliberate rather
+# than an oversight: a partial name is not a name, and the catalogue records
+# those cases in prose instead.
 #
 # Split out of the main conventions gate so it can be exercised against a
 # throwaway fixture repository. Run inside the big gate, a fixture tree has to
@@ -87,23 +91,58 @@ unmapped = [f"{doc_path}: catalogued action_type '{v}' has no topic in {map_path
             for v in sorted(documented) if not has_topic(v)]
 
 root = pathlib.Path('src')
-pats = [
-    re.compile(r"actionType\s*[:=]\s*'([^']+)'"),
-    re.compile(r"_AUDIT_ACTION_TYPE\s*=\s*'([^']+)'"),
-]
+
+# The value given to an actionType field or variable, up to the comma or
+# semicolon that ends it, so a conditional spread over several lines is read
+# whole. A comparison (== or ===) or an arrow is not a value being written.
+VALUE = re.compile(r"[aA]ctionType\s*[:=](?![=>])([^,;]*)")
+# A constant carrying an action type, by its name or because the same file
+# passes it as an actionType.
+NAMED = re.compile(r"_AUDIT_ACTION_TYPE\s*=\s*'([^']+)'")
+CONSTANT = re.compile(r"\bconst\s+([A-Z][A-Z0-9_]*)\s*(?::[^=]+)?=\s*'([^']+)'")
+PASSED = re.compile(r"[aA]ctionType\s*:\s*([A-Z][A-Z0-9_]*)\b")
+# The positional audit helper: its second argument is the action type.
+HELPER = re.compile(r"\baudit\(\s*[^,()]+,\s*'([^']+)'")
+QUOTED = re.compile(r"'([^']+)'")
+DOTTED = re.compile(r"[a-z0-9_]+(?:\.[a-z0-9_]+)+")
+
+def written_names(text):
+    """Every action type the file writes as a literal, with its offset."""
+    found = {}
+    for m in VALUE.finditer(text):
+        value = m.group(1)
+        quoted = list(QUOTED.finditer(value))
+        for q in quoted:
+            # What a condition compares against is not the value written.
+            if re.search(r"[=!]==?\s*$", value[:q.start()]):
+                continue
+            # A lone literal is the value whatever its shape; inside a longer
+            # expression only a dotted name is.
+            if value.strip() == q.group(0) or DOTTED.fullmatch(q.group(1)):
+                found[m.start(1) + q.start(1)] = q.group(1)
+    for m in NAMED.finditer(text):
+        found[m.start(1)] = m.group(1)
+    for m in HELPER.finditer(text):
+        found[m.start(1)] = m.group(1)
+    passed = set(PASSED.findall(text))
+    for m in CONSTANT.finditer(text):
+        if m.group(1) in passed:
+            found[m.start(2)] = m.group(2)
+    return sorted(found.items())
+
 undocumented = []
 literals = 0
 for f in sorted(root.rglob('*.ts')):
-    for i, line in enumerate(f.read_text(encoding='utf-8').splitlines(), 1):
-        for pat in pats:
-            for m in pat.finditer(line):
-                literals += 1
-                if m.group(1) not in documented:
-                    undocumented.append(f"{f}:{i}: audit action_type '{m.group(1)}' "
-                                        f"is not in the data model's action_type catalogue")
-                if not has_topic(m.group(1)):
-                    unmapped.append(f"{f}:{i}: audit action_type '{m.group(1)}' "
-                                    f"has no topic in {map_path}")
+    text = f.read_text(encoding='utf-8')
+    for offset, name in written_names(text):
+        i = text.count('\n', 0, offset) + 1
+        literals += 1
+        if name not in documented:
+            undocumented.append(f"{f}:{i}: audit action_type '{name}' "
+                                f"is not in the data model's action_type catalogue")
+        if not has_topic(name):
+            unmapped.append(f"{f}:{i}: audit action_type '{name}' "
+                            f"has no topic in {map_path}")
 
 if undocumented:
     for hit in undocumented:

@@ -889,6 +889,7 @@ export const mailingListService = {
     const now = new Date().toISOString();
     let changed = 0;
     transaction(() => {
+      const held = mailingListSubscriptions.findStatus.get(slug, memberId) as { status: string } | undefined;
       const result = mailingLists.adminSetSubscriptionStatus.run(
         status, now, now, actorMemberId, slug, memberId, status,
       );
@@ -904,7 +905,7 @@ export const mailingListService = {
           entityType: 'mailing_list',
           entityId: slug,
           reasonText: trimmedReason,
-          metadata: { memberId, status },
+          metadata: { memberId, before: held?.status, after: status },
         });
       }
     });

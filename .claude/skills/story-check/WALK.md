@@ -28,7 +28,8 @@ screenshot only for a layout doubt.
 Change nothing but through the pages, and never rebuild the database. If something surprises you,
 repeat it once: someone may be fixing the site beside you.
 
-Write to the file your task names: for each outcome row, holds, broken or not reached, with the page
-and what it showed or the saved row; then each finding in the shape your task gives, with the exact
+Write to the file your task names: `steps`, each with its UTC time, the person (persona slug or
+member id), the page and what you did, because the two log checks tie their lines to it; for each
+outcome row, holds, broken or not reached, with the page and what it showed or the saved row; then each finding in the shape your task gives, with the exact
 words on the page and its address. A question only the maintainer can answer is written as a question
 with your recommended answer; you cannot ask it yourself. Return only the counts and the path.

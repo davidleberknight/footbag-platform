@@ -5,7 +5,7 @@
 // DNS-resolved IP, v4 + v6), Safe Browsing rejection, and adversarial
 // inputs.
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   validateExternalUrl,
   type DnsLookupFn,
@@ -345,6 +345,22 @@ describe('validateExternalUrl', () => {
       const result = await validateExternalUrl('https://malware.example/payload', stubs);
       expect(result.valid).toBe(false);
       expect(result.error).toBe('This URL is not allowed.');
+    });
+
+    it('warns the operator of a match by its threat types, never the address', async () => {
+      // Defect caught: a member offering a phishing link leaves no trace, or
+      // the log keeps the address they typed.
+      const { logger } = await import('../../src/config/logger');
+      const warn = vi.spyOn(logger, 'warn');
+      const stubs = makeStubs();
+      stubs.safeBrowsing.addThreat('https://phish.example/login', 'SOCIAL_ENGINEERING');
+      await validateExternalUrl('https://example.com/', stubs);
+      expect(warn).not.toHaveBeenCalled();
+      await validateExternalUrl('https://phish.example/login', stubs);
+      expect(warn.mock.calls).toEqual([
+        ['external link refused by Safe Browsing', { threatTypes: ['SOCIAL_ENGINEERING'] }],
+      ]);
+      warn.mockRestore();
     });
 
     it('uses the same generic error message as SSRF rejections (no info leak)', async () => {

@@ -162,6 +162,12 @@ describe('payment workflow (stub adapter, Stripe-flow mirror)', () => {
       ).get(result.paymentId) as { c: number };
       expect(attempt.c).toBe(1);
 
+      // No money moved, so the audit log holds the declined attempt and no receipt.
+      const audited = testDb.prepare(
+        "SELECT action_type FROM audit_entries WHERE entity_id = ? AND action_type IN ('payment.receipt_sent', 'payment.attempt_declined')",
+      ).all(result.paymentId);
+      expect(audited).toEqual([{ action_type: 'payment.attempt_declined' }]);
+
       const tier = testDb.prepare('SELECT tier_status FROM member_tier_current WHERE member_id = ?').get(MEMBER_FAIL) as Record<string, unknown> | undefined;
       expect(tier?.tier_status ?? 'tier0').toBe('tier0');
 

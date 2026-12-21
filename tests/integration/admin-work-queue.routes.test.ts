@@ -617,6 +617,7 @@ describe('POST /admin/work-queue/:id/resolve', () => {
     // or fails the request after the decision saved, and a retry then loses the
     // reply, which is the failure strict mode used to produce.
     it('a reply that cannot be queued → 303 + queue resolved + audit row + no outbox row + the not-notified banner', async () => {
+      expectLoggedError('contact_request_resolution email enqueue failed');
       const app = createApp();
       const queueId = await postOneOpenRequest(app, MEMBER_ID, MEMBER_SLUG);
 

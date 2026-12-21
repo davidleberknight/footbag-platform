@@ -2314,7 +2314,7 @@ function claimLegacyAccountInTxInner(
   // Annual → tier1; otherwise tier0. Same transaction as the merge.
   const hasHof = Boolean(row.is_hof) || Boolean(hp?.hof_member);
   const hasBap = Boolean(row.is_bap) || Boolean(hp?.bap_member);
-  applyLegacyClaimGrantInTx(actor.id, requestingMemberId, {
+  applyLegacyClaimGrantInTx(actor, requestingMemberId, {
     hasHof,
     hasBap,
     everPaidTier2:         Boolean(row.legacy_ever_paid_tier2),
@@ -2958,7 +2958,7 @@ function claimHistoricalPersonInTxInner(
   // direct claim with no legacy account grants on honors alone. Same transaction
   // as the merge writes above.
   applyLegacyClaimGrantInTx(
-    actor.id,
+    actor,
     requestingMemberId,
     {
       hasHof:                Boolean(hp.hof_member),
@@ -3720,7 +3720,7 @@ function revertAutoLinkInTx(
       );
     }
 
-    applyAutoLinkRevertGrantInTx(actor.actorMemberId, memberId, {
+    applyAutoLinkRevertGrantInTx({ type: actor.actorType, id: actor.actorMemberId }, memberId, {
       legacy_member_id:        legacyMemberId,
       cleared_hp:              clearedHp,
       original_claim_audit_id: originalClaimAuditId,

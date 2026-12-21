@@ -1071,7 +1071,7 @@ describe('POST /password/reset/:token — confirmation-email enqueue failure', (
   // unreported to the operator or lands an audit row about someone who is not
   // a member. Both the request and the confirmation send are covered.
   it('an unfinished account\'s mail failures reach the operator and write no audit row', async () => {
-    expectLoggedError('audit: auth.password_reset_notification_failed');
+    expectLoggedError('alarm: auth.password_reset_notification_failed');
     const app = createApp();
     const email = 'pwreset-prospect-mailfail@example.com';
     const seed = new BetterSqlite3(dbPath);
@@ -1081,7 +1081,7 @@ describe('POST /password/reset/:token — confirmation-email enqueue failure', (
     seed.close();
     const { logger } = await import('../../src/config/logger');
     const alarmLines = (): number => vi.mocked(logger.error).mock.calls
-      .filter((args) => String(args[0]) === 'audit: auth.password_reset_notification_failed').length;
+      .filter((args) => String(args[0]) === 'alarm: auth.password_reset_notification_failed').length;
     const auditAbout = (): unknown[] => {
       const ro = new BetterSqlite3(dbPath, { readonly: true });
       const rows = ro.prepare('SELECT action_type FROM audit_entries WHERE entity_id = ?').all(prospectId);

@@ -1024,7 +1024,7 @@ export function createCommunicationService(
           } catch (recordErr) {
             logger.error('outbox send succeeded but recording it failed; left for the stale-lease reaper', {
               outboxId: row.id,
-              memberId: row.recipient_member_id ?? null,
+              memberId: row.recipient_member_id ?? null, templateKey: row.template_key,
               providerMessageId: sendResult.messageId,
               errorClass: recordErr instanceof Error ? recordErr.constructor.name : 'Unknown',
             });
@@ -1033,7 +1033,7 @@ export function createCommunicationService(
           result.sent += 1;
           logger.info('outbox sent', {
             outboxId: row.id,
-            memberId: row.recipient_member_id ?? null,
+            memberId: row.recipient_member_id ?? null, templateKey: row.template_key,
             deliveryResult: 'sent',
           });
         } catch (err) {
@@ -1055,7 +1055,7 @@ export function createCommunicationService(
             result.failed += 1;
             logger.warn('outbox throttled; retrying after delay without consuming an attempt', {
               outboxId: row.id,
-              memberId: row.recipient_member_id ?? null,
+              memberId: row.recipient_member_id ?? null, templateKey: row.template_key,
               deliveryResult: 'throttled',
               retryCount: row.retry_count,
               errorClass,
@@ -1068,7 +1068,7 @@ export function createCommunicationService(
             result.manualReview += 1;
             logger.error('outbox ambiguous send outcome; parked for manual review', {
               outboxId: row.id,
-              memberId: row.recipient_member_id ?? null,
+              memberId: row.recipient_member_id ?? null, templateKey: row.template_key,
               deliveryResult: 'manual_review',
               errorClass,
             });
@@ -1082,7 +1082,7 @@ export function createCommunicationService(
               result.deadLettered += 1;
               logger.error('outbox dead-letter', {
                 outboxId: row.id,
-                memberId: row.recipient_member_id ?? null,
+                memberId: row.recipient_member_id ?? null, templateKey: row.template_key,
                 deliveryResult: 'dead_letter',
                 attemptCount: nextRetryCount,
                 errorClass,
@@ -1106,7 +1106,7 @@ export function createCommunicationService(
               result.failed += 1;
               logger.warn('outbox retrying', {
                 outboxId: row.id,
-                memberId: row.recipient_member_id ?? null,
+                memberId: row.recipient_member_id ?? null, templateKey: row.template_key,
                 deliveryResult: 'retrying',
                 attemptCount: nextRetryCount,
                 retryDelaySeconds: delaySeconds,

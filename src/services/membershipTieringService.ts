@@ -75,7 +75,8 @@
  *   - A legacy-claim grant never lowers the member's tier: a member's claimed
  *     bases are evaluated together, so a lower later source never discards a
  *     higher tier an earlier claimed source conferred (a floor guard mirroring
- *     the purchase grant). A marker row is still written for every claim.
+ *     the purchase grant). A marker row is still written for every claim, and
+ *     an audit row only for a claim that changed the tier.
  *   - A claim of a director's legacy account (the board flag set on the current
  *     roster at cutover) writes a second row in the same transaction: a
  *     `governance_set` to Tier 3 with reason `legacy.claim_board_grant`, through
@@ -1280,11 +1281,12 @@ export function removeHonorGrant(
  *
  * Caller owns the transaction so the grant is atomic with the merge writes.
  * A marker row is written for every claim even when the resulting tier does not
- * change, so the ledger carries one row per claim. AP is ended only on an
- * actual upgrade out of Tier 0 (same rule as `applyPurchaseGrant`).
+ * change, so the ledger carries one row per claim; the audit row is written only
+ * when the tier changes, and names whoever performed the claim. AP is ended only
+ * on an actual upgrade out of Tier 0 (same rule as `applyPurchaseGrant`).
  */
 export function applyLegacyClaimGrantInTx(
-  actorMemberId: string,
+  actor: { type: 'member' | 'admin'; id: string },
   memberId: string,
   standings: LegacyClaimStandings,
   metadata: Record<string, unknown>,
@@ -1306,7 +1308,7 @@ export function applyLegacyClaimGrantInTx(
   }
 
   insertGrant({
-    actorId:          actorMemberId,
+    actorId:          actor.id,
     memberId,
     changeType:       'grant',
     oldTier:          current.tier_status,
@@ -1319,10 +1321,14 @@ export function applyLegacyClaimGrantInTx(
     now,
   });
 
+  // The ledger row above says this claim was weighed. A claim that moved no
+  // tier granted nothing, and the claim's own audit row already records it.
+  if (grantTier === current.tier_status) return;
+
   audit({
     actionType: 'tier.legacy_claim_grant',
-    actorType:  'member',
-    actorId:    actorMemberId,
+    actorType:  actor.type,
+    actorId:    actor.id,
     memberId,
     reasonText: null,
     metadata: {
@@ -1366,7 +1372,7 @@ export function applyLegacyClaimGrantInTx(
  * clear and audit writes.
  */
 export function applyAutoLinkRevertGrantInTx(
-  actorMemberId: string,
+  actor: { type: 'member' | 'admin'; id: string },
   memberId: string,
   metadata: Record<string, unknown>,
 ): void {
@@ -1396,7 +1402,7 @@ export function applyAutoLinkRevertGrantInTx(
     && lastGovernanceSet?.reason_code === 'legacy.claim_board_grant';
 
   insertGrant({
-    actorId:          actorMemberId,
+    actorId:          actor.id,
     memberId,
     changeType:       'revoke',
     oldTier:          current.tier_status,
@@ -1410,7 +1416,7 @@ export function applyAutoLinkRevertGrantInTx(
   });
 
   if (clearClaimBoard) {
-    memberTier.setBoardFlag.run(0, now, actorMemberId, memberId);
+    memberTier.setBoardFlag.run(0, now, actor.id, memberId);
   }
 
   // An administrator's Tier 2 may have come only from the reverted claim: the
@@ -1419,8 +1425,8 @@ export function applyAutoLinkRevertGrantInTx(
 
   audit({
     actionType: 'tier.auto_link_revert',
-    actorType:  'member',
-    actorId:    actorMemberId,
+    actorType:  actor.type,
+    actorId:    actor.id,
     memberId,
     reasonText: null,
     metadata: {

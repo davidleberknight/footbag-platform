@@ -317,6 +317,40 @@ describe('what the document carries', () => {
     }
   });
 
+  // Defect caught: a member's copy leaves out what was done to something of
+  // theirs, or discloses who did it or what else the entry says.
+  it('lists the actions of others that name the member in their details, by type and time alone', async () => {
+    const slug = 'exp_audit_named';
+    const id = makeMember(slug);
+    const other = makeMember('exp_audit_named_other');
+    withDb((db) => {
+      const row = { actor_type: 'admin' as const, actor_member_id: other, entity_type: 'thing', entity_id: 'thing-exp-named' };
+      insertAuditEntry(db, {
+        ...row, action_type: 'event.organizer_added', occurred_at: '2026-03-01T10:00:00.000Z',
+        metadata: { organizer_member_id: id, event_title: 'named-metadata-leak' },
+      });
+      insertAuditEntry(db, {
+        ...row, action_type: 'event.results_corrected', occurred_at: '2026-03-02T10:00:00.000Z',
+        metadata: { after: { entries: [{ member_id: other }, { member_id: id }] } },
+      });
+      insertAuditEntry(db, { ...row, action_type: 'event.organizer_removed', metadata: { organizer_member_id: other } });
+      insertAuditEntry(db, {
+        ...row, actor_type: 'member', actor_member_id: id, action_type: 'club.member_joined', metadata: { member_id: id },
+      });
+    });
+
+    const res = await download(slug, id);
+    expect(res.status).toBe(200);
+    // ordering-is-the-contract: the actions read oldest first.
+    expect(JSON.parse(res.text).actionsOnMemberRecord).toEqual([
+      { action_type: 'event.organizer_added', occurred_at: '2026-03-01T10:00:00.000Z' },
+      { action_type: 'event.results_corrected', occurred_at: '2026-03-02T10:00:00.000Z' },
+    ]);
+    for (const leak of [other, 'named-metadata-leak', 'thing-exp-named']) {
+      expect(res.text, `export leaked ${leak}`).not.toContain(leak);
+    }
+  });
+
   // Defect caught: a long-active member's copy stops at a fixed count and keeps
   // their oldest actions, silently dropping everything they did recently.
   it('carries every one of the member’s own actions, the newest included', async () => {

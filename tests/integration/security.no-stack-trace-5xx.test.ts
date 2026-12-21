@@ -33,10 +33,7 @@ afterAll(() => cleanupTestDb(dbPath));
 
 describe('5xx responses -- no stack-trace or path disclosure', () => {
   it('renders the sanitized error page with no internals when a handler throws', async () => {
-    // The deliberate failure is logged twice: once by the controller catch
-    // (handleControllerError) and once by the global 500 handler. Opt into
-    // both so the logger.error guard stays green.
-    expectLoggedError('unexpected error in clubs controller');
+    // The deliberate failure's one line, written by the global 500 handler.
     expectLoggedError('unhandled error');
 
     const leakToken = 'STACKLEAK_SENTINEL_7f3a';
@@ -64,7 +61,6 @@ describe('5xx responses -- no stack-trace or path disclosure', () => {
     // A payment or mail provider refusing a call this server made reports its
     // own 4xx on the error object. Answering the visitor with that 400 would
     // blame them for our fault and silence the operator alarm.
-    expectLoggedError('unexpected error in clubs controller');
     expectLoggedError('unhandled error');
 
     vi.spyOn(clubService, 'getPublicClubsIndexPage').mockImplementation(() => {
@@ -78,7 +74,7 @@ describe('5xx responses -- no stack-trace or path disclosure', () => {
   it('a dependency outage that reaches the global handler answers 503 with a retry hint', async () => {
     // Reported as a 500, an outage tells the visitor the site is broken and
     // gives a client no hint to come back, though a retry shortly will work.
-    expectLoggedError('unhandled error');
+    // Whatever raised it has logged its own cause, so it adds no alarm.
     const { identityAccessService } = await import('../../src/services/identityAccessService');
     const { ServiceUnavailableError } = await import('../../src/services/serviceErrors');
     vi.spyOn(identityAccessService, 'verifyEmailByToken').mockImplementation(async () => {

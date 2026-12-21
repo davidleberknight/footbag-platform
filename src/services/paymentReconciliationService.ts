@@ -220,6 +220,7 @@ import {
 import type { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import { logger } from '../config/logger';
+import { describeError } from '../lib/logRedaction';
 import { config } from '../config/env';
 import { appendAuditEntry } from './auditService';
 import { readIntConfig } from './configReader';
@@ -980,8 +981,8 @@ export const paymentReconciliationService = {
     const lastRun = lastReconciliationReport();
 
     // One copy, to the treasurer contact. A send that is suppressed (the
-    // address has bounced) or fails to enqueue is said at warn, because a
-    // report that silently went nowhere is exactly the silence it exists to end.
+    // address has bounced) is said at warn; one that could not be queued is an
+    // error, because the report's arrival is the sign this job is alive.
     let sent = 0;
     try {
       const result = emailService.send({
@@ -1012,8 +1013,8 @@ export const paymentReconciliationService = {
         sent = 1;
       }
     } catch (err) {
-      logger.warn('reconciliation digest enqueue failed', {
-        err: err instanceof Error ? err.message : String(err),
+      logger.error('reconciliation digest enqueue failed', {
+        ...describeError(err),
         recipient: TREASURER_CONTACT_EMAIL,
       });
     }

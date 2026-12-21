@@ -507,6 +507,12 @@ describe('changing one member\'s subscription through the surface', () => {
     expect(res.headers.location).toBe('/admin/mailing-lists/adjust-list');
     expect(flashValueOf(res)).toBe('mailing_list_result:adjusted');
     expect(subscriptionStatus('adjust-list', MEMBER_ID)).toBe('subscribed');
+    // Without the state it left, a released bounce reads the same as a member
+    // put back on a list they had unsubscribed from.
+    const { metadata_json } = withDb((db) => db.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'mailing_list.subscription_adjusted' AND entity_id = 'adjust-list'",
+    ).get()) as { metadata_json: string };
+    expect(JSON.parse(metadata_json)).toEqual({ memberId: MEMBER_ID, before: 'bounced', after: 'subscribed' });
   });
 
   it('re-renders the page with the error when no reason is given, and changes nothing', async () => {

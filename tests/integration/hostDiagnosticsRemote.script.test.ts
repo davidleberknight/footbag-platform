@@ -18,7 +18,7 @@
  *   - a problem a subcommand meets is a marked line its caller lists, and fails
  *     the run, while a subcommand that answers with its exit keeps that exit.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync, copyFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
@@ -37,6 +37,7 @@ import {
 } from '../fixtures/factories';
 import { isoDaysAgo, isoHoursAgo } from '../fixtures/clock';
 import { WORK_QUEUE_TOPIC_KEYS } from '../../src/services/workQueueTaskTypes';
+import { createLogger } from '../../src/config/logger';
 
 const SCRIPT = join(process.cwd(), 'scripts/internal/host-diagnostics-remote.sh');
 const LIVE_INSTALL = '/srv/footbag';
@@ -2302,6 +2303,104 @@ describe('the incident reads: logs, journal, clock and disk', () => {
     const r = runWith('nginx-logs', [], { docker: 'echo "Cannot connect to the Docker daemon"; exit 1' });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(`${MARK}nginx logs: docker compose logs: exit 1`);
+  });
+
+  /** Lines as the application's own logger writes them, at the times given. */
+  function loggedLines(lines: Array<[at: string, level: 'debug' | 'info' | 'warn' | 'error', msg: string, meta?: Record<string, unknown>]>): string[] {
+    const out: string[] = [];
+    const keep = (line: unknown): void => { out.push(String(line)); };
+    const log = vi.spyOn(console, 'log').mockImplementation(keep);
+    const err = vi.spyOn(console, 'error').mockImplementation(keep);
+    vi.useFakeTimers();
+    try {
+      for (const [at, level, msg, meta] of lines) {
+        vi.setSystemTime(new Date(at));
+        createLogger('debug')[level](msg, meta);
+      }
+    } finally {
+      vi.useRealTimers();
+      log.mockRestore();
+      err.mockRestore();
+    }
+    return out;
+  }
+
+  /** A docker that answers `logs` for each named service from its own file. */
+  function dockerLogs(services: Record<string, string[]>): string {
+    const cases = Object.entries(services).map(([name, lines]) => {
+      const file = join(workDir, `${name}.log`);
+      writeFileSync(file, lines.length > 0 ? `${lines.join('\n')}\n` : '', 'utf-8');
+      return `*" logs "*" ${name}") cat ${JSON.stringify(file)} ;;`;
+    });
+    return `case "$*" in ${cases.join(' ')} esac`;
+  }
+
+  it('sums up each kind of warning and error once, with its count and first and last time', () => {
+    // Defect caught: a warning, which raises no alarm, repeating for days while
+    // only somebody reading raw lines could notice; or ordinary lines counted
+    // as problems, or two different problems merged into one.
+    const r = runWith('log-problems', ['12'], {
+      docker: dockerLogs({
+        web: loggedLines([
+          ['2026-12-20T01:00:00.000Z', 'info', 'server started'],
+          ['2026-12-20T03:00:00.000Z', 'warn', 'link "odd" skipped', { memberId: 'member_1' }],
+          ['2026-12-20T02:00:00.000Z', 'warn', 'link "odd" skipped', { memberId: 'member_2' }],
+          ['2026-12-20T04:00:00.000Z', 'warn', 'link "odd" skipped'],
+          ['2026-12-20T05:00:00.000Z', 'error', 'unhandled error', { error: 'level":"warn","msg":"not a kind' }],
+        ]),
+        worker: loggedLines([['2026-12-20T06:00:00.000Z', 'warn', 'unhandled error']]),
+        image: ['node:internal/process: out of memory', '    at somewhere (file.js:1:1)'],
+      }),
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.calls).toMatch(/ logs --no-color --no-log-prefix --since=12h web$/m);
+    const rows = r.stdout.split('\n').filter((l) => /^(ERROR|WARN) /.test(l)).map((l) => l.replace(/ {2,}/g, ' ').trim());
+    // Errors first, then the most frequent.
+    expect(rows).toEqual([
+      'ERROR 1 2026-12-20T05:00:00.000Z 2026-12-20T05:00:00.000Z web unhandled error',
+      'WARN 3 2026-12-20T02:00:00.000Z 2026-12-20T04:00:00.000Z web link \\"odd\\" skipped',
+      'WARN 1 2026-12-20T06:00:00.000Z 2026-12-20T06:00:00.000Z worker unhandled error',
+    ]);
+    // How far back each log reaches, because a deploy starts it again.
+    expect(r.stdout).toMatch(/web: .*2026-12-20T01:00:00\.000Z/);
+    // A crash writes plain text, which has no level to count it under.
+    expect(r.stdout).toMatch(/image: .*\b2 lines? of other text/);
+    expect(r.stdout).not.toContain('member_1');
+  });
+
+  it('says plainly when the log holds no warning or error', () => {
+    // Defect caught: an empty listing that reads the same as a read that failed.
+    const r = runWith('log-problems', [], {
+      docker: dockerLogs({ web: loggedLines([['2026-12-20T01:00:00.000Z', 'info', 'server started']]), worker: [], image: [] }),
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.calls).toMatch(/--since=24h/);
+    expect(r.stdout).toMatch(/no warning or error/i);
+    expect(r.stdout).toMatch(/worker: .*no lines/);
+  });
+
+  it('marks a service whose log could not be read, and still sums up the others', () => {
+    // Defect caught: one container that is down hiding what the others logged,
+    // or the summary claiming a clean log nobody read.
+    const services = dockerLogs({ web: loggedLines([['2026-12-20T01:00:00.000Z', 'error', 'unhandled error']]), image: [] });
+    const r = runWith('log-problems', [], {
+      docker: `case "$*" in *" worker") echo "no such service: worker"; exit 1 ;; esac\n${services}`,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`${MARK}log-problems: docker compose logs worker: no such service: worker`);
+    expect(r.stdout).toMatch(/^ERROR .*unhandled error/m);
+    expect(r.stdout).not.toMatch(/no warning or error/i);
+  });
+
+  it('takes a number of hours from 1 to 720 and refuses anything else before reading', () => {
+    // Defect caught: a mistyped window handed to docker, which reads some
+    // other window and answers as if it were the one asked for.
+    expect(runWith('log-problems', ['720'], { docker: 'exit 0' }).status).toBe(0);
+    for (const bad of ['0', '721', '2d', '1;id']) {
+      const r = runWith('log-problems', [bad], { docker: 'exit 0' });
+      expect(r.status, `hours ${bad} was not refused`).toBe(2);
+      expect(r.calls, `hours ${bad} reached docker`).not.toContain(' logs ');
+    }
   });
 
   it('reads the journal of a listed unit only, with tokens withheld', () => {

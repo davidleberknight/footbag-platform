@@ -223,7 +223,9 @@
  *   the source of truth before go-live only, written on a developer machine).
  *
  * Side effects:
- *   - audit_entries append per upload or gallery mutation, including
+ *   - audit_entries append per upload or gallery mutation (an item edit names
+ *     only the fields that differ, and a save that changes nothing writes
+ *     nothing), including
  *     `media.member_gallery_moderated` when an administrator acts on a gallery
  *     another member owns
  *   - outbox enqueue of the gallery owner's notice on that moderation, inside
@@ -877,10 +879,9 @@ function throttleGalleryWrite(actorMemberId: string, actorIsAdmin: boolean): voi
  * helper deletes the just-uploaded objects on transaction failure.
  *
  * A failure inside the compensating delete itself (network blip, adapter
- * error) is logged at warn level and otherwise swallowed: the original
- * transaction failure is the operator-actionable signal and must
- * propagate, while a residual orphan can be reconciled by the broader
- * S3 lifecycle (DD §6.8) or an operator sweep.
+ * error) is logged at error level and otherwise swallowed: the original
+ * transaction failure must propagate, and nothing tries the delete again,
+ * so the line naming the keys is the only way the files are found.
  */
 async function compensatingStorageDelete(
   storage: MediaStorageAdapter,
@@ -889,7 +890,7 @@ async function compensatingStorageDelete(
   try {
     await storage.deleteMany(keys);
   } catch (err) {
-    logger.warn('curatorMediaService: compensating storage.delete failed; object orphaned', {
+    logger.error('curatorMediaService: compensating storage.delete failed; object orphaned', {
       keys,
       error: (err as Error).message ?? String(err),
     });
@@ -1182,6 +1183,36 @@ function applyTagsForMember(
   const uploaderTag = `${UPLOADER_TAG_PREFIX}${slug.toLowerCase()}`;
   const canonical = [uploaderTag, ...userTags];
   return applyTags(mediaId, canonical, now);
+}
+
+// Which of the caption, tags and link an edit really changes. The edit form
+// posts every field each time, so a field's presence says nothing. `autoTag` is
+// the uploader marker every stored item carries and no submission does.
+// `undefined` means the caller did not submit the field.
+function changedMediaFields(
+  row: MediaItemRow,
+  autoTag: string,
+  edit: { caption?: string | null; tags?: string[]; externalUrl?: string | null },
+): { caption: boolean; tags: boolean; externalUrl: boolean } {
+  let tags = false;
+  if (edit.tags !== undefined) {
+    // Compared as shown, so a corrected capital is a change. Two spellings of
+    // one tag keep the first, as the save does, and the marker has one spelling.
+    const marker = autoTag.toLowerCase();
+    const stored = new Set(queryCuratorMediaTags([row.id])
+      .map((r) => (r.tag_normalized === marker ? marker : r.tag_display)));
+    const wanted = new Map<string, string>([[marker, marker]]);
+    for (const tag of edit.tags) {
+      if (!wanted.has(tag.toLowerCase())) wanted.set(tag.toLowerCase(), tag);
+    }
+    tags = stored.size !== wanted.size || [...wanted.values()].some((t) => !stored.has(t));
+  }
+  return {
+    caption: edit.caption !== undefined
+      && comparableText(edit.caption, 'multi_line') !== comparableText(row.caption, 'multi_line'),
+    tags,
+    externalUrl: edit.externalUrl !== undefined && edit.externalUrl !== row.external_url,
+  };
 }
 
 /**
@@ -2216,9 +2247,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           });
         });
       } catch (err) {
-        await storage
-          .deleteMany([videoKey, posterDisplayKey, posterThumbKey])
-          .catch(() => undefined);
+        await compensatingStorageDelete(storage, [videoKey, posterDisplayKey, posterThumbKey]);
         // Two uploads under one name raced past the sign step's check: the
         // later one is named, not reported as a database error.
         const msg = (err as Error).message ?? '';
@@ -2624,6 +2653,17 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       const now = new Date().toISOString();
       const isUrlReference = isVideoLinkPlatform(row.video_platform);
 
+      const changed = {
+        ...changedMediaFields(row, CURATED_TAG, { ...input, externalUrl: normalizedExternalUrlEdit }),
+        sourceId: input.sourceId !== undefined && input.sourceId !== (row.source_id ?? null),
+        clipRange:
+          (input.startSeconds !== undefined && input.startSeconds !== (row.start_seconds ?? null))
+          || (input.endSeconds !== undefined && input.endSeconds !== (row.end_seconds ?? null)),
+        thumbnailUrl: input.thumbnailUrl !== undefined && input.thumbnailUrl !== row.thumbnail_url,
+      };
+      // Saving the form as it was opened is a success that changes nothing.
+      if (!Object.values(changed).some(Boolean)) return { mediaId: input.mediaId, updatedAt: now };
+
       // Where the authoring tree is writable, it is the source of truth: rewrite
       // the JSON first, then update the DB inline so the list view reflects the
       // change without waiting for the next seeder run. Where it is not writable
@@ -2741,13 +2781,13 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           entityId: auditEntityId,
           metadata: {
             mediaId: input.mediaId,
-            captionChanged: input.caption !== undefined,
-            tagsChanged: input.tags !== undefined,
-            externalUrlChanged: input.externalUrl !== undefined,
-            sourceIdChanged: input.sourceId !== undefined,
-            clipRangeChanged: input.startSeconds !== undefined || input.endSeconds !== undefined,
-            thumbnailUrlChanged: input.thumbnailUrl !== undefined,
-            ...(input.tags !== undefined && { tags: input.tags }),
+            captionChanged: changed.caption,
+            tagsChanged: changed.tags,
+            externalUrlChanged: changed.externalUrl,
+            sourceIdChanged: changed.sourceId,
+            clipRangeChanged: changed.clipRange,
+            thumbnailUrlChanged: changed.thumbnailUrl,
+            ...(changed.tags && { tags: input.tags }),
           },
         });
       });
@@ -2828,13 +2868,14 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       hashtagDiscoveryService.decrementTagStats(deletedTagIds);
 
       // Filesystem + storage cleanup after the DB transaction commits.
-      // Best-effort: a failed unlink/delete leaves an orphan but does not
-      // roll back the DB. The row is already gone; operators can sweep.
+      // A failed unlink or delete does not roll back the DB, because the row is
+      // already gone; it is an error because nothing tries it again, so the
+      // line is the only way the file left behind is found.
       if (isSidecarBacked && sidecarFilePath) {
         try {
           await deleteUrlSidecarFile(sidecarFilePath);
         } catch (err) {
-          logger.warn('curatorMediaService.deleteMedia: sidecar unlink failed', {
+          logger.error('curatorMediaService.deleteMedia: sidecar unlink failed', {
             sidecarFilePath,
             error: (err as Error).message,
           });
@@ -2844,7 +2885,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       try {
         await storage.deleteMany([...new Set(keysToDelete)]);
       } catch (err) {
-        logger.warn('curatorMediaService.deleteMedia: storage.delete failed', {
+        logger.error('curatorMediaService.deleteMedia: storage.delete failed', {
           keys: keysToDelete,
           error: (err as Error).message,
         });
@@ -3942,6 +3983,12 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       }
 
       const now = new Date().toISOString();
+      const changed = changedMediaFields(
+        row, `${UPLOADER_TAG_PREFIX}${input.slug}`, { ...input, externalUrl: normalizedExternalUrlEdit },
+      );
+      // Saving the form as it was opened is a success that changes nothing.
+      if (!Object.values(changed).some(Boolean)) return { mediaId: input.mediaId, updatedAt: now };
+
       const dedupedTags =
         input.tags !== undefined ? Array.from(new Set(input.tags)) : undefined;
 
@@ -3974,9 +4021,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           // own words and links, and the audit log outlives an erasure.
           metadata: {
             fields: [
-              ...(input.caption !== undefined ? ['caption'] : []),
-              ...(dedupedTags !== undefined ? ['tags'] : []),
-              ...(normalizedExternalUrlEdit !== undefined ? ['externalUrl'] : []),
+              ...(changed.caption ? ['caption'] : []),
+              ...(changed.tags ? ['tags'] : []),
+              ...(changed.externalUrl ? ['externalUrl'] : []),
             ],
           },
         });
@@ -4051,12 +4098,12 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       });
       hashtagDiscoveryService.decrementTagStats(deletedTagIds);
 
-      // Storage cleanup after the DB transaction commits. Best-effort: a
-      // failed delete leaves an orphan object but never resurrects the row.
+      // Storage cleanup after the DB transaction commits. A failed delete never
+      // resurrects the row, and is an error because nothing tries it again.
       try {
         await storage.deleteMany(keysToDelete);
       } catch (err) {
-        logger.warn('curatorMediaService.deleteMemberMedia: storage.delete failed', {
+        logger.error('curatorMediaService.deleteMemberMedia: storage.delete failed', {
           keys: keysToDelete,
           error: (err as Error).message,
         });

@@ -81,6 +81,7 @@ import {
   type MemberTierCurrentRow,
 } from '../db/db';
 import { logger } from '../config/logger';
+import { describeError } from '../lib/logRedaction';
 import { appendAuditEntry, type AuditActorType } from './auditService';
 import { emailService } from './emailService';
 import { readIntConfig } from './configReader';
@@ -361,12 +362,18 @@ export function getStatus(memberId: string): ActivePlayerStatus {
  * registrationId returns noop without raising.
  */
 export function applyAttendance(
-  actorId: string,
+  actor: GrantActor,
   memberId: string,
   registrationId: string,
   eventEndDate: string,
 ): AttendanceResult {
-  return transaction(() => applyAttendanceInTx(actorId, memberId, registrationId, eventEndDate));
+  return transaction(() => applyAttendanceInTx(actor, memberId,registrationId, eventEndDate));
+}
+
+/** The person whose act (joining a club, marking an attendance) caused a grant. */
+export interface GrantActor {
+  type: 'member' | 'admin';
+  id: string;
 }
 
 /** What one attendance did to a member's Active Player standing. */
@@ -382,7 +389,7 @@ export type AttendanceResult =
  * open its own.
  */
 export function applyAttendanceInTx(
-  actorId: string,
+  actor: GrantActor,
   memberId: string,
   registrationId: string,
   eventEndDate: string,
@@ -433,7 +440,7 @@ export function applyAttendanceInTx(
       id,
       now,
       memberId,
-      actorId,
+      actorId: actor.id,
       changeType: isExtend ? 'extend' : 'grant',
       oldExpiresAt: oldExpires,
       newExpiresAt,
@@ -453,8 +460,8 @@ export function applyAttendanceInTx(
 
   appendAuditEntry({
     actionType: isExtend ? 'active_player.extend' : 'active_player.grant',
-    actorType: 'system',
-    actorMemberId: actorId,
+    actorType: actor.type,
+    actorMemberId: actor.id,
     entityType: 'member',
     entityId: memberId,
     reasonText: null,
@@ -504,8 +511,8 @@ function enqueueVouchConfirmation(
       idempotencyKey: `vouch_confirmation:${grantId}`,
     });
   } catch (err) {
-    logger.warn('vouch confirmation email enqueue failed', {
-      err: err instanceof Error ? err.message : String(err),
+    logger.error('vouch confirmation email enqueue failed', {
+      ...describeError(err),
       targetId,
     });
   }
@@ -696,7 +703,7 @@ export function applyVouch(
  * attendance or vouch is no longer eligible for the one-time club grant.
  */
 function applyClubJoinCore(
-  actorId: string,
+  actor: GrantActor,
   memberId: string,
   clubAffiliationId: string,
 ): ApplyResult {
@@ -736,7 +743,7 @@ function applyClubJoinCore(
       id,
       now: nowIso,
       memberId,
-      actorId,
+      actorId: actor.id,
       changeType: 'grant',
       oldExpiresAt: null,
       newExpiresAt,
@@ -755,8 +762,8 @@ function applyClubJoinCore(
 
   appendAuditEntry({
     actionType: 'active_player.grant',
-    actorType: 'system',
-    actorMemberId: actorId,
+    actorType: actor.type,
+    actorMemberId: actor.id,
     entityType: 'member',
     entityId: memberId,
     reasonText: null,
@@ -772,7 +779,7 @@ function applyClubJoinCore(
 }
 
 export function applyClubJoinInTx(
-  actorId: string,
+  actor: GrantActor,
   memberId: string,
   clubAffiliationId: string,
 ): ApplyResult {
@@ -780,7 +787,7 @@ export function applyClubJoinInTx(
   // so the one-time Active Player grant co-commits atomically with the club
   // affiliation or club row that triggered it. better-sqlite3 forbids nested
   // transactions, so this must not open its own.
-  return applyClubJoinCore(actorId, memberId, clubAffiliationId);
+  return applyClubJoinCore(actor, memberId,clubAffiliationId);
 }
 
 /**

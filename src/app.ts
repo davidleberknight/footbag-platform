@@ -22,6 +22,8 @@ import { JSON_BODY_PATHS } from './lib/jsonBodyRoutes';
 // export null, so the import is safe everywhere.
 import { devRouter }      from './testkit/devRoutes';
 import { redactTokenPaths } from './lib/redactTokenPaths';
+import { describeError } from './lib/logRedaction';
+import { requestContextMiddleware } from './lib/requestContext';
 import { renderForbidden, renderNotFound, renderServiceUnavailable } from './lib/controllerErrors';
 import { assetUrl, renderStylesheet } from './lib/assetVersion';
 import { countryFlag } from './services/countryUtils';
@@ -89,6 +91,9 @@ function clientErrorStatus(err: unknown): number | null {
  */
 export function createApp(): express.Express {
   const app = express();
+
+  // First, so every line any later step writes carries the request's id.
+  app.use(requestContextMiddleware);
 
   // Parse query strings with Node's own querystring rather than Express's
   // default 'extended' parser, which hands every request to the `qs` library.
@@ -601,14 +606,22 @@ export function createApp(): express.Express {
 
   // ── 500 error handler ────────────────────────────────────────────────────
   app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    // A dependency outage that reached here unhandled is still an outage: it
+    // answers 503 with a retry hint, not a 500. Whatever raised it has logged
+    // its own cause, at the level that cause deserves.
+    if (err instanceof ServiceUnavailableError) {
+      renderServiceUnavailable(res, 503);
+      return;
+    }
+    // The one line an unexpected failure writes, so no handler logs before
+    // passing its error on.
     logger.error('unhandled error', {
       method: req.method,
       url: redactTokenPaths(req.url),
-      error: err instanceof Error ? err.message : String(err),
+      ...(res.locals.errorContext ? { where: res.locals.errorContext as string } : {}),
+      ...describeError(err),
     });
-    // A dependency outage that reached here unhandled is still an outage: it
-    // answers 503 with a retry hint, not a 500.
-    renderServiceUnavailable(res, err instanceof ServiceUnavailableError ? 503 : 500);
+    renderServiceUnavailable(res, 500);
   });
 
   return app;

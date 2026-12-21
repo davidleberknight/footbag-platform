@@ -15,6 +15,7 @@
 // `normalizedUrl` and stamp `external_url_validated_at` on accept.
 
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { logger } from '../config/logger';
 import { isLiteralIp, isBlockedIp, stripIpv6Brackets } from './ipBlocklist';
 import { structuralUrlRejection as rejectByShape } from './externalUrlShape';
 import {
@@ -104,6 +105,8 @@ export async function validateExternalUrl(
   const safeBrowsing = options.safeBrowsing ?? getSafeBrowsingAdapter();
   const sbResult = await safeBrowsing.lookup(parsed.toString());
   if (!sbResult.safe) {
+    // The address itself is what the visitor typed, so it is not written.
+    logger.warn('external link refused by Safe Browsing', { threatTypes: sbResult.threatTypes });
     return notAllowed();
   }
 

@@ -120,7 +120,6 @@ describe('Adapter misconfig: avatar upload surfaces 503 truthfully', () => {
   });
 
   it('generic non-ImageProcessingError from adapter -> 500 + page shows "500"', async () => {
-    expectLoggedError('avatar upload error');
     expectLoggedError('unhandled error');
     // A bug in the adapter or service (not a worker availability problem)
     // should still produce a friendly error page, and the page MUST report

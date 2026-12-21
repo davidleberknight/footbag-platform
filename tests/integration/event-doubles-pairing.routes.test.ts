@@ -395,6 +395,25 @@ describe('choosing a partner from the event page', () => {
     expect(mailCount('event_partner_named', gwen, ev)).toBe(1);
   });
 
+  // Defect caught: who ended a pairing cannot be shown afterwards, because the
+  // member's own change left no record, or a repeat records a second change.
+  it('records the change once, naming the registrations and no one else', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, wren);
+    const body = { partner_division: [ev.women], partner: [gwen] };
+    await post(ada, pathOf(ev), body);
+    await post(ada, pathOf(ev), body);
+    const rows = withDb((db) => db.prepare(
+      `SELECT actor_type, actor_member_id, entity_type, entity_id, category, reason_text, metadata_json
+         FROM audit_entries WHERE action_type = 'event.registration_partner_changed' AND entity_id = ?`,
+    ).all(ev.id)) as Array<Record<string, unknown>>;
+    expect(rows).toEqual([{
+      actor_type: 'member', actor_member_id: ada, entity_type: 'event', entity_id: ev.id,
+      category: 'events', reason_text: null,
+      metadata_json: JSON.stringify({ registration_id: registrationOf(ev.id, ada).id, fields: ['partner'] }),
+    }]);
+  });
+
   // Defect caught: a second submit of the same choice mails again or reports
   // a change, or the page stays open once registration stops.
   it('takes a repeat as the first save, and closes when registration stops', async () => {

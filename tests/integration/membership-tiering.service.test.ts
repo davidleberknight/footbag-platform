@@ -616,10 +616,10 @@ describe('applyAutoLinkRevertGrantInTx', () => {
     const id = freshMember();
     // Paid Tier 1, then a legacy-claim grant (HoF honors) that lifted to Tier 2.
     mts.applyPurchaseGrant(id, id, freshPayment(id, 'tier1'), 'tier1');
-    mts.applyLegacyClaimGrantInTx(id, id, { hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
     expect(mts.getTierStatus(id).tier_status).toBe('tier2');
 
-    mts.applyAutoLinkRevertGrantInTx(id, id, {});
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
 
     // Reverts to the paid Tier 1, not Tier 0.
     expect(mts.getTierStatus(id)).toEqual({
@@ -636,10 +636,10 @@ describe('applyAutoLinkRevertGrantInTx', () => {
 
   it('falls back to tier0 when the member held no non-legacy upgrade', () => {
     const id = freshMember();
-    mts.applyLegacyClaimGrantInTx(id, id, { hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {}); // tier0 -> tier2 via honors
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {}); // tier0 -> tier2 via honors
     expect(mts.getTierStatus(id).tier_status).toBe('tier2');
 
-    mts.applyAutoLinkRevertGrantInTx(id, id, {});
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
 
     expect(mts.getTierStatus(id).tier_status).toBe('tier0');
     expect(tierGrants(id).at(-1)).toMatchObject({
@@ -652,9 +652,9 @@ describe('applyAutoLinkRevertGrantInTx', () => {
     const id = freshMember();
     mts.applyPurchaseGrant(id, id, freshPayment(id, 'tier2'), 'tier2');
     mts.setGovernanceTier3(ADMIN_ID, id); // tier3, underlying tier2
-    mts.applyLegacyClaimGrantInTx(id, id, { hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
 
-    mts.applyAutoLinkRevertGrantInTx(id, id, {});
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
 
     expect(mts.getTierStatus(id)).toEqual({
       tier_status: 'tier3',
@@ -667,10 +667,10 @@ describe('applyAutoLinkRevertGrantInTx', () => {
     // the claim was their only Tier 2 source; reverting it must not take an
     // administrator below the role's floor.
     const id = freshMember({ is_admin: 1 });
-    mts.applyLegacyClaimGrantInTx(id, id, { hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
     expect(mts.getTierStatus(id).tier_status).toBe('tier2');
 
-    mts.applyAutoLinkRevertGrantInTx(id, id, {});
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
 
     expect(mts.getTierStatus(id).tier_status).toBe('tier2');
     // ordering-is-the-contract: member_tier_current reads the last row by (created_at, id), so the grant must land after the revoke.
@@ -724,7 +724,7 @@ describe('applyLegacyClaimBoardGrantInTx', () => {
     // Player alongside Tier 3 would let a lapsed record show a current status.
     const id = freshMember();
     seedActivePlayer(id);
-    mts.applyLegacyClaimGrantInTx(id, id, NO_STANDING, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, NO_STANDING, {});
 
     const result = mts.applyLegacyClaimBoardGrantInTx({ type: 'member', id }, id, { source: 'legacy_claim' });
 
@@ -748,7 +748,7 @@ describe('applyLegacyClaimBoardGrantInTx', () => {
     // Reverting a Hall of Fame director to Tier 1 when the seat ends would take
     // away the Tier 2 their honor carries.
     const id = freshMember();
-    mts.applyLegacyClaimGrantInTx(id, id, { ...NO_STANDING, hasHof: true }, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...NO_STANDING, hasHof: true }, {});
 
     expect(mts.applyLegacyClaimBoardGrantInTx({ type: 'member', id }, id, {}))
       .toEqual({ status: 'granted', underlying: 'tier2' });
@@ -759,7 +759,7 @@ describe('applyLegacyClaimBoardGrantInTx', () => {
     // An administrator applying a vetted link is the actor on every row that
     // link writes; a governance write with no reason cannot be reviewed later.
     const id = freshMember();
-    mts.applyLegacyClaimGrantInTx(ADMIN_ID, id, NO_STANDING, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'admin', id: ADMIN_ID }, id, NO_STANDING, {});
     mts.applyLegacyClaimBoardGrantInTx({ type: 'admin', id: ADMIN_ID }, id, { source: 'legacy_claim' });
 
     const audits = governanceAudits(id);
@@ -790,10 +790,10 @@ describe('applyLegacyClaimBoardGrantInTx', () => {
     // A disputed claim would otherwise leave an impostor seated on the board
     // with Tier 3 after every other effect of the claim was undone.
     const id = freshMember();
-    mts.applyLegacyClaimGrantInTx(id, id, NO_STANDING, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, NO_STANDING, {});
     mts.applyLegacyClaimBoardGrantInTx({ type: 'member', id }, id, {});
 
-    mts.applyAutoLinkRevertGrantInTx(id, id, {});
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
 
     expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier0', underlying_tier_status: null });
     expect(boardFlag(id)).toBe(0);
@@ -802,13 +802,52 @@ describe('applyLegacyClaimBoardGrantInTx', () => {
   it('reverting a claim leaves board standing an administrator conferred', () => {
     // The revert undoes the claim, not the board's own decision to seat someone.
     const id = freshMember();
-    mts.applyLegacyClaimGrantInTx(id, id, { ...NO_STANDING, hasHof: true }, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...NO_STANDING, hasHof: true }, {});
     mts.setGovernanceTier3(ADMIN_ID, id);
 
-    mts.applyAutoLinkRevertGrantInTx(id, id, {});
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
 
     expect(mts.getTierStatus(id).tier_status).toBe('tier3');
     expect(boardFlag(id)).toBe(1);
+  });
+});
+
+describe('the audit trail of a claim’s tier and of its revert', () => {
+  const HOF = {
+    hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false,
+  };
+  function tierAudits(memberId: string): Array<{ action_type: string; actor_type: string; actor_member_id: string }> {
+    const dbh = new BetterSqlite3(dbPath, { readonly: true });
+    const rows = dbh.prepare(
+      `SELECT action_type, actor_type, actor_member_id FROM audit_entries
+        WHERE entity_id = ? AND action_type LIKE 'tier.%' ORDER BY action_type`,
+    ).all(memberId) as Array<{ action_type: string; actor_type: string; actor_member_id: string }>;
+    dbh.close();
+    return rows;
+  }
+
+  // Defect caught: a link an administrator applied or reverted reads as the
+  // member's own act, so a dispute over it asks the wrong person.
+  it('names an administrator who acted for the member, and the member who acted for themselves', () => {
+    for (const actor of [{ type: 'admin' as const, id: ADMIN_ID }, null]) {
+      const id = freshMember();
+      const by = actor ?? { type: 'member' as const, id };
+      mts.applyLegacyClaimGrantInTx(by, id, HOF, {});
+      mts.applyAutoLinkRevertGrantInTx(by, id, {});
+      expect(tierAudits(id)).toEqual([
+        { action_type: 'tier.auto_link_revert', actor_type: by.type, actor_member_id: by.id },
+        { action_type: 'tier.legacy_claim_grant', actor_type: by.type, actor_member_id: by.id },
+      ]);
+    }
+  });
+
+  // Defect caught: the audit log reports a tier grant to a member whose claim
+  // gave them none, or the revert loses the ledger row it goes back to.
+  it('holds no grant for a claim that changed no tier, which still leaves its ledger row', () => {
+    const id = freshMember();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...HOF, hasHof: false }, {});
+    expect(tierAudits(id)).toEqual([]);
+    expect(tierGrants(id).map((r) => r.reason_code)).toEqual(['legacy.claim_tier_grant']);
   });
 });
 
@@ -816,13 +855,13 @@ describe('applyLegacyClaimGrantInTx tier floor guard', () => {
   it('a second lower-basis claim does not lower a tier an earlier claim conferred', () => {
     const id = freshMember();
     // First source: a paid Tier 2 legacy account.
-    mts.applyLegacyClaimGrantInTx(id, id, { hasHof: false, hasBap: false, everPaidTier2: true, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { hasHof: false, hasBap: false, everPaidTier2: true, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
     expect(mts.getTierStatus(id).tier_status).toBe('tier2');
 
     // Second source: the member's own competition record with no legacy
     // back-link, so its standings map to tier0. The union of claimed bases is
     // still Tier 2; the lower later source must not discard it.
-    mts.applyLegacyClaimGrantInTx(id, id, { hasHof: false, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { hasHof: false, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
 
     expect(mts.getTierStatus(id).tier_status).toBe('tier2');
     // The marker row is still written every claim, floored to the current tier.
@@ -836,7 +875,7 @@ describe('applyLegacyClaimGrantInTx tier floor guard', () => {
 
   it('still applies a genuine upgrade (a Tier 0 member claims a Tier 2 basis)', () => {
     const id = freshMember();
-    mts.applyLegacyClaimGrantInTx(id, id, { hasHof: false, hasBap: false, everPaidTier2: true, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { hasHof: false, hasBap: false, everPaidTier2: true, everPaidTier1Lifetime: false, tier1AnnualActive: false }, {});
     expect(mts.getTierStatus(id).tier_status).toBe('tier2');
     expect(tierGrants(id).at(-1)).toMatchObject({
       change_type: 'grant',

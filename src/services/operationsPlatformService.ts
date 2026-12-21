@@ -102,6 +102,8 @@ import { paymentReconciliationService } from './paymentReconciliationService';
 import { readIntConfig } from './configReader';
 import { config } from '../config/env';
 import { logger } from '../config/logger';
+import { describeError } from '../lib/logRedaction';
+import { runInLogContext } from '../lib/requestContext';
 import {
   runDailyPass as runActivePlayerExpiryDailyPass,
   type RunDailyPassResult,
@@ -367,29 +369,33 @@ export class OperationsPlatformService {
       jobName,
       startedAt,
     );
-    try {
-      const result = await work();
-      // A caller that injects a fixed clock (tests, deterministic replay) stamps
-      // the completion on that same clock, so the once-per-UTC-day and
-      // interval gates that key off the recorded finish time behave
-      // deterministically. Production passes no clock and records the real
-      // completion instant.
-      const finishedAt = (startTime ?? new Date()).toISOString();
-      systemJobRuns.markSucceeded.run(
-        finishedAt,
-        JSON.stringify(result),
-        finishedAt,
-        jobRunId,
-      );
-      logger.info(`${jobName}: succeeded`, { jobRunId });
-      return result;
-    } catch (err) {
-      const finishedAt = (startTime ?? new Date()).toISOString();
-      const errMsg = err instanceof Error ? err.message : String(err);
-      systemJobRuns.markFailed.run(finishedAt, errMsg, finishedAt, jobRunId);
-      logger.error(`${jobName}: failed`, { jobRunId, error: errMsg });
-      throw err;
-    }
+    // Every line the job writes carries its run id, so a failed run is read
+    // together with what it logged on the way.
+    return runInLogContext({ jobRunId }, async () => {
+      try {
+        const result = await work();
+        // A caller that injects a fixed clock (tests, deterministic replay)
+        // stamps the completion on that same clock, so the once-per-UTC-day and
+        // interval gates that key off the recorded finish time behave
+        // deterministically. Production passes no clock and records the real
+        // completion instant.
+        const finishedAt = (startTime ?? new Date()).toISOString();
+        systemJobRuns.markSucceeded.run(
+          finishedAt,
+          JSON.stringify(result),
+          finishedAt,
+          jobRunId,
+        );
+        logger.info(`${jobName}: succeeded`);
+        return result;
+      } catch (err) {
+        const finishedAt = (startTime ?? new Date()).toISOString();
+        const errMsg = err instanceof Error ? err.message : String(err);
+        systemJobRuns.markFailed.run(finishedAt, errMsg, finishedAt, jobRunId);
+        logger.error(`${jobName}: failed`, { ...describeError(err) });
+        throw err;
+      }
+    });
   }
 
   /**
@@ -934,6 +940,8 @@ export class OperationsPlatformService {
     const memoryReady = memoryPercent === null
       ? true
       : memoryPercent < MEMORY_PRESSURE_THRESHOLD_PERCENT;
+    // The caller sees only ready or not, so the reason is written here.
+    if (!memoryReady) logger.warn('readiness check failed', { check: 'memory', usedPercent: memoryPercent });
 
     try {
       const row = runSqliteRead('checkReadiness', () =>
@@ -941,6 +949,7 @@ export class OperationsPlatformService {
       );
 
       const databaseReady = row?.is_ready === 1;
+      if (!databaseReady) logger.warn('readiness check failed', { check: 'database', reason: 'probe returned no ready row' });
 
       return {
         isReady: databaseReady && memoryReady,
@@ -949,7 +958,9 @@ export class OperationsPlatformService {
           memory: { isReady: memoryReady, usedPercent: memoryPercent },
         },
       };
-    } catch {
+    } catch (err) {
+      const { errorClass, errorCode } = describeError(err);
+      logger.warn('readiness check failed', { check: 'database', errorClass, errorCode });
       return {
         isReady: false,
         checks: {

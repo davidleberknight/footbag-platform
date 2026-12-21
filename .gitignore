@@ -45,6 +45,7 @@ legacy_data/legacy_mirror/mirror.log
 # =========================
 *.log
 logs/
+tests/probes/
 npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*

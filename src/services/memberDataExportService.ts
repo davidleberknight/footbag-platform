@@ -25,7 +25,8 @@
  *     recorded about the member as well as what the member did: grant reasons,
  *     vouches received, the IFPA board's discipline decisions, flags on their
  *     media, an administrator's questions and notes, work-queue items, and the
- *     audit entries where the member is the subject. What it leaves out is the
+ *     audit entries where the member is the subject or the details name them, by
+ *     action and time alone. What it leaves out is the
  *     other person: no actor, voucher, who decided,
  *     reporter, sender or administrator is ever selected, and neither is free
  *     text that names or identifies another person.
@@ -258,7 +259,7 @@ export const memberDataExportService = {
       // and the seven-year purge bounds them, while a cap here would keep the
       // oldest entries and drop the newest.
       ownActions:            memberExport.ownAuditActions.all(memberId),
-      actionsOnMemberRecord: memberExport.auditActionsAbout.all(memberId, memberId),
+      actionsOnMemberRecord: memberExport.auditActionsAbout.all(memberId, memberId, memberId),
     };
 
     return { document, truncated: incompleteSections.length > 0 };

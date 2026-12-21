@@ -1,5 +1,4 @@
 import { Request, Response, NextFunction } from 'express';
-import { logger } from '../config/logger';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
 import {
   getDefaultCuratorMediaService,
@@ -32,7 +31,7 @@ import {
   parseExternalLinkInputs,
   changedTypedTags,
 } from '../services/curatorMediaService';
-import { NotFoundError, RateLimitedError, ValidationError } from '../services/serviceErrors';
+import { NotFoundError, ValidationError } from '../services/serviceErrors';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
 import { getDefaultMediaModerationService } from '../services/mediaModerationService';
@@ -335,18 +334,10 @@ export const adminCuratorController = {
             renderImageWorkerUnavailable(res, 'admin upload: image worker unavailable', err);
             return;
           }
-          if (err instanceof RateLimitedError) {
-            next(err);
-            return;
-          }
-          logger.error('admin upload error', { error: err instanceof Error ? err.message : String(err) });
           next(err);
         });
       },
-      (err) => {
-        logger.error('busboy parse error', { error: err.message });
-        next(err);
-      },
+      next,
     );
   },
 

@@ -24,7 +24,6 @@
  * depth: the route refuses `:mediaId === 'upload'` with a 404.
  */
 import { Request, Response, NextFunction } from 'express';
-import { logger } from '../config/logger';
 import {
   changedTypedTags,
   getDefaultCuratorMediaService,
@@ -111,7 +110,6 @@ export const memberMediaEditController = {
         owner: { memberId, slug: req.user!.slug },
       });
     } catch (err) {
-      logger.error('member media edit GET error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -203,7 +201,6 @@ export const memberMediaEditController = {
         }, { status: 429, errorMessage: err.message, owner: { memberId, slug } });
         return;
       }
-      logger.error('member media edit POST error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -225,7 +222,6 @@ export const memberMediaEditController = {
       }
       res.render('members/media/delete-confirm', page);
     } catch (err) {
-      logger.error('member media delete confirm GET error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -263,7 +259,6 @@ export const memberMediaEditController = {
         });
         return;
       }
-      logger.error('member media delete POST error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },

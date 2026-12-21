@@ -23,6 +23,15 @@ set -m
 
 cd "$(dirname "$0")/.."
 
+# Everything printed from here on also goes to one file per start under logs/
+# (gitignored), so what the server logged can be read afterwards. -i makes tee
+# ignore the terminal's Ctrl+C; it ends when the last child closes the pipe, so
+# the shutdown lines reach both the terminal and the file.
+DEV_LOG="logs/dev-$(date -u +%Y%m%dT%H%M%SZ).log"
+mkdir -p logs
+find logs -name 'dev-*.log' -mtime +14 -delete
+exec > >(exec tee -i "$DEV_LOG") 2>&1
+
 WEB_PID=""
 IMAGE_PID=""
 WORKER_PID=""
@@ -88,6 +97,7 @@ echo "  footbag dev stack"
 echo "    web          http://localhost:3000"
 echo "    workers      image :4001   outbox/jobs :3100"
 echo "    logs         development, human-readable, LOG_LEVEL=${LOG_LEVEL:-info} (set LOG_LEVEL=debug for per-request and heartbeat lines)"
+echo "    log file     ${DEV_LOG}"
 echo "    stop         Ctrl+C (stops all three)"
 echo ""
 

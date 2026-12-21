@@ -7,6 +7,7 @@ import { issueSessionCookie } from '../lib/sessionCookie';
 import { memberOnboardingService } from '../services/memberOnboardingService';
 import { onboardingWizardHref } from '../services/membershipPrompt';
 import { isSafePath } from '../lib/safePath';
+import { setLogActor } from '../lib/requestContext';
 
 /**
  * The `__Host-` prefix is enforced by the browser rather than by the server: a
@@ -123,6 +124,7 @@ export function authMiddleware() {
       // is a revoked session: the request continues unauthenticated.
       if (row && row.password_version === claims.passwordVersion) {
         req.isAuthenticated = true;
+        setLogActor(row.id);
         // Authorization level, not identity: pending until every onboarding task
         // completes, member afterwards. Derived fresh per request from the task
         // rows so a session issued mid-onboarding gains membership the moment

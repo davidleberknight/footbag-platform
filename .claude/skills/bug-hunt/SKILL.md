@@ -49,8 +49,12 @@ kind "story wrong", for the sitting.
    ```
    Workflow({ name: 'bug-hunt-stages', args: { packs: <the packs in C/packs/summary.json>,
      rowsDir: R, probes: true, devUrl: <the local stack, when it runs>,
-     scratchDir: <session scratchpad>/probes, tracked, resultsPath: 'C/hunt.json' } })
+     scratchDir: 'tests/probes', tracked, resultsPath: 'C/hunt.json' } })
    ```
+
+   Probes sit in `tests/probes/` (gitignored), the one place the test-run guard accepts a throwaway
+   test: `npx vitest run tests/probes/<name>.test.ts`, in the background. Delete the folder when the
+   hunt ends. A refused command is reported, never run another way.
 
    Each hunter reads one pack, with only its stories' outcomes and the rulings about its files, and
    probes its own candidates. A fresh agent then tries to disprove everything above Low.

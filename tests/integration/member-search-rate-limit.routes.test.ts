@@ -63,11 +63,9 @@ describe('GET /members/<slug>?q= — per-IP search throttle', () => {
       expect(Number.isInteger(wait) && wait >= 1 && wait <= 60, String(blocked.headers['retry-after'])).toBe(true);
       expect(blocked.text).toContain('Too many searches just now. Please wait a moment and try again.');
 
-      const lines = warn.mock.calls.filter(([msg]) => msg === 'member search rate limited');
-      expect(lines).toHaveLength(1);
-      expect(lines[0][1]).toEqual({ actorMemberId: SEARCHER_ID, scope: 'ip' });
-      // The query text never reaches the log line.
-      expect(JSON.stringify(lines[0])).not.toContain('charlie');
+      // One refusal is one line: two would count every scraping attempt twice.
+      // The query text never reaches it.
+      expect(warn.mock.calls).toEqual([['rate_limit.refused', { action: 'member-search-ip' }]]);
     } finally {
       warn.mockRestore();
     }

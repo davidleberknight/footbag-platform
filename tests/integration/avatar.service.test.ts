@@ -9,6 +9,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import sharp from 'sharp';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
 import { insertMember } from '../fixtures/factories';
+import { expectLoggedError } from '../setup-env';
 import type { MediaStorageAdapter } from '../../src/adapters/mediaStorageAdapter';
 import type { ImageProcessingAdapter } from '../../src/adapters/imageProcessingAdapter';
 
@@ -114,19 +115,24 @@ describe('avatarService.uploadAvatar storage lifecycle', () => {
     expect(avatarRows(GONE_MEMBER_ID)).toEqual([]);
   });
 
-  it('a failed clean-up after a failed swap still reports the swap failure, with a warning', async () => {
+  it('a failed clean-up after a failed swap still reports the swap failure, and alarms', async () => {
+    // Defect caught: bytes nothing references kept for good, with no sign of it.
+    expectLoggedError('orphaned');
     const storage = makeStubStorage();
     storage.failDeletes = true;
-    const warn = vi.spyOn(loggerModule.logger, 'warn');
+    const error = vi.spyOn(loggerModule.logger, 'error');
     const svc = svcModule.createAvatarService({ storage, imageProcessor: stubImageProcessor });
 
     await expect(
       svc.uploadAvatar(GONE_MEMBER_ID, 'gone_member', await jpeg(), 'gone.jpg'),
     ).rejects.toThrow(/FOREIGN KEY/);
-    expect(warn.mock.calls.some(([msg]) => /orphaned/.test(String(msg)))).toBe(true);
+    expect(error.mock.calls.some(([msg]) => /orphaned/.test(String(msg)))).toBe(true);
   });
 
-  it('a replace deletes the replaced objects; a failed delete leaves the new avatar live, with a warning', async () => {
+  it('a replace deletes the replaced objects; a failed delete leaves the new avatar live, and alarms', async () => {
+    // Defect caught: a picture the member replaced stays reachable at its old
+    // address, and nobody is told to remove it.
+    expectLoggedError('replaced avatar');
     const storage = makeStubStorage();
     const svc = svcModule.createAvatarService({ storage, imageProcessor: stubImageProcessor });
 
@@ -140,9 +146,18 @@ describe('avatarService.uploadAvatar storage lifecycle', () => {
     expect(storage.contents.has(first.s3_key_display)).toBe(false);
     expect(storage.contents.has(second.s3_key_thumb)).toBe(true);
     expect(storage.contents.has(second.s3_key_display)).toBe(true);
+    // The profile address is made from the member's name, which an erasure
+    // could never take back out of the audit log.
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const audited = db.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'media.member_uploaded'",
+    ).get(second.id) as { metadata_json: string };
+    db.close();
+    expect(audited.metadata_json).toContain('avatar');
+    expect(audited.metadata_json).not.toContain(MEMBER_SLUG);
 
     storage.failDeletes = true;
-    const warn = vi.spyOn(loggerModule.logger, 'warn');
+    const error = vi.spyOn(loggerModule.logger, 'error');
     await expect(
       svc.uploadAvatar(MEMBER_ID, MEMBER_SLUG, await jpeg(), 'three.jpg'),
     ).resolves.toBeUndefined();
@@ -150,6 +165,6 @@ describe('avatarService.uploadAvatar storage lifecycle', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].id).not.toBe(second.id);
     expect(storage.contents.has(rows[0].s3_key_thumb)).toBe(true);
-    expect(warn.mock.calls.some(([msg]) => /replaced avatar/.test(String(msg)))).toBe(true);
+    expect(error.mock.calls.some(([msg]) => /replaced avatar/.test(String(msg)))).toBe(true);
   });
 });

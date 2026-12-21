@@ -628,7 +628,7 @@ Success Criteria:
 - Failed email deliveries are retried up to 5 times with exponential backoff; after the maximum retry count the outbox item is moved to a dead-letter queue/folder for admin review and possible replay.
 - Email templates are stored as plain text in the database and are editable by Administrators through the email-template editor (`A_Manage_Email_Templates`). Template changes are audit-logged.
 - Different mailing lists can have different from addresses configured and this job will use them. No list from-identity is a monitored inbox: every one is either the no-reply sender or a role address that sends without accepting replies, and a reply to platform mail is rejected rather than delivered. The route to a person is the in-platform request flow for members, and the contact address published on the legal page for everyone else. A from-identity configured here must also appear in the environment's permitted-sender list, or the send is refused at the outbox drain after appearing to succeed at compose.
-- Each send is logged with template ID, member ID, outbox message ID, timestamp, and delivery result (never a raw email address or a full subject line).
+- Each send is logged with template ID, member ID, outbox message ID, timestamp, and delivery result (never a raw email address or a full subject line). Production does not keep the log line of a successful send; there the outbox row is the record of it.
 
 Operation:
 

@@ -936,7 +936,7 @@ describe('POST /register — verify-email enqueue failure', () => {
   });
 
   it('enqueueEmailOrFail throws → 503 + member row committed + audit row + no outbox row', async () => {
-    expectLoggedError('audit: auth.register_notification_failed');
+    expectLoggedError('alarm: auth.register_notification_failed');
     const { ServiceUnavailableError } = await import('../../src/services/serviceErrors');
     commsMod.setCommunicationServiceForTests({
       enqueue: () => {
@@ -990,7 +990,7 @@ describe('POST /register — verify-email enqueue failure', () => {
     expect(auditRows).toEqual([]);
     const { logger } = await import('../../src/config/logger');
     expect(vi.mocked(logger.error).mock.calls.map((args) => String(args[0])))
-      .toContain('audit: auth.register_notification_failed');
+      .toContain('alarm: auth.register_notification_failed');
 
     // The strict helper threw before any outbox row was committed.
     expect(outboxRows).toHaveLength(0);

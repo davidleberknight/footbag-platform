@@ -250,6 +250,7 @@ import { locationPickers, whatsappDigits } from './memberService';
 import { mediaService, type EntityHashtag, type EntityMediaBlock } from './mediaService';
 import { personHref } from './personLink';
 import { logger } from '../config/logger';
+import { describeError } from '../lib/logRedaction';
 import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
 import { hit as rateLimitHit } from './rateLimitService';
 import { readIntConfig } from './configReader';
@@ -1557,10 +1558,10 @@ function enqueueClubMembershipEmails(opts: {
       });
     }
   } catch (err) {
-    logger.warn('club membership notification enqueue failed', {
+    logger.error('club membership notification enqueue failed', {
       kind: opts.kind,
       clubId: opts.clubId,
-      error: err instanceof Error ? err.message : String(err),
+      ...describeError(err),
     });
   }
 }
@@ -1597,9 +1598,9 @@ function enqueueVolunteerLeadershipEmails(opts: {
       });
     }
   } catch (err) {
-    logger.warn('club co-leader volunteer notification enqueue failed', {
+    logger.error('club co-leader volunteer notification enqueue failed', {
       clubId: opts.clubId,
-      error: err instanceof Error ? err.message : String(err),
+      ...describeError(err),
     });
   }
 }
@@ -2334,7 +2335,7 @@ export class ClubService {
     if (affiliationId) {
       // The one-time club-join Active Player grant co-commits with the
       // bootstrap leadership claim in this same transaction.
-      applyActivePlayerClubJoinInTx(actorMemberId, actorMemberId, affiliationId);
+      applyActivePlayerClubJoinInTx({ type: 'member', id: actorMemberId }, actorMemberId,affiliationId);
     }
 
     // One club, one question: a confirmed leadership claim answers the
@@ -2584,7 +2585,7 @@ export class ClubService {
     if (newAffiliationId) {
       // The one-time club-join Active Player grant co-commits with the
       // affiliation in this same transaction (atomic; no post-commit gap).
-      applyActivePlayerClubJoinInTx(actorMemberId, actorMemberId, newAffiliationId);
+      applyActivePlayerClubJoinInTx({ type: 'member', id: actorMemberId }, actorMemberId,newAffiliationId);
     }
 
     return {
@@ -3201,7 +3202,7 @@ export class ClubService {
 
       // The one-time club-join Active Player grant co-commits with the
       // self-join affiliation in this same transaction.
-      applyActivePlayerClubJoinInTx(actorMemberId, actorMemberId, affiliationId);
+      applyActivePlayerClubJoinInTx({ type: 'member', id: actorMemberId }, actorMemberId,affiliationId);
     }
     return { affiliationId, isPrimary, refusal: affiliationId ? null : 'cap_reached' };
   }

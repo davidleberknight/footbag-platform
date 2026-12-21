@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { historyService } from '../services/historyService';
 import { NotFoundError } from '../services/serviceErrors';
-import { logger } from '../config/logger';
 import { renderNotFound } from '../lib/controllerErrors';
 
 function redirectToLogin(req: Request, res: Response): void {
@@ -32,10 +31,6 @@ export const historyController = {
         renderNotFound(res);
         return;
       }
-      logger.error('history detail error', {
-        personId: req.params.personId,
-        error: err instanceof Error ? err.message : String(err),
-      });
       next(err);
     }
   },

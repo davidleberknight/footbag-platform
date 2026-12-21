@@ -41,6 +41,7 @@ import {
 } from './lib/videoProcessing';
 import { readHostMemAvailableBytes, TRANSCODE_ADMISSION_REFUSAL } from './lib/hostMemory';
 import { Semaphore } from './lib/semaphore';
+import { redact } from './lib/logRedaction';
 
 // Whitelisted libx264 preset names. Off-list values are rejected at boot to
 // surface typos before they reach ffmpeg, where an unknown preset aborts the
@@ -49,6 +50,16 @@ const VALID_X264_PRESETS = new Set([
   'ultrafast', 'superfast', 'veryfast', 'faster', 'fast',
   'medium', 'slow', 'slower', 'veryslow', 'placebo',
 ]);
+
+/**
+ * One log line, in the same shape and with the same values withheld as the
+ * application logger's. This process cannot use that logger, which loads the
+ * web configuration.
+ */
+function writeLog(level: 'warn' | 'error', msg: string, fields: Record<string, unknown> = {}): void {
+  const line = { ts: new Date().toISOString(), level, msg, ...(redact(fields) as Record<string, unknown>) };
+  process.stderr.write(`${JSON.stringify(line)}\n`);
+}
 
 const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 const PHOTO_MAX_BYTES = 25 * 1024 * 1024;
@@ -308,25 +319,14 @@ export function createImageWorkerApp(opts: ImageWorkerOptions = {}): express.Exp
       // pressure signal, and refusing on it would hard-disable the video
       // pipeline with no operator lever. The cgroup ceiling, host swap, and
       // the streaming path remain as independent backstops.
-      process.stderr.write(
-        JSON.stringify({
-          ts: new Date().toISOString(),
-          level: 'warn',
-          msg: 'transcode admission: host meminfo unreadable, admitting',
-        }) + '\n',
-      );
+      writeLog('warn', 'transcode admission: host meminfo unreadable, admitting');
       return false;
     }
     if (availableBytes < minHostAvailableBytes) {
-      process.stderr.write(
-        JSON.stringify({
-          ts: new Date().toISOString(),
-          level: 'warn',
-          msg: 'transcode admission: refused, host memory below floor',
-          availableBytes,
-          floorBytes: minHostAvailableBytes,
-        }) + '\n',
-      );
+      writeLog('warn', 'transcode admission: refused, host memory below floor', {
+        availableBytes,
+        floorBytes: minHostAvailableBytes,
+      });
       res.set('Retry-After', '60');
       res.status(503).json({ error: TRANSCODE_ADMISSION_REFUSAL });
       return true;
@@ -567,22 +567,15 @@ export function createImageWorkerApp(opts: ImageWorkerOptions = {}): express.Exp
     // classification go to the worker log for the operator; the response body
     // carries only a short refusal, because everything in it travels verbatim
     // to the curator's screen and encoder output must stay bounded there and
-    // free of container internals. The structured logger is unreachable from
-    // this process (it loads the web config), so the file's NDJSON convention
-    // applies.
+    // free of container internals.
     if (err instanceof FfmpegExecutionError) {
-      process.stderr.write(
-        JSON.stringify({
-          ts: new Date().toISOString(),
-          level: 'error',
-          msg: 'ffmpeg run failed',
-          kind: err.kind,
-          exitCode: err.exitCode,
-          signal: err.signal,
-          timeoutMs: err.timeoutMs,
-          stderrTail: err.stderrTail,
-        }) + '\n',
-      );
+      writeLog('error', 'ffmpeg run failed', {
+        kind: err.kind,
+        exitCode: err.exitCode,
+        signal: err.signal,
+        timeoutMs: err.timeoutMs,
+        stderrTail: err.stderrTail,
+      });
       res.status(500).json({ error: composePublicTranscodeError(err, memoryLimitLabel) });
       return;
     }

@@ -8,6 +8,7 @@
  * normally, so a byte count taken from the data alone can never exceed the
  * limit and a truncated file would otherwise pass as a complete one.
  */
+import { AsyncResource } from 'node:async_hooks';
 import type { Request } from 'express';
 import Busboy from 'busboy';
 
@@ -46,6 +47,17 @@ export interface MultipartOptions {
   onLimit?: (fieldsSoFar: Record<string, string>) => void;
 }
 
+/**
+ * A body the parser cannot read is the client's mistake: a broken part, an
+ * upload cut off, or a content type that is not a multipart form. Marked the
+ * way the framework marks its own unreadable bodies, so it gets the same 400
+ * and raises no alarm.
+ */
+function asClientError(err: unknown): Error {
+  const error = err instanceof Error ? err : new Error(String(err));
+  return Object.assign(error, { status: 400, expose: true });
+}
+
 export function readMultipart(
   req: Request,
   opts: MultipartOptions,
@@ -62,13 +74,34 @@ export function readMultipart(
   const accepts = (name: string): boolean =>
     opts.fileFields === undefined || opts.fileFields.includes(name);
 
+  // The parser's events run outside the request's own flow, so the callbacks are
+  // tied to it here; otherwise nothing they log could be traced to the request.
+  // An error one of them throws goes to `onError` as it is: thrown out of a
+  // stream event it would stop the process instead of failing the request.
+  const forwarding = <T>(callback: (value: T) => void) => AsyncResource.bind((value: T): void => {
+    try {
+      callback(value);
+    } catch (err) {
+      onError(err as Error);
+    }
+  });
+  const done = forwarding(onDone);
+  const limitReached = opts.onLimit && forwarding(opts.onLimit);
+  const failed = AsyncResource.bind((err: unknown) => onError(asClientError(err)));
+
   // Busboy raises its limit when a part reaches its ceiling, not when it passes
   // it, so a file of exactly the maximum size would be flagged. One byte of
   // headroom makes the flag mean what the services' own size checks mean.
-  const busboy = Busboy({
-    headers: req.headers,
-    limits: { ...opts.limits, fileSize: opts.limits.fileSize + 1 },
-  });
+  let busboy: Busboy.Busboy;
+  try {
+    busboy = Busboy({
+      headers: req.headers,
+      limits: { ...opts.limits, fileSize: opts.limits.fileSize + 1 },
+    });
+  } catch (err) {
+    failed(err);
+    return;
+  }
 
   busboy.on('field', (name, val) => {
     if (opts.fileFields?.includes(name)) {
@@ -81,6 +114,11 @@ export function readMultipart(
   });
 
   busboy.on('file', (name, stream, info) => {
+    // A body cut off inside a file raises an error on this stream as well as on
+    // the parser, and an error event nobody listens to stops the process. The
+    // parser's own error answers the request, so nothing more is done here,
+    // for a file the form asked for or for any other.
+    stream.on('error', () => {});
     if (!accepts(name)) {
       stream.resume();
       return;
@@ -95,12 +133,15 @@ export function readMultipart(
     stream.on('limit', () => {
       truncated = true;
       limitExceeded = true;
-      if (opts.onLimit && !stopped) {
+      if (limitReached && !stopped) {
         stopped = true;
         req.unpipe(busboy);
         busboy.removeAllListeners();
+        // The rest of this packet is still parsed, and a broken part in it
+        // raises an error that must not go unheard; the refusal stands.
+        busboy.on('error', () => {});
         stream.resume();
-        opts.onLimit({ ...fields });
+        limitReached({ ...fields });
       }
     });
     stream.on('end', () => {
@@ -115,11 +156,11 @@ export function readMultipart(
 
   busboy.on('finish', () => {
     if (stopped) return;
-    onDone({ fields, files, limitExceeded, droppedNamelessFile });
+    done({ fields, files, limitExceeded, droppedNamelessFile });
   });
-  busboy.on('error', (err: Error) => {
+  busboy.on('error', (err: unknown) => {
     if (stopped) return;
-    onError(err);
+    failed(err);
   });
 
   req.pipe(busboy);

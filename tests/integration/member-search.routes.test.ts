@@ -391,7 +391,7 @@ describe('GET /members/<slug>?q= — member search on personal home', () => {
       expect(ok.text).not.toContain('Too many searches');
     }
     // Third query trips the per-member bucket: the page still renders, with the
-    // wait notice in place of results, and a warning names the member only.
+    // wait notice in place of results, and a warning names which limit refused.
     const { logger } = await import('../../src/config/logger');
     const warn = vi.spyOn(logger, 'warn');
     try {
@@ -403,9 +403,8 @@ describe('GET /members/<slug>?q= — member search on personal home', () => {
       expect(Number.isInteger(wait) && wait >= 1 && wait <= 60, String(blocked.headers['retry-after'])).toBe(true);
       expect(blocked.text).toContain('Too many searches just now. Please wait a moment and try again.');
 
-      const lines = warn.mock.calls.filter(([msg]) => msg === 'member search rate limited');
-      expect(lines).toHaveLength(1);
-      expect(lines[0][1]).toEqual({ actorMemberId: SEARCHER_ID, scope: 'member' });
+      // One refusal is one line: two would count every scraping attempt twice.
+      expect(warn.mock.calls).toEqual([['rate_limit.refused', { action: 'member-search' }]]);
     } finally {
       warn.mockRestore();
     }

@@ -29,6 +29,7 @@ import { formatGallerySidecarJson } from '../../src/lib/curatorGallerySidecar';
 import { urlRefMediaId } from '../../src/lib/curatorUrlSidecar';
 import { youTubeIdFor } from '../fixtures/factories';
 import { ValidationError } from '../../src/services/serviceErrors';
+import { expectLoggedError } from '../setup-env';
 
 const { dbPath } = setTestEnv('3091');
 
@@ -652,6 +653,35 @@ describe('curatorMediaService.editMedia', () => {
     db.close();
   });
 
+  // Defect caught: a Save with nothing changed leaves a record of an edit, or
+  // an edit of the caption alone claims the tags and link moved too. The edit
+  // form posts every field each time, so the case posts them all.
+  it('records only the fields that differ, and nothing for a save that changed nothing', async () => {
+    const svc = svcModule.createCuratorMediaService({ storage: makeStubStorage(), imageProcessor: makeStubImageProcessor() });
+    const { mediaId } = await svc.uploadPhoto({ adminMemberId: ADMIN_ID, photoBuffer: await makeJpegBuffer(), sourceFilename: nextSourceFilename('jpg'), caption: null, tags: ['#Kept_one', '#kept_two'] });
+    const form = { adminMemberId: ADMIN_ID, mediaId, caption: '', tags: ['#kept_two', '#Kept_one'], externalUrl: null };
+    const rows = (): Array<Record<string, unknown>> => {
+      const db = openDb();
+      const found = db.prepare("SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'media.curated_edited' ORDER BY rowid").all(mediaId) as { metadata_json: string }[];
+      db.close();
+      return found.map((r) => JSON.parse(r.metadata_json) as Record<string, unknown>);
+    };
+
+    await expect(svc.editMedia(form)).resolves.toMatchObject({ mediaId });
+    expect(rows()).toEqual([]);
+
+    await svc.editMedia({ ...form, caption: 'now captioned' });
+    expect(rows()).toEqual([{
+      mediaId, captionChanged: true, tagsChanged: false, externalUrlChanged: false,
+      sourceIdChanged: false, clipRangeChanged: false, thumbnailUrlChanged: false,
+    }]);
+
+    // A corrected capital is a change, never a save quietly dropped.
+    await svc.editMedia({ ...form, caption: 'now captioned', tags: ['#kept_two', '#kept_one'] });
+    expect(rows()).toHaveLength(2);
+    expect(rows()[1]).toMatchObject({ captionChanged: false, tagsChanged: true, tags: ['#kept_two', '#kept_one'] });
+  });
+
   it('writes audit entry with media.curated_edited action_type', async () => {
     const svc = svcModule.createCuratorMediaService({ storage: makeStubStorage(), imageProcessor: makeStubImageProcessor() });
     const jpeg = await makeJpegBuffer();
@@ -871,7 +901,10 @@ describe('curatorMediaService.deleteMedia', () => {
       .rejects.toThrow(/not found/i);
   });
 
-  it('still removes DB row when storage.delete fails (logs warning, does not throw)', async () => {
+  it('still removes DB row when storage.delete fails (alarms, does not throw)', async () => {
+    // Defect caught: a deleted picture whose bytes stay served, with no alarm.
+    expectLoggedError('deleteMedia: storage.delete failed');
+    const alarm = vi.spyOn((await import('../../src/config/logger')).logger, 'error');
     const storage = makeStubStorage();
     const svc = svcModule.createCuratorMediaService({ storage, imageProcessor: makeStubImageProcessor() });
     const jpeg = await makeJpegBuffer();
@@ -879,11 +912,45 @@ describe('curatorMediaService.deleteMedia', () => {
     storage.failOnDelete = true;
 
     await expect(svc.deleteMedia({ adminMemberId: ADMIN_ID, mediaId: r.mediaId })).resolves.toEqual({ mediaId: r.mediaId });
+    expect(alarm).toHaveBeenCalledTimes(1);
 
     const db = openDb();
     const row = db.prepare(`SELECT id FROM media_items WHERE id = ?`).get(r.mediaId);
     expect(row).toBeUndefined();
     db.close();
+  });
+});
+
+describe('stored files left behind when an upload cannot be saved', () => {
+  // Defect caught: bytes under keys no row holds and no expiry covers, kept
+  // for good because the clean-up failed without a word to the operator.
+  it('raises one alarm naming the files, for a photo and for a finished video, and reports the save failure', async () => {
+    expectLoggedError('object orphaned');
+    const alarm = vi.spyOn((await import('../../src/config/logger')).logger, 'error');
+    const storage = makeStubStorage();
+    const svc = svcModule.createCuratorMediaService({
+      storage, imageProcessor: makeStubImageProcessor(), videoTranscoder: fakeTranscoder(storage),
+    });
+    const photo = { adminMemberId: ADMIN_ID, photoBuffer: await makeJpegBuffer(), caption: null, tags: [] };
+    const sourceFilename = nextSourceFilename('jpg');
+    await svc.uploadPhoto({ ...photo, sourceFilename });
+    storage.failOnDelete = true;
+    await expect(svc.uploadPhoto({ ...photo, sourceFilename })).rejects.toThrow(sourceFilename);
+    expect(alarm).toHaveBeenCalledTimes(1);
+    expect((alarm.mock.calls[0][1] as { keys: string[] }).keys).toHaveLength(2);
+
+    alarm.mockClear();
+    await storage.put('pending/job-left/source.mp4', makeFakeMp4());
+    await storage.put('pending/job-left/source-poster.jpg', await makeJpegBuffer());
+    storage.puts.length = 0;
+    storage.failOnNthPut = 2;
+    const job = {
+      id: 'mediajob_left', kind: 'curator_video', admin_member_id: ADMIN_ID, source_filename: 'clip-left.mp4', caption: null, tags: '',
+      source_video_key: 'pending/job-left/source.mp4', source_poster_key: 'pending/job-left/source-poster.jpg',
+    } as unknown as import('../../src/db/db').MediaJobRow;
+    await expect(svc.finalizeTranscodeForJob(job)).rejects.toThrow(/stub storage failure/);
+    expect(alarm).toHaveBeenCalledTimes(1);
+    expect((alarm.mock.calls[0][1] as { keys: string[] }).keys).toHaveLength(3);
   });
 });
 

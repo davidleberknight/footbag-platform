@@ -34,6 +34,7 @@ import {
 } from './communicationService';
 import { account, emailTemplates, inTransaction, type EmailTemplateRow } from '../db/db';
 import { logger } from '../config/logger';
+import { describeError } from '../lib/logRedaction';
 import {
   shapeEmail,
   emailTemplateDefaultClassification,
@@ -192,8 +193,8 @@ export const emailService = {
         idempotencyKey: input.idempotencyKey,
       });
     } catch (err) {
-      logger.warn(`${input.template} email enqueue failed`, {
-        err: err instanceof Error ? err.message : String(err),
+      logger.error(`${input.template} email enqueue failed`, {
+        ...describeError(err),
         memberId: input.memberId,
       });
     }
@@ -243,8 +244,8 @@ export const emailService = {
       });
       return sent.status !== 'suppressed';
     } catch (err) {
-      logger.warn(`${input.template} email enqueue failed`, {
-        err: err instanceof Error ? err.message : String(err),
+      logger.error(`${input.template} email enqueue failed`, {
+        ...describeError(err),
         memberId: input.memberId,
       });
       return false;

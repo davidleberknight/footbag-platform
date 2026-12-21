@@ -18,6 +18,7 @@ process.env.PAYMENT_ADAPTER = 'stub';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { insertMember } from '../fixtures/factories';
+import { expectLoggedError } from '../setup-env';
 
 const M_REOPENED = 'edge-reopened';
 const M_OWNER = 'edge-owner';
@@ -383,6 +384,14 @@ describe('a notice after the commit never fails the settled event', () => {
     } as unknown as typeof real);
   }
 
+  /** Opts into the enqueue alarm and watches it from here on. */
+  async function expectAlarm() {
+    expectLoggedError('enqueue failed');
+    const alarm = vi.spyOn((await import('../../src/config/logger')).logger, 'error');
+    alarm.mockClear();
+    return alarm;
+  }
+
   // Defect caught: the charge is booked, the receipt lookup throws, and the
   // provider is answered with an error for an event that already applied.
   it('acknowledges a booked renewal whose receipt lookup failed', async () => {
@@ -390,11 +399,14 @@ describe('a notice after the commit never fails the settled event', () => {
     const stub = await stubAdapter();
     const { sessionId, subscriptionId } = await activate(M_RECEIPT);
     await breakContactLookup();
+    const alarm = await expectAlarm();
     const invoice = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_paid');
     expect(paymentService.handleWebhook(invoice.rawBody, invoice.signature))
       .toEqual({ outcome: 'processed' });
     expect(count('SELECT COUNT(*) AS c FROM payments WHERE recurring_subscription_id = ?', subscriptionId))
       .toBe(1);
+    // Nothing retries a receipt, so the donor is told only if the operator is.
+    expect(alarm.mock.calls.map(([msg]) => msg)).toEqual(['payment receipt email enqueue failed']);
   });
 
   // Defect caught: the subscription is promoted, the notice lookup throws, and
@@ -404,9 +416,11 @@ describe('a notice after the commit never fails the settled event', () => {
     const stub = await stubAdapter();
     const started = await paymentService.startDonation(M_NOTICE, 2500, null, true, '/x');
     await breakContactLookup();
+    const alarm = await expectAlarm();
     const created = stub.buildSignedStubWebhookEvent(started.sessionId);
     expect(paymentService.handleWebhook(created.rawBody, created.signature))
       .toEqual({ outcome: 'processed' });
+    expect(alarm.mock.calls.map(([msg]) => msg)).toEqual(['recurring donation notice enqueue failed']);
     expect(row('SELECT status FROM recurring_donation_subscriptions WHERE id = ?', started.reference))
       .toEqual({ status: 'active' });
   });
@@ -421,9 +435,11 @@ describe('a notice after the commit never fails the settled event', () => {
     vi.spyOn(emailService, 'sendToAdmins').mockImplementation(() => {
       throw new Error('admin alert unavailable');
     });
+    const alarm = await expectAlarm();
     const deleted = stub.buildSignedStubSubscriptionEvent(sessionId, 'deleted');
     expect(paymentService.handleWebhook(deleted.rawBody, deleted.signature))
       .toEqual({ outcome: 'processed' });
+    expect(alarm.mock.calls.map(([msg]) => msg)).toEqual(['recurring donation ended admin alert enqueue failed']);
     expect(row('SELECT status FROM recurring_donation_subscriptions WHERE id = ?', subscriptionId))
       .toEqual({ status: 'canceled' });
   });

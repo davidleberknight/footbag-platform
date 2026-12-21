@@ -355,7 +355,8 @@
  *     after the commit, the recipient lookup included, so none can turn a
  *     settled event into an error). A payer who is deceased or no longer an active member
  *     is skipped with a warning, never failed, because the event has already
- *     applied; and a receipt the outbox suppressed is not recorded as sent.
+ *     applied; and a receipt is recorded as sent once, when it is first queued
+ *     for a payment that succeeded, never when suppressed or for a declined attempt.
  *     A settled registration fee also enqueues the registration confirmation,
  *     inside the settlement transaction, because it is part of the act.
  *   - work_queue_items insert in the `payments` category for the money events an
@@ -391,6 +392,7 @@ import {
 } from '../db/db';
 import { config } from '../config/env';
 import { logger } from '../config/logger';
+import { describeError } from '../lib/logRedaction';
 import { appendAuditEntry } from './auditService';
 import { readIntConfig } from './configReader';
 import {
@@ -2586,8 +2588,10 @@ function enqueueReceiptEmail(payment: PaymentRow, outcome: 'succeeded' | 'failed
       idempotencyKey: `payment_receipt:${payment.id}:${outcome}`,
     });
     // A receipt the outbox refused, because the mailbox bounced or the payer
-    // can no longer be mailed, did not go out, and the ledger must not say so.
-    if (sent.status === 'suppressed') return;
+    // can no longer be mailed, did not go out, and one already queued is
+    // already recorded. A declined attempt took no money, so its notice is no
+    // receipt; the declined attempt has its own row.
+    if (sent.status !== 'enqueued' || outcome !== 'succeeded') return;
     // That a receipt went out is part of the record, not just a queue entry.
     // The outbox row is deleted once it ages past the outbound-copy retention
     // window, so without this there is no durable evidence anywhere that a
@@ -2605,16 +2609,15 @@ function enqueueReceiptEmail(payment: PaymentRow, outcome: 'succeeded' | 'failed
       metadata: {
         member_id: payment.member_id,
         payment_type: payment.payment_type,
-        outcome,
         amount_cents: payment.amount_cents,
         currency: payment.currency,
       },
     });
   } catch (err) {
     // Best-effort: log but never block on receipt-email failure.
-    logger.warn(
+    logger.error(
       'payment receipt email enqueue failed',
-      { err: err instanceof Error ? err.message : String(err), paymentId: payment.id, outcome },
+      { ...describeError(err), paymentId: payment.id, outcome },
     );
   }
 }
@@ -3424,8 +3427,8 @@ function handleSubscriptionDeleted(event: StripeWebhookEvent): WebhookOutcome {
       idempotencyKeyPrefix: `recurring-donation-ended:${sub.id}`,
     });
   } catch (err) {
-    logger.warn('recurring donation ended admin alert enqueue failed', {
-      err: err instanceof Error ? err.message : String(err),
+    logger.error('recurring donation ended admin alert enqueue failed', {
+      ...describeError(err),
       subscriptionId: sub.id,
     });
   }
@@ -3708,8 +3711,8 @@ function enqueueSubscriptionEmail(
       idempotencyKey: `${template}:${sub.id}:${sub.status_updated_at}`,
     });
   } catch (err) {
-    logger.warn('recurring donation notice enqueue failed', {
-      err: err instanceof Error ? err.message : String(err),
+    logger.error('recurring donation notice enqueue failed', {
+      ...describeError(err),
       subscriptionId: sub.id,
       template,
     });
@@ -4501,12 +4504,12 @@ async function cancelRecurringDonation(
       actorMemberId: byAdmin ? byAdmin.adminMemberId : memberId,
       entityType: 'recurring_donation_subscription',
       entityId: sub.id,
-      reasonText: null,
+      reasonText: byAdmin ? byAdmin.reason : null,
       metadata: {
         stripe_subscription_id: stripeSubscriptionId,
         amount_cents: sub.amount_cents,
         currency: sub.currency,
-        ...(byAdmin ? { member_id: memberId, reason: byAdmin.reason } : {}),
+        ...(byAdmin ? { member_id: memberId } : {}),
       },
     });
     return true;

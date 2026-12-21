@@ -29,12 +29,12 @@
  *     same media id is the `?v=` cache-bust version.
  *   - Storage puts happen BEFORE the transaction opens; a failed put means
  *     the DB never changes. If the transaction fails, the just-stored objects
- *     are deleted (best effort, a failed delete logged at warn) and the
- *     transaction's error propagates.
+ *     are deleted (best effort, a failed delete logged at error, because
+ *     nothing tries it again) and the transaction's error propagates.
  *   - Replacement reads the prior avatar's stored keys inside the transaction
  *     and, once it commits, deletes those objects through the storage adapter,
  *     which also clears their addresses from the edge cache. Best effort: a
- *     failed delete is logged at warn and never fails the member's upload.
+ *     failed delete is logged at error and never fails the member's upload.
  *   - Per-member upload throttle (config-tunable, admin-exempt).
  *
  * Persistence:
@@ -200,7 +200,7 @@ export function createAvatarService(deps: AvatarServiceDeps) {
             actorMemberId: memberId,
             entityType: 'media_item',
             entityId: mediaId,
-            metadata: { mediaType: 'avatar', uploaderTag },
+            metadata: { mediaType: 'avatar' },
           });
         });
       } catch (err) {
@@ -210,7 +210,7 @@ export function createAvatarService(deps: AvatarServiceDeps) {
         try {
           await storage.deleteMany([thumbKey, displayKey]);
         } catch (cleanupErr) {
-          logger.warn('avatarService: compensating storage delete failed; objects orphaned', {
+          logger.error('avatarService: compensating storage delete failed; objects orphaned', {
             keys: [thumbKey, displayKey],
             error: (cleanupErr as Error).message ?? String(cleanupErr),
           });
@@ -220,14 +220,14 @@ export function createAvatarService(deps: AvatarServiceDeps) {
 
       // The replaced picture is unreachable from the database once the swap
       // commits. Deleting it through the adapter also clears its addresses
-      // from the edge cache. Best effort: the member's new avatar is already
-      // live, so a failure leaves an orphan for an operator sweep rather than
-      // failing the upload.
+      // from the edge cache. The member's new avatar is already live, so a
+      // failure does not fail the upload; it is an error because the old
+      // picture stays reachable and nothing tries the delete again.
       if (replacedKeys.length > 0) {
         try {
           await storage.deleteMany(replacedKeys);
         } catch (err) {
-          logger.warn('avatarService: storage delete of replaced avatar failed', {
+          logger.error('avatarService: storage delete of replaced avatar failed', {
             keys: replacedKeys,
             error: (err as Error).message ?? String(err),
           });

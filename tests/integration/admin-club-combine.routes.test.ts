@@ -315,7 +315,7 @@ describe('the two steps', () => {
     const person = member('fail-person');
     insertMemberClubAffiliation(db, person, extra.id);
     insertClubLeader(db, { club_id: extra.id, member_id: person });
-    expectLoggedError(/unexpected error in admin club combine|unhandled error/);
+    expectLoggedError('unhandled error');
     // Archiving is the last write to the two clubs, so everything before it has run.
     db.exec(`CREATE TRIGGER combine_fails BEFORE UPDATE OF status ON clubs WHEN NEW.id = '${extra.id}'
              BEGIN SELECT RAISE(ABORT, 'stopped part way'); END`);

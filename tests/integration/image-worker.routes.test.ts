@@ -1238,6 +1238,20 @@ describe('POST /process/video-from-storage', () => {
       );
     });
 
+    // Defect caught: a video file's own metadata puts a person's address into
+    // the retained log, which the application logger never lets through.
+    it('withholds an email address the encoder printed', async () => {
+      await postFailingTranscode(
+        new FfmpegExecutionError({
+          kind: 'exit', exitCode: 1, signal: null,
+          stderrTail: 'artist : player.one@example.com\nInvalid data found',
+        }),
+      );
+      const written = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
+      expect(written).toContain('Invalid data found');
+      expect(written).not.toContain('player.one');
+    });
+
     it('writes the full stderr tail and classification to the worker log stream', async () => {
       const longTail = 'y'.repeat(1800);
       await postFailingTranscode(

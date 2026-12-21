@@ -12,7 +12,6 @@ import {
   readClaimTarget,
 } from '../services/memberOnboardingService';
 import { memberService, birthMonthOptions, type RegionOption } from '../services/memberService';
-import { logger } from '../config/logger';
 import { handleControllerError, renderNotFound } from '../lib/controllerErrors';
 import { PageViewModel } from '../types/page';
 import {
@@ -550,7 +549,6 @@ export const memberOnboardingController = {
 
       await renderTaskByType(req, res, taskType);
     } catch (err) {
-      logger.error('onboarding getTask error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -569,7 +567,6 @@ export const memberOnboardingController = {
       }
       renderComplete(req, res);
     } catch (err) {
-      logger.error('onboarding getComplete error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },

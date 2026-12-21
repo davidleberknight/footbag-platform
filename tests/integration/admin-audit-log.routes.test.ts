@@ -211,6 +211,35 @@ describe('entity and member history', () => {
     expect(club).not.toContain('club:club-h2');
     expect(ids({ memberId: OTHER_ID })).toContain('payment:pay-h1');
   });
+
+  // Defect caught: an organizer added by somebody else, a picture an
+  // administrator removed, or a partner in a corrected division, missing from
+  // the history of the member it was done to.
+  it('a member history holds the rows naming them under any key, at any depth, and nobody else’s', () => {
+    const naming: Record<string, unknown> = {
+      member_id: { member_id: MEMBER_ID },
+      memberId: { memberId: MEMBER_ID },
+      organizer: { organizer_member_id: MEMBER_ID },
+      uploader: { uploaderMemberId: MEMBER_ID },
+      owner: { ownerMemberId: MEMBER_ID },
+      author: { authorMemberId: MEMBER_ID },
+      recipient: { recipientMemberId: MEMBER_ID },
+      nested: { before: { entries: [{ place: 1 }, { place: 2, member_id: MEMBER_ID }] } },
+    };
+    withDb((db) => {
+      for (const [entity_id, metadata] of Object.entries(naming)) {
+        insertAuditEntry(db, {
+          action_type: 'club.marked_inactive', entity_type: 'thing', entity_id, metadata: metadata as Record<string, unknown>,
+        });
+      }
+      insertAuditEntry(db, {
+        action_type: 'club.marked_inactive', entity_type: 'thing', entity_id: 'not-them',
+        metadata: { memberId: OTHER_ID, note: MEMBER_ID, legacy_member_id: MEMBER_ID },
+      });
+    });
+    const labels = auditLogService.getAuditLogPage({ memberId: MEMBER_ID }).content.entries.map((e) => e.entityLabel);
+    expect(labels.sort()).toEqual(Object.keys(naming).map((k) => `thing:${k}`).sort());
+  });
 });
 
 

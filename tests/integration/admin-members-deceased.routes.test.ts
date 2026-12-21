@@ -466,7 +466,7 @@ describe('a deceased member\'s recurring donations', () => {
     const cancel = db((conn) => conn.prepare(
       `SELECT actor_type, actor_member_id,
               json_extract(metadata_json, '$.member_id') AS member_id,
-              json_extract(metadata_json, '$.reason') AS reason
+              reason_text AS reason
        FROM audit_entries
        WHERE action_type = 'payment.recurring_cancel_requested' AND entity_id = 'rds_dm_donor'`,
     ).all()) as Record<string, unknown>[];

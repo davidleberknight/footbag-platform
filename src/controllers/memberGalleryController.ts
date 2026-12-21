@@ -20,7 +20,6 @@
  *     render by the central error middleware in app.ts.
  */
 import { Request, Response, NextFunction } from 'express';
-import { logger } from '../config/logger';
 import {
   getDefaultCuratorMediaService,
   memberGalleriesHref,
@@ -107,7 +106,6 @@ export const memberGalleryController = {
           mediaService.listRecentCommunityMedia(limit, backHref),
       }));
     } catch (err) {
-      logger.error('member gallery list error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -261,7 +259,6 @@ export const memberGalleryController = {
       }
       renderRefused(result.message, result.fieldErrors, form, externalLinks);
     } catch (err) {
-      logger.error('member gallery update error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -307,7 +304,6 @@ export const memberGalleryController = {
         throw err;
       }
     } catch (err) {
-      logger.error('member gallery delete error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },

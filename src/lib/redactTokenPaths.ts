@@ -6,10 +6,9 @@
  *      associated account or password change.
  *
  *   2. Strip PII-bearing query-string values so member-search terms and
- *      similar free-text inputs do not persist in CloudWatch logs (per
- *      DATA_GOVERNANCE §8: search queries must be pseudonymized before
- *      persistence). Operators retain the path and parameter names; the
- *      values are redacted.
+ *      similar free-text inputs are never logged: what one member searched
+ *      for about another is nobody else's to read. Operators retain the path
+ *      and parameter names; the values are redacted.
  *
  * The current set is `q` (member-search query), `key` (a webhook's shared
  * secret) and `t` (the signed token an unsubscribe link carries, which mail

@@ -248,6 +248,27 @@ describe('member per-item media edit routes', () => {
     expect(audit.metadata_json).not.toContain('Café');
   });
 
+  // Defect caught: a Save with nothing changed leaves a record of an edit, or
+  // a caption edit claims the tags and link moved too.
+  it('POST owner edit records only what changed, and an unchanged save succeeds and records nothing', async () => {
+    const mediaId = insertOwnerMedia('owner-unchanged.jpg', 'before');
+    const save = async (caption: string, tags: string): Promise<string[][]> => {
+      const res = await request(createApp())
+        .post(`/members/${OWNER_SLUG}/media/${mediaId}/edit`)
+        .set('Cookie', cookieFor(OWNER_ID)).type('form').send({ caption, tags, externalUrl: '' });
+      expect(res.status).toBe(303);
+      const db = new BetterSqlite3(dbPath, { readonly: true });
+      const rows = db.prepare(
+        "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'media.member_edited' ORDER BY rowid",
+      ).all(mediaId) as { metadata_json: string }[];
+      db.close();
+      return rows.map((r) => (JSON.parse(r.metadata_json) as { fields: string[] }).fields);
+    };
+    expect(await save('before', '#first_tag')).toEqual([['tags']]);
+    expect(await save('before', '#first_tag')).toEqual([['tags']]);
+    expect(await save('after', '#first_tag')).toEqual([['tags'], ['caption']]);
+  });
+
   it('POST non-owner slug → 404 (no write)', async () => {
     const mediaId = insertOwnerMedia('owner-nonowner-write.jpg', 'untouched');
     const res = await request(createApp())

@@ -10,7 +10,7 @@
  * Its own file because every other suite builds the schema before importing
  * the service, and this one must not.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
@@ -49,5 +49,32 @@ describe('readiness reads the schema, not merely the connection', () => {
     const built = ops.operationsPlatformService.checkReadiness();
     expect(built.checks.database.isReady).toBe(true);
     expect(built.isReady).toBe(true);
+  });
+
+  // Defect caught: a host taken out of service for a reason the caller is
+  // never shown, and that the log does not name either.
+  it('warns which check failed and why, and says nothing while ready', async () => {
+    const { logger } = await import('../../src/config/logger');
+    const warn = vi.spyOn(logger, 'warn');
+    const { health } = await import('../../src/db/db');
+    const probe = vi.spyOn(health, 'checkReady', 'get').mockImplementation(() => {
+      throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' });
+    });
+    try {
+      expect(ops.operationsPlatformService.checkReadiness().isReady).toBe(false);
+      expect(warn.mock.calls).toEqual([
+        ['readiness check failed', { check: 'database', errorClass: 'Error', errorCode: 'SQLITE_IOERR' }],
+      ]);
+      probe.mockRestore();
+      warn.mockClear();
+      expect(ops.operationsPlatformService.checkReadiness().isReady).toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+      ops.setTestMemoryPercentForTests(97);
+      expect(ops.operationsPlatformService.checkReadiness().isReady).toBe(false);
+      expect(warn.mock.calls).toEqual([['readiness check failed', { check: 'memory', usedPercent: 97 }]]);
+    } finally {
+      ops.setTestMemoryPercentForTests(10);
+      warn.mockRestore();
+    }
   });
 });

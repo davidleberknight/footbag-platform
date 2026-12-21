@@ -1,5 +1,6 @@
 import { SqliteDatabase, openDatabase } from './openDatabase';
 import { config } from '../config/env';
+import { AUDIT_MEMBER_KEYS } from '../lib/auditMemberKeys';
 
 /**
  * DATABASE MODULE
@@ -5355,6 +5356,9 @@ export interface OutboxRow {
   // bounced or complained. Carried on the row because the fact is decided at
   // enqueue and the suppression gate runs again at send.
   bypasses_suppression: number;
+  // Names the kind of message in the drain's log lines; NULL for a message
+  // written by hand rather than from a template.
+  template_key: string | null;
 }
 
 export interface AccountTokenRow {
@@ -5611,6 +5615,15 @@ export interface AuditLogQueryRow {
   entity_slug: string | null;
 }
 
+// True for a row whose metadata names one of the given members under any key
+// that holds a member id, however deep: a division correction lists the people
+// in it as entries inside its before and after values.
+function auditNamesMember(metadataColumn: string, idPlaceholders: string): string {
+  return `EXISTS (SELECT 1 FROM json_tree(${metadataColumn}) named
+    WHERE named.key IN (${AUDIT_MEMBER_KEYS.map((key) => `'${key}'`).join(', ')})
+      AND named.atom IN (${idPlaceholders}))`;
+}
+
 function buildAuditLogWhere(f: AuditLogFilters): { sql: string; params: unknown[] } {
   const clauses: string[] = [];
   const params: unknown[] = [];
@@ -5621,8 +5634,8 @@ function buildAuditLogWhere(f: AuditLogFilters): { sql: string; params: unknown[
     const ids = f.memberIds;
     const ph = ids.map(() => '?').join(', ');
     clauses.push(`(a.actor_member_id IN (${ph}) OR (a.entity_type = 'member' AND a.entity_id IN (${ph}))
-      OR json_extract(a.metadata_json, '$.member_id') IN (${ph}) OR json_extract(a.metadata_json, '$.memberId') IN (${ph}))`);
-    params.push(...ids, ...ids, ...ids, ...ids);
+      OR ${auditNamesMember('a.metadata_json', ph)})`);
+    params.push(...ids, ...ids, ...ids);
   }
   // An entity's history: the rows on it, and the rows on related entities that
   // name it in metadata the same way (a club's affiliations carry club_id).
@@ -5966,7 +5979,7 @@ export const outbox = {
   get selectPendingBatchByStream() { return db.prepare(`
     SELECT id, recipient_email, recipient_member_id, subject, body_text,
            from_identity, mailing_list_id, stream, retry_count, idempotency_key,
-           bypasses_suppression
+           bypasses_suppression, template_key
     FROM outbox_emails
     WHERE status = 'pending'
       AND stream = ?
@@ -13979,14 +13992,15 @@ export const memberExport = {
     ORDER BY gl.gallery_id, gl.sort_order, gl.id
   `); },
 
-  // What others, and the system, did to the member's record, as the action and
-  // when it happened. Entries the member made themselves are their own actions
+  // What others, and the system, did to the member's record or to something of
+  // theirs, as the action and when it happened. Entries the member made themselves are their own actions
   // and are not repeated here. The actor, reason, metadata and category are
   // never selected: they name who acted and routinely name other people.
   get auditActionsAbout() { return db.prepare(`
     SELECT action_type, occurred_at
     FROM audit_entries
-    WHERE entity_type = 'member' AND entity_id = ? AND actor_member_id IS NOT ?
+    WHERE ((entity_type = 'member' AND entity_id = ?) OR ${auditNamesMember('metadata_json', '?')})
+      AND actor_member_id IS NOT ?
     ORDER BY occurred_at, id
   `); },
 };

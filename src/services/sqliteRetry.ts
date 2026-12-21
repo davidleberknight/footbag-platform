@@ -1,3 +1,4 @@
+import { logger } from '../config/logger';
 import { ServiceUnavailableError } from './serviceErrors';
 
 /**
@@ -45,6 +46,9 @@ export function runSqliteRead<T>(operationName: string, work: () => T): T {
     return work();
   } catch (error) {
     if (isBusyOrLockedSqliteError(error)) {
+      // The visitor is told to try again and a retry can succeed, so this is a
+      // warning. It is the only record that the page was refused.
+      logger.warn('database busy', { operation: operationName, errorCode: getSqliteErrorCode(error) });
       throw new ServiceUnavailableError(`${operationName} is temporarily unavailable.`, {
         sqliteCode: getSqliteErrorCode(error),
       });

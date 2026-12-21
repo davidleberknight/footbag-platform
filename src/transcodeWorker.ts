@@ -25,6 +25,8 @@
 import 'dotenv/config';
 import express, { Request, Response, NextFunction } from 'express';
 import { logger } from './config/logger';
+import { describeError } from './lib/logRedaction';
+import { requestContextMiddleware } from './lib/requestContext';
 import {
   config,
   TRANSCODE_BUSY_RETRIES,
@@ -349,6 +351,7 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
   }
 
   const app = express();
+  app.use(requestContextMiddleware);
   app.use(express.json({ limit: '4kb' }));
 
   app.get('/health', (_req: Request, res: Response) => {
@@ -411,7 +414,7 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
   }
 
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-    logger.error('transcodeWorker: unhandled error', { error: err.message });
+    logger.error('transcodeWorker: unhandled error', { ...describeError(err) });
     res.status(500).json({ error: err.message || 'transcode worker error' });
   });
 

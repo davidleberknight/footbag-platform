@@ -165,7 +165,6 @@
  * The profile Media section is delegated to `mediaService.getMemberProfileMedia`.
  */
 import { randomUUID } from 'crypto';
-import { logger } from '../config/logger';
 import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
 import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
 import { toEventDatedItem, type EventListingRow } from './eventListing';
@@ -2295,13 +2294,8 @@ export const memberService = {
       ? rateLimitHit(`member-search:${ctx.actorMemberId}`, readIntConfig('member_search_rate_limit_max_per_member', 30), windowMinutes)
       : ipRl;
     if (!ipRl.allowed || !memberRl.allowed) {
-      // Warn level, because production logs only warnings and above and this
-      // line is how scraping attempts show. It names the member, never the
-      // query or the IP.
-      logger.warn('member search rate limited', {
-        actorMemberId: ctx.actorMemberId,
-        scope: ipRl.allowed ? 'member' : 'ip',
-      });
+      // The limiter's own refusal line is how scraping attempts show: it names
+      // which of the two limits refused, and carries the signed-in member.
       // The wait is the refusing bucket's own, so the page can say how long.
       const refused = ipRl.allowed ? memberRl : ipRl;
       return {

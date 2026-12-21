@@ -160,7 +160,6 @@ export const claimController = {
         renderHpClaimUnavailable(res);
         return;
       }
-      logger.error('hp claim lookup error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -204,6 +203,8 @@ export const claimController = {
       // A concurrent claim caught by the unique index answers exactly as the
       // synchronous already-claimed check does.
       if (err instanceof ValidationError || err instanceof ConflictError) {
+        // Development and staging only. The record of a refused claim is the
+        // audit row the service writes.
         logger.info('hp claim refused at confirm', {
           personId,
           memberId: req.user!.userId,
@@ -212,7 +213,6 @@ export const claimController = {
         renderHpClaimUnavailable(res, err.message);
         return;
       }
-      logger.error('hp claim error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },

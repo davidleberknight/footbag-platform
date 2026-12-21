@@ -281,7 +281,8 @@
  *     event.organizer_removed, event.organizer_stepped_down,
  *     event.registration_withdrawn, event.registration_status_changed,
  *     event.registration_closed (by an organizer, or by the deadline job as the
- *     system with the cutoff it passed), event.registration_canceled,
+ *     system, either way with the cutoff date), event.registration_canceled,
+ *     event.registration_partner_changed (the member's own doubles partner),
  *     event.registration_added, event.registration_corrected, event.canceled,
  *     event.deleted, event.participants_emailed, event.corrected,
  *     event.description_cleared, event.division_corrected,
@@ -3915,6 +3916,16 @@ export class EventService {
       eventRegistrations.touch.run(now, memberId, own.id);
       this.releaseLeftPartnersInTx(event, memberId, changed, after, now);
       notifyNamedPartnersInTx(own.id);
+      // The member's own act on their own entry, so the field is named and the
+      // partners are not: each partner's entry says who it names now.
+      appendAuditEntry({
+        actionType: 'event.registration_partner_changed',
+        actorType: 'member',
+        actorMemberId: memberId,
+        entityType: 'event',
+        entityId: event.id,
+        metadata: { registration_id: own.id, fields: ['partner'] },
+      });
     });
     return { branch: 'saved', message: saved(changed) };
   }
@@ -5509,7 +5520,7 @@ export class EventService {
         actorMemberId: memberId,
         entityType: 'event',
         entityId: event.id,
-        metadata: { before: 'reg_open', after: 'closed' },
+        metadata: { before: 'reg_open', after: 'closed', cutoff: registrationCutoff(event) },
       });
     });
     return { branch: closed ? 'closed' : 'already_held', eventTitle: event.title };
@@ -7042,7 +7053,7 @@ export class EventService {
     actionType: 'event.attendance_marked' | 'event.attendance_corrected', reason: string | null, now: string,
   ): string | null {
     if (eventRegistrations.markAttended.run(now, actorId, now, actorId, row.id, event.id).changes !== 1) return null;
-    const grant = applyAttendanceInTx(actorId, row.member_id, row.id, event.end_date);
+    const grant = applyAttendanceInTx({ type: actorType, id: actorId }, row.member_id, row.id, event.end_date);
     const changed = grant.status === 'granted' || grant.status === 'extended';
     const auditId = appendAuditEntry({
       actionType,

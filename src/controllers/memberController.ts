@@ -24,7 +24,6 @@ interface MemberPasswordEditContent {
   success?: boolean;
 }
 
-import { logger } from '../config/logger';
 import { isSafePath } from '../lib/safePath';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText, formList, formCheckbox } from '../lib/parseFormBody';
@@ -138,7 +137,6 @@ export const memberController = {
         res.status(statusForPage(res, vm, 200)).render('members/profile', vm);
       } catch (err) {
         if (err instanceof NotFoundError) { renderNotFound(res); return; }
-        logger.error('member profile error', { error: err instanceof Error ? err.message : String(err) });
         next(err);
       }
       return;
@@ -175,7 +173,6 @@ export const memberController = {
       // same answer a hidden profile gets, so the response never says whether
       // an address belongs to anyone.
       if (!(err instanceof NotFoundError)) {
-        logger.error('member public profile error', { error: err instanceof Error ? err.message : String(err) });
         next(err);
         return;
       }
@@ -202,7 +199,6 @@ export const memberController = {
       res.render('members/profile-edit', vm);
     } catch (err) {
       if (err instanceof NotFoundError) { renderNotFound(res); return; }
-      logger.error('member profile edit error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -321,7 +317,6 @@ export const memberController = {
         throw err;
       }
     } catch (err) {
-      logger.error('member profile edit post error', { error: err instanceof Error ? err.message : String(err) });
       next(err);
     }
   },
@@ -377,9 +372,9 @@ export const memberController = {
             renderImageWorkerUnavailable(res, 'avatar upload: image worker unavailable', err);
             return;
           }
-          logger.error('avatar upload error', { error: err instanceof Error ? err.message : String(err) });
           next(err);
-        });
+        })
+        .catch(next);
     };
 
     readMultipart(
@@ -388,10 +383,7 @@ export const memberController = {
       // would otherwise buffer up to ~100 flooded field parts before rejecting.
       { limits: { fileSize: AVATAR_MAX_BYTES, files: 1, fields: 0 } },
       onParsed,
-      (err) => {
-        logger.error('busboy parse error', { error: err.message });
-        next(err);
-      },
+      next,
     );
   },
 

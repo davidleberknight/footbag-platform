@@ -24,6 +24,7 @@ import 'dotenv/config';
 import type { Server } from 'node:http';
 import { logger } from './config/logger';
 import { config } from './config/env';
+import { describeError } from './lib/logRedaction';
 import { operationsPlatformService } from './services/operationsPlatformService';
 import { createTranscodeWorker } from './transcodeWorker';
 import { checkpointAndCloseDatabase } from './db/db';
@@ -83,7 +84,7 @@ async function emailOutboxLoop(): Promise<void> {
       logger[outboxDepthLevel(outboxDepth)]('outbox.depth', { depth: outboxDepth });
     } catch (err) {
       logger.error('worker: email-outbox unexpected error', {
-        error: err instanceof Error ? err.message : String(err),
+        ...describeError(err),
       });
     }
     if (stopping) break;
@@ -121,7 +122,7 @@ async function notificationFeedLoop(abortSignal: AbortSignal): Promise<void> {
       // surface, and neither failure is visible anywhere else. The short pause
       // keeps a persistent failure from becoming a hot loop against AWS.
       logger.error('worker: notification feed unexpected error', {
-        error: err instanceof Error ? err.message : String(err),
+        ...describeError(err),
       });
       if (stopping) break;
       await sleep(FEED_ERROR_BACKOFF_MS);
@@ -148,7 +149,7 @@ async function scheduledJobsLoop(
       writeJobsHeartbeat(new Date(), workerStartedAt);
     } catch (err) {
       logger.error('worker: scheduled-jobs unexpected error', {
-        error: err instanceof Error ? err.message : String(err),
+        ...describeError(err),
       });
     }
     if (stopping) break;
@@ -219,7 +220,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (transcodeServer) {
     transcodeServer.close().catch((err) => {
       logger.warn('worker: transcode server close error', {
-        error: err instanceof Error ? err.message : String(err),
+        ...describeError(err),
       });
     });
   }
@@ -237,25 +238,25 @@ process.on('SIGINT', (signal) => { void shutdown(signal); });
     transcodeServer = await startTranscodeServer();
   } catch (err) {
     logger.error('worker: failed to start transcode server', {
-      error: err instanceof Error ? err.message : String(err),
+      ...describeError(err),
     });
     process.exit(1);
   }
   loops.push(emailOutboxLoop().catch((err) => {
     logger.error('worker: fatal email-outbox error', {
-      error: err instanceof Error ? err.message : String(err),
+      ...describeError(err),
     });
     process.exit(1);
   }));
   loops.push(scheduledJobsLoop(transcodeServer.reapExpiredProcessing).catch((err) => {
     logger.error('worker: fatal scheduled-jobs loop error', {
-      error: err instanceof Error ? err.message : String(err),
+      ...describeError(err),
     });
     process.exit(1);
   }));
   loops.push(notificationFeedLoop(feedPollAbort.signal).catch((err) => {
     logger.error('worker: fatal notification feed loop error', {
-      error: err instanceof Error ? err.message : String(err),
+      ...describeError(err),
     });
     process.exit(1);
   }));
