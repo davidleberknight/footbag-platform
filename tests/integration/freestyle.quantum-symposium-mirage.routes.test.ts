@@ -67,7 +67,7 @@ describe('quantum-symposium-mirage detail page — first-class JOB + ADD', () =>
 
   it('detail page surfaces "backside symposium toe blur" as folk-name alias in its "Also known as" line', async () => {
     const res = await page('/freestyle/tricks/quantum_symposium_mirage');
-    expect(res.text).toContain('Also known as');
+    expect(res.text).toContain('Also Known As');
     expect(res.text).toMatch(/backside symposium toe blur/i);
   });
 

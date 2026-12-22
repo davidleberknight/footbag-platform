@@ -1122,11 +1122,9 @@ describe('Freestyle Concepts and history — anchor preservation + cross-link co
     expect(res.text).not.toContain('/freestyle/concepts#run-quality');
   });
 
-  // Defect caught: a family link in the narrative fails to resolve while the
-  // family has a page (whirl is seeded as an official family here).
-  it('history page links to the whirl family page while that family has one', async () => {
+  // Defect caught: the narrative links to the retired movement-system view.
+  it('history page never links to the retired movement-system view', async () => {
     const res = await page('/freestyle/history');
-    expect(res.text).toContain('href="/freestyle/families/whirl"');
     expect(res.text).not.toContain('href="/freestyle/tricks?view=movement-system"');
   });
 

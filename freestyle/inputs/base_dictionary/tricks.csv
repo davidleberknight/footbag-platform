@@ -1,10 +1,10 @@
 trick_canon,adds,base_trick,category,aliases,notes,modifier_links
 clipper,1,clipper,body,,Body kick into clipper position.
-mirage,2,mirage,dex,,"Toe-set dex'd outside the supporting leg, recaught on the setting toe (in-to-out dex)."
+mirage,2,mirage,dex,,"From a toe set, the other foot circles the bag once, from inside to outside, and you catch it on the toe that set it."
 legover,2,legover,dex,,Leg-over dexterity.
 pickup,2,pickup,dex,,Pickup dexterity caught from below.
 guay,2,guay,dex,,Pickup dexterity finished with an inside delay.
-illusion,2,illusion,dex,,"Toe-set dex'd from outside back across to the inside, recaught on the setting toe (out-to-in dex)."
+illusion,2,illusion,dex,,"From a toe set, the other foot circles the bag once, from outside to inside, and you catch it on the toe that set it."
 pixie,2,pixie,set,,leg passes under bag opposite direction; acts as +1 set modifier
 fairy,2,fairy,set,,opposite of pixie direction; acts as +1 set modifier
 around the world,2,atw,dex,atw|around-the-world,Circle the bag clockwise with the foot before a toe stall.

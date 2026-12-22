@@ -50,7 +50,7 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
   thesis:
     'Freestyle grew because each generation of players added new ideas to a vocabulary everyone could share.',
   intro: [
-    'Freestyle footbag is a language of tricks. Over decades, players developed hundreds of named tricks, a notation for writing them down, and families that organize them. The Big Add Posse recognizes skilled players who have helped move freestyle forward.',
+    'Freestyle footbag is a language of tricks. Over decades, players developed hundreds of named tricks, a notation for writing them down and families that organize them. The Big Add Posse recognizes skilled players who have helped move freestyle forward.',
   ],
   introLinks: [
     { label: 'Big Add Posse', href: '/bap' },
@@ -58,7 +58,7 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
   sections: [
     {
       id: 'origins',
-      heading: 'A handful of tricks',
+      heading: 'A Handful of Tricks',
       paragraphs: [
         'Footbag began in Oregon in the early 1970s. Freestyle grew out of that game as players developed stalls, dexterities and ways to link them.',
         'In the early years the vocabulary was small enough that a dedicated player could learn most of what was known, then set about adding to it. Almost everything that came later grew out of that first small set of moves.',
@@ -69,10 +69,10 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
     },
     {
       id: 'competition',
-      heading: 'Competition spread new ideas',
+      heading: 'Competition Spread New Ideas',
       paragraphs: [
         'Once footbag organized into contests, freestyle had somewhere to grow in public. A trick that scored well, or that no one else could do, spread the moment it was performed in front of other players.',
-        'It also widened the pool of people doing the discovering. The documented event record grew from a couple of dozen contests in freestyle\'s first decade to well over a hundred at its peak, and the field turned international along the way. The most decorated freestyle competitor on record, Vaclav Klouda of the Czech Republic, sits alongside champions from Switzerland, Poland, and the United States.',
+        'It also widened the pool of people doing the discovering. The documented event record grew from 23 freestyle contests in the 1980s to 229 in the 2000s, and the field turned international along the way. The leading freestyle world title holders represent the Czech Republic, Switzerland, Germany, Poland, Spain and the United States.',
       ],
       links: [
         { label: 'Competition', href: '/freestyle/competition' },
@@ -81,32 +81,21 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
     },
     {
       id: 'vocabulary',
-      heading: 'The vocabulary expanded by composition',
+      heading: 'The Vocabulary Expanded by Composition',
       paragraphs: [
-        'The clearest sign that freestyle grew as a language is how the tricks multiplied. They multiplied by composition: a small set of operators, ways of modifying a trick, layered onto a small set of base movements.',
-        'A single operator can generate a whole family of tricks. In the dictionary today, the most productive operators, Symposium, Ducking, Spinning, and Paradox, each appear on roughly eighty to a hundred and ten different tricks. Learn the operator once, and every base it touches becomes a new trick you can name.',
-        'By roughly 2007 to 2008, much of the modern vocabulary and the compositional system behind it had matured. New tricks and new ideas have kept appearing since, alongside new combinations of the moves that already existed.',
+        'The clearest sign that freestyle grew as a language is how the tricks multiplied. They multiplied by composition: a small set of modifiers, ways of changing a trick, layered onto a small set of base movements.',
+        'A single modifier can be applied to many different tricks. In the Trick Dictionary, Symposium, Ducking, Spinning and Paradox each appear on 80 or more tricks.',
+        'New tricks and new ideas have kept appearing, alongside new combinations of the moves that already existed.',
       ],
       links: [
-        { label: 'Operators', href: '/freestyle/operators' },
-      ],
-    },
-    {
-      id: 'structure',
-      heading: 'Some tricks became the structure of the language',
-      paragraphs: [
-        'Not every trick carries equal weight. As the vocabulary grew, a few movements became its structure, the points that everything else connects through. In a documented archive of competitive sequences, one trick stands apart: the Whirl. It is the most-used trick in the record by a wide margin, and it is also the most connected, linking to more different tricks than anything else.',
-        'The Whirl became central not because it is flashy but because it returns a player to a reusable position, so a combination can keep going.',
-      ],
-      links: [
-        { label: 'Whirl', familySlug: 'whirl' },
+        { label: 'Operators & Modifiers', href: '/freestyle/operators' },
       ],
     },
     {
       id: 'difficulty',
       heading: 'Difficulty became a moving ceiling',
       paragraphs: [
-        'Freestyle traditionally counts recognized trick components in ADD; combinations with more counted components receive higher ADD totals, though equal ADD does not imply equal execution difficulty.',
+        "ADD (Additional Degree of Difficulty) counts a trick's scoring elements rather than directly measuring how hard it is to perform.",
         'Each generation pushed the ceiling higher, and it could only rise because the vocabulary underneath it kept expanding. A single new modifier could lift the whole scale: when Blurry, which adds a fast rotation to tricks players already knew, came into the vocabulary, it raised the top of the difficulty curve, and runs in which every trick cleared a high ADD threshold became the new mark of a top performance. Difficulty is not separate from the language; it is the language getting richer, measured.',
       ],
       links: [
@@ -115,22 +104,22 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
     },
     {
       id: 'notation',
-      heading: 'Naming, then notation, became necessary',
+      heading: 'Naming, Then Notation, Became Necessary',
       paragraphs: [
         'A vocabulary can be carried in different ways, and freestyle outgrew each one in turn. While the moves were few, a trick could be passed from one player to the next by demonstration: watch it, copy it, learn its name. As the vocabulary grew, demonstration was not enough on its own, and consistent names became the way players shared tricks they might never see performed. But as the named tricks exploded, names alone began to fail. Two players could use the same word for different moves, or different words for the same one, and a name told you nothing about how a trick was actually built.',
-        'In 1995 a message to the footbag.org mailing list, titled "By the Way, Not the Name," proposed a way past this. Instead of identifying a trick by its name, it described the trick by its structure: a set, a series of movements, and a catch, written as a formula. Mirage stopped being only a name and became a form you could read on the page.',
+        'In 1995 a message to the footbag.org mailing list, titled "By the Way, Not the Name," proposed a way past this. Instead of identifying a trick by its name, it described the trick by its structure: a set, a series of movements and a catch, written as a formula. Mirage stopped being only a name and became a form you could read on the page.',
       ],
       links: [
-        { label: 'Ben Job\'s 1995 Notation Message', href: '/freestyle/notation-article' },
+        { label: 'Ben Job and the Origin of JOB Notation', href: '/freestyle/notation-article' },
         { label: 'How Trick Names Work', href: '/freestyle/concepts#section-notation' },
       ],
     },
     {
       id: 'institutions',
-      heading: 'Institutions preserved and spread the language',
+      heading: 'Institutions Preserved and Spread the Language',
       paragraphs: [
-        'Innovation only matters to a sport if it becomes shared, and that took institutions. Two of them exist to recognize it. The Footbag Hall of Fame, founded in the 1990s by the sport\'s early pioneers, honors the players, champions, and promoters who turned a back-yard game into a global one. The Big Add Posse, named after the ADD difficulty metric itself, is an invite-only circle you enter only by shredding at the frontier, so it recognizes exactly the players who expand what is possible.',
-        'Other institutions preserved and spread the knowledge. Footbag World, the print magazine and catalog of the sport\'s early decades, carried news, how-to, and results between players and pushed footbag into the mainstream. Later, footbag.org gathered the community and its move lists online, and more recently video channels such as PassBack have taught and named tricks for a new generation.',
+        'Innovation only matters to a sport if it becomes shared, and that took institutions. Two of them exist to recognize it. The Footbag Hall of Fame, founded in 1997 by the sport\'s early pioneers, honors the players, champions and promoters who turned a backyard game into a global one. The Big Add Posse, named after ADD, is an invite-only group. Prospective members demonstrate their freestyle skills in front of existing members.',
+        'Other institutions preserved and spread the knowledge. footbag.org gathered the community and its move lists online, and more recently video channels such as PassBack have taught tricks to a new generation.',
       ],
       links: [
         { label: 'Hall of Fame', href: '/hof' },
@@ -138,9 +127,9 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
     },
     {
       id: 'classification',
-      heading: 'Classification organized the vocabulary',
+      heading: 'Classification Organized the Vocabulary',
       paragraphs: [
-        'Carrying a vocabulary forward eventually means organizing it. Once freestyle\'s tricks numbered in the hundreds, they had to be grouped: tricks that share a core movement into families, and the operators that modify them named and defined. This is the work of classification, and it is what turns a long list of tricks into a language you can reason about. Knowing that a trick is a Whirl with an operator added already tells you most of what it is.',
+        'Carrying a vocabulary forward eventually means organizing it. Once freestyle\'s tricks numbered in the hundreds, they had to be grouped: tricks that share the same ending into families, and the modifiers that change them named and defined. This is the work of classification, and it is what turns a long list of tricks into a language you can reason about. Knowing that a trick is a Whirl with a modifier added already tells you a lot about it.',
       ],
       links: [
         { label: 'Trick Dictionary', href: '/freestyle/tricks' },
@@ -148,9 +137,9 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
     },
     {
       id: 'this-encyclopedia',
-      heading: 'This encyclopedia is the latest step',
+      heading: 'This Encyclopedia',
       paragraphs: [
-        'This encyclopedia is the latest step in that evolution. The 1995 notation showed that tricks could be described structurally; this encyclopedia extends that foundation by organizing those structures into a coherent movement language, linking tricks through families, operators, notation, and relationships so the vocabulary can be explored rather than simply catalogued. It preserves and explains the language that four decades of players collectively created: every trick in it is a word someone added, and every player who reads it inherits the whole vocabulary.',
+        'The 1995 JOB notation proposal showed how tricks could be described by their structure. This encyclopedia builds on that idea by organizing tricks through families, modifiers and notation.',
       ],
     },
   ],

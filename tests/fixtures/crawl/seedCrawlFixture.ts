@@ -251,6 +251,9 @@ export function seedCrawlWorld(db: BetterSqlite3.Database): PrivateFieldCanaries
   // Every glossary entry as the rebuild seeds it, so the glossary page and the
   // glossary editor are crawled with real entries and their deeper links.
   seedStagedGlossary(db);
+  // Backside is in the built modifier registry but is not a staged operator, so
+  // the operator seeding below does not create it; the Glossary links its page.
+  insertFreestyleTrickModifier(db, { slug: 'backside', modifier_type: 'body', add_bonus: 1, add_bonus_rotational: 1 });
   // Every operator as the rebuild seeds it, so the operators page, the operator
   // editor and every operator page are crawled.
   seedStagedOperators(db);

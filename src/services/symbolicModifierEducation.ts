@@ -21,7 +21,7 @@
  */
 import { trickDisplayName } from '../lib/trickDisplayName';
 import type { FreestyleTrickRow } from '../db/db';
-import { conceptsHrefForTerm } from './conceptsAnchors';
+import { conceptsLinkForTerm } from './conceptsAnchors';
 import { coreOperatorDefinition } from './freestyleOperatorRegistry';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -111,6 +111,8 @@ export interface ModifierFamilyPageContent {
   };
   relatedModifiers:     ModifierRelatedModifier[];
   conceptsHref:         string;
+  /** Names the Concepts section conceptsHref opens; shaped with it so the two agree. */
+  conceptsLabel:        string;
   layerSource:          'observational';
   /** Operator -> base-atom cross-link (spinning -> spin); null when none. Set by
    *  the freestyle service, which owns the atom<->operator map. */
@@ -147,7 +149,7 @@ const SPINNING_CONTENT: ModifierEducationInput = {
         slug:          'spinning_symposium_whirl',
         modifierAdded: '+ Symposium',
         rationale:
-          'Spinning combined with a no-plant discipline: the body rotates while the support leg stays off the ground through the dex.',
+          'Spinning combined with Symposium: the body turns while you jump off the supporting foot and dex with that leg.',
       },
       {
         slug:          'montage',
@@ -185,7 +187,7 @@ const SPINNING_CONTENT: ModifierEducationInput = {
   },
   relatedModifiers: [
     {
-      name:  'gyro',
+      name:  'Gyro',
       prose: 'About a half turn of the whole body, where Spinning is a full turn.',
     },
     {
@@ -193,23 +195,23 @@ const SPINNING_CONTENT: ModifierEducationInput = {
       prose: 'The same full turn with your chest passing the bag first.',
     },
     {
-      name:  'paradox',
+      name:  'Paradox',
       prose: 'The hips pivot so the body switches sides around a dexterity, rather than the whole body turning. It can be combined with Spinning.',
     },
     {
       name:  'Symposium',
-      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Spinning, as in Montage.',
+      prose: 'You jump off your supporting foot and circle the bag with that same leg. It can be combined with Spinning, as in Montage.',
     },
     {
       name:  'Ducking',
       prose: 'Your head dips so the bag passes around your neck. It can be combined with Spinning, as in Montage.',
     },
     {
-      name:  'whirling',
+      name:  'Whirling',
       prose: 'A set in which a leg circles the bag in a Whirl as it rises. The leg does the circling, where Spinning turns the whole body.',
     },
     {
-      name:  'swirling',
+      name:  'Swirling',
       prose: 'A set in which the setting foot swirls the bag, circling it across the body. The leg does the circling, where Spinning turns the whole body.',
     },
   ],
@@ -223,7 +225,7 @@ const PARADOX_CONTENT: ModifierEducationInput = {
   slug:        'paradox',
   displayName: 'Paradox',
   pageTitle:   'Paradox',
-  pageSubtitle: 'An operator that changes the relationship between the body, the support leg, and the dexterity.',
+  pageSubtitle: 'A hip pivot during a dex that switches your body to the other side without changing the foot that set the bag.',
   howItChangesBase:
     'A Mirage becomes a Paradox Mirage and a Whirl a Paradox Whirl; the same works on Torque, Blender and other tricks. The dex still happens once, so the dex count stays the same.',
   progression: {
@@ -245,13 +247,13 @@ const PARADOX_CONTENT: ModifierEducationInput = {
         slug:          'paradox_whirl',
         modifierAdded: '+ Paradox on a rotational base',
         rationale:
-          'The same relationship on a Whirl, showing that the side-switch holds on a rotational dex as readily as on a hippy one.',
+          'The same hip pivot on a Whirl: during its one dex, your body switches to the other side.',
       },
       {
         slug:          'paradox_symposium_whirl',
-        modifierAdded: '+ Symposium (the PS stack)',
+        modifierAdded: '+ Symposium (PS)',
         rationale:
-          'Paradox combined with a second operator. The body switches sides while the support leg stays off the ground; this is the PS stack.',
+          'Symposium combined with Paradox, a pairing players call PS.',
       },
     ],
   },
@@ -283,31 +285,31 @@ const PARADOX_CONTENT: ModifierEducationInput = {
   },
   relatedModifiers: [
     {
-      name:  'symposium',
-      prose: 'The support leg stays off the ground until the dexterity is complete. Players call the pair PS, Paradox Symposium.',
+      name:  'Symposium',
+      prose: 'You jump off your supporting foot and circle the bag with that same leg. Players call the pair PS, Paradox Symposium.',
     },
     {
       name:  'Atomic',
       prose: 'A set that adds 1 ADD. It can be combined with Paradox like any modifier, but the two together are not Nuclear.',
     },
     {
-      name:  'miraging',
-      prose: 'A plain description of a Mirage movement, not a set and not a scored modifier. Paradox can be added to Mirage-family tricks such as Mirage and Drifter.',
+      name:  'Miraging',
+      prose: 'A plain description of a Mirage movement, not a set and not a scored modifier. Paradox can be added to tricks such as Mirage and Drifter.',
     },
     {
-      name:  'nuclear',
+      name:  'Nuclear',
       prose: 'A set that adds 2 ADD: one for its dexterity and one for the paradox on that same dexterity.',
     },
     {
-      name:  'x-dex',
+      name:  'X-Dex',
       prose: 'A separate +1 for an extra dexterity, scored wherever the notation marks a dexterity [XDEX]. A paradox dexterity never carries it.',
     },
     {
-      name:  'cross-body traversal',
+      name:  'Cross-Body Traversal',
       prose: 'The notation\'s [XBD] marks the working foot reaching across to work the bag behind the other leg, whichever foot it is. It describes where the foot works, not the hips\' pivot that paradox adds.',
     },
     {
-      name:  'whirl',
+      name:  'Whirl',
       prose: 'Paradox Whirl adds a paradox to the Whirl\'s circling dexterity.',
     },
     {
@@ -385,32 +387,32 @@ const DUCKING_CONTENT: ModifierEducationInput = {
   },
   relatedModifiers: [
     {
-      name:  'diving',
+      name:  'Diving',
       prose: 'The sister body operator: the bag crosses over the opposite side of the neck and comes back down on the side it started from.',
     },
     {
-      name:  'zulu',
+      name:  'Zulu',
       prose: 'A ducking set in which the bag passes over the side of your neck opposite the set, then comes down across your body on the side opposite the set.',
     },
     {
-      name:  'weaving',
+      name:  'Weaving',
       prose: 'A ducking set in which the bag is caught on the same foot that set it.',
     },
     {
-      name:  'alpine',
+      name:  'Alpine',
       prose: 'A player name for a trick split into a rising half and a falling half by a duck or a dive, not a modifier of its own. The modifier inside is still ducking or diving.',
     },
     {
-      name:  'spinning',
+      name:  'Spinning',
       prose: 'A full turn of the whole body rather than a duck. It can be combined with Ducking, as in Montage.',
     },
     {
-      name:  'paradox',
+      name:  'Paradox',
       prose: 'The hips pivot so the body switches sides around a dexterity. It can be combined with Ducking.',
     },
     {
       name:  'Symposium',
-      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Ducking.',
+      prose: 'You jump off your supporting foot and circle the bag with that same leg. It can be combined with Ducking.',
     },
   ],
 };
@@ -424,9 +426,9 @@ const SYMPOSIUM_CONTENT: ModifierEducationInput = {
   slug:        'symposium',
   displayName: 'Symposium',
   pageTitle:   'Symposium',
-  pageSubtitle: 'A no-plant discipline: the support leg stays off the ground through the dexterity.',
+  pageSubtitle: 'Jump off your supporting foot, circle the bag with that same leg and land back on it.',
   howItChangesBase:
-    'A Mirage becomes a Symposium Mirage and a Whirl a Symposium Whirl; it works on almost any trick. It adds no dexterity, so the dex count stays the same. If the support foot plants during the dex, that dex is no longer symposium.',
+    'A Mirage becomes a Symposium Mirage and a Whirl a Symposium Whirl; it works on almost any trick. It adds no dexterity, so the dex count stays the same. If your other foot touches the ground during the dex, it is no longer a Symposium.',
   progression: {
     anchorBaseLabel: 'on Mirage',
     steps: [
@@ -434,31 +436,31 @@ const SYMPOSIUM_CONTENT: ModifierEducationInput = {
         slug:          'mirage',
         modifierAdded: 'anchor (no Symposium yet)',
         rationale:
-          'The in-to-out hippy dex on its own, planted normally. Symposium will hold the support leg off the ground through this same dex.',
+          'The Mirage on its own, with the free leg doing the dex. Symposium will have you jump off the supporting foot and do the dex with that leg instead.',
       },
       {
         slug:          'symposium_mirage',
         modifierAdded: '+ Symposium',
         rationale:
-          'The same mirage dex performed with no plant: symposium in isolation, on a low-ADD base (3) where the constraint is easiest to read.',
+          'The same Mirage done as a Symposium, on a 3-ADD trick where the change is easiest to see.',
       },
       {
         slug:          'symposium_whirl',
         modifierAdded: '+ Symposium on a rotational base',
         rationale:
-          'The same no-plant discipline carried through a Whirl, showing that it holds on a rotational dex as readily as on a hippy one.',
+          'Symposium on a Whirl, showing it works on a circling dex just as on a Mirage.',
       },
       {
         slug:          'paradox_symposium_whirl',
-        modifierAdded: '+ Paradox (the PS stack)',
+        modifierAdded: '+ Paradox (PS)',
         rationale:
-          'Symposium combined with a second operator. Paradox switches sides between the dexes while Symposium keeps the support leg up throughout; this is the PS stack.',
+          'Symposium combined with Paradox, a pairing players call PS.',
       },
     ],
   },
   crossBase: {
     framingLine:
-      'The same no-plant constraint, used different ways. These show that Symposium is compositional rather than tied to one shape.',
+      'Symposium added to different tricks, showing it is not tied to one shape.',
     examples: [
       {
         slug:      'symposium_mirage',
@@ -484,15 +486,15 @@ const SYMPOSIUM_CONTENT: ModifierEducationInput = {
   },
   relatedModifiers: [
     {
-      name:  'paradox',
+      name:  'Paradox',
       prose: 'The hips pivot so the body switches sides around a dexterity. Players call the pair PS, Paradox Symposium.',
     },
     {
-      name:  'rooted',
-      prose: 'The opposite of Symposium: the setting foot plants and the other leg stays off the ground.',
+      name:  'Rooted',
+      prose: 'In Rooting, the setting foot stays on the ground while the other leg does the dex.',
     },
     {
-      name:  'spinning',
+      name:  'Spinning',
       prose: 'A full turn of the whole body, not a rule about planting. The two can be combined.',
     },
   ],
@@ -567,7 +569,7 @@ const GYRO_CONTENT: ModifierEducationInput = {
   },
   relatedModifiers: [
     {
-      name:  'spinning',
+      name:  'Spinning',
       prose: 'A full turn of the whole body, where Gyro is about a half turn.',
     },
     {
@@ -575,23 +577,23 @@ const GYRO_CONTENT: ModifierEducationInput = {
       prose: 'A full turn with your chest passing the bag first, where Gyro is about a half turn.',
     },
     {
-      name:  'paradox',
+      name:  'Paradox',
       prose: 'The hips pivot so the body switches sides around a dexterity, rather than the body turning. It can be combined with Gyro.',
     },
     {
       name:  'Symposium',
-      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Gyro.',
+      prose: 'You jump off your supporting foot and circle the bag with that same leg. It can be combined with Gyro.',
     },
     {
       name:  'Ducking',
       prose: 'Your head dips so the bag passes around your neck. It can be combined with Gyro.',
     },
     {
-      name:  'whirling',
+      name:  'Whirling',
       prose: 'A set in which a leg circles the bag in a Whirl as it rises. The leg does the circling, where Gyro turns the whole body about half way.',
     },
     {
-      name:  'swirling',
+      name:  'Swirling',
       prose: 'A set in which the setting foot swirls the bag, circling it across the body. The leg does the circling, where Gyro turns the whole body about half way.',
     },
   ],
@@ -667,32 +669,32 @@ const DIVING_CONTENT: ModifierEducationInput = {
   },
   relatedModifiers: [
     {
-      name:  'ducking',
+      name:  'Ducking',
       prose: 'The sister body operator: in a duck the bag passes around the neck, while in a dive it crosses over the opposite side of the neck and comes back down on the side it started from. The notation writes one DUCK and the other DIVE.',
     },
     {
-      name:  'zulu',
+      name:  'Zulu',
       prose: 'A ducking set: the bag passes over the side of your neck opposite the set, with a duck rather than a dive.',
     },
     {
-      name:  'weaving',
+      name:  'Weaving',
       prose: 'A ducking set in which the bag is caught on the same foot that set it.',
     },
     {
-      name:  'alpine',
+      name:  'Alpine',
       prose: 'A player name for a trick split into a rising half and a falling half by a duck or a dive, not a modifier of its own. The modifier inside is still ducking or diving.',
     },
     {
-      name:  'spinning',
+      name:  'Spinning',
       prose: 'A full turn of the whole body rather than a dive. It can be combined with Diving.',
     },
     {
-      name:  'paradox',
+      name:  'Paradox',
       prose: 'The hips pivot so the body switches sides around a dexterity. It can be combined with Diving.',
     },
     {
       name:  'Symposium',
-      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Diving.',
+      prose: 'You jump off your supporting foot and circle the bag with that same leg. It can be combined with Diving.',
     },
   ],
 };
@@ -709,9 +711,9 @@ const TAPPING_CONTENT: ModifierEducationInput = {
   slug:        'tapping',
   displayName: 'Tapping',
   pageTitle:   'Tapping',
-  pageSubtitle: 'A +1 modifier that adds a quick tap ahead of the base trick, leaving the underlying trick recognizable.',
+  pageSubtitle: 'A set worth 1 ADD: from a toe set, the other foot circles the bag once, from outside to inside, and the trick continues from there.',
   howItChangesBase:
-    'A Whirl becomes a Tapping Whirl and a Butterfly a Tapping Butterfly, the trick known as Tapdown; the same works on clipper, Drifter and other tricks.',
+    'A Whirl becomes a Tapping Whirl and a Butterfly a Tapping Butterfly, the trick known as Tapdown; the same works on Clipper, Drifter and other tricks.',
   progression: {
     anchorBaseLabel: 'on Butterfly',
     steps: [
@@ -719,31 +721,31 @@ const TAPPING_CONTENT: ModifierEducationInput = {
         slug:          'butterfly',
         modifierAdded: 'anchor (no Tapping yet)',
         rationale:
-          'The Butterfly dex on its own, with no tap ahead of it. Tapping will prepend a quick dexterity tap before this same dex.',
+          'Butterfly on its own, without the Tapping set.',
       },
       {
-        slug:          'tapping_butterfly',
+        slug:          'tapdown',
         modifierAdded: '+ Tapping',
         rationale:
-          'The tap added ahead of the Butterfly. The wing motion is unchanged; a quick toe-set dex now precedes it. The clearest single case for the operator.',
+          'Tapdown is Tapping Butterfly: the Tapping set followed by a Butterfly (4 ADD).',
       },
       {
         slug:          'tapping_whirl',
-        modifierAdded: '+ Tapping on a rotational base',
+        modifierAdded: '+ Tapping on a Whirl',
         rationale:
-          'The same tap ahead of a Whirl, showing it prepends onto a rotational base as readily as onto a wing motion.',
+          'Tapping Whirl: the Tapping set followed by a Whirl (4 ADD).',
       },
       {
         slug:          'tapping_double_leg_over',
-        modifierAdded: '+ Tapping on a longer base',
+        modifierAdded: '+ Tapping on a Double Leg Over',
         rationale:
-          'The tap ahead of a Double Leg-Over, showing it composes onto a longer dex chain while the base stays recognizable.',
+          'Tapping Double Leg Over: the Tapping set followed by a Double Leg Over (4 ADD).',
       },
     ],
   },
   crossBase: {
     framingLine:
-      'These examples illustrate how the same Tapping operator prepends its tap across different trick families.',
+      'The Tapping set added to tricks from different families.',
     examples: [
       {
         slug:      'tap',
@@ -769,19 +771,19 @@ const TAPPING_CONTENT: ModifierEducationInput = {
   },
   relatedModifiers: [
     {
-      name:  'ducking',
-      prose: 'Another +1 modifier, like Tapping, but your head dips so the bag passes around your neck instead of a tap.',
+      name:  'Ducking',
+      prose: 'Also worth 1 ADD, but a modifier rather than a set: your head dips so the bag passes around your neck.',
     },
     {
-      name:  'diving',
-      prose: 'Another +1 modifier, like tapping, but the bag passes over the opposite side of your neck instead of a tap.',
+      name:  'Diving',
+      prose: 'Also worth 1 ADD, but a modifier rather than a set: the bag passes over the opposite side of your neck.',
     },
     {
-      name:  'slapping',
+      name:  'Slapping',
       prose: 'A short toe-set sibling of Tapping in the same family; its circle goes from inside to outside, where Tapping\'s goes from outside to inside.',
     },
     {
-      name:  'quantum',
+      name:  'Quantum',
       prose: 'A toe set like Tapping\'s, in which the other foot circles the bag from inside to outside and the trick finishes on the other side.',
     },
     {
@@ -789,7 +791,7 @@ const TAPPING_CONTENT: ModifierEducationInput = {
       prose: 'The historical move-set list treats the Tapping set as Atomic finishing on the same side. That is another reading, not what Tapping is here.',
     },
     {
-      name:  'stepping',
+      name:  'Stepping',
       prose: 'A set, by contrast: Stepping changes how the trick opens, where Tapping adds a tap before the trick.',
     },
   ],
@@ -861,31 +863,31 @@ const INSPINNING_CONTENT: ModifierEducationInput = {
   },
   relatedModifiers: [
     {
-      name:  'spinning',
+      name:  'Spinning',
       prose: 'The same full turn with your back passing the bag first.',
     },
     {
-      name:  'gyro',
+      name:  'Gyro',
       prose: 'About a half turn of the whole body, where Inspinning is a full turn.',
     },
     {
-      name:  'paradox',
+      name:  'Paradox',
       prose: 'The hips pivot so the body switches sides around a dexterity, rather than the body turning. It can be combined with Inspinning.',
     },
     {
       name:  'Symposium',
-      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Inspinning.',
+      prose: 'You jump off your supporting foot and circle the bag with that same leg. It can be combined with Inspinning.',
     },
     {
       name:  'Ducking',
       prose: 'Your head dips so the bag passes around your neck. It can be combined with Inspinning.',
     },
     {
-      name:  'whirling',
+      name:  'Whirling',
       prose: 'A set in which a leg circles the bag in a Whirl as it rises. The leg does the circling, where Inspinning turns the whole body.',
     },
     {
-      name:  'swirling',
+      name:  'Swirling',
       prose: 'A set in which the setting foot swirls the bag, circling it across the body. The leg does the circling, where Inspinning turns the whole body.',
     },
   ],
@@ -954,6 +956,8 @@ export function buildModifierFamilyPage(
     };
   });
 
+  const conceptsLink = conceptsLinkForTerm(input.slug);
+
   return {
     slug:               input.slug,
     displayName:        input.displayName,
@@ -972,7 +976,8 @@ export function buildModifierFamilyPage(
       examples:    resolvedCrossBase,
     },
     relatedModifiers: input.relatedModifiers,
-    conceptsHref:     conceptsHrefForTerm(input.slug),
+    conceptsHref:     conceptsLink.href,
+    conceptsLabel:    conceptsLink.label,
     layerSource:      'observational',
     // Defaulted null here; the freestyle service overrides with the operator's
     // base-atom cross-link (it owns the atom<->operator map).

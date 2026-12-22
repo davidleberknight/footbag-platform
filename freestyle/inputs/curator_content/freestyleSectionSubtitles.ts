@@ -14,7 +14,7 @@
  */
 
 export const MOVEMENT_NOTATION_SUBTITLES: ReadonlyMap<string, string> = new Map([
-  ['bubba', 'Clipper-set illusion.'],
+  ['bubba', 'Clipper-set Illusion.'],
 ]);
 
 export const EXECUTION_NOTATION_SUBTITLES: ReadonlyMap<string, string> = new Map([

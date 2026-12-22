@@ -38,7 +38,6 @@ export interface StagedGlossaryTerm {
 
 const CONCEPTS = '/freestyle/concepts';
 const COMBO = '/freestyle/combo-analysis';
-const HISTORY = '/freestyle/history';
 const ADD_ANALYSIS = '/freestyle/add-analysis';
 
 export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
@@ -66,25 +65,25 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Trick',
     slug: 'trick',
-    definition: 'A recognized movement pattern that resolves to a defined outcome, usually a stall or a kick.',
-    moreHref: `${CONCEPTS}#tricks-sets-modifiers`, moreLabel: 'Tricks, sets, and modifiers',
+    definition: 'A named footbag movement or combination of movements, most often ending in a stall or a kick.',
+    moreHref: `${CONCEPTS}#tricks-sets-modifiers`, moreLabel: 'Tricks, Sets, and Modifiers',
   },
   {
     term: 'Component',
     slug: 'component',
-    definition: 'A building block of a trick: a contact, a dex, or a body movement.',
-    moreHref: `${CONCEPTS}#section-add-accounting`, moreLabel: 'ADD Accounting',
+    definition: 'A building block of a trick: a contact, a dex or a body movement.',
+    moreHref: `${CONCEPTS}#section-add-accounting`, moreLabel: 'ADD Philosophy',
   },
   {
     term: 'Contact',
     slug: 'contact',
     definition: 'A part of the body meeting the bag, defined by a surface plus a stall or a kick.',
-    moreHref: `${CONCEPTS}#section-surfaces`, moreLabel: 'Contact Surfaces & Stalls',
+    moreHref: `${CONCEPTS}#section-surfaces`, moreLabel: 'Contact Surfaces and Stalls',
   },
   {
     term: 'Set',
     slug: 'set',
-    definition: 'The launch action that begins a trick and positions the bag; also the named launch systems.',
+    definition: 'Sending the bag up, which places it for the rest of the trick; also a named set such as Pixie or Stepping, which adds a movement as the bag rises.',
     aliases: ['setting the bag', 'uptime set'],
     moreHref: '/freestyle/sets', moreLabel: 'Set Encyclopedia',
   },
@@ -109,26 +108,26 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Operator',
     slug: 'operator',
-    definition: 'A named set, body movement, or structural relationship that combines with a base trick to build a new named trick.',
+    definition: 'A named set, body movement or structural relationship that combines with a base trick to build a new named trick.',
     moreHref: '/freestyle/operators', moreLabel: 'Operators & Modifiers',
   },
   {
     term: 'Composition',
     slug: 'composition',
     definition: 'The premise that a trick is usually a base move with operators added, rather than one indivisible thing.',
-    moreHref: `${CONCEPTS}#section-composition`, moreLabel: 'Runs & Sequences',
+    moreHref: `${CONCEPTS}#compositional-premise`, moreLabel: 'Tricks as Formulas',
   },
   {
     term: 'Family',
     slug: 'family',
-    definition: 'A lineage of tricks that share a conserved terminal, the structure they land into.',
+    definition: 'A group of tricks that share the same ending.',
     moreHref: '/freestyle/tricks?view=family', moreLabel: 'Family list',
   },
   {
     term: 'Entry movement',
     slug: 'entry-movement',
-    definition: 'A foundational building block performed within tricks, never a terminal lineage of its own.',
-    moreHref: `${CONCEPTS}#section-core-concepts`, moreLabel: 'Movement Basics',
+    definition: 'A basic movement used inside other tricks that never forms a family of its own.',
+    moreHref: `${CONCEPTS}#section-core-concepts`, moreLabel: 'Tricks, Sets, and Modifiers',
   },
   {
     term: 'Body component',
@@ -138,22 +137,22 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'ADD',
     slug: 'add',
-    definition: 'Additional Degree of Difficulty, which counts scoring components and is not a direct measure of execution difficulty.',
+    definition: 'Additional Degree of Difficulty, a count of a trick’s scoring elements. Each scoring element adds one point to the calculated total. The published ADD remains official if the totals differ. ADD does not directly measure how hard a trick feels to perform. The IFPA rules use “adds” as short for “additions.”',
     aliases: ['ADDs', 'add count'],
-    moreHref: `${CONCEPTS}#section-add-accounting`, moreLabel: 'ADD Accounting',
+    moreHref: `${CONCEPTS}#section-add-accounting`, moreLabel: 'ADD Philosophy',
   },
   {
     term: 'ADD hunting',
     slug: 'add-hunting',
     definition: 'Chasing high-ADD tricks for the number alone.',
     aliases: ['ADD hunt'],
-    moreHref: `${CONCEPTS}#add-philosophy`, moreLabel: 'ADD philosophy',
+    moreHref: `${CONCEPTS}#add-philosophy`, moreLabel: 'ADD Philosophy',
   },
   {
     term: 'Technical name',
     slug: 'technical-name',
     definition: 'A trick named from the simplest named version of each of its components: Pixie Ducking Butterfly is the technical name of Phoenix.',
-    moreHref: `${CONCEPTS}#section-notation`, moreLabel: 'Trick naming and notation',
+    moreHref: `${CONCEPTS}#section-notation`, moreLabel: 'How Tricks Are Written and Scored',
   },
   {
     term: 'Nickname',
@@ -167,14 +166,14 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     slug: 'contact-surface',
     definition: 'Where the foot or body meets the bag.',
     aliases: ['surface'],
-    moreHref: `${CONCEPTS}#section-surfaces`, moreLabel: 'Contact Surfaces & Stalls',
+    moreHref: `${CONCEPTS}#section-surfaces`, moreLabel: 'Contact Surfaces and Stalls',
   },
   {
     term: 'Stall',
     slug: 'stall',
-    definition: 'Holding the bag still on a contact surface; older sources and the notation flag call this a delay.',
+    definition: 'Holding the bag still on a contact surface; the IFPA rules and the notation\'s [DEL] mark call this a delay.',
     aliases: ['delay', 'DEL'],
-    moreHref: `${CONCEPTS}#section-surfaces`, moreLabel: 'Contact Surfaces & Stalls',
+    moreHref: `${CONCEPTS}#section-surfaces`, moreLabel: 'Contact Surfaces and Stalls',
   },
   {
     term: 'Kick',
@@ -202,7 +201,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     slug: 'cross-body',
     definition: 'The working foot reaches across and works the bag behind the opposite leg, scored in notation as [XBD].',
     aliases: ['crossbody', 'xbd', 'XBD'],
-    moreHref: `${CONCEPTS}#term-clipper`, moreLabel: 'Cross-body in Freestyle Concepts',
+    moreHref: `${CONCEPTS}#term-clipper`, moreLabel: 'Clipper in Freestyle Concepts',
   },
   {
     term: 'Crank',
@@ -255,19 +254,19 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Direction',
     slug: 'direction',
-    definition: 'A dex travels inward or outward around the leg, and reversing it gives a different trick with its own name.',
+    definition: 'Which way the leg circles the bag, in or out. Reversing it usually gives a different named trick, as Mirage becomes Illusion.',
     moreHref: `${CONCEPTS}#section-dexterities`, moreLabel: 'Dexterities',
   },
   {
     term: 'In-dex',
     slug: 'in-dex',
-    definition: 'A dex that travels inward: the bag arcs toward the body\'s center line.',
+    definition: 'A dex in which the leg circles the bag from inside to outside, as in Mirage and Pickup.',
     moreHref: `${CONCEPTS}#term-in-dex`, moreLabel: 'In-dex in Freestyle Concepts',
   },
   {
     term: 'Out-dex',
     slug: 'out-dex',
-    definition: 'A dex that travels outward: the bag arcs away from the body\'s center line.',
+    definition: 'A dex in which the leg circles the bag from outside to inside, as in Illusion and Legover.',
     moreHref: `${CONCEPTS}#term-out-dex`, moreLabel: 'Out-dex in Freestyle Concepts',
   },
   {
@@ -278,14 +277,14 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Same-side',
     slug: 'same-side',
-    definition: 'The dex acts on the same leg as the most recent side-bearing component, written SAME or ss.',
+    definition: 'The dex is done with the same leg as the one named just before it in the notation, written SAME or ss.',
     aliases: ['ss', 'SAME'],
     moreHref: `${CONCEPTS}#term-same-side`, moreLabel: 'Relative-side relationships',
   },
   {
     term: 'Opposite',
     slug: 'opposite-side',
-    definition: 'The dex acts on the opposite leg from the most recent side-bearing component, written OP or op.',
+    definition: 'The dex is done with the other leg from the one named just before it in the notation, written OP or op.',
     aliases: ['op', 'OP', 'opposite side'],
     moreHref: `${CONCEPTS}#term-opposite-side`, moreLabel: 'Relative-side relationships',
   },
@@ -304,7 +303,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'X-Dex',
     slug: 'x-dex',
-    definition: 'An extra dexterity worth +1, scored wherever the operational notation carries the [XDEX] marker on a dex.',
+    definition: 'An extra +1 for a trick with two or more full dexes. The IFPA rules leave it out of official competition ADD; this dictionary counts it only where a trick\'s notation carries [XDEX].',
     aliases: ['Xdex', 'XDEX'],
     moreHref: `${CONCEPTS}#term-x-dex`, moreLabel: 'X-Dex in Freestyle Concepts',
   },
@@ -359,11 +358,8 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Pulled',
     slug: 'pulled',
-    definition: 'A set where the bag is dragged through an uptime dex or a spin before the intended component happens.',  },
-  {
-    term: 'Slurry',
-    slug: 'slurry',
-    definition: 'Synonym for a pulled set.',  },
+    definition: 'A set where the bag is dragged through an uptime dex or a spin before the intended component happens.',
+    aliases: ['slurry'],  },
   {
     term: 'Froggy',
     slug: 'froggy',
@@ -387,7 +383,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Seal',
     slug: 'seal',
-    definition: 'Hitting a trick with enough control to do something after it: a whirl sealed with a mirage.',
+    definition: 'Hitting a trick with enough control to do something after it: a Whirl sealed with a Mirage.',
     aliases: ['sealed'],
   },
   {
@@ -412,7 +408,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     slug: 'peak',
     definition: 'The top of the bag\'s flight, where uptime turns into downtime.',
     aliases: ['peaking'],
-    moreHref: `${CONCEPTS}#section-timing-sets`, moreLabel: 'Timing & Sets',
+    moreHref: `${CONCEPTS}#section-timing-sets`, moreLabel: 'Timing and Sets',
   },
   {
     term: 'Strong side',
@@ -436,45 +432,45 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     term: 'Uptime',
     slug: 'uptime',
     definition: 'The phase before the peak, while the bag is rising.',
-    moreHref: `${CONCEPTS}#section-timing-sets`, moreLabel: 'Timing & Sets',
+    moreHref: `${CONCEPTS}#section-timing-sets`, moreLabel: 'Timing and Sets',
   },
   {
     term: 'Midtime',
     slug: 'midtime',
-    definition: 'The phase at the peak, the brief no-plant moment.',
+    definition: 'The moment at the peak, when the bag hangs briefly before it falls.',
     aliases: ['hangtime'],
-    moreHref: `${CONCEPTS}#section-timing-sets`, moreLabel: 'Timing & Sets',
+    moreHref: `${CONCEPTS}#section-timing-sets`, moreLabel: 'Timing and Sets',
   },
   {
     term: 'Downtime',
     slug: 'downtime',
     definition: 'The phase after the peak, while the bag is falling toward the catch.',
-    moreHref: `${CONCEPTS}#section-timing-sets`, moreLabel: 'Timing & Sets',
+    moreHref: `${CONCEPTS}#section-timing-sets`, moreLabel: 'Timing and Sets',
   },
   {
     term: 'Attack',
     slug: 'attack',
-    definition: 'How quickly a player begins the next phase\'s component.',
-    moreHref: `${CONCEPTS}#term-attack`, moreLabel: 'Timing & Sets',
+    definition: 'How quickly a player starts the next part of a trick.',
+    moreHref: `${CONCEPTS}#term-attack`, moreLabel: 'Timing and Sets',
   },
   {
     term: 'Set realization',
     slug: 'set-realization',
-    definition: 'A dex performed as part of launching and positioning the bag.',
-    moreHref: `${CONCEPTS}#term-set-realization`, moreLabel: 'Timing & Sets',
+    definition: 'A dex that helps send and position the bag, as in the Quantum and Atomic sets.',
+    moreHref: `${CONCEPTS}#term-set-realization`, moreLabel: 'Timing and Sets',
   },
   {
     term: 'Standalone realization',
     slug: 'standalone-realization',
-    definition: 'A dex movement realized independently after the bag is launched and before the terminal.',
-    moreHref: `${CONCEPTS}#term-standalone-realization`, moreLabel: 'Timing & Sets',
+    definition: 'A dex that belongs to the trick itself, after the set and before the catch, as in Mirage.',
+    moreHref: `${CONCEPTS}#term-standalone-realization`, moreLabel: 'Timing and Sets',
   },
 
   // ── Provisional operators: these entries are each page's only way in ───
   {
     term: 'Symple',
     slug: 'symple',
-    definition: 'A historical token seen beside symposium in source material. Whether it names a distinct movement is unresolved.',
+    definition: 'A historical token seen beside Symposium in source material. Whether it names a distinct movement is unresolved.',
     moreHref: '/freestyle/modifier/symple', moreLabel: 'Symple modifier page',
   },
   {
@@ -486,7 +482,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Flying',
     slug: 'flying',
-    definition: 'A contact or trick performed with the whole body in the air, a no-stall body modifier.',
+    definition: 'A body modifier for a trick or contact performed in midair, as in the Flying Clipper kick.',
     aliases: ['flyer'],
     moreHref: '/freestyle/modifier/flying', moreLabel: 'Flying modifier page',
   },
@@ -495,8 +491,8 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Backside',
     slug: 'backside',
-    definition: 'Player shorthand for a trick with its downtime component made symposium.',
-    moreHref: '/freestyle/modifier/symposium', moreLabel: 'Symposium modifier page',
+    definition: 'A body modifier worth 1 ADD, as in Backside Magellan. Its precise movement is under review.',
+    moreHref: '/freestyle/modifier/backside', moreLabel: 'Backside',
   },
   {
     term: 'Alpine',
@@ -505,23 +501,21 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'LIMP',
     slug: 'limp',
-    definition: 'The four basic toe tricks as a group: Legover, Illusion, Mirage, and Pickup.',
-    moreHref: `${CONCEPTS}#section-core-concepts`, moreLabel: 'Movement Basics',
+    definition: 'The four basic toe tricks as a group: Legover, Illusion, Mirage and Pickup.',
+    moreHref: `${CONCEPTS}#section-core-concepts`, moreLabel: 'Tricks, Sets, and Modifiers',
   },
 
   // ── Strings, runs, and combinations ────────────────────────────────────
   {
     term: 'Run',
     slug: 'run',
-    definition: 'A continuous, unplanned flow of tricks linked one after another, counted in contacts.',
-    aliases: ['string'],
+    definition: 'One player\'s turn of play, made of one or more strings of linked tricks.',
     moreHref: `${COMBO}#run-quality`, moreLabel: 'Run quality in Combo Analysis',
   },
   {
     term: 'String notation',
     slug: 'string-notation',
     definition: 'Writing tricks out with an arrow between linked tricks: Mirage>Clipper>ss Legover.',
-    moreHref: COMBO, moreLabel: 'Combo Analysis',
   },
   {
     term: 'Combo',
@@ -540,7 +534,6 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     term: 'Unique',
     slug: 'unique',
     definition: 'A trick in a string or combo that has not already been done on that side of the body.',
-    moreHref: COMBO, moreLabel: 'Combo Analysis',
   },
   {
     term: 'Drill',
@@ -572,7 +565,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'BSOS',
     slug: 'bsos',
-    definition: '"Both sides one string": a trick done on both sides of the body within a single string; string and run name the same continuous sequence here, so BSOR describes the same achievement.',
+    definition: '"Both sides one string": a trick done on both sides of the body within a single string. BSOR, "both sides one run", is sometimes used in its place.',
     aliases: ['BSOR', 'bee sauce'],
   },
   {
@@ -583,7 +576,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Shuffle',
     slug: 'shuffle',
-    definition: 'A combo built by linking tricks that use uptime dexing sets.',
+    definition: 'A combo of linked tricks that each begin with a dexing set, such as Pixie or Fairy, as the bag rises.',
     aliases: ['shuffling'],
   },
 
@@ -597,8 +590,8 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Passback',
     slug: 'passback',
-    definition: 'Giving the previous player another turn instead of taking your own; also the name of a tutorial video series.',
-    moreHref: `${HISTORY}#institutions`, moreLabel: 'Institutions in Freestyle History',
+    definition: 'In a circle, giving the previous player another turn. In an IFPA circle contest, a pass-back is a second try for a player who drops, makes a basic kick or stall, or catches before linking two non-basic moves. Also the PassBack tutorial video series.',
+    moreHref: '/freestyle/media', moreLabel: 'Freestyle Media',
   },
 
   // ── ADD tiers and run quality ──────────────────────────────────────────
@@ -641,14 +634,14 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Genuine',
     slug: 'genuine',
-    definition: 'Guiltless play that uses no BOP tricks.',
+    definition: 'A Guiltless string that uses no BOP tricks.',
     aliases: ['Genuine Guiltless'],
     moreHref: `${COMBO}#run-quality-genuine`, moreLabel: 'Run quality in Combo Analysis',
   },
   {
     term: 'BOP',
     slug: 'bop',
-    definition: 'Butterfly, Osis, Paradox Mirage: the most basic guiltless tricks.',
+    definition: 'Butterfly, Osis and Paradox Mirage, three 3-ADD tricks that a Genuine string leaves out.',
     aliases: ['BOPs'],
     moreHref: `${COMBO}#run-quality-bop`, moreLabel: 'Run quality in Combo Analysis',
   },
@@ -657,28 +650,28 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Paradox',
     slug: 'paradox',
-    definition: 'A dexterity done from a set on one side, with the body switching to the opposite side to finish it; it adds 1 ADD, and notation marks it [PDX].',
+    definition: 'A hip pivot during a dex: the body switches to the other side, as if the set had come from the other leg. It adds 1 ADD; notation marks it [PDX].',
     aliases: ['PDX'],
-    moreHref: `${ADD_ANALYSIS}#how-add-is-built`, moreLabel: 'How ADD is built',
+    moreHref: `${CONCEPTS}#term-paradox-side`, moreLabel: 'Paradox in Freestyle Concepts',
   },
   {
     term: 'Unusual surface',
     slug: 'unusual-surface',
     definition: 'A move ended on a surface other than the inside, outside, toe or knee, such as the sole, heel or upper body; it adds 1 ADD, and notation marks it [UNS].',
     aliases: ['UNS'],
-    moreHref: `${ADD_ANALYSIS}#how-add-is-built`, moreLabel: 'How ADD is built',
+    moreHref: `${ADD_ANALYSIS}#how-add-is-built`, moreLabel: 'How ADD Is Built',
   },
   {
     term: 'Operational notation',
     slug: 'operational-notation',
-    definition: 'The token-by-token spelling of a trick, and the source of truth for what it scores.',
-    moreHref: `${CONCEPTS}#section-notation`, moreLabel: 'Operational notation',
+    definition: 'The step-by-step written form of a trick, from set to catch. Each scoring mark in it adds 1 ADD, though a trick\'s published ADD is the official one.',
+    moreHref: `${CONCEPTS}#section-notation`, moreLabel: 'How Tricks Are Written and Scored',
   },
   {
-    term: 'Jobs notation',
+    term: 'JOB notation',
     slug: 'jobs-notation',
     definition: 'The 1995 notation that describes a trick by the movement it is rather than the name it carries.',
-    aliases: ["Job's notation"],
-    moreHref: `${CONCEPTS}#jobs-notation`, moreLabel: 'Jobs notation',
+    aliases: ["Job's notation", 'Jobs notation'],
+    moreHref: `${CONCEPTS}#jobs-notation`, moreLabel: 'JOB Notation',
   },
 ];

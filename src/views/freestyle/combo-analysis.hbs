@@ -23,9 +23,9 @@
 <div class="wrapper">
 
   <p>
-    Freestyle isn't only single tricks; players link them into longer,
-    flowing runs. This page looks at how those sequences are built: what turns
-    a string of tricks into a combo worth watching.
+    Freestyle isn't only about individual tricks; players link them into
+    longer runs. This page explains the terms used to describe runs and shows
+    how ADD totals are calculated across example combos.
   </p>
 
   {{!-- Run-quality terminology ───────────────────────────────────────── --}}
@@ -60,8 +60,9 @@
     <div class="section-heading">
       <h2>Worked Examples</h2>
       <p class="section-intro">
-        Five short combos, from a simple pair to a long chain, and why each
-        one works.
+        Five example combos, from a pair of tricks to a seven-trick chain,
+        illustrate how ADD accumulates across a string. These are illustrative
+        examples, not sequences drawn from recorded runs.
       </p>
     </div>
 
@@ -72,12 +73,14 @@
         <pre class="combo-analysis-example-diagram" tabindex="0" role="region" aria-labelledby="{{anchorId}}-heading">{{diagram}}</pre>
         <p class="combo-analysis-example-total"><strong>{{totalLine}}</strong></p>
         <p class="combo-analysis-example-what">{{whatHappens}}</p>
+        {{#if whyItWorks.length}}
         <h4 class="combo-analysis-example-why-heading">Why This Architecture Works</h4>
         <ul class="combo-analysis-example-why">
           {{#each whyItWorks}}
           <li>{{this}}</li>
           {{/each}}
         </ul>
+        {{/if}}
       </li>
       {{/each}}
     </ol>

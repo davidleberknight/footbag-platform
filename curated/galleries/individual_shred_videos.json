@@ -1,7 +1,7 @@
 {
   "id": "gallery_individual_shred_videos",
   "name": "Individual Shred Videos",
-  "description": "Curated individual-player shred footage from the Big Add Posse, the invite-only roster of elite freestyle shredders. One representative clip per legend. Distinct from tutorials, trick demonstrations, and competition routines.",
+  "description": "Shred footage from the Big Add Posse, the invite-only roster of elite freestyle shredders, with one clip per legend.",
   "sortOrder": "caption_asc",
   "criteriaTags": [
     "#curated",

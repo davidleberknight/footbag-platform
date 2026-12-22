@@ -9,13 +9,13 @@
  * entry renders nothing.
  */
 export const ABOUT_DERIVATIVES: Readonly<Record<string, string>> = {
-  torque: 'Major 5-ADD derivatives include Mobius (gyro torque) and Paradox Torque.',
+  torque: 'Major 5-ADD derivatives include Mobius (Gyro Torque) and Paradox Torque.',
 };
 
 export const ABOUT_NAMING_NOTES: Readonly<Record<string, string>> = {
   butterfly:
-    'Infinity is a community name for the clipper-set butterfly: a butterfly launched from a clipper set. ' +
-    'It names that clipper-set form specifically, so the dictionary preserves Infinity as a historical name rather than listing it among butterfly\'s plain aliases.',
+    'Infinity is a community name for the clipper-set Butterfly: a Butterfly launched from a clipper set. ' +
+    'It names that clipper-set form specifically, so the dictionary preserves Infinity as a historical name rather than listing it among Butterfly\'s plain aliases.',
 };
 
 export function getAboutDerivatives(slug: string): string | null {

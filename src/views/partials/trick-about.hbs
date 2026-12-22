@@ -30,16 +30,16 @@
 
   <dl>
 
-    {{!-- One "How it's built" row: the derived base-chain build path in
+    {{!-- One "How It's Built" row: the derived base-chain build path in
          build-path language (which already names the parent), else a bare
          base-trick link. The build path supersedes the separate Base trick row
          so the lineage is stated once. ADD arithmetic stays in ADD analysis. --}}
     {{#if content.buildPath}}
-    <dt>How it's built</dt>
+    <dt>How It's Built</dt>
     <dd data-build-path>{{content.buildPath}}</dd>
     {{else if content.dictEntry.baseTrick}}
       {{#unless content.modifierLayering}}
-      <dt>Base trick</dt>
+      <dt>Base Trick</dt>
       <dd>
         {{#if content.dictEntry.baseTrickHref}}
           <a href="{{content.dictEntry.baseTrickHref}}">{{content.dictEntry.baseTrickName}}</a>
@@ -52,7 +52,7 @@
     {{/if}}
 
     {{#if content.dictEntry.aliases.length}}
-    <dt>Also known as</dt>
+    <dt>Also Known As</dt>
     <dd>{{#each content.dictEntry.aliases}}{{#unless @first}}, {{/unless}}{{this}}{{/each}}</dd>
     {{/if}}
 

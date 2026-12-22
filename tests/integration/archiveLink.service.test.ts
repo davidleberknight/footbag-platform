@@ -192,3 +192,13 @@ describe('the public concepts page links the archived move list', () => {
     expect(res.text).toContain('href="https://archive.example.test/newmoves/listall/"');
   });
 });
+
+describe('the public Emerging Vocabulary page links the archived move list', () => {
+  it('gives a signed-out visitor the footbag.org source line\'s link to the archived move list', async () => {
+    // The source line names footbag.org's trick lists; without the link a
+    // visitor has no way to the list the names were taken from.
+    const res = await request(createApp()).get('/freestyle/emerging-vocabulary');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('href="https://archive.example.test/newmoves/listall/"');
+  });
+});

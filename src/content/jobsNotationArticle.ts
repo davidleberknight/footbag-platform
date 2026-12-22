@@ -26,7 +26,7 @@ export const JOBS_NOTATION_ARTICLE = {
     'Break a trick down. You get a series of movements preceded by a set and followed by a catch (or kick). The set and catch options are few and easily listable. The series of movements, though allowing of more variation, are similarly listable. Represented as a formula, this information provides us with the means to logically generate trick variations. As the precision of the formula increases, that is, as more of the finite number of basic movements are incorporated into the formula, we approach the specification of every trick possible. Consider the following:',
   ],
   baseFormula:
-    '(toe | clip) >\n[(same | op)(in | out) dexterity]* >\n(same | op)(toe | clip)',
+    '(toe | clip) >\n[(same | op)(in | out)dexterity]* >\n(same | op)(toe | clip)',
   symbols: [
     { symbol: 'same, op', meaning: 'always relative to the leg previously referred to' },
     { symbol: 'in', meaning: 'inside' },
@@ -47,9 +47,9 @@ export const JOBS_NOTATION_ARTICLE = {
     { name: 'Flurry', notation: 'clip > op in dex > same in dex > op out dex > same toe', slug: 'flurry' },
   ] as JobsNotationExample[],
   modifiersIntro:
-    'Only slight modifications are needed to account for other modifiers and their associated possibilities. For example, Pogo, Symposium, Spinning, and Gyro moves can be formed by adding "(no plant while)" and "(forward | backward) spin". The formula,',
+    'Only slight modifications are needed to account for other modifiers and their associated possibilities. For example, Pogo, Symposium, Spinning, and Gyro moves can be formed by adding "(no plant while)" and "(forward | backward)spin". The formula,',
   modifierFormula:
-    '(toe | clip) >\n[(no plant while)]\n[(same | op)(in | out) dexterity | (for | back) spin]* >\n(same | op)(toe | clip)',
+    '(toe | clip) >\n[(no plant while)]\n[(same | op)(in | out)dexterity | (for | back)spin]* >\n(same | op)(toe | clip)',
   modifierExampleIntro: 'describes variations such as:',
   modifierExamples: [
     {

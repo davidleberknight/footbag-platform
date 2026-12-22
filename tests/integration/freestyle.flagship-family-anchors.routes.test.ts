@@ -190,8 +190,8 @@ describe('flagship anchors — universal notation card renders', () => {
       expect(res.text).toMatch(/operational-notation-display"[^>]*aria-label="Execution notation"/);
       expect(res.text).toMatch(/<h2>Execution Notation<\/h2>/);
       // Difficulty section: the value, then the derivation behind it.
-      expect(res.text).toMatch(/trick-add-analysis"[^>]*aria-label="Difficulty"/);
-      expect(res.text).toMatch(/<dt>Difficulty<\/dt>/);
+      expect(res.text).toMatch(/trick-add-analysis"[^>]*aria-label="ADD"/);
+      expect(res.text).toMatch(/<dt>ADD<\/dt>/);
       expect(res.text).toMatch(/class="trick-add-analysis-derivation"/);
     },
   );
@@ -213,13 +213,13 @@ describe('base-family paragraph appears on the family-anchor page only', () => {
   it('the mirage base page renders the base-family paragraph', async () => {
     const res = await page('/freestyle/tricks/mirage');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('The mirage is the foundational 2-ADD dex base');
+    expect(res.text).toContain('Mirage is a 2-ADD trick that many other tricks build on');
   });
 
   it('a mirage derivative does NOT repeat the base-family paragraph', async () => {
     const res = await page('/freestyle/tricks/paradox_mirage');
     expect(res.status).toBe(200);
-    expect(res.text).not.toContain('The mirage is the foundational 2-ADD dex base');
+    expect(res.text).not.toContain('Mirage is a 2-ADD trick that many other tricks build on');
   });
 
   it('a whirl derivative does NOT repeat the whirl base-family paragraph', async () => {
@@ -241,13 +241,13 @@ describe('compact structural-fact block', () => {
     expect(res.status).toBe(200);
     const block = blockOf(res.text);
     expect(block).not.toBe('');
-    expect(block).toContain('Family base');
+    expect(block).toContain('Family Base');
     expect(block).toContain('href="/freestyle/tricks/mirage"');
     expect(block).toContain('Modifier');
     expect(block).toContain('href="/freestyle/modifier/paradox"');
     // Each classification carries a one-line beginner explanation.
     expect(block).toContain('structural-fact-note');
-    expect(block).toContain('The hips pivot on a single dexterity');
+    expect(block).toContain('A hip pivot during a dex that switches your body to the other side');
     // No row for a grouping the dictionary does not offer a view of.
     expect(block).not.toMatch(/Movement system|Movement neighborhood/);
     expect(block).not.toContain('>observational<');
@@ -259,7 +259,7 @@ describe('compact structural-fact block', () => {
     const block = blockOf(res.text);
     // mirage is its own family base, so the block (if present) carries no
     // Family base row pointing at itself.
-    expect(block).not.toContain('Family base');
+    expect(block).not.toContain('Family Base');
   });
 
   it('a folk-named compound with no DB modifier link recovers its modifiers from the operator', async () => {

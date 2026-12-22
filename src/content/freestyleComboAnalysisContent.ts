@@ -57,22 +57,23 @@ const RUN_QUALITY_INTRO =
   'These describe the difficulty floor of a string, an unbroken chain of linked tricks, ' +
   'not the difficulty of any individual trick. A "guiltless" string means every trick ' +
   'in it cleared the 3-ADD threshold; the first trick below 3 ends the string. The IFPA ' +
-  'rules name Tiltless, Guiltless and Tripless; Fearless, Beastly and Godly are community ' +
-  'terms that carry the idea higher.';
+  'rules define Tiltless, Guiltless and Tripless; Fearless, Beastly and Godly are community ' +
+  'terms that extend the same idea. The IFPA rules also define a run, run density and ' +
+  'Shred. Genuine and BOP are community terms, and Sick 3 is a competition format.';
 
 export const RUN_QUALITY_ENTRIES: readonly ComboAnalysisRunQualityEntry[] = [
-  { anchorId: 'run-quality-tiltless',  term: 'Tiltless',  definition: 'Every trick in the string reaches at least ADD 2.' },
-  { anchorId: 'run-quality-guiltless', term: 'Guiltless', definition: 'Every trick reaches at least ADD 3.' },
-  { anchorId: 'run-quality-tripless',  term: 'Tripless',  definition: 'Every trick reaches at least ADD 4.' },
-  { anchorId: 'run-quality-fearless',  term: 'Fearless',  definition: 'Every trick reaches at least ADD 5.' },
-  { anchorId: 'run-quality-beastly',   term: 'Beastly',   definition: 'Every trick reaches at least ADD 6.' },
-  { anchorId: 'run-quality-godly',     term: 'Godly',     definition: 'Every trick reaches at least ADD 7. Aspirational; rarely sustained.' },
-  { anchorId: 'run-quality-genuine',   term: 'Genuine',   definition: 'Guiltless excluding BOP tricks.' },
-  { anchorId: 'run-quality-bop',       term: 'BOP',       definition: 'Butterfly, Osis, Paradox Mirage (a named exception set used in Genuine derivation).' },
-  { anchorId: 'format-sick3',          term: 'Sick3',     definition: 'Three tricks linked into one string, scored mainly on difficulty.' },
-  { anchorId: 'format-shred-30',       term: 'Shred:30',  definition: 'A timed technical scoring format.' },
-  { anchorId: 'concept-density',       term: 'Density',   definition: 'Average ADD per trick across a run; the metric that distinguishes concentration from breadth strategies.' },
-  { anchorId: 'concept-run',           term: 'Run',       definition: 'A continuous performance unit. Two to three minutes in a routine; three tricks in Sick3; one timed window in Shred:30.' },
+  { anchorId: 'run-quality-tiltless',  term: 'Tiltless',  definition: 'Every trick in the string reaches at least 2 ADD.' },
+  { anchorId: 'run-quality-guiltless', term: 'Guiltless', definition: 'Every trick reaches at least 3 ADD.' },
+  { anchorId: 'run-quality-tripless',  term: 'Tripless',  definition: 'Every trick reaches at least 4 ADD.' },
+  { anchorId: 'run-quality-fearless',  term: 'Fearless',  definition: 'Every trick reaches at least 5 ADD.' },
+  { anchorId: 'run-quality-beastly',   term: 'Beastly',   definition: 'Every trick reaches at least 6 ADD.' },
+  { anchorId: 'run-quality-godly',     term: 'Godly',     definition: 'Every trick reaches at least 7 ADD.' },
+  { anchorId: 'run-quality-genuine',   term: 'Genuine',   definition: 'A Guiltless string that uses no BOP tricks.' },
+  { anchorId: 'run-quality-bop',       term: 'BOP',       definition: 'Butterfly, Osis and Paradox Mirage, three 3-ADD tricks that a Genuine string leaves out.' },
+  { anchorId: 'format-sick3',          term: 'Sick 3',    definition: 'A competition format in which players link three tricks into a single string, judged primarily on difficulty.' },
+  { anchorId: 'format-shred-30',       term: 'Shred',     definition: 'A timed competition, normally lasting 30 seconds, scored on total ADD, contacts and the number of different tricks performed.' },
+  { anchorId: 'concept-density',       term: 'Run Density', definition: 'How hard a run\'s tricks are to link, each set straight from the end of the one before.' },
+  { anchorId: 'concept-run',           term: 'Run',       definition: 'One or more strings, separated by kicks, delays, drops or hand catches.' },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -82,63 +83,43 @@ export const RUN_QUALITY_ENTRIES: readonly ComboAnalysisRunQualityEntry[] = [
 const WORKED_EXAMPLES: readonly ComboAnalysisWorkedExample[] = [
   {
     anchorId:    'example-canonical-pair',
-    title:       'Example 1: Blurry Whirl → Whirl (opener to closer)',
+    title:       'Example 1: Blurry Whirl → Whirl',
     diagram:     'blurry whirl  →  whirl\n   5 ADD          3 ADD',
-    totalLine:   'Total: 8 ADD across 2 tricks (density 4.0)',
-    whatHappens: 'The player opens with a high-ADD rotational element (Blurry Whirl, 5 ADD), then resolves to Whirl\'s stable clipper-stall landing.',
-    whyItWorks:  [
-      'Difficulty announcement: opening with the high-ADD element signals competitive intent immediately. The judge sees the commitment in the first beat.',
-      'Risk management: resolving to Whirl gives the body a stable termination on a familiar surface. The hardest moment of the combo is also the moment when fatigue is lowest.',
-      'Mechanical compatibility: both tricks live in the Whirl family; the body position at the end of Blurry Whirl flows directly into Whirl\'s entry.',
-    ],
+    totalLine:   'Total: 8 ADD across two tricks, averaging 4 ADD per trick',
+    whatHappens: 'Blurry Whirl (5 ADD) is followed by Whirl (3 ADD). Both are in the Whirl family.',
+    whyItWorks:  [],
   },
   {
     anchorId:    'example-walking-ladder',
-    title:       'Example 2: Smear → Dimwalk → Ripwalk (the walking ladder)',
-    diagram:     'smear  →  dimwalk  →  ripwalk  →  (resolution)\n           4 ADD       4 ADD',
-    totalLine:   'Total: 8+ ADD across 3+ tricks (density ~3.0)',
-    whatHappens: 'A walking-trick chain. Smear opens with a low-ADD movement, Dimwalk extends through a 4-ADD throughput, Ripwalk continues the walking pattern, and the chain typically resolves to a rotational element afterward.',
-    whyItWorks:  [
-      'Throughput pacing: Dimwalk has high outbound transition count and low inbound count. Players reach for it specifically because it leads somewhere.',
-      'Family consistency: the walking family (Smear / Dimwalk / Ripwalk / Parkwalk) shares mechanical conventions; chaining within a family reduces cognitive load mid-sequence.',
-      'Resolution flexibility: the chain doesn\'t commit to a specific terminus; the player chooses Whirl, Blur, or another rotational element based on body state at exit.',
-    ],
+    title:       'Example 2: Smear → Dimwalk → Ripwalk',
+    diagram:     'smear  →  dimwalk  →  ripwalk\n3 ADD      4 ADD      4 ADD',
+    totalLine:   'Total: 11 ADD across three tricks, averaging approximately 3.7 ADD per trick',
+    whatHappens: 'Smear (3 ADD) is followed by Dimwalk (4 ADD) and Ripwalk (4 ADD). Each trick contains two consecutive dexterities.',
+    whyItWorks:  [],
   },
   {
     anchorId:    'example-cross-family-launch',
-    title:       'Example 3: Butterfly → Blurry Whirl (cross-family launch)',
-    diagram:     'butterfly   →   blurry whirl   →   (resolution)\n  3 ADD            5 ADD',
-    totalLine:   'Total: 8+ ADD across 2+ tricks',
-    whatHappens: 'Butterfly opens at moderate ADD, then the player escalates immediately to Blurry Whirl. The chain extends with whatever resolution the body permits.',
-    whyItWorks:  [
-      'Setup that creates space: Butterfly\'s mechanics free the body for the high-rotation entry that Blurry Whirl demands. Without an entry move, Blurry Whirl is much harder to initiate cleanly.',
-      'Cross-family transition: Butterfly and Blurry Whirl are in different families. The chain demonstrates compositional vocabulary mastery; players prove they can move between movement systems within a single sequence.',
-      'Difficulty escalation: unlike Example 1\'s flat 5→3 architecture, this opens at 3 and escalates to 5, a "rising" sequence.',
-    ],
+    title:       'Example 3: Butterfly → Blurry Whirl',
+    diagram:     'butterfly   →   blurry whirl\n  3 ADD            5 ADD',
+    totalLine:   'Total: 8 ADD across two tricks, averaging 4 ADD per trick',
+    whatHappens: 'Butterfly (3 ADD) is followed by Blurry Whirl (5 ADD). They are in different families, Butterfly and Whirl.',
+    whyItWorks:  [],
   },
   {
     anchorId:    'example-difficulty-stacking',
-    title:       'Example 4: Food Processor → Mobius (difficulty stacking)',
+    title:       'Example 4: Food Processor → Mobius',
     diagram:     'food processor  →  mobius\n   6 ADD             5 ADD',
-    totalLine:   'Total: 11 ADD across 2 tricks (density 5.5; no recovery between)',
-    whatHappens: 'Two ultra-high-ADD tricks chained back-to-back with no low-ADD recovery between. The player commits to maximum difficulty across both positions.',
-    whyItWorks:  [
-      'No recovery slot: most high-ADD sequences insert a stabilizer (whirl → whirl, legover → legover) between two hard tricks. This sequence skips that.',
-      'Compound fatigue: Mobius (Gyro Torque) demands precise rotational control immediately after Food Processor (Blurry Symposium Whirl). The transition window is tight.',
-      'One-miss collapse: concentration strategy at its extreme. Either both tricks land or the sequence fails entirely.',
-    ],
+    totalLine:   'Total: 11 ADD across two tricks, averaging 5.5 ADD per trick',
+    whatHappens: 'Food Processor (Blurry Blender, 6 ADD) is followed directly by Mobius (5 ADD), with no lower-ADD trick between them.',
+    whyItWorks:  [],
   },
   {
     anchorId:    'example-breadth-via-length',
-    title:       'Example 5: A long breadth chain (breadth via length)',
+    title:       'Example 5: A Seven-Trick Chain',
     diagram:     'butterfly → whirl → osis → dimwalk → osis → butterfly → swirl\n    3        3       3        4       3        3         3',
-    totalLine:   'Seven tricks of 3 or 4 ADD: the total comes from length.',
-    whatHappens: 'No modifier compounds and no maximum-ADD elements: the total comes from sequence length rather than per-trick difficulty.',
-    whyItWorks:  [
-      'Recovery built in: the two Osis positions let the body reset mid-chain.',
-      'Rotational anchor: the chain alternates between Butterfly-family and Whirl/Swirl-family elements, keeping rotational continuity.',
-      'Composure as the bottleneck: the risk is fatigue or distraction across seven elements, not peak technical demand.',
-    ],
+    totalLine:   'Total: 22 ADD across seven tricks, averaging approximately 3.1 ADD per trick',
+    whatHappens: 'Every trick is 3 or 4 ADD, so the total comes from the length of the chain rather than from any one trick. The chain moves through the Butterfly, Whirl, Osis and Swirl families.',
+    whyItWorks:  [],
   },
 ];
 
@@ -147,7 +128,7 @@ const WORKED_EXAMPLES: readonly ComboAnalysisWorkedExample[] = [
 // ─────────────────────────────────────────────────────────────────────────
 
 const CROSS_LINKS: readonly ComboAnalysisCrossLink[] = [
-  { href: '/freestyle/add-analysis', label: 'ADD Accounting & Analysis', description: 'how a single trick\'s ADD is built.' },
+  { href: '/freestyle/add-analysis', label: 'ADD Analysis', description: 'how a single trick\'s ADD is built.' },
   { href: '/freestyle/tricks',       label: 'Trick Dictionary',          description: 'every trick, by ADD, family, set or modifier.' },
   { href: '/freestyle/history',      label: 'Freestyle History',         description: 'the eras and the players who shaped them.' },
 ];

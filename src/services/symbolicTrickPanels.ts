@@ -57,12 +57,12 @@ const CTA_DEFINITIONS: readonly {
     applies: (t) => effectiveBase(t) === 'butterfly',
   },
   {
-    label:   'Spinning Modifier Educational Page',
+    label:   'Spinning',
     href:    () => '/freestyle/modifier/spinning',
     applies: (t) => t.modifierSlugs.includes('spinning'),
   },
   {
-    label:   'Spinning Modifier Educational Page',
+    label:   'Spinning',
     href:    () => '/freestyle/modifier/spinning',
     applies: (t) => effectiveBase(t) === 'whirl',
   },

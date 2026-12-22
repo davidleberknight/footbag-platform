@@ -705,6 +705,9 @@ export interface NamedGalleryListContent {
 // has content, so the page never offers a folder it cannot open.
 export interface FreestyleMediaFolderView {
   label: string;
+  // The card's button label, "Watch" plus the card's own title, so each
+  // button names the folder it opens and no two buttons share a label.
+  watchLabel: string;
   description: string;
   itemCount: number;
   href: string;
@@ -1822,7 +1825,7 @@ export const mediaService = {
           // only when that section has clips to show.
           if ('pageSection' in f) {
             return foundations
-              ? [{ label: f.label, description: f.description, itemCount: foundations.tiles.length, href: `#${foundations.sectionId}` }]
+              ? [{ label: f.label, watchLabel: `Watch ${f.label}`, description: f.description, itemCount: foundations.tiles.length, href: `#${foundations.sectionId}` }]
               : [];
           }
           const g = byId.get(f.galleryId);
@@ -1836,7 +1839,7 @@ export const mediaService = {
           ).map((t) => t.id);
           const itemCount = countGalleryItemsByCriteria(tagIds, excludeTagIds);
           if (itemCount === 0) return [];
-          return [{ label: f.label, description: g.description, itemCount, href: `/media/${g.id}` }];
+          return [{ label: f.label, watchLabel: `Watch ${f.label}`, description: g.description, itemCount, href: `/media/${g.id}` }];
         }),
       })).filter((section) => section.folders.length > 0);
       const browseByHashtag = hashtagBrowseLink(FREESTYLE_HASHTAG, 'Browse All Freestyle Media by Hashtag');
@@ -1847,7 +1850,7 @@ export const mediaService = {
           pageKey: 'freestyle_media',
           title: 'Freestyle Media',
           intro:
-            'Tutorials and demos, records footage, curated trick videos, and individual shred clips.',
+            'Freestyle videos: tutorials, trick demos, record runs and shred clips.',
         },
         content: { sections, foundations, browseByHashtag },
       };

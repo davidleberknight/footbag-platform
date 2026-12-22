@@ -1,7 +1,7 @@
 {
   "id": "gallery_shred_global",
   "name": "Shred Global",
-  "description": "Per-trick instructional videos from the Shred Global community \u2014 named-trick tutorials by reputable players.",
+  "description": "Per-trick tutorials from the Shred Global community, taught by respected players.",
   "sortOrder": "caption_asc",
   "criteriaTags": [
     "#curated",

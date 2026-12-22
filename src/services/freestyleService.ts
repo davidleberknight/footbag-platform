@@ -685,14 +685,14 @@ function buildFreestyleByNumbers(
 
   const unknownDex = dex.get('Unknown') ?? 0;
   const cards: FreestyleByNumbersCard[] = [
-    { key: 'difficulty', eyebrow: 'How layered are tricks?', title: 'ADD',
+    { key: 'difficulty', eyebrow: 'How many scoring elements do tricks have?', title: 'ADD',
       href: '/freestyle/tricks?view=add', footnote: null, bars: ordered(add, ['1', '2', '3', '4', '5', '6', '7', '8']) },
     // Summary-only: no dictionary view groups tricks by dex count, so this card
     // carries no link. No "Unknown" bar: a trick with no notation has no
     // countable dex, and the page note carries the pending-notation count. The
     // count is of [DEX] tokens in the notation, so a set's own dexes are
     // included, which the footnote says.
-    { key: 'dexterity', eyebrow: 'How many dexes define tricks?', title: 'Dexterity',
+    { key: 'dexterity', eyebrow: 'How many dexes do tricks have?', title: 'Dexterity',
       href: null, footnote: 'Dex counts include dexes contributed by the set, as written in the trick notation.',
       bars: ordered(dex, ['0', '1', '2', '3+']) },
     // "Entry elements" by design: this chart counts what a trick begins with
@@ -835,16 +835,7 @@ export interface FreestyleMoveLabel {
 }
 
 export interface HoldenCompilationView {
-  /**
-   * Source provenance, rendered above the table rather than in a footer: this
-   * section reproduces a community compilation, and a reader must meet that
-   * fact before the classifications rather than after them.
-   */
-  provenance: {
-    sourceNote:   string;
-    groupingNote: string;
-  };
-  basicSets:          FreestyleMoveLabel[];
+  basicSets:         FreestyleMoveLabel[];
   spinningVariants:   FreestyleMoveLabel[];
   whirlSwirlVariants: FreestyleMoveLabel[];
   unsVariants:        FreestyleMoveLabel[];
@@ -2100,7 +2091,7 @@ export interface FreestyleFamilyGroup {
   // for a root family.
   branchParentName: string | null;
   // The same cards, partitioned into operator-rung bands (base forms, then
-  // 1 operator / 2 operators / 3+ operators) so the section reads as a
+  // 1 Operator / 2 Operators / 3 or More Operators) so the section reads as a
   // progression. Cards remain available flat above for non-rung consumers.
   rungGroups: FreestyleFamilyRungGroup[];
   // True when the family spans more than one rung band (so the template shows
@@ -2110,8 +2101,8 @@ export interface FreestyleFamilyGroup {
 
 // One operator-rung band within a family section.
 export interface FreestyleFamilyRungGroup {
-  rung: number;     // 0 = base forms; 3 also covers 4+ (the "3+ operators" band)
-  // "1 operator" | "2 operators" | "3+ operators"; null for the base-form band,
+  rung: number;     // 0 = base forms; 3 also covers 4+ (the "3 or More Operators" band)
+  // "1 Operator" | "2 Operators" | "3 or More Operators"; null for the base-form band,
   // which opens the section and needs no heading.
   label: string | null;
   cards: DictionaryTrickCard[];
@@ -2629,6 +2620,8 @@ export interface FreestyleObservationalContent {
   operatorsLink:       { label: string; href: string };
   addAnalysisLink:     { label: string; href: string };
   isEmpty:             boolean;
+  /** The archived footbag.org move list; null when the deployment has no archive. */
+  moveListArchiveHref: string | null;
 }
 
 // Internal (admin) Emerging Vocabulary workbench: the James decision packet
@@ -4373,7 +4366,7 @@ function applyDictionaryFamilyFilter<T extends { trick_family: string | null }>(
 // Family-slug → optional cross-link label to the family's own page, which owns
 // the family's progression. Shown only while that family has a page.
 const FAMILY_CROSS_LINK_LABELS: Record<string, string | undefined> = {
-  butterfly: 'Butterfly family: how the walking tricks branch',
+  butterfly: 'Butterfly Family Page',
 };
 
 function familyCrossLink(familySlug: string): { label: string; href: string } | null {
@@ -4424,9 +4417,9 @@ function buildFamilyGroup(
   // base-form band, which opens the section unlabelled.
   const rungBandOf = (n: number): { rung: number; label: string | null } =>
     n <= 0 ? { rung: 0, label: null }
-    : n === 1 ? { rung: 1, label: '1 operator' }
-    : n === 2 ? { rung: 2, label: '2 operators' }
-    : { rung: 3, label: '3+ operators' };
+    : n === 1 ? { rung: 1, label: '1 Operator' }
+    : n === 2 ? { rung: 2, label: '2 Operators' }
+    : { rung: 3, label: '3 or More Operators' };
   const rungGroups: FreestyleFamilyRungGroup[] = [];
   sorted.forEach((r, i) => {
     const band = rungBandOf(rungOf(r.slug));
@@ -5233,7 +5226,7 @@ export const freestyleService = {
       },
       content: {
         introSegments: [
-          { text: 'These are freestyle trick records. The official records are on the ' },
+          { text: 'This page lists documented freestyle trick records. Records for consecutive kicks are listed separately on the ' },
           { text: 'Consecutives page', href: '/consecutives' },
           { text: '.' },
         ],
@@ -6064,16 +6057,14 @@ export const freestyleService = {
       seo: {
         title: 'Freestyle Competition',
         description:
-          'Freestyle footbag competition history: the events, eras, and documented ' +
-          'results that have shaped the sport since 1980.',
+          'Freestyle footbag competition formats and the players with the most world titles.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_competition',
         title:      'Freestyle Competition',
         intro:
-          'Freestyle competition has evolved through decades of events, routines, ' +
-          'and documented results.',
+          'The judged freestyle formats and the players with the most world titles.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -6081,8 +6072,8 @@ export const freestyleService = {
       content: {
         formats,
         worldChampions,
-        dataNote: 'Freestyle singles only (Open, Intermediate, and Women\'s divisions), from ' +
-                  'documented event results.',
+        dataNote: 'Freestyle singles only, from documented World Footbag Championships ' +
+                  'results. Intermediate and novice divisions are not counted.',
       },
     };
   },
@@ -6113,13 +6104,13 @@ export const freestyleService = {
     return {
       seo: {
         title: 'Freestyle Partnerships',
-        description: 'Top freestyle doubles partnerships in footbag history.',
+        description: 'Freestyle doubles pairs ranked by how often they competed together.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_partnerships',
         title:      'Freestyle Partnerships',
-        intro:      'The most significant doubles partnerships in freestyle footbag, ranked by competitive appearances.',
+        intro:      'Freestyle doubles pairs ranked by how often they competed together.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -6127,7 +6118,7 @@ export const freestyleService = {
       content: {
         allRanked,
         totalShown: allRanked.length,
-        dataNote: 'Freestyle doubles and team routines only. Trick contests, shred, and circle contests are excluded.',
+        dataNote: 'Only documented freestyle doubles results are counted.',
       },
     };
   },
@@ -6548,9 +6539,8 @@ export const freestyleService = {
       : null;
     const familyFilterIntro = activeFamily && activeFamilyName
       ? `The ${activeFamilyName} family: ${canonicalCount} ${plural(canonicalCount, 'trick', 'tricks')}. `
-        + `These tricks all finish with ${/^[aeiou]/i.test(activeFamilyName) ? 'an' : 'a'} `
-        + `${activeFamilyName.toLowerCase()}; their sets, modifiers, and ADD values vary, but the `
-        + 'ending stays the same.'
+        + `Each ends in ${/^[aeiou]/i.test(activeFamilyName) ? 'an' : 'a'} `
+        + `${activeFamilyName}; the set, modifiers and ADD vary.`
       : null;
 
     return {
@@ -6562,13 +6552,13 @@ export const freestyleService = {
           ? `${addTier}-ADD tricks in the freestyle footbag Trick Dictionary: ` +
             `${tierCardCount} documented at this ADD level.`
           : `The freestyle footbag Trick Dictionary: ${canonicalCount} named tricks, ` +
-            'browsable by difficulty, family, set, and modifier.',
+            'browsable by ADD, family, set or modifier.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_tricks_index',
         title:      'Trick Dictionary',
-        intro:      'The movement vocabulary of freestyle footbag.',
+        intro:      'Look up any named freestyle trick, or browse them by ADD, family, set or modifier.',
       },
       navigation: {
         breadcrumbs: addTier != null
@@ -6598,59 +6588,61 @@ export const freestyleService = {
         totalTricks: canonicalCount,
         landingOnboarding: {
           intro: [
-            'This is a reference for tricks: the named moves players do. Many documented tricks can be understood as a base movement with sets, modifiers, or other structures layered around it; additional recognized components increase the ADD total.',
-            'That count is called ADD (added difficulty), freestyle\'s traditional component accounting. Foundational moves are 1 or 2; layer enough on and a trick can reach 7 or more.',
+            'This is a reference for tricks, the named moves players do. Many tricks combine a base move with sets and modifiers. Each scoring element adds 1 to the calculated total.',
+            'ADD stands for Additional Degree of Difficulty. It counts a trick’s scoring elements without directly measuring how hard the trick is to perform. Foundational moves include Toe Stall (1 ADD), Mirage (2 ADD) and Whirl (3 ADD). Some tricks reach 7 or more.',
+            'The published ADD remains official if the calculated total differs.',
           ],
           definitions: [
-            { term: 'ADD', plain: 'a count of the trick\'s recognized components; the more you layer on, the higher it goes.' },
+            { term: 'ADD', plain: 'a count of a trick’s scoring elements.' },
             { term: 'Dex', plain: 'a dexterity move, where your leg circles the bag.' },
-            { term: 'Family', plain: 'a group of tricks built on the same base move.' },
-            { term: 'Modifier', plain: 'a twist you add to a base move, like a spin, a hip-pivot, or a change of timing.' },
+            { term: 'Family', plain: 'a group of tricks that share the same ending.' },
+            { term: 'Modifier', plain: 'something that changes a trick rather than standing on its own, like Spinning or Paradox.' },
           ],
           example: {
             label: 'Build-up example',
             steps: [
               { name: 'Toe Stall', note: 'a simple base move · 1 ADD' },
               { name: 'Legover', note: '+ one dexterity · 2 ADD' },
-              { name: 'Double Legover', note: '+ another dexterity · 3 ADD' },
-              { name: 'Symposium Double Legover', note: '+ a Symposium (no-plant timing) · 4 ADD' },
+              { name: 'Double Leg Over', note: '+ another dexterity · 3 ADD' },
+              { name: 'Nova', note: '+ Symposium, jumping off the foot that circles the bag · 4 ADD' },
             ],
           },
           lenses: [
-            { label: 'By ADD', note: 'lowest to highest component count' },
-            { label: 'By Family', note: 'grouped by the base move' },
-            { label: 'By Set', note: 'grouped by useful launch-set groupings' },
-            { label: 'By Modifier', note: 'grouped by useful body and timing modifiers' },
+            { label: 'By ADD', note: 'from lowest to highest ADD' },
+            { label: 'By Family', note: 'grouped by the ending they share' },
+            { label: 'By Set', note: 'grouped by the named set they start with' },
+            { label: 'By Modifier', note: 'grouped by the modifier they use, like Spinning or Paradox' },
           ],
-          // Title Case, and each ends in a full stop except the one that asks
-          // a question and keeps its question mark.
+          // Title Case with no closing stop; the one that asks a question keeps
+          // its question mark. A label that names a Concepts section matches
+          // that section's heading.
           links: [
-            { label: 'Start With the Six Vocabulary Lessons.', href: START_NEXT_STEPS_HREF },
+            { label: 'Start With the Six Vocabulary Lessons', href: START_NEXT_STEPS_HREF },
             { label: 'What Is an ADD?', href: '/freestyle/concepts#section-add-accounting' },
-            { label: 'How Trick Names Work.', href: '/freestyle/concepts#section-notation' },
-            { label: 'Movement Basics.', href: '/freestyle/concepts#section-core-concepts' },
-            { label: 'Look Up a Term in the Glossary.', href: '/freestyle/glossary' },
+            { label: 'How Tricks Are Written and Scored', href: '/freestyle/concepts#section-notation' },
+            { label: 'Tricks, Sets, and Modifiers', href: '/freestyle/concepts#section-core-concepts' },
+            { label: 'Look Up a Term in the Glossary', href: '/freestyle/glossary' },
           ],
         },
-        searchSection: { heading: 'Look up a trick' },
+        searchSection: { heading: 'Look Up a Trick' },
         navSection: {
           heading:   'Navigate the Trick Dictionary',
           viewLabel: 'View:',
           viewTitles: {
-            add:      'How layered is the trick?',
-            family:   'What core movement pattern does the trick build on?',
+            add:      'How many scoring elements does the trick have?',
+            family:   'Which ending does the trick share?',
             set:      'Which named set does the trick open with?',
-            modifier: 'Which named moves, sets, or twists does it use?',
+            modifier: 'Which modifiers does the trick use?',
           },
         },
         backToTopLabel: 'Back to Top',
         landingTiles: {
-          start:    { title: 'Where to Start',           hint: 'Lessons, notation, and the first things to read.' },
-          built:    { title: 'How Tricks Are Built',     hint: 'ADD, dex, families, and modifiers, with a worked example.' },
+          start:    { title: 'Where to Start',           hint: 'Six short lessons, then ADD, notation and the Glossary.' },
+          built:    { title: 'How Tricks Are Built',     hint: 'ADD, dex, families and modifiers, with a worked example.' },
         },
         watchVideosButton: { label: 'Watch Videos', href: '/freestyle/media' },
         // Per-view context note for the family browse view.
-        familyViewIntro: 'Tricks grouped by the base move they are built on.',
+        familyViewIntro: 'Tricks grouped by family: every trick in a family ends the same way.',
         modifierIntro: 'Tricks grouped by the twist added, like Spinning or Ducking.',
         setViewIntro: 'Tricks grouped by the set they start with, like Pixie or Atomic.',
         familyFilterIntro,
@@ -6692,7 +6684,7 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_add_analysis',
         title:      'ADD Analysis',
-        intro:      'How freestyle players describe trick difficulty, structure, and scoring.',
+        intro:      "How a trick's ADD is counted from its parts, and why sources sometimes disagree.",
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -6713,13 +6705,13 @@ export const freestyleService = {
       seo: {
         title:       'Combo Analysis (Freestyle)',
         description:
-          'How freestyle tricks connect into runs: the run-quality terms from Tiltless to Godly, and five worked combos with why each one works.',
+          'How freestyle tricks connect into runs: the run-quality terms from Tiltless to Godly, and five example combos with their ADD totals.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_combo_analysis',
         title:      'Combo Analysis',
-        intro:      'How freestyle tricks connect into longer flowing combinations and runs.',
+        intro:      'How freestyle tricks link into strings and runs.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -6788,18 +6780,19 @@ export const freestyleService = {
     return {
       seo: {
         title:       'The Origin of JOB Notation',
-        description: 'Ben Job\'s 1995 proposal of a compositional grammar for footbag freestyle tricks, the historical source for the dictionary notation.',
+        description: 'Ben Job\'s 1995 proposal for writing freestyle tricks as formulas, the historical source of the Trick Dictionary\'s notation.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_notation_article',
         title:      'The Origin of JOB Notation',
+        intro:      'This article presents the original proposal for writing freestyle tricks as formulas.',
       },
       navigation: {
         breadcrumbs: [
           { label: 'Freestyle', href: '/freestyle' },
           { label: 'Freestyle Concepts', href: '/freestyle/concepts' },
-          { label: 'Notation article' },
+          { label: 'The Origin of JOB Notation' },
         ],
       },
       content: {
@@ -7184,7 +7177,7 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_observational',
         title:      'Emerging Vocabulary',
-        intro:      'Freestyle trick names that are still being discussed by experts.',
+        intro:      'Freestyle trick names awaiting evidence or a decision before they join the Trick Dictionary.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -7217,6 +7210,7 @@ export const freestyleService = {
         operatorsLink:   { label: 'Operators & Modifiers', href: '/freestyle/operators' },
         addAnalysisLink: { label: 'ADD Analysis',          href: '/freestyle/add-analysis' },
         isEmpty:     investigationCount === 0 && archiveEntries.length === 0,
+        moveListArchiveHref: archiveLinkService.moveListHref(),
       },
     };
   },
@@ -7312,8 +7306,8 @@ export const freestyleService = {
       seo: {
         title: 'Freestyle Operators & Modifiers',
         description:
-          'Browseable index of the freestyle modifier vocabulary: each ' +
-          'transformation with its type, ADD weight, status, and the tricks it produces.',
+          'The established freestyle modifiers, each with its type, its ADD ' +
+          'and the tricks that use it.',
       },
       page: {
         sectionKey: 'freestyle',
@@ -7881,11 +7875,11 @@ export const freestyleService = {
       { anchorId: SETS_SECTION_IDS.howSetsAreBuilt, label: 'How Sets Are Built' },
       { anchorId: SETS_SECTION_IDS.uptime,          label: 'How Sets Relate to Other Moves' },
       { anchorId: SETS_SECTION_IDS.holden,          label: 'Historical Move-Set Reference' },
-      { anchorId: SETS_SECTION_IDS.sources,         label: 'Sources & Attribution' },
+      { anchorId: SETS_SECTION_IDS.sources,         label: 'Sources and Attribution' },
     ];
 
     const crossLinks: EncyclopediaCrossLinks = {
-      dictionarySetLabel:  'Trick Dictionary: tricks grouped by set',
+      dictionarySetLabel:  'Trick Dictionary: Tricks Grouped by Set',
       dictionarySetHref:   '/freestyle/tricks?view=set',
     };
 
@@ -7903,23 +7897,22 @@ export const freestyleService = {
       seo: {
         title:       'Set Encyclopedia',
         description:
-          'Canonical sets as first-class compositional vocabulary: the named ' +
-          'movement primitives that open a trick, how they are built, and the ' +
-          'historical community compilation of set notation.',
+          'Every named freestyle set, how it sends the bag up to begin a trick and ' +
+          'how it is built, with the historical community list of set notation.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_sets_encyclopedia',
         title:      'Set Encyclopedia',
-        intro:      'A set is how a freestyle trick begins; this encyclopedia treats each named set as its own subject.',
+        intro:      'Each named set, the movement that sends the bag up and begins a trick, has its own entry here.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
       },
       content: {
         intro:
-          'A set is the launch that sets up the rest of the movement. The Trick Dictionary also ' +
-          'organizes tricks by set.',
+          'A set sends the bag up and places it for the rest of the trick. A named set, such as ' +
+          'Pixie or Stepping, adds a movement as the bag rises.',
         subtypeSections,
         contents,
         crossLinks,
@@ -7928,8 +7921,9 @@ export const freestyleService = {
           canonicalFormula: '(toe | clip) > [(same | op)(in | out) dexterity]* > (same | op)(toe | clip)',
           softenerNote:
             'The dictionary\'s notation adds more moves to this base: swirls and twirls, body moves such ' +
-            'as Ducking, Diving and Spinning, Symposium\'s no-plant rule, unusual surfaces and Torque-type ' +
-            'tricks.',
+            'as Ducking, Diving and Spinning, Symposium (jumping off the foot that circles the bag, while ' +
+            'the other foot stays off the ground during the dex), unusual surfaces and tricks with a spin ' +
+            'after the dex, such as Torque.',
         },
         ladders,
         holden: this.getHoldenCompilation(),
@@ -7966,15 +7960,6 @@ export const freestyleService = {
     const shapeBare = (label: string): FreestyleMoveLabel => shape(label, null);
 
     return {
-        provenance: {
-          sourceNote:
-            'Set notation sourced from the freestyle discussion archive. Original reference: ' +
-            'the legacy footbag.org freestyle sets page.',
-          groupingNote:
-            'The groupings and headings below are the compilation\'s own classification, not the ' +
-            'platform\'s. Names that link out lead to current trick pages for navigation; the link ' +
-            'does not make the historical classification current.',
-        },
         basicSets: [
           shape('Pixie',                       'TOE > SAME IN [DEX] >'),
           shape('Fairy',                       'TOE > SAME OUT [DEX] >'),
@@ -8043,7 +8028,7 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_by_the_numbers',
         title:      'Freestyle by the Numbers',
-        intro:      'How the Trick Dictionary breaks down across its major dimensions.',
+        intro:      'How the tricks in the Trick Dictionary are spread by ADD, dex count, beginning, family ending and body movement.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],

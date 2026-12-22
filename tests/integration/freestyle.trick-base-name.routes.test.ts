@@ -117,7 +117,7 @@ describe('trick-page surfaces render the base display name, never the raw slug',
     expect(res.status).toBe(200);
     // The About row itself carries the name: another section printing it
     // would hide a missing or broken About row.
-    const rowAt = res.text.indexOf('<dt>Base trick</dt>');
+    const rowAt = res.text.indexOf('<dt>Base Trick</dt>');
     expect(rowAt, 'About base-trick row').toBeGreaterThan(-1);
     expect(res.text.slice(rowAt, res.text.indexOf('</dd>', rowAt))).toContain('Double Leg Over');
     expect(res.text).not.toMatch(/>\s*double_leg_over\s*</);
@@ -129,7 +129,7 @@ describe('trick-page surfaces render the base display name, never the raw slug',
     expect(res.status).toBe(200);
     // The About section still renders (its alias row), so the absence is real.
     expect(res.text).toContain('Own Stall');
-    expect(res.text).not.toContain('<dt>Base trick</dt>');
+    expect(res.text).not.toContain('<dt>Base Trick</dt>');
   });
 
   // Defect caught: the heading folds every hyphen to a space, so a genuine

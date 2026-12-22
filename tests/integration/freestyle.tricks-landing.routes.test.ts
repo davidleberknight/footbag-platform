@@ -186,7 +186,7 @@ describe('GET /freestyle/tricks — browse axes and their explanations', () => {
 
   it('renders operator-rung band headers when a family spans multiple rungs', async () => {
     const html = (await page('/freestyle/tricks?view=family&family=whirl')).text;
-    expect(html).toMatch(/<h3[^>]*>2 operators<\/h3>/);
+    expect(html).toMatch(/<h3[^>]*>2 Operators<\/h3>/);
   });
 });
 

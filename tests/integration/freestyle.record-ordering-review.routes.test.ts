@@ -87,7 +87,7 @@ describe('GET /freestyle/records — record-to-canonical linking', () => {
 describe('GET /freestyle/records — curator-review status', () => {
   it('flags Double Dyno for curator review with its open question and no trick link', async () => {
     const html = await recordsHtml();
-    expect(html).toContain('Needs curator review');
+    expect(html).toContain('Name Not Yet Confirmed');
     expect(html).toContain('reversed Blender / Dyno structure');
     // The review record never links, even though a matching trick slug exists.
     expect(html).not.toContain('href="/freestyle/tricks/double_dyno"');
@@ -95,7 +95,7 @@ describe('GET /freestyle/records — curator-review status', () => {
 
   it('renders the explanatory note that reviewed records keep their name but stay unlinked', async () => {
     const html = await recordsHtml();
-    expect(html).toMatch(/valid historical records whose name does not yet map/i);
+    expect(html).toMatch(/retain their historically recorded trick names/i);
   });
 
   it('does not treat a non-trick record category (Unique Fearless) as curator review', async () => {
@@ -104,6 +104,6 @@ describe('GET /freestyle/records — curator-review status', () => {
     expect(html).toContain('Unique Fearless');
     expect(html).toContain('Consecutive Completions (Dex)');
     // Its name never appears as a curator-review reason.
-    expect(html).not.toMatch(/Unique Fearless[\s\S]{0,120}Needs curator review/);
+    expect(html).not.toMatch(/Unique Fearless[\s\S]{0,120}Name Not Yet Confirmed/);
   });
 });

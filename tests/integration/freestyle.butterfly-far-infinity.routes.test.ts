@@ -88,7 +88,7 @@ describe('GET /freestyle/tricks/:slug — Butterfly cluster after the safe clean
     expect(note![1].toLowerCase()).toContain('infinity');
     // But Infinity is still not listed on the "Also known as" alias line: it
     // names the clipper-set form, not a plain alias of the general butterfly.
-    const aliasLine = res.text.match(/Also known as<\/dt>\s*<dd>([\s\S]*?)<\/dd>/);
+    const aliasLine = res.text.match(/Also Known As<\/dt>\s*<dd>([\s\S]*?)<\/dd>/);
     if (aliasLine) {
       expect(aliasLine[1].toLowerCase()).not.toContain('infinity');
     }
@@ -123,7 +123,8 @@ describe('GET /freestyle/families/butterfly — glossary/family card reconciled 
     expect(res.status).toBe(200);
     expect(res.text).not.toContain('SAME/OP');
     // Far-default framing prose is present.
-    expect(res.text).toContain('far/opposite-side form');
+    expect(res.text).toContain('In a Butterfly, the other leg circles the bag');
+    expect(res.text).toContain('in which the foot that set the bag does the circle');
     // Butterfly Same Side is named as the separate same-side variant.
     expect(res.text).toContain('Butterfly Same Side');
   });

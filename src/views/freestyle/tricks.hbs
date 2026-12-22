@@ -87,7 +87,7 @@
     <div class="dict-tile">
       <div class="dict-tile-body">
         <span class="dict-tile-title">Emerging Vocabulary</span>
-        <span class="dict-tile-hint mb-4">Names still being discussed by experts</span>
+        <span class="dict-tile-hint mb-4">Names awaiting evidence or a decision.</span>
         <a class="btn btn-outline btn-sm" href="/freestyle/emerging-vocabulary">Emerging Vocabulary</a>
       </div>
     </div>
@@ -97,8 +97,8 @@
   <p class="browse-view-intro">{{content.familyFilterIntro}}
     <a href="/freestyle/tricks">Clear the filter</a> to see the full dictionary.</p>
   {{#if content.relatedModifierGroups.length}}
-  <nav class="related-modifier-groups" aria-label="Related set or modifier groups">
-    <span class="related-modifier-groups-label">Related set/modifier groups:</span>
+  <nav class="related-modifier-groups" aria-label="Sets and modifiers used in this family">
+    <span class="related-modifier-groups-label">Sets and modifiers used in this family:</span>
     {{#each content.relatedModifierGroups}}
       <a href="{{siteHref href}}">{{modifierName}}</a>{{#unless @last}} <span class="related-modifier-group-sep">·</span> {{/unless}}
     {{/each}}

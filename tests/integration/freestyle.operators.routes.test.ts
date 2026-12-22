@@ -121,8 +121,8 @@ describe('GET /freestyle/operators — compact modifier index', () => {
   it('places Tapping under Set and preparatory operators, not the body axes', async () => {
     const res = await page('/freestyle/operators');
     const tappingIdx  = res.text.indexOf('id="operator-tapping"');
-    const setPrepIdx  = res.text.indexOf('Set and preparatory operators');
-    const noPlantIdx  = res.text.indexOf('No-plant and suspension');
+    const setPrepIdx  = res.text.indexOf('Set and Preparatory Operators');
+    const noPlantIdx  = res.text.indexOf('Dexing With the Standing Leg');
     expect(setPrepIdx).toBeGreaterThan(-1);
     expect(tappingIdx).toBeGreaterThan(setPrepIdx);
     expect(tappingIdx).toBeLessThan(noPlantIdx);

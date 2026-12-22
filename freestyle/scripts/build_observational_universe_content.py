@@ -132,7 +132,7 @@ ALIAS_ADDITIONS_CSV = FREESTYLE / "inputs/base_dictionary/alias_additions.csv"
 # question registry); nothing here is answered by this generator.
 DECISION_GROUPS = [
     {
-        "id": "D1", "title": "Match this Down-family name to an existing trick",
+        "id": "D1", "title": "Match This Down-Family Name to an Existing Trick",
         "question": "This name appears to describe one of the four already-established Down-family variants. Its set direction and side information should identify which existing trick it belongs to. Confirm that match.",
         "recommendation": "Match it to the existing variant. The movement pattern is already established; this does not appear to be a new trick. The remaining decision is simply which existing Down-family trick this name refers to.",
         "alternatives": "Send the individual name back for a separate rules ruling. The audit does not recommend this because the underlying Down-family structure is already settled.",
@@ -180,15 +180,15 @@ DECISION_GROUPS = [
         "evidence": "FootbagMoves carries Fyro Torque and Pyro Torque with no structural difference recorded.",
     },
     {
-        "id": "D7", "title": "Confirm a familiar modifier added to an existing trick",
-        "question": "Each of these names is an existing trick with one or more familiar modifiers in front of it, like stepping, paradox or pixie. Both parts are already in the dictionary, so the name's difficulty score follows from adding them together. Confirm each match.",
+        "id": "D7", "title": "Confirm a Familiar Modifier Added to an Existing Trick",
+        "question": "Each of these names is an existing trick with one or more familiar modifiers in front of it, like Stepping, Paradox or Pixie. Both parts are already in the dictionary, so the name's ADD can be calculated from its parts. Confirm each match.",
         "recommendation": "Confirm them. Every leading word is a modifier the dictionary already defines, and every trick they attach to is already published with its own score, so nothing here needs a rules decision.",
         "alternatives": "Send them to the rules expert instead. The audit does not recommend this, because none of these names ends in the kind of catch or landing the open notation question is about.",
         "evidence": "For each name, the trick it ends with is already in the dictionary, and each modifier in front of it adds the same amount whether or not the trick spins.",
         "consequences": "Once confirmed, each name can be written up later as an ordinary dictionary entry. Nothing is published by this decision, and no scores change.",
     },
     {
-        "id": "D8", "title": "Confirm a name built on an existing trick whose own history is still open",
+        "id": "D8", "title": "Confirm a Name Built on an Existing Trick Whose Own History Is Still Open",
         "question": "Each of these names adds a familiar modifier to a trick that is already in the dictionary. Those tricks carry older names whose history is still being settled, but that does not change what these names describe. Confirm each match.",
         "recommendation": "Confirm them. The trick each name builds on is already published with its own score, so the name can be read now. The unsettled history sits inside that older trick, not in these names.",
         "alternatives": "Hold each name until the older trick's history is settled. The audit does not recommend this, because the same reasoning would hold up every name built on any trick with an open question behind it.",
@@ -204,7 +204,7 @@ DECISION_GROUPS = [
         "consequences": "Once confirmed, each name can be written up later as an ordinary dictionary entry. Nothing is published by this decision, and no existing scores change.",
     },
     {
-        "id": "D10", "title": "Confirm a trick caught on a flapper",
+        "id": "D10", "title": "Confirm a Trick Caught on a Flapper",
         "question": "Each of these names is a familiar trick that finishes on a flapper, the cross-body sole delay, instead of its usual catch. That catch is already in the dictionary and three published tricks already end on it, so what each name describes is known. Confirm each match.",
         "recommendation": "Confirm them. Two of the three are recorded elsewhere under their own names with a full movement description and difficulty already attached, and the third is an ordinary spin onto the same catch. Nothing here needs a rules decision.",
         "alternatives": "Send them to the rules expert instead. The audit does not recommend this: every source writes the flapper as a catch at the end of a trick, never as something that changes the trick in front of it.",
@@ -212,7 +212,7 @@ DECISION_GROUPS = [
         "consequences": "Once confirmed, each name can be written up later as an ordinary dictionary entry. Nothing is published by this decision, and no existing scores change.",
     },
     {
-        "id": "A0", "title": "Decide which names become Dictionary entries",
+        "id": "A0", "title": "Decide Which Names Become Dictionary Entries",
         "question": "The rules question these names waited on is answered. A curator decides whether each becomes a Dictionary entry or stays on record as a name.",
         "recommendation": "Author POD via the standard red_additions + red_corrections path in a promotion batch.",
         "alternatives": "None: the identity ruling is recorded; only the clerical authoring remains.",

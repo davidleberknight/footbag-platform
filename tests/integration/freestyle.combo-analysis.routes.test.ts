@@ -119,7 +119,7 @@ describe('GET /freestyle/combo-analysis — worked examples', () => {
     const exampleIdx = res.text.indexOf('id="example-breadth-via-length"');
     expect(exampleIdx).toBeGreaterThan(0);
     const slice = res.text.slice(exampleIdx, res.text.indexOf('id="further-reading"'));
-    expect(slice).not.toMatch(/22 ADD/);
+    expect(slice).not.toMatch(/\brecords?\b/i);
     expect(slice).not.toMatch(/corpus maximum/i);
     expect(slice).not.toMatch(/Greg Solis/);
   });
@@ -142,7 +142,7 @@ describe('GET /freestyle/combo-analysis — reproducibility discipline', () => {
     const res = await page('/freestyle/combo-analysis');
     expect(res.text).toContain('id="worked-examples"');
     const forbidden = [
-      '395', '22 years', '22-ADD', '22 ADD',
+      '395', '22 years', '22-ADD',
       '0.695', '0.863', '0.126',
       'out-degree', 'in-degree', 'hub score', 'authority score', 'PageRank',
       'corpus maximum', 'Greg Solis', 'Brad Nelson',

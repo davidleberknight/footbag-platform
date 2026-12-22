@@ -36,9 +36,9 @@
 
 export const RECORD_CURATOR_REVIEW: ReadonlyMap<string, string> = new Map<string, string>([
   ['Double Dyno', 'The scope and placement of the doubled movement within the reversed Blender / Dyno structure are not yet authoritatively defined.'],
-  ['Double Whip', 'The interaction and ordering of the reverse Whirl and the doubled movement need curator confirmation.'],
+  ['Double Whip', 'The interaction and ordering of the Reverse Whirl and the doubled movement need curator confirmation.'],
   ['Solestice', '"Osis Flapper" does not yet map to a settled canonical decomposition.'],
-  ['Stepping Ducking Blurry Whirl', 'The public name, structural description, and stated ADD may not agree; "stepping" and "blurry" may duplicate or conflict.'],
+  ['Stepping Ducking Blurry Whirl', 'The public name, structural description, and stated ADD may not agree; "Stepping" and "Blurry" may duplicate or conflict.'],
   ['Toe Spinning Toe', 'The exact entry, rotation, side relationship, and terminal interpretation need curator confirmation.'],
 ]);
 

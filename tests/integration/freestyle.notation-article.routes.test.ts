@@ -53,7 +53,7 @@ describe('Jobs notation article page', () => {
     expect(res.status).toBe(200);
     const formulas = [...res.text.matchAll(/<pre[^>]*><code>([\s\S]*?)<\/code><\/pre>/g)].map((m) => m[1]);
     expect(formulas).toHaveLength(2);
-    expect(formulas[0]).toBe(escapeHbs('(toe | clip) >\n[(same | op)(in | out) dexterity]* >\n(same | op)(toe | clip)'));
+    expect(formulas[0]).toBe(escapeHbs('(toe | clip) >\n[(same | op)(in | out)dexterity]* >\n(same | op)(toe | clip)'));
     expect(formulas[1]).toContain('[(no plant while)]');
     const rows = [...res.text.matchAll(/<tr>\s*<td>([\s\S]*?)<\/td>\s*<td><code>([\s\S]*?)<\/code><\/td>/g)];
     expect(rows).toHaveLength(15);

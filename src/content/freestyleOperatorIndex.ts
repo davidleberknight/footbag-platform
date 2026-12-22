@@ -28,13 +28,13 @@ export interface OperatorIndexAxis {
 
 // Groups by structural role: whether the operator pivots the hips to switch
 // side around a dex, whether it rotates the body, passes the head or body through, prepares the base
-// with a set, or suspends the plant.
+// with a set, or dexes with the standing leg.
 export const OPERATOR_INDEX_AXES: readonly OperatorIndexAxis[] = [
-  { axisKey: 'entry-side-relationship', axisName: 'Hip and side relationship',   typeLabel: 'Body' },
-  { axisKey: 'body-rotation',           axisName: 'Body rotation',               typeLabel: 'Body' },
-  { axisKey: 'head-body-passage',       axisName: 'Head and body passage',       typeLabel: 'Body' },
-  { axisKey: 'set-preparatory',         axisName: 'Set and preparatory operators', typeLabel: 'Set' },
-  { axisKey: 'no-plant-suspension',     axisName: 'No-plant and suspension',     typeLabel: 'No-plant' },
+  { axisKey: 'entry-side-relationship', axisName: 'Hip and Side Relationship',   typeLabel: 'Body' },
+  { axisKey: 'body-rotation',           axisName: 'Body Rotation',              typeLabel: 'Body' },
+  { axisKey: 'head-body-passage',       axisName: 'Head and Body Passage',       typeLabel: 'Body' },
+  { axisKey: 'set-preparatory',         axisName: 'Set and Preparatory Operators', typeLabel: 'Set' },
+  { axisKey: 'no-plant-suspension',     axisName: 'Dexing With the Standing Leg', typeLabel: 'Body' },
   {
     axisKey:     'provisional-historical',
     axisName:    'Provisional and historical vocabulary',

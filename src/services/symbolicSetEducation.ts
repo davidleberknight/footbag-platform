@@ -116,7 +116,7 @@ const STEPPING_SET_CONTENT: SetEducationInput = {
         slug:       'ripwalk',
         addedLabel: '+ Stepping',
         rationale:
-          'The Stepping launch applied to Butterfly: the support foot relocates to open the set while the Butterfly itself is unchanged. The clearest single case for the set, and it carries its own name, Ripwalk.',
+          'Ripwalk is Stepping Butterfly: the Stepping set followed by a Butterfly (4 ADD).',
       },
     ],
   },
@@ -126,19 +126,19 @@ const STEPPING_SET_CONTENT: SetEducationInput = {
         slug:      'stepping_whirl',
         baseLabel: 'Whirl family',
         prose:
-          'The same stepping launch opening a whirl: the launch changes while the whirl dex is unchanged (4 ADD).',
+          'Stepping Whirl: the Stepping set followed by a Whirl (4 ADD).',
       },
       {
         slug:      'stepping_eggbeater',
-        baseLabel: 'Cross-body',
+        baseLabel: 'Legover Family',
         prose:
-          'Stepping opening the eggbeater (atomic legover), a cross-body base; the clipper-anchored launch delivers the bag into the cross-body dex (4 ADD).',
+          'Stepping Eggbeater: the Stepping set followed by an Eggbeater (4 ADD). Eggbeater is also called Atomic Legover.',
       },
       {
         slug:      'stepping_symposium_mirage',
         baseLabel: 'Multiple operators',
         prose:
-          'The stepping launch with symposium added: the support leg is kept off the ground through the dex, a body operator on the stepping launch of a mirage (4 ADD).',
+          'Stepping Symposium Mirage: the Stepping set followed by a Symposium Mirage (4 ADD).',
       },
     ],
   },
@@ -168,7 +168,7 @@ const PIXIE_SET_CONTENT: SetEducationInput = {
         slug:       'dimwalk',
         addedLabel: '+ Pixie',
         rationale:
-          'The Pixie launch applied to Butterfly: the toe set opens with a same-side inward dex while the Butterfly itself is unchanged. It carries its own name, Dimwalk.',
+          'From a toe set, the foot that set the bag circles it from inside to outside, then the Butterfly follows unchanged. This trick has its own name, Dimwalk.',
       },
     ],
   },
@@ -178,13 +178,13 @@ const PIXIE_SET_CONTENT: SetEducationInput = {
         slug:      'smear',
         baseLabel: 'Basic dex',
         prose:
-          'The pixie launch opening a single mirage dex, the clearest case of the set on its own, and a named trick (3 ADD).',
+          'Smear is Pixie Mirage: the Pixie set followed by a Mirage (3 ADD).',
       },
       {
         slug:      'smudge',
         baseLabel: 'Illusion family',
         prose:
-          'The same pixie launch opening an illusion; the launch changes while the illusion dex is unchanged (3 ADD).',
+          'Smudge is Pixie Illusion: the Pixie set followed by an Illusion (3 ADD).',
       },
       {
         slug:      'magellan',
@@ -196,13 +196,13 @@ const PIXIE_SET_CONTENT: SetEducationInput = {
         slug:      'pixie_clipper',
         baseLabel: 'Cross-body',
         prose:
-          'Pixie opening a clipper stall, the toe-anchored launch delivering the bag into a cross-body terminal (3 ADD).',
+          'Pixie Clipper: the Pixie set followed by a Clipper Stall (3 ADD).',
       },
       {
         slug:      'dimwalk',
         baseLabel: 'Recognizable named trick',
         prose:
-          'Dimwalk is the canonical pixie butterfly, a named trick in its own right: the pixie launch opening a butterfly (4 ADD).',
+          'Dimwalk is Pixie Butterfly: the Pixie set followed by a Butterfly (4 ADD).',
       },
     ],
   },
@@ -228,7 +228,7 @@ const FAIRY_SET_CONTENT: SetEducationInput = {
         slug:       'fairy_mirage',
         addedLabel: '+ Fairy',
         rationale:
-          'The fairy launch applied to mirage: the toe set opens with a same-side outward dex while the mirage itself is unchanged. The clearest single case for the set (3 ADD).',
+          'From a toe set, the foot that set the bag circles it from outside to inside, then the Mirage follows unchanged (3 ADD).',
       },
     ],
   },
@@ -238,13 +238,13 @@ const FAIRY_SET_CONTENT: SetEducationInput = {
         slug:      'fairy_mirage',
         baseLabel: 'Basic dex',
         prose:
-          'The fairy launch opening a single mirage dex, the clearest case of the set on its own (3 ADD).',
+          'Fairy Mirage: the Fairy set followed by a Mirage (3 ADD).',
       },
       {
         slug:      'fairy_illusion',
         baseLabel: 'Illusion family',
         prose:
-          'The same fairy launch opening an illusion; the launch changes while the illusion dex is unchanged (3 ADD).',
+          'Fairy Illusion: the Fairy set followed by an Illusion (3 ADD).',
       },
       {
         slug:      'fairy_legover',
@@ -256,7 +256,7 @@ const FAIRY_SET_CONTENT: SetEducationInput = {
         slug:      'fairy_butterfly',
         baseLabel: 'Wing family',
         prose:
-          'Fairy opening a butterfly; the toe-anchored outward launch delivering the bag into the wing dex (4 ADD).',
+          'Fairy Butterfly: the Fairy set followed by a Butterfly (4 ADD).',
       },
       {
         slug:      'fairy_drifter',
@@ -292,7 +292,7 @@ const SWIRLING_SET_CONTENT: SetEducationInput = {
         slug:       'swirling_mirage',
         addedLabel: '+ Swirling',
         rationale:
-          'The swirling launch applied to mirage: the cross-body SWIRL set opens the chain while the mirage itself is unchanged (3 ADD).',
+          'The Swirling set followed by a Mirage, which is unchanged (3 ADD).',
       },
     ],
   },
@@ -302,19 +302,19 @@ const SWIRLING_SET_CONTENT: SetEducationInput = {
         slug:      'swirling_mirage',
         baseLabel: 'Basic dex',
         prose:
-          'The swirling launch opening a single mirage dex, the clearest case of the SWIRL set on its own (3 ADD).',
+          'Swirling Mirage: the Swirling set followed by a Mirage (3 ADD).',
       },
       {
         slug:      'swirling_butterfly',
         baseLabel: 'Wing family',
         prose:
-          'The same swirling launch opening a butterfly (4 ADD).',
+          'Swirling Butterfly: the Swirling set followed by a Butterfly (4 ADD).',
       },
       {
         slug:      'swirling_swirl',
         baseLabel: 'Swirl family',
         prose:
-          'Swirling opening a swirl, the SWIRL launch on a swirl base (4 ADD).',
+          'Swirling Swirl: the Swirling set followed by a Swirl (4 ADD).',
       },
       {
         slug:      'swirling_whirl',
@@ -334,7 +334,7 @@ const FLOATING_SET_CONTENT: SetEducationInput = {
   slug:         'floating',
   displayName:  'Floating',
   definition:
-    'Two Quantum circles, the second done without planting: from a toe set, the other foot circles the bag from inside to outside, then the setting foot circles it from inside to outside while the support foot stays off the ground. Players read it as Quantum Symposium Quantum. It adds 3 ADD.',
+    'Two Quantum circles, the second done without planting: from a toe set, the other foot circles the bag from inside to outside, then the setting foot circles it from inside to outside as a Symposium. Players read it as Quantum Symposium Quantum. It adds 3 ADD.',
   jobNotation:
     'Floating lives in the set portion of the notation, at the front of the chain, reading as the Quantum Symposium Quantum stack; the rest of the chain is the unchanged base. So floating butterfly (the named trick floatation) decomposes as floating(+3) + butterfly(3) = 6, the leading composite set carrying the +3 and the trailing base carrying its own count.',
   progression: {
@@ -350,7 +350,7 @@ const FLOATING_SET_CONTENT: SetEducationInput = {
         slug:       'floatation',
         addedLabel: '+ Floating',
         rationale:
-          'The floating launch applied to butterfly: the Quantum Symposium Quantum stack opens the chain while the butterfly itself is unchanged. The named trick floatation (6 ADD).',
+          'The Floating set followed by a Butterfly, which is unchanged. The trick is named Floatation (6 ADD).',
       },
     ],
   },
@@ -360,7 +360,7 @@ const FLOATING_SET_CONTENT: SetEducationInput = {
         slug:      'floatation',
         baseLabel: 'Wing family',
         prose:
-          'Floatation is floating butterfly: the Quantum Symposium Quantum launch opening a butterfly, floating(+3) + butterfly(3) = 6.',
+          'Floatation is Floating Butterfly: the Floating set followed by a Butterfly, floating(+3) + butterfly(3) = 6.',
       },
     ],
   },
@@ -370,7 +370,7 @@ const SURFING_SET_CONTENT: SetEducationInput = {
   slug:         'surfing',
   displayName:  'Surfing',
   definition:
-    'A Fairy, then a Swirling circle done without planting: from a toe set, the same foot circles the bag from outside to inside, then the other foot makes the Swirling circle while the support foot stays off the ground. Players read it as Fairy Symposium Swirling. It adds 3 ADD.',
+    'A Fairy, then a Swirling circle done without planting: from a toe set, the same foot circles the bag from outside to inside, then the other foot makes the Swirling circle as a Symposium. Players read it as Fairy Symposium Swirling. It adds 3 ADD.',
   jobNotation:
     'Surfing lives in the set portion of the notation, at the front of the chain, reading TOE > SAME OUT [DEX] > (no plant while) OP IN [BOD] > OP OUT [DEX] >, the Fairy Symposium Swirling stack; the rest of the chain is the unchanged base. So surfing blender (the named trick big papa smurf) decomposes as surfing(+3) + blender(4) = 7, the leading composite set carrying the +3 and the trailing base carrying its own count.',
   progression: {
@@ -386,7 +386,7 @@ const SURFING_SET_CONTENT: SetEducationInput = {
         slug:       'big_papa_smurf',
         addedLabel: '+ Surfing',
         rationale:
-          'The surfing launch applied to blender: the Fairy Symposium Swirling stack opens the chain while the blender itself is unchanged. The named trick big papa smurf (7 ADD).',
+          'The dictionary lists Big Papa Smurf as the Surfing set followed by a Blender (7 ADD).',
       },
     ],
   },
@@ -396,7 +396,7 @@ const SURFING_SET_CONTENT: SetEducationInput = {
         slug:      'big_papa_smurf',
         baseLabel: 'Blender family',
         prose:
-          'Big papa smurf is surfing blender: the Fairy Symposium Swirling launch opening a blender, surfing(+3) + blender(4) = 7.',
+          'The dictionary lists Big Papa Smurf as Surfing Blender, surfing(+3) + blender(4) = 7.',
       },
     ],
   },
@@ -406,7 +406,7 @@ const WARPING_SET_CONTENT: SetEducationInput = {
   slug:         'warping',
   displayName:  'Warping',
   definition:
-    'Two circles, the second done without planting: from a toe set, the other foot circles the bag from outside to inside, then the setting foot circles it from outside to inside while the support foot stays off the ground. It adds 3 ADD.',
+    'Two circles, the second done without planting: from a toe set, the other foot circles the bag from outside to inside, then the setting foot circles it from outside to inside as a Symposium. It adds 3 ADD.',
   jobNotation:
     'Warping lives in the set portion of the notation, at the front of the chain, reading TOE > OP OUT [DEX] > (no plant while) OP OUT [BOD] [DEX], a first dex followed by a second dex carried as a no-plant symposium event; the rest of the chain is the unchanged base. So warping mirage (the named trick warp) decomposes as warping(+3) + mirage(2) = 5, the leading two-dex set carrying the +3 and the trailing base carrying its own count.',
   progression: {
@@ -422,7 +422,7 @@ const WARPING_SET_CONTENT: SetEducationInput = {
         slug:       'warp',
         addedLabel: '+ Warping',
         rationale:
-          'The warping launch applied to mirage: the two-dex set, whose second dex is a symposium event, opens the chain while the mirage itself is unchanged. The named trick warp (5 ADD).',
+          'The dictionary lists Warp as the Warping set followed by a Mirage (5 ADD).',
       },
     ],
   },
@@ -432,7 +432,7 @@ const WARPING_SET_CONTENT: SetEducationInput = {
         slug:      'warp',
         baseLabel: 'Basic dex',
         prose:
-          'Warp is warping mirage: the two-dex warping launch opening a mirage, warping(+3) + mirage(2) = 5.',
+          'The dictionary lists Warp as Warping Mirage, warping(+3) + mirage(2) = 5.',
       },
     ],
   },
@@ -458,7 +458,7 @@ const ATOMIC_SET_CONTENT: SetEducationInput = {
         slug:       'atomic_butterfly',
         addedLabel: '+ Atomic',
         rationale:
-          'The atomic launch applied to butterfly: the toe set opens with an opposite-side outward dex while the butterfly itself is unchanged, atomic(+1) + butterfly(3) = 4.',
+          'From a toe set, the other foot circles the bag from outside to inside, then the Butterfly follows unchanged, atomic(+1) + butterfly(3) = 4.',
       },
     ],
   },
@@ -468,13 +468,13 @@ const ATOMIC_SET_CONTENT: SetEducationInput = {
         slug:      'atom_smasher',
         baseLabel: 'Named trick',
         prose:
-          'Atom Smasher is the Atomic Mirage and a named trick in its own right: the Atomic launch opening a Mirage, reading 4 because it carries an X-Dex.',
+          'Atom Smasher is Atomic Mirage: the Atomic set followed by a Mirage, 4 ADD because it carries an X-Dex.',
       },
       {
         slug:      'reactor',
         baseLabel: 'Rotational',
         prose:
-          'Reactor is the Atomic Whirl and a named trick: the Atomic launch opening a Whirl, reading 5 because the Whirl carries an X-Dex.',
+          'Reactor is Atomic Whirl: the Atomic set followed by a Whirl, 5 ADD because it carries an X-Dex.',
       },
       {
         slug:      'atomic_swirl',
@@ -486,7 +486,7 @@ const ATOMIC_SET_CONTENT: SetEducationInput = {
         slug:      'atomic_butterfly',
         baseLabel: 'Butterfly family',
         prose:
-          'Atomic opening a Butterfly, the outward launch delivering the bag into the Butterfly, 4 ADD.',
+          'Atomic Butterfly: the Atomic set followed by a Butterfly (4 ADD).',
       },
       {
         slug:      'atomic_illusion',
@@ -518,7 +518,7 @@ const QUANTUM_SET_CONTENT: SetEducationInput = {
         slug:       'quantum_mirage',
         addedLabel: '+ Quantum',
         rationale:
-          'The quantum launch applied to mirage: the toe set opens with an opposite-side inward dex, quantum(+1) + mirage(2) = 3. Its historical name is Toe Blur.',
+          'From a toe set, the other foot circles the bag from inside to outside, then the Mirage follows, quantum(+1) + mirage(2) = 3. Also called Toe Blur.',
       },
     ],
   },
@@ -528,19 +528,19 @@ const QUANTUM_SET_CONTENT: SetEducationInput = {
         slug:      'quantum_mirage',
         baseLabel: 'Named trick',
         prose:
-          'The quantum launch opening a single mirage, the clearest case of the set on its own and historically named Toe Blur, quantum(+1) + mirage(2) = 3.',
+          'Quantum Mirage: the Quantum set followed by a Mirage (3 ADD). Also called Toe Blur.',
       },
       {
         slug:      'quantum_whirl',
         baseLabel: 'Rotational',
         prose:
-          'Quantum opening a Whirl; the launch changes while the Whirl dex is unchanged, 4 ADD.',
+          'Quantum Whirl: the Quantum set followed by a Whirl (4 ADD).',
       },
       {
         slug:      'tripwalk',
         baseLabel: 'Butterfly family',
         prose:
-          'Quantum opening a Butterfly, the inward launch delivering the bag into the Butterfly, 4 ADD.',
+          'Tripwalk is Quantum Butterfly: the Quantum set followed by a Butterfly (4 ADD).',
       },
       {
         slug:      'quantum_legover',
@@ -572,13 +572,13 @@ const NUCLEAR_SET_CONTENT: SetEducationInput = {
         slug:       'butterfly',
         addedLabel: 'anchor (no Nuclear yet)',
         rationale:
-          'The Butterfly dexterity on its own, opened from a stationary set. Nuclear will open it with a paradox-plus-illusion clipper launch.',
+          'The Butterfly on its own. Nuclear opens it from a clipper set: the same foot circles the bag once, from outside to inside, while the hips pivot so the body switches sides.',
       },
       {
         slug:       'matador',
         addedLabel: '+ Nuclear',
         rationale:
-          'The nuclear launch applied to butterfly, carrying its own name matador, nuclear(+2) + butterfly(3) = 5.',
+          'The Nuclear set followed by a Butterfly. The trick is named Matador, nuclear(+2) + butterfly(3) = 5.',
       },
     ],
   },
@@ -588,7 +588,7 @@ const NUCLEAR_SET_CONTENT: SetEducationInput = {
         slug:      'sumo',
         baseLabel: 'Named trick',
         prose:
-          'Sumo is the Nuclear Mirage, a named trick in its own right: the Nuclear launch opening a Mirage, 5 ADD.',
+          'Sumo is Nuclear Mirage: the Nuclear set followed by a Mirage (5 ADD).',
       },
       {
         slug:      'matador',
@@ -632,13 +632,13 @@ const FURIOUS_SET_CONTENT: SetEducationInput = {
         slug:       'mirage',
         addedLabel: 'anchor (no Furious yet)',
         rationale:
-          'The Mirage dexterity on its own, opened from a stationary set. Furious will open it with two inward dexes.',
+          'The Mirage on its own. Furious opens it with two circles from inside to outside, both by the foot opposite the clipper set.',
       },
       {
         slug:       'furious_mirage',
         addedLabel: '+ Furious',
         rationale:
-          'The two-dex furious launch applied to mirage, furious(+2) + mirage(2) = 4.',
+          'The Furious set followed by a Mirage, furious(+2) + mirage(2) = 4.',
       },
     ],
   },
@@ -648,31 +648,31 @@ const FURIOUS_SET_CONTENT: SetEducationInput = {
         slug:      'furious_mirage',
         baseLabel: 'Basic dex',
         prose:
-          'The Furious launch opening a single Mirage, the clearest two-dex case, 4 ADD.',
+          'Furious Mirage: the Furious set followed by a Mirage (4 ADD).',
       },
       {
         slug:      'furious_osis',
         baseLabel: 'Osis family',
         prose:
-          'The Furious launch opening an Osis, 5 ADD.',
+          'Furious Osis: the Furious set followed by an Osis (5 ADD).',
       },
       {
         slug:      'fury',
         baseLabel: 'Named trick',
         prose:
-          'Fury is a named trick built on the Furious launch, 5 ADD.',
+          'Fury is a named trick built on the Furious set (5 ADD).',
       },
       {
         slug:      'jani_walker',
         baseLabel: 'Butterfly family',
         prose:
-          'The Furious launch opening a Butterfly, 5 ADD.',
+          'Jani Walker is Furious Butterfly: the Furious set followed by a Butterfly (5 ADD).',
       },
       {
         slug:      'flurry',
         baseLabel: 'Legover family',
         prose:
-          'The furious launch opening a legover, furious(+2) + legover(2) = 4.',
+          'Flurry is Furious Legover: the Furious set followed by a Legover, furious(+2) + legover(2) = 4.',
       },
     ],
   },
@@ -812,31 +812,31 @@ export interface UptimeReinterpretationLadder {
 
 export const UPTIME_REINTERPRETATION_LADDERS: readonly UptimeReinterpretationLadder[] = [
   {
-    setName:         'miraging',
+    setName:         'Miraging',
     setNotation:     'SET > OP IN [DEX] >',
-    reinterpretation:'A description of a mirage movement, not a set',
+    reinterpretation:'A description of a Mirage movement, not a set',
     steps: [
       'mirage   (trick)    =  SET > OP IN [DEX] > OP TOE [DEL]',
-      'miraging (reading)  =  SET > OP IN [DEX] >   (the toe-stall terminal omitted as the dex continues into the next move)',
-      'Miraging describes the inward Mirage circle on its own. Used as a set, the same circle is Quantum; Miraging is not a set and not another name for Quantum.',
+      'miraging (reading)  =  SET > OP IN [DEX] >   (no toe catch: the circle runs straight into the next move)',
+      'Miraging is not a set. It describes the circle of a Mirage. When the other foot circles the bag from inside to outside as it rises from a toe set, the set is Quantum.',
     ],
     sourceCitation:  'The dictionary\'s notation, which agrees with the historical move-set list.',
     conflictNote:    null,
   },
   {
-    setName:         'illusioning',
+    setName:         'Illusioning',
     setNotation:     'SET > OP OUT [DEX] >   (structurally implied)',
-    reinterpretation:'A description of an illusion movement, not a set',
+    reinterpretation:'A description of an Illusion movement, not a set',
     steps: [
       'illusion    (trick)   =  SET > OP OUT [DEX] > OP TOE [DEL]',
-      'illusioning (reading) =  SET > OP OUT [DEX] >   (by analogy with miraging; not in the historical move-set list)',
-      'Illusioning describes the outward Illusion circle on its own. Used as a set, the same circle is Atomic; Illusioning is not a set and not another name for Atomic.',
+      'illusioning (reading) =  SET > OP OUT [DEX] >   (by analogy with Miraging)',
+      'Illusioning is not a set. It describes the circle of an Illusion. When the other foot circles the bag from outside to inside as it rises from a toe set, the set is Atomic.',
     ],
     sourceCitation:  'Worked out from Mirage and Illusion, which circle in opposite directions. The name is not in the historical move-set list.',
-    conflictNote:    'Some teaching and historical sources describe sets by the familiar moves they resemble. The encyclopedia keeps those descriptions as teaching language, not as set names.',
+    conflictNote:    null,
   },
   {
-    setName:         'blurry',
+    setName:         'Blurry',
     setNotation:     'CLIP > OP IN [DEX] > OP OUT [DEX] >',
     reinterpretation:'Stepping with a paradox on the next dexterity',
     steps: [
@@ -848,7 +848,7 @@ export const UPTIME_REINTERPRETATION_LADDERS: readonly UptimeReinterpretationLad
     conflictNote:    'Exact notation under review: no Blurry trick in the dictionary includes the second dexterity this formula shows.',
   },
   {
-    setName:         'furious',
+    setName:         'Furious',
     setNotation:     'CLIP > OP IN [DEX] > SAME IN [DEX] >',
     reinterpretation:'A two-circle set worth 2 ADD. Older sources also use the name Barraging for this pattern; it is not a separate move.',
     steps: [
@@ -860,7 +860,7 @@ export const UPTIME_REINTERPRETATION_LADDERS: readonly UptimeReinterpretationLad
     conflictNote:    null,
   },
   {
-    setName:         'surging',
+    setName:         'Surging',
     setNotation:     'SET > (BACK/FRONT) SPIN [BOD] > OP IN [DEX] >',
     reinterpretation:'The historical move-set list and the Trick Dictionary break it down differently',
     steps: [

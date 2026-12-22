@@ -268,7 +268,7 @@ describe('ALT row appears after ADD on rev(0) entries', () => {
   it('rev(0) appears in the ALT row, never in the ADD row', async () => {
     const res = await page('/freestyle/tricks/illusion');
     expect(res.status).toBe(200);
-    const addIdx = res.text.indexOf('<dt>Difficulty</dt>');
+    const addIdx = res.text.indexOf('<dt>ADD</dt>');
     const altIdx = res.text.indexOf('<dt>ALT</dt>');
     expect(addIdx).toBeGreaterThan(0);
     expect(altIdx).toBeGreaterThan(addIdx);

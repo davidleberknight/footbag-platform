@@ -110,7 +110,7 @@ beforeAll(async () => {
   insertFreestyleTrick(db, { slug: 'tapping_diving_mirage',  canonical_name: 'tapping diving mirage',  adds: '4', base_trick: 'mirage',    trick_family: 'mirage',    category: 'compound' });
 
   // Tapping concept-first page (a dexterity-tap operator) uses underscore slugs.
-  insertFreestyleTrick(db, { slug: 'tapping_butterfly',       canonical_name: 'tapping butterfly',       adds: '4', base_trick: 'butterfly', trick_family: 'butterfly', category: 'compound' });
+  insertFreestyleTrick(db, { slug: 'tapdown',                 canonical_name: 'tapdown',                 adds: '4', base_trick: 'butterfly', trick_family: 'butterfly', category: 'compound' });
   insertFreestyleTrick(db, { slug: 'tapping_whirl',           canonical_name: 'tapping whirl',           adds: '4', base_trick: 'whirl',     trick_family: 'whirl',     category: 'compound' });
   insertFreestyleTrick(db, { slug: 'tapping_double_leg_over', canonical_name: 'tapping double leg over', adds: '4', base_trick: 'double-leg-over', trick_family: 'double_leg_over', category: 'compound' });
   insertFreestyleTrick(db, { slug: 'tap',                     canonical_name: 'tap',                     adds: '3', base_trick: 'mirage',    trick_family: 'mirage',    category: 'compound' });
@@ -191,6 +191,38 @@ describe('GET /freestyle/modifier/:slug — every teaching page shows its own co
       if (!/class="breadcrumb"[\s\S]*?href="\/freestyle">Freestyle</.test(text)) problems.push(`${slug}: no breadcrumb`);
     }
     expect(problems).toEqual([]);
+  });
+
+  // Defect caught: the Concepts link's label names a section the link does not
+  // open, so a reader expecting one section lands on another or on the page top.
+  // The oracle is the Concepts page itself: the heading of the section the link's
+  // fragment opens, or the page title for a link with no fragment.
+  it('labels each Concepts link with the heading of the place it opens', async () => {
+    const concepts = (await page('/freestyle/concepts')).text;
+    const pageTitle = concepts.match(/<h1>([^<]+)/)?.[1].trim();
+    const problems: string[] = [];
+    let sectionLinks = 0;
+    let topLinks = 0;
+    for (const slug of TEACHING_SLUGS) {
+      const { text } = await page(`/freestyle/modifier/${slug}`);
+      const link = text.match(/class="modifier-glossary-link"><a href="\/freestyle\/concepts(#[^"]*)?">([^<]+)<\/a>/);
+      if (!link) { problems.push(`${slug}: no Concepts link`); continue; }
+      const [, fragment, label] = link;
+      if (fragment) {
+        sectionLinks += 1;
+        const section = concepts.match(new RegExp(`id="${fragment.slice(1)}"[^>]*>\\s*<div class="section-heading"><h2>([^<]+)</h2>`));
+        if (!section) problems.push(`${slug}: ${fragment} opens no section heading`);
+        else if (label !== `${section[1]} in ${pageTitle}`) problems.push(`${slug}: "${label}" for section "${section[1]}"`);
+      } else {
+        topLinks += 1;
+        if (label !== pageTitle) problems.push(`${slug}: "${label}" for the page top`);
+      }
+    }
+    expect(problems).toEqual([]);
+    // Both kinds of link are exercised: a guide whose modifier has a Concepts
+    // section, and one that opens the page top.
+    expect(sectionLinks).toBeGreaterThan(0);
+    expect(topLinks).toBeGreaterThan(0);
   });
 });
 

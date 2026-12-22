@@ -18,32 +18,32 @@
  */
 export const MODIFIER_BEGINNER_NOTES: ReadonlyMap<string, string> = new Map([
   // ── Paraphrased from curator feel cards (jargon removed) ──
-  ['pixie',      'A tight, compressed set right before the trick begins.'],
-  ['fairy',      'An alternate set that circles the bag on an outside path before the base.'],
-  ['stepping',   'A launch set that opens the trick as the support foot relocates.'],
-  ['atomic',     'A launch set that adds one dexterity before the base (+1); any X-Dex is a separate +1 marked [XDEX] in the notation, not part of atomic.'],
-  ['quantum',    'A quicker, compressed version of the atomic launch.'],
+  ['pixie',      'From a toe set, the foot that set the bag circles it once, from inside to outside, before the trick begins.'],
+  ['fairy',      'From a toe set, the foot that set the bag circles it once, from outside to inside, before the trick begins.'],
+  ['stepping',   'From a clipper set, the other foot circles the bag from inside to outside, then plants and becomes the support foot.'],
+  ['atomic',     'From a toe set, the other foot circles the bag once, from outside to inside, before the trick begins (+1). An X-Dex, where marked, counts separately in the dictionary’s breakdown.'],
+  ['quantum',    'From a toe set, the other foot circles the bag once, from inside to outside, before the trick begins (+1).'],
   ['blurry',     'Stepping momentum combined with a paradox side-change.'],
-  ['nuclear',    'A heavy launch that stacks a paradox with a downtime illusion dexterity.'],
+  ['nuclear',    'From a clipper set, the same foot circles the bag once, from outside to inside, while the hips pivot so the body switches sides (+2).'],
   // No 'barraging' entry: it is a legacy name for the Furious set, not an
   // active operator, so it never earns a structural-fact chip of its own.
-  ['furious',    'Two same-direction dexterity moves on one set (+2); a two-dex set.'],
-  ['paradox',    'The hips pivot on a single dexterity; the body changes sides mid-trick without adding another dex.'],
+  ['furious',    'From a clipper set, the other foot circles the bag twice, both from inside to outside, before the trick begins (+2).'],
+  ['paradox',    'A hip pivot during a dex that switches your body to the other side without changing the foot that set the bag.'],
   ['spinning',   'A full-body turn carried through the middle of the trick.'],
   ['ducking',    'A head dip near the top so the bag passes around the neck.'],
-  ['symposium',  'The support leg stays off the ground through the middle of the trick (no plant).'],
+  ['symposium',  'You jump off your supporting foot, circle the bag with that same leg and land back on it.'],
 
   // ── Well-defined operators with no curator feel card (NEEDS-CURATOR review) ──
   ['gyro',       'A half body turn carried into the middle of the trick, on the same foot that set the bag.'],
   ['diving',     'A duck where the bag passes over the opposite side of the neck and comes back down on the side it started from.'],
   ['weaving',    'A duck where the bag passes over the same side of the neck and comes back down on the side it started from.'],
   ['zulu',       'A duck where the bag passes over the opposite side of the neck and comes down on the other side.'],
-  ['swirling',   'Inserts the swirl-cell dexterity, a same-side out dex, ahead of the base (+1).'],
+  ['swirling',   'From a clipper set, the same foot swirls the bag across the body before the trick begins (+1).'],
   ['inspinning', 'A forward body turn carried through the middle of the trick.'],
   ['whirling',   'A rotation modifier: a rotational opening run before the base (whirling osis is the blender).'],
-  ['tapping',    'Adds a quick extra dexterity tap before the base.'],
-  ['sailing',    'A compound set that runs two set treatments before the base.'],
-  ['railing',    'A compound set combining a held position with a sailing set.'],
+  ['tapping',    'From a toe set, the other foot circles the bag once, from outside to inside, and the trick continues from there (+1).'],
+  ['sailing',    'From a toe set, the foot that set the bag circles it from inside to outside, then the other foot circles it from outside to inside, before the trick begins (+2).'],
+  ['railing',    'Sailing done rooted, adding the same 2 ADD as Sailing.'],
 ]);
 
 export function resolveModifierBeginnerNote(slug: string): string | null {

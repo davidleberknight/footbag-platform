@@ -2,6 +2,7 @@
  * The freestyle media page's way through to browsing every freestyle clip by
  * hashtag: a link to the #freestyle gallery, offered only while a live clip
  * carries #freestyle, because a hashtag links only where media carries it.
+ * Each folder card's button names the folder it opens.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
@@ -11,6 +12,9 @@ import {
   insertMember,
   insertFreeformTag,
   insertVideoMediaItem,
+  insertMediaItem,
+  insertMemberGallery,
+  insertGalleryCriterionTag,
   attachMediaTag,
 } from '../fixtures/factories';
 
@@ -66,5 +70,31 @@ describe('GET /freestyle/media browse-by-hashtag link', () => {
     const res = await request(createApp()).get('/freestyle/media');
     expect(res.status).toBe(200);
     expect(browseLink(res.text)?.[1]).toBe('/media/browse?tag=freestyle');
+  });
+});
+
+describe('GET /freestyle/media folder buttons', () => {
+  // Defect caught: every folder card's button reads a bare "Watch", so a
+  // visitor tabbing through the buttons, or a screen reader listing them,
+  // hears one label for many different galleries.
+  it('names each folder in its own button', async () => {
+    const db = new BetterSqlite3(dbPath);
+    db.pragma('foreign_keys = ON');
+    for (const galleryId of ['gallery_tricks_of_the_trade', 'gallery_anz_trikz']) {
+      const tagId = insertFreeformTag(db, { tag_normalized: `#${galleryId}`, tag_display: `#${galleryId}` });
+      insertMemberGallery(db, { id: galleryId, owner_member_id: SYSTEM_ID, created_by: SYSTEM_ID, name: galleryId });
+      insertGalleryCriterionTag(db, galleryId, tagId);
+      const mediaId = insertMediaItem(db, { uploader_member_id: SYSTEM_ID, uploaded_at: '2025-01-01T00:00:00.000Z' });
+      attachMediaTag(db, mediaId, tagId);
+    }
+    db.close();
+
+    const res = await request(createApp()).get('/freestyle/media');
+    expect(res.status).toBe(200);
+    const buttons = [...res.text.matchAll(/<a href="([^"]+)" class="btn btn-outline card-link">([^<]*)<\/a>/g)]
+      .map(([, href, label]) => ({ href, label }));
+    expect(buttons).toContainEqual({ href: '/media/gallery_tricks_of_the_trade', label: 'Watch Tricks of the Trade' });
+    expect(buttons).toContainEqual({ href: '/media/gallery_anz_trikz', label: 'Watch Anz Trikz' });
+    expect(buttons.map(b => b.label), 'a bare Watch button').not.toContain('Watch');
   });
 });

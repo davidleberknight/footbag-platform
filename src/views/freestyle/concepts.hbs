@@ -28,7 +28,7 @@
       <li><a href="#section-surfaces">Contact Surfaces and Stalls</a></li>
       <li><a href="#section-dexterities">Dexterities</a></li>
       <li><a href="#section-timing-sets">Timing and Sets</a></li>
-      <li><a href="#section-modifiers">Operators and Modifiers</a></li>
+      <li><a href="#section-modifiers">How Modifiers Work</a></li>
       <li><a href="#section-notation">How Tricks Are Written and Scored</a></li>
       <li><a href="#section-composition">Runs and Sequences</a></li>
       <li><a href="#section-sources">Sources</a></li>
@@ -53,17 +53,17 @@
     <dl id="tricks-sets-modifiers" class="glossary-term-list">
       <dt>Trick</dt>
       <dd>
-        A recognized movement pattern that resolves to a defined outcome, usually
-        a stall or kick (Mirage, Butterfly, Osis, Torque). A small number resolve
-        through a swing element instead (Pendulum, Rake). Tricks are catalogued in
-        the <a href="/freestyle/tricks">Trick Dictionary</a>.
+        A named footbag movement or combination of movements. Many end in a stall
+        or kick, such as Mirage, Butterfly, Osis and Torque. Some include a carry,
+        moving the bag along a path with the foot, as in Pendulum and Rake. Explore
+        the <a href="/freestyle/tricks">Trick Dictionary</a> for examples.
       </dd>
       <dt>Set</dt>
       <dd>
-        An entry mechanism that launches into another movement (Pixie, Fairy,
-        Stepping, Atomic, Quantum). A set initiates movement rather than ending
-        it, so it becomes a trick only when combined with a terminal outcome such
-        as a stall or kick (Pixie Set &rarr; Pixie, Fairy Set &rarr; Fairy). That
+        Sending the bag up to start a trick or continue a combination. Named sets
+        such as Pixie, Fairy, Stepping, Atomic and Quantum include a leg movement
+        as the bag rises. A named set that ends straight in a stall or kick is a
+        trick of its own (Pixie Set &rarr; Pixie, Fairy Set &rarr; Fairy), which
         is why one word can name both a set and a trick. Sets have their own
         <a href="/freestyle/sets">Set Encyclopedia</a>.
       </dd>
@@ -82,6 +82,8 @@
     <p>
       Two resting stalls and ten basic moves are the foundation the
       dictionary teaches from, though not every trick breaks down into them.
+      The number beside each is its ADD: one point for each scoring element it
+      contains, such as a dex, a cross-body contact or a stall.
     </p>
     <ul>
       {{#each content.foundationalMoves}}
@@ -102,17 +104,18 @@
     <p>
       A <strong>contact surface</strong> is where the foot or body meets the
       bag. A <strong>stall</strong> holds the bag
-      on a surface; a <strong>kick</strong> redirects it. Most stalls are
-      1 ADD.
+      on a surface; a <strong>kick</strong> redirects it. A plain stall on the
+      toe, inside, outside, knee, head, neck or shoulder is 1 ADD; a clipper
+      stall, or a stall on the sole, heel or shin, is 2.
     </p>
 
     <h3>Foundational Surfaces</h3>
     <p>The toe and the clipper anchor most named tricks.</p>
     <dl class="glossary-term-list">
       <dt id="term-toe">Toe</dt>
-      <dd>Top of the shoe, near the toe-box. The default surface for sets and many stalls. Often abbreviated <code>TOE</code> in operational notation.</dd>
+      <dd>Top of the shoe, near the toe box. The usual surface for sets and many stalls. Written <code>TOE</code> in trick notation.</dd>
       <dt id="term-clipper">Clipper</dt>
-      <dd>Clipper is a cross-body contact surface. The Clipper Stall reads <code>SET &gt; OP CLIP [XBD] [DEL]</code>. Whether a clipper is SAME or OP is read against the move it follows, not fixed by the surface. Often abbreviated <code>CLIP</code>.</dd>
+      <dd>The basic clipper position places the inside of the foot behind the other leg. In a clipper stall, you catch and hold the bag there. In a clipper kick, you strike it. The stall scores 2 ADD for the cross-body position and the stall. Flying Clipper adds a jump; Knee Clipper uses a cross-body knee kick. The Clipper Stall reads <code>SET &gt; OP CLIP [XBD] [DEL]</code>. Written <code>CLIP</code> in trick notation.</dd>
     </dl>
 
     <h3>Foot Surfaces</h3>
@@ -135,7 +138,7 @@
       <dt id="term-shin">Shin</dt>
       <dd>Front of the lower leg. Surface for shin stalls, which the dictionary names <a href="#term-cloud">cloud stalls</a>.</dd>
       <dt id="term-neck">Neck</dt>
-      <dd>Back-of-neck stall. Multiple variants distinguished by which side the bag enters and how the head tilts; most appear in routine choreography.</dd>
+      <dd>Back-of-neck stall: the player bends forward and catches the bag on the back of the neck.</dd>
       <dt id="term-shoulder">Shoulder</dt>
       <dd>Top of the shoulder. Stylistic; appears in routine work and stall-chaining sequences.</dd>
       <dt id="term-chest">Chest</dt>
@@ -146,7 +149,7 @@
       <dd>Top-of-head stall. Stylistic; appears in head-balance sequences and routine work.</dd>
     </dl>
 
-    <h3>Specialized Variants &amp; Alternative Names</h3>
+    <h3>Specialized Variants and Alternative Names</h3>
     <dl class="glossary-term-list">
       <dt id="term-flapper">Flapper</dt>
       <dd>A cross-body sole stall (<code>XBD</code> + sole). The community name for the cross-body variant of a sole stall.</dd>
@@ -170,28 +173,28 @@
     <h3>Direction</h3>
     <dl class="glossary-term-list">
       <dt id="term-in-dex">In-dex</dt>
-      <dd>A dex that travels <strong>inward</strong>: the bag arcs toward the body's center line. Paired with in-direction set primitives (Pixie, Quantum) and visible in compounds like <a href="/freestyle/tricks/dimwalk">Dimwalk</a> (Pixie Butterfly) and Toe Blur (<a href="/freestyle/tricks/quantum_mirage">Quantum Mirage</a>).</dd>
+      <dd>A dex in which the leg circles the bag from inside to outside. Mirage, Pickup, Whirl and the standard Around the World use this direction. The Pixie and Quantum sets use an in-dex; <a href="/freestyle/tricks/quantum_mirage">Quantum Mirage</a> does two in a row.</dd>
 
       <dt id="term-out-dex">Out-dex</dt>
-      <dd>A dex that travels <strong>outward</strong>: the bag arcs away from the body's center line. Paired with out-direction set primitives (Atomic, Fairy) and visible in compounds like Atom Smasher (Atomic Mirage).</dd>
+      <dd>A dex in which the leg circles the bag from outside to inside. Illusion, Legover, Butterfly and Orbit use this direction. The Fairy and Atomic sets use an out-dex.</dd>
     </dl>
 
     <h3>Relative-Side Relationships</h3>
     <dl class="glossary-term-list">
       <dt id="term-same-side"><code>SAME</code> (same-side)</dt>
-      <dd>The dex acts on the same leg as the most recent side-bearing component (abbreviated <code>ss</code>). It is not implied by a clipper or toe entry.</dd>
+      <dd>The dex is done with the same leg as the one named just before it in the notation (abbreviated <code>ss</code>). It is not implied by a clipper or toe entry.</dd>
 
       <dt id="term-opposite-side"><code>OP</code> (opposite)</dt>
-      <dd>The dex acts on the opposite leg from the most recent side-bearing component (abbreviated <code>op</code>). <code>SAME</code> and <code>OP</code> are different executions even when they score the same.</dd>
+      <dd>The dex is done with the other leg from the one named just before it in the notation (abbreviated <code>op</code>). <code>SAME</code> and <code>OP</code> are different executions even when they score the same.</dd>
 
       <dt id="term-paradox-side">Paradox (<code>PDX</code>)</dt>
-      <dd>Paradox marks a distinct relationship on a dexterity. It is not a third SAME/OP value; <code>[PDX]</code> can coexist with <code>SAME</code> or <code>OP</code>, and independently with <code>[XDEX]</code>.</dd>
+      <dd>A hip pivot during a dex: the body switches to the other side, as if the set had come from the other leg. It adds 1 ADD and can combine with <code>SAME</code>, <code>OP</code> or <code>[XDEX]</code>.</dd>
 
       <dt id="term-op-not-xdex"><code>OP</code> is not X-Dex</dt>
-      <dd><code>OP</code> is a component-relative leg relation: the dex acts on the opposite leg from the most recent side-bearing component. Near and far can correspond to <code>SAME</code> and <code>OP</code>, respectively. Their reference point depends on the trick. Neither adds difficulty on its own. <a href="#term-x-dex">X-Dex</a> is a separate +1, scored only where the operational notation carries <code>[XDEX]</code>.</dd>
+      <dd>Dexing with the opposite leg adds no ADD on its own. <a href="#term-x-dex">X-Dex</a> is a separate +1, scored only where a trick&rsquo;s notation carries <code>[XDEX]</code>. PassBack lessons call <code>SAME</code> and <code>OP</code> near and far, though for a few tricks they judge near and far from the bag instead.</dd>
 
       <dt id="term-x-dex">X-Dex</dt>
-      <dd>An extra dexterity worth +1. It is scored wherever the operational notation carries the <code>[XDEX]</code> marker on a dex; the notation is the source of truth. For example, the <a href="/freestyle/tricks/atom_smasher">Atom Smasher</a> carries <code>[XDEX]</code> and scores the extra +1, while <a href="/freestyle/tricks/atomic_butterfly">Atomic Butterfly</a> does not. X-Dex is its own component: never part of a modifier's own weight, and never assumed from an operator name.</dd>
+      <dd>An extra +1 for a trick with two or more full dexes, where the leg circles the bag completely each time. The IFPA rules describe X-Dex but leave it out of official competition ADD; this dictionary counts it, as its rules expert has ruled, only where a trick&rsquo;s notation carries <code>[XDEX]</code>. The <a href="/freestyle/tricks/atom_smasher">Atom Smasher</a> carries it and scores the extra +1, while <a href="/freestyle/tricks/atomic_butterfly">Atomic Butterfly</a> does not. X-Dex is never part of a modifier&rsquo;s own ADD.</dd>
     </dl>
   </section>
 
@@ -200,88 +203,85 @@
     <p>
       A trick has a clock. The <strong>set</strong> positions the bag; the
       bag rises, peaks, falls; the trick catches. Modifiers (see the
-      <a href="#section-modifiers">Operators and Modifiers</a> section below) are classified by which
+      <a href="#section-modifiers">How Modifiers Work</a> section below) are classified by which
       beat they transform.
     </p>
     <dl class="glossary-term-list">
       <dt id="term-set">Set</dt>
-      <dd>The launch action that begins the trick and positions the bag. A dex performed as part of that launch has a set role; the same movement performed after the launch, before the final catch, is a standalone realization. Which role a trick uses follows its established structure and execution, not a single timing instant.</dd>
-      <dt id="term-set-realization">Set realization</dt>
-      <dd>A dex performed as part of launching and positioning the bag. It can terminate immediately on a toe and still be a genuine set; a following component makes the role easier to recognize but is not required. Realized as sets, the inward and outward movements are named Quantum and Atomic.</dd>
-      <dt id="term-standalone-realization">Standalone realization</dt>
-      <dd>A dex performed on its own once the bag is launched, before the final catch, rather than as part of the launch: the inward and outward standalone tricks are Mirage and Illusion. Miraging and Illusioning describe those movements in established names such as Miraging Kick and Illusioning Kick, but they are not reusable scored operators and do not license arbitrary compounds.</dd>
+      <dd>Sending the bag up, which places it for the rest of the trick. A dex can be part of the set or part of the trick that follows. Its role depends on how the trick is built and played.</dd>
+      <dt id="term-set-realization">Dex as part of the set</dt>
+      <dd>A dex that helps send and position the bag. The trick can end straight away on the toe. From a toe set, the other foot&rsquo;s in-dex makes a Quantum set; its out-dex makes an Atomic set.</dd>
+      <dt id="term-standalone-realization">Dex after the set</dt>
+      <dd>A dex that belongs to the trick itself, before the catch. From a toe set, an in-dex with the other foot followed by a catch on the setting toe is a Mirage. The out-dex version is an Illusion. Names such as Miraging Kick and Illusioning Kick describe these movements. Miraging and illusioning aren&rsquo;t separate scoring modifiers.</dd>
       <dt id="term-uptime">Uptime</dt>
       <dd>Before the peak. The bag is rising.</dd>
       <dt id="term-midtime">Midtime (hangtime)</dt>
-      <dd>At the peak. The brief no-plant moment.</dd>
+      <dd>At the peak, when the bag hangs for a moment before it falls.</dd>
       <dt id="term-downtime">Downtime</dt>
       <dd>After the peak. The bag is falling toward the catch.</dd>
       <dt id="term-attack">Attack</dt>
-      <dd>How quickly a player begins the next phase's component. A transition that has to fire aggressively (like attacking the Mirage quickly after the Stepping set in Blur) is said to need a fast attack.</dd>
+      <dd>How quickly a player starts the next part of a trick. A part that has to start straight away, like the Mirage right after the Stepping set in Blur, is said to need a fast attack.</dd>
     </dl>
 
     <h3>How Tricks Begin</h3>
     <p>
       Two set surfaces dominate how tricks begin: toe and clipper.
-      The sets Pixie, Fairy, and Stepping appear in many tricks, with operators
-      such as Paradox and Symposium layered alongside them. The set surface
-      itself is too broad to be a system. The
+      The sets Pixie, Fairy and Stepping appear in many tricks, with modifiers
+      such as Paradox and Symposium added alongside them. The
       <a href="/freestyle/sets">Set Encyclopedia</a> describes each named set.
     </p>
   </section>
 
   <section class="content-section" id="section-modifiers">
-    <div class="section-heading"><h2>Operators and Modifiers</h2></div>
+    <div class="section-heading"><h2>How Modifiers Work</h2></div>
     <p>
-      Modifiers form <strong>ecosystems</strong>. A single modifier transforms
-      <strong>many</strong> different base tricks: body and rotational ecosystems
-      (Ducking, Gyro, Spinning) reshape the midtime. The named sets are defined
-      in <a href="#section-timing-sets">Timing &amp; Sets</a>; several also
-      broadcast across other bases as set modifiers, which is why Pixie appears
-      across pixie-illusion, pixie-mobius, and symposium-pixie rather than as a
-      family of its own. An ecosystem is
-      <strong>not a family</strong>: it has no terminal mechanic of its own; it
-      modifies a base that does. Browse a launch-set ecosystem under
-      <a href="/freestyle/tricks?view=set">By Set</a> and a body or timing
-      ecosystem under <a href="/freestyle/tricks?view=modifier">By Modifier</a>.
+      A modifier changes a trick rather than standing on its own, and one
+      modifier works on <strong>many</strong> tricks. Body modifiers such as
+      Ducking, Gyro and Spinning change what your body does at the peak. Named
+      sets work the same way at the start of a trick, which is why Pixie appears
+      in Pixie Mobius and Symposium Pixie; the sets are defined in
+      <a href="#section-timing-sets">Timing and Sets</a>. A group of tricks
+      sharing a modifier is <strong>not a family</strong>, because a modifier
+      has no ending of its own. Browse tricks by set under
+      <a href="/freestyle/tricks?view=set">By Set</a> and by body move under
+      <a href="/freestyle/tricks?view=modifier">By Modifier</a>.
     </p>
 
-    <h3 id="lineage-or-ecosystem">Lineage or Ecosystem? A Test You Can Apply</h3>
+    <h3 id="lineage-or-ecosystem">Family or Modifier? A Quick Test</h3>
     <p>
-      A <strong>lineage</strong> (a <a href="{{siteHref content.familiesHref}}">family</a> or a
-      descendant lineage) has an ending of its own; an <strong>ecosystem</strong>
-      is a transformation you apply to someone else&rsquo;s ending. One quick
-      test settles most cases: <strong>can you do it on its own?</strong> You can do
-      &ldquo;a Whirl&rdquo; or &ldquo;an Osis&rdquo;; they land. You cannot
-      do &ldquo;a Ducking,&rdquo; only a <strong>ducking-something</strong> (ducking-osis,
-      ducking-mirage, ducking-clipper).
+      A <strong><a href="{{siteHref content.familiesHref}}">family</a></strong> has an
+      ending of its own; a <strong>modifier</strong> changes someone else&rsquo;s
+      ending. One quick test settles most cases: <strong>can you do it on its
+      own?</strong> You can do &ldquo;a Whirl&rdquo; or &ldquo;an Osis&rdquo;; you
+      hit them. You cannot do &ldquo;a Ducking&rdquo;, only a <strong>Ducking
+      something</strong> (Ducking Osis, Ducking Mirage, Ducking Clipper).
     </p>
     <p>
-      <a class="btn btn-outline" href="/freestyle/operators">See Every Operator and Modifier</a>
+      <a class="btn btn-outline" href="/freestyle/operators">See Operators &amp; Modifiers</a>
     </p>
   </section>
 
   <section class="content-section" id="section-notation">
     <div class="section-heading"><h2>How Tricks Are Written and Scored</h2></div>
     <p class="glossary-operator-notation-framing">
-      Operational notation is the compact symbolic shorthand for trick
-      composition. Paradox Mirage, for example, reads
+      Trick notation writes a trick out step by step. Paradox Mirage, for
+      example, reads
       <code class="notation-display-tokens"><span class="notation-token">CLIP</span> &gt; <span class="notation-token">OP IN</span> <span class="notation-token">[PDX]</span> <span class="notation-token">[DEX]</span> &gt; <span class="notation-token">OP TOE</span> <span class="notation-token">[DEL]</span></code>:
-      a clipper set, an opposite-leg in-out dex carrying the Paradox marker, and
-      a toe catch. The notation lets readers reconstruct the body mechanics from
-      the name without memorizing each compound.
+      a clipper set, an opposite-leg in-out dex with a paradox hip pivot, and a
+      toe catch. From the notation you can rebuild the movement without
+      memorizing every named trick.
     </p>
 
-    <h3 id="compositional-premise">The Compositional Premise: Every Trick as Formula</h3>
+    <h3 id="compositional-premise">Tricks as Formulas</h3>
     <p>
-      Every freestyle trick can be expressed as a small grammar of set-type,
-      side, direction, and dexterity tokens. The base shape is set out
-      under <a href="#jobs-notation">Jobs notation</a> below.
+      Most tricks can be written as a short formula of set, side, direction
+      and dex. That idea is the basis of <a href="#jobs-notation">JOB
+      notation</a>, set out below.
     </p>
 
-    <h3 id="jobs-notation">Jobs Notation</h3>
+    <h3 id="jobs-notation">JOB Notation</h3>
     <p>
-      <strong>Jobs notation</strong> is the original compositional grammar. Its
+      <strong>JOB notation</strong> is the original compositional grammar. Its
       core is:
     </p>
     <pre tabindex="0" role="region" aria-labelledby="jobs-notation"><code class="font-mono">(toe | clip) &gt;
@@ -301,23 +301,24 @@
     <div id="section-add-accounting">
     <h3 id="add-philosophy">ADD Philosophy</h3>
     <p>
-      A structural breakdown adds the base trick&rsquo;s ADD, its modifiers&rsquo;
-      contributions, and any separately scored bonuses such as X-Dex. When a
+      A trick&rsquo;s ADD is its base trick&rsquo;s ADD plus each modifier&rsquo;s,
+      plus any separate bonus such as X-Dex. When a
       trick&rsquo;s published ADD differs from what adding up its parts gives,
-      the published ADD is the official one. In a trick&rsquo;s notation the
-      scoring brackets are
-      <code>[DEX]</code>, <code>[BOD]</code>, <code>[XBD]</code>,
-      <code>[PDX]</code>, <code>[DEL]</code>, <code>[UNS]</code> and
-      <code>[XDEX]</code>, the last scored only where the notation carries it;
-      <code>[KICK]</code> marks a kick that scores nothing. The same adding up
+      the published ADD is the official one. In a trick&rsquo;s notation, each
+      scoring bracket adds 1 ADD. <code>[DEX]</code> marks a leg circling the
+      bag, <code>[BOD]</code> a body move such as a spin, <code>[XBD]</code> a
+      cross-body position, <code>[PDX]</code> a paradox hip pivot during a dex,
+      <code>[DEL]</code> a stall, <code>[UNS]</code> an unusual surface such as
+      the sole, and <code>[XDEX]</code> an extra point on a dex, scored here
+      only where the notation carries it. <code>[KICK]</code> marks a kick that
+      scores nothing. The same adding up
       lets the dictionary read <a href="/freestyle/tricks/mobius">Mobius</a>
       as &ldquo;Gyro Torque&rdquo; and reach the same total either way.
     </p>
 
     <h3>Additive Formulas</h3>
     <p>
-      A breakdown adds the base and its modifiers:
-      <code>paradox(+1) + mirage(2) = 3 ADD</code>. A trick with several
+      For example: <code>paradox(+1) + mirage(2) = 3 ADD</code>. A trick with several
       modifiers adds them one at a time, outward from the base:
       Stepping Paradox Whirl =
       <code>stepping(+1) + paradox(+1) + whirl(3) = 5 ADD</code>. A name
@@ -327,7 +328,7 @@
     </p>
 
     <p>
-      For a full walkthrough with worked examples, see <a href="/freestyle/add-analysis">ADD Accounting &amp; Analysis</a>.
+      For a full walkthrough with worked examples, see <a href="/freestyle/add-analysis">ADD Analysis</a>.
     </p>
     </div>
   </section>
@@ -340,13 +341,14 @@
       are defined.
     </p>
     <ul>
-      <li><strong>Run</strong>: a continuous sequence of tricks.</li>
-      <li><strong>Shuffle</strong>: alternating sides rhythmically.</li>
+      <li><strong>String</strong>: a series of linked tricks, each scoring at least 1 ADD. It ends at a basic kick, a hand catch or a drop.</li>
+      <li><strong>Run</strong>: one player's turn of play, made of one or more strings of linked tricks; kicks, drops and catches between strings are still part of the run.</li>
+      <li><strong>Shuffle</strong>: a combo of linked tricks that each begin with a dexing set, such as Pixie or Fairy, as the bag rises.</li>
       <li><strong>Link / Transition</strong>: the connection between tricks.</li>
       <li><strong>Connector Trick</strong>: a trick commonly used to maintain flow. Whirl-family tricks often act as connectors.</li>
       <li><strong>Dropless</strong>: a run without drops.</li>
-      <li><strong>Density</strong>: average ADD per trick in a run.</li>
-      <li><strong>Shred Circle</strong>: a group format where players take turns performing runs.</li>
+      <li><strong>Density</strong>: how hard a run's tricks are to link, each set straight from the end of the one before.</li>
+      <li><strong>Circle</strong>: a contest format where three or four players take turns, each turn a run.</li>
     </ul>
 
     <h3 id="run-quality">Run-Quality Ladder</h3>
@@ -370,8 +372,8 @@
     </p>
     <p>
       <strong>Genuine</strong> and <strong>BOP</strong> are related terms, not
-      rungs of this numeric ladder: Genuine is Guiltless excluding BOP tricks,
-      and BOP is the Butterfly, Osis, and Paradox Mirage set.
+      rungs of this numeric ladder. BOP stands for Butterfly, Osis and Paradox
+      Mirage, three 3-ADD tricks; a Genuine string is Guiltless without them.
     </p>
 
     <p id="section-run-architecture">
@@ -384,25 +386,22 @@
   <section class="content-section" id="section-sources">
     <div class="section-heading"><h2>Sources</h2></div>
     <p class="glossary-about-framing">
-      This reference records vocabulary the footbag community built informally over four decades. Authoritative trick-level definitions live in the <a href="/freestyle/tricks">Trick Dictionary</a>; the source families below contribute to the language documented here.
+      This reference records vocabulary the footbag community built informally over four decades. Authoritative trick-level definitions live in the <a href="/freestyle/tricks">Trick Dictionary</a>; the sources below contribute to the language documented here.
     </p>
     <ul class="glossary-sources-list">
-      <li><strong>Footbag.org</strong>: the long-running community archive; trick lists, event records, and the foundational vocabulary catalogued there. {{#if content.moveListArchiveHref}}The {{{externalLink content.moveListArchiveHref label="original move list"}}} is preserved in the Legacy Archive, for signed-in members.{{else}}The original move list is preserved in the Legacy Archive, for signed-in members.{{/if}}</li>
-      <li><strong>PassBack</strong>: conceptual tutorial series which introduced and formalised much of the modern compositional vocabulary (set / modifier / body operator framings).</li>
-      <li><strong>Stanford shorthand</strong>: compact symbolic notation, an alternative encoding of the compositional grammar that exposes structural symmetries the spelled-out names sometimes obscure.</li>
-      <li><strong>{{{externalLink "https://www.footbagmoves.com/" label="FootbagMoves"}}}</strong>: observational catalogue of named tricks, alternate names, and rotational variants; informs the symbolic-grammar layer of this reference.</li>
+      <li><strong>Footbag.org</strong>: the long-running community archive; trick lists, event records and the foundational vocabulary cataloged there. {{#if content.moveListArchiveHref}}The {{{externalLink content.moveListArchiveHref label="original move list"}}} is preserved in the Legacy Archive, for signed-in members.{{else}}The original move list is preserved in the Legacy Archive, for signed-in members.{{/if}}</li>
+      <li><strong>PassBack</strong>: conceptual tutorial series which introduced and formalized much of the modern vocabulary for how tricks are built (sets, modifiers and body moves).</li>
+      <li><strong>Stanford shorthand</strong>: a compressed form of JOB notation that writes a whole trick in a few characters.</li>
+      <li><strong>{{{externalLink "https://www.footbagmoves.com/" label="FootbagMoves"}}}</strong>: catalog of named tricks, alternate names and rotational variants; a source for this reference's trick notation.</li>
       <li><strong>AnzTrikz</strong>: Australian / New Zealand demonstration series; reference demonstrations of many compound rotational variants.</li>
       <li><strong>Footbag Finland</strong>: Finnish freestyle demonstration footage; visual references for several dictionary entries.</li>
     </ul>
     <p class="glossary-about-framing">
       <strong>Where authority comes from.</strong> These sources do not carry
-      equal weight. When they conflict, the platform resolves in a fixed order:
-      a curator ruling first; then the structural grammar, where a trick's
-      difficulty is what its movement composition adds up to; then community
-      usage, which decides the displayed name; and last an external catalogue's
-      recorded number. An external source is strong evidence that a trick exists
-      and is performed, but it does not override how a trick decomposes or what
-      its structural ADD is.
+      equal weight. Where they disagree, the dictionary starts with the
+      trick&rsquo;s internally derived formula and the ADD it produces. Rulings
+      clarify disputed components, and established usage helps determine the
+      name.
     </p>
     <p class="glossary-about-framing">
       The vocabulary documented here rests on decades of foundational work

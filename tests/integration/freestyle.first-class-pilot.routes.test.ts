@@ -165,7 +165,7 @@ describe('First-class trick pilot — universal notation card', () => {
     expect(res.status).toBe(200);
     const region = sectionByClass(res.text, 'trick-add-analysis');
     expect(region).not.toBeNull();
-    expect(region!).toMatch(/<dt>Difficulty<\/dt>/);
+    expect(region!).toMatch(/<dt>ADD<\/dt>/);
     expect(region!).toMatch(/class="trick-add-analysis-derivation"/);
   });
 
@@ -234,7 +234,7 @@ describe('First-class trick pilot — universal notation card', () => {
     expect(res.text).not.toMatch(/operational-notation-display/);
     const region = sectionByClass(res.text, 'trick-add-analysis');
     expect(region).not.toBeNull();
-    expect(region!).toMatch(/<dt>Difficulty<\/dt>/);
+    expect(region!).toMatch(/<dt>ADD<\/dt>/);
     expect(region!).toMatch(/class="trick-add-analysis-derivation"/);
     expect(region!).toContain('paradox(+1) + mirage(2)');
   });
@@ -272,7 +272,7 @@ describe('First-class trick pilot — notation card is universal', () => {
     const paradoxMirage = await page('/freestyle/tricks/paradox_mirage');
     const region = sectionByClass(paradoxMirage.text, 'trick-add-analysis');
     expect(region).not.toBeNull();
-    expect(region!).toMatch(/<dt>Difficulty<\/dt>/);
+    expect(region!).toMatch(/<dt>ADD<\/dt>/);
     expect(region!).toMatch(/class="trick-add-analysis-derivation"/);
   });
 });

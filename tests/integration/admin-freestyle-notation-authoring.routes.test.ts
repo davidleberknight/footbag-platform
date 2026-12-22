@@ -162,7 +162,7 @@ describe('the authoring form', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Backlog Name 1');
     expect(res.text).toContain('Name only, composition understood');
-    expect(res.text).toContain('Confirm a familiar modifier added to an existing trick');
+    expect(res.text).toContain('Confirm a Familiar Modifier Added to an Existing Trick');
     expect(res.text).toContain('pixie(+1) + whirl(3)');
     expect(res.text).toContain('Not yet created');
   });

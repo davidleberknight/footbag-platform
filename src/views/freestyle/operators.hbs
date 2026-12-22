@@ -24,13 +24,14 @@
 <div class="wrapper longform-article">
   <section class="content-section">
     <p>
-      Operators are the movement ideas a player applies to a trick: a spin, a
-      duck, a Paradox layered onto a base.
+      A modifier changes a trick rather than standing on its own, as Spinning,
+      Ducking or Paradox can be added to Mirage. Operator is the wider word: it
+      also covers the named sets that combine with a trick.
     </p>
   </section>
 
   <section class="content-section">
-    <h2 class="section-heading">Established Operators by Structural Role</h2>
+    <div class="section-heading"><h2>Operators by What They Change</h2></div>
     {{#each content.indexAxes}}
     {{#unless provisional}}
     <section class="operator-index-axis" id="axis-{{axisKey}}" aria-label="{{axisName}}">
@@ -54,8 +55,8 @@
           {{/if}}
           {{#if descriptor}}<p class="operator-row-descriptor">{{descriptor}}</p>{{/if}}
           <p class="operator-row-links">
-            <a class="action-link" href="/freestyle/modifier/{{slug}}">View Details</a>
-            <a class="action-link" href="{{siteHref browseHref}}">Browse Tricks</a>
+            <a class="action-link" href="/freestyle/modifier/{{slug}}">About {{name}}</a>
+            <a class="action-link" href="{{siteHref browseHref}}">Browse {{name}} Tricks</a>
           </p>
         </article></li>
         {{/each}}
@@ -66,15 +67,14 @@
   </section>
 
   <section class="content-section">
-    <h2 class="section-heading" id="how-operators-combine">How Operators Combine</h2>
+    <div class="section-heading"><h2 id="how-operators-combine">How Operators Combine</h2></div>
     <p>
       Some operators combine simpler ones: Nuclear adds 2 ADD, one for its
       dexterity and one for the paradox on that same dexterity, and Blurry is
       Stepping with a paradox. Furious is a two-circle set worth 2 ADD; older
       sources also use the name Barraging for this pattern, and it is not a
-      separate move. Each
-      operator&rsquo;s own decomposition and worked examples live on its detail
-      page (open any row above).
+      separate move. Nuclear, Blurry and Furious are named sets, and each has
+      its own page in the <a href="/freestyle/sets">Set Encyclopedia</a>.
     </p>
     <p id="alpine">
       Alpine is a name for a trick split into uptime and downtime by an

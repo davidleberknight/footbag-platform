@@ -319,7 +319,7 @@ the other three explain it or check it.
 Which wins where:
 
 - **Display:** the stored ADD, always.
-- **The trick page's Difficulty breakdown:** the curator formula when there is
+- **The trick page's ADD breakdown:** the curator formula when there is
   one; else, for a core atom, its held breakdown; else the composed breakdown,
   shown only when its sum equals the stored ADD; else none. The composite
   readings are not shown here.

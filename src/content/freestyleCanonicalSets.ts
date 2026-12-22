@@ -52,27 +52,27 @@ export const SET_SUBTYPE_SPECS: readonly SubtypeSpec[] = [
     key:   'rotational',
     label: 'Spinning Sets',
     intro:
-      'Sets that include a spin of the body. Each is a named set in its own right, not ' +
-      'just a spin added to a set.',
+      'Sets that include a full turn of the body. Most add a spin or inspin to another set, ' +
+      'and each has its own name.',
   },
   {
     key:   'whirl-swirl',
     label: 'Whirl and Swirl Sets',
     intro:
       'Sets from a clipper in which a leg circles across the body, as in a Whirl or ' +
-      'Swirl. Several are Symposium or Gyro forms of the Whirl.',
+      'Swirl. Most are a Whirl or Reverse Whirl circle done as the set rises.',
   },
   {
     key:   'uns',
-    label: 'Unusual-surface Sets',
+    label: 'Unusual-Surface Sets',
     intro:
-      'Sets that start from a surface other than the toe or clipper, such as a pinch. ' +
-      'The moves that follow work as in any other set.',
+      'These sets start from a pinch, a dragon or a frigidosis rather than a toe stall or ' +
+      'clipper. The moves that follow work as in any other set.',
   },
   {
     key:   'rooted-antisymposium',
     label: 'Rooted Sets',
-    intro: 'Sets in which the setting foot plants and the other leg stays off the ground.',
+    intro: 'Sets made with the setting foot on the ground.',
   },
 ] as const;
 

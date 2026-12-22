@@ -16,9 +16,9 @@ export const COMPETITION_FORMATS: readonly CompetitionFormat[] = [
     key:   'routines',
     name:  'Routines',
     blurb:
-      'Choreographed performances set to music. A competitor builds a timed run that ' +
-      'combines difficulty, variety, and showmanship, and judges score the add count ' +
-      'attempted, the cleanliness of execution, and the overall artistry.',
+      'Choreographed routines to music, performed alone (up to 2 minutes) or in pairs (up to ' +
+      '3 minutes). Judges score presentation, composition (the variety of tricks), difficulty ' +
+      'and execution. Pairs are also judged on how well they play together.',
   },
   {
     key:   'shred30',
@@ -40,15 +40,14 @@ export const COMPETITION_FORMATS: readonly CompetitionFormat[] = [
     key:   'sick-trick',
     name:  'Sick Trick',
     blurb:
-      'A single best-trick contest. Each player attempts the hardest individual trick they ' +
-      'can land cleanly, and the highest add count that sticks wins.',
+      'Players compete to land a single trick, with the emphasis on difficulty.',
   },
   {
     key:   'circle',
     name:  'Circle',
     blurb:
-      'Three or four players take turns in a circle. Each turn ends with a basic kick or ' +
-      'stall, a hand catch, a drop or a pass. Judges compare players on variety (the range of ' +
+      'Three or four players take turns in a circle. Each turn ends at the first basic kick, ' +
+      'basic delay, hand catch, drop or pass. Judges compare players on variety (the range of ' +
       'tricks) and density (the difficulty sustained across a run). A round may have one or ' +
       'two phases.',
   },
@@ -56,14 +55,13 @@ export const COMPETITION_FORMATS: readonly CompetitionFormat[] = [
     key:   'battle',
     name:  'Battle',
     blurb:
-      'Two players go head to head, alternating attempts while a judge or the crowd picks the ' +
-      'winner of each round. Bracket-style elimination decides the champion.',
+      'Two players go head to head, taking turns.',
   },
   {
     key:   'request',
     name:  'Request',
     blurb:
       'Specific tricks are called out and the player must land them on demand. It tests range ' +
-      'and reliability across the whole vocabulary rather than a single rehearsed run.',
+      'and reliability rather than a single rehearsed run.',
   },
 ];

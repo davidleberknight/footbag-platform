@@ -194,7 +194,7 @@ describe('GET /admin/freestyle/notation-backlog — what a curator can read with
 
   it('groups by what released the name, with its title rather than only its code', async () => {
     const res = await get('/admin/freestyle/notation-backlog', admin());
-    expect(res.text).toContain('Confirm a familiar modifier added to an existing trick');
+    expect(res.text).toContain('Confirm a Familiar Modifier Added to an Existing Trick');
     expect(res.text).toContain('D7');
     expect(res.text).toContain('D8');
     expect(res.text).toContain('2 decision groups');

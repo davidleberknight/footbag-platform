@@ -1,7 +1,7 @@
 {
   "id": "gallery_passback_tutorials",
   "name": "PassBack Tutorials",
-  "description": "Freestyle footbag tutorials and named-trick demonstrations by PassBack: set anatomy, learning methodology, and trick identification, alongside per-trick demo clips. Complements the Tricks of the Trade canonical tutorial series with movement-language and onboarding-focused material.",
+  "description": "PassBack's freestyle tutorials and trick demos: how sets are built, how to learn a trick and how to recognize one, with individual trick demonstrations.",
   "sortOrder": "caption_asc",
   "criteriaTags": [
     "#curated",

@@ -66,7 +66,7 @@ describe('Torque teaches the canonical set as its scoring label, not the nicknam
     const html = res.text;
     // The component table's example reads Torque from the canonical set.
     // (Handlebars escapes '=' to &#x3D;, so match the pre-'=' substring.)
-    expect(html).toContain('quantum + osis &#x3D; torque');
+    expect(html).toContain('Quantum + Osis &#x3D; Torque');
     // The nickname is never the scored component.
     expect(html).not.toContain('miraging + osis');
     expect(html).not.toContain('miraging(+1) + osis(3)');
