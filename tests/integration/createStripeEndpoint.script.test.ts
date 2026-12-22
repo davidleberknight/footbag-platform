@@ -1,5 +1,5 @@
 /**
- * scripts/create-stripe-endpoint.sh — the --verify and --repair paths.
+ * scripts/create-stripe-endpoint.sh — creating, verifying and repairing the endpoint.
  *
  * A real run prompts for a live Stripe secret key and talks to the Stripe API,
  * which CI cannot exercise. The script carries two named test seams for exactly
@@ -428,6 +428,89 @@ describe('create-stripe-endpoint.sh --verify — disagreement', () => {
     });
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/exact match/);
+  });
+});
+
+describe('create-stripe-endpoint.sh — creating beside what the account already holds', () => {
+  const CREATE = ['--target', 'production', '--mode', 'live'];
+  const ELSEWHERE = 'https://elsewhere.example.test/payments/webhook';
+  const AT_CANONICAL = `${CANONICAL_ORIGIN}/payments/webhook`;
+  const REPAIR_COMMAND = 'bash scripts/create-stripe-endpoint.sh --target production --mode live --verify --repair';
+  const writes = (r: RunResult) => r.curlCalls.filter((c) => c.includes('-d '));
+
+  // Defect caught: a second endpoint made beside this environment's own, with a
+  // signing secret the host does not hold, and reported as done; or a refusal
+  // that sends the operator to a repair which then refuses the same account.
+  it.each([
+    ['one disabled at its address', [endpoint({ id: 'we_off', status: 'disabled' })]],
+    ['one disabled at the canonical address', [endpoint({ id: 'we_off', status: 'disabled', url: AT_CANONICAL })]],
+    ['one enabled at its address', [endpoint({ id: 'we_on' })]],
+    ['one enabled and one disabled at its address', [endpoint({ id: 'we_on' }), endpoint({ id: 'we_off', status: 'disabled' })]],
+  ])('refuses and names a repair that works, with %s', (_label, list) => {
+    const result = runScript(CREATE, { typed: 'APPLY', list, env: { FAKE_CREATE_ANSWERS: '1' } });
+    expect(writes(result), result.stderr).toHaveLength(0);
+    expect(result.exitCode).toBe(1);
+    expect(closingReport(result.stderr)).toMatch(/REFUSING to create/);
+    expect(closingReport(result.stderr)).toContain(`Run ${REPAIR_COMMAND}`);
+    for (const { id } of list) expect(result.stderr).toContain(id);
+
+    const repair = runScript([...CREATE, '--verify', '--repair'], { typed: 'APPLY', list });
+    expect(repair.exitCode, repair.stderr).toBe(0);
+  });
+
+  // Defect caught: the operator sent straight to a repair that cannot act on
+  // this account, with nothing said about what to clear first.
+  it.each([
+    ['two disabled at its address', [endpoint({ id: 'we_a', status: 'disabled' }), endpoint({ id: 'we_b', status: 'disabled' })], /delete the extras at this address/],
+    ['one disabled at its address and one enabled elsewhere', [endpoint({ id: 'we_off', status: 'disabled' }), endpoint({ id: 'we_other', url: ELSEWHERE })], /disable any enabled one elsewhere/],
+    ['one at its address on another API version', [endpoint({ id: 'we_old', status: 'disabled', apiVersion: '2025-01-01.basil' })], /api_version is 2025-01-01\.basil.*delete it/],
+  ])('refuses and says what to clear first, with %s', (_label, list, clearFirst) => {
+    const result = runScript(CREATE, { typed: 'APPLY', list, env: { FAKE_CREATE_ANSWERS: '1' } });
+    expect(writes(result), result.stderr).toHaveLength(0);
+    expect(result.exitCode).toBe(1);
+    expect(closingReport(result.stderr)).toMatch(clearFirst);
+    for (const { id } of list) expect(result.stderr).toContain(id);
+
+    const repair = runScript([...CREATE, '--verify', '--repair'], { typed: 'APPLY', list });
+    expect(repair.exitCode).toBe(1);
+  });
+
+  // Defect caught: an endpoint enabled for something else taking a copy of
+  // every event beside the new one.
+  it('refuses while an endpoint elsewhere is enabled', () => {
+    const result = runScript(CREATE, {
+      typed: 'APPLY', list: [endpoint({ id: 'we_other', url: ELSEWHERE })], env: { FAKE_CREATE_ANSWERS: '1' },
+    });
+    expect(result.exitCode).toBe(1);
+    expect(writes(result)).toHaveLength(0);
+    expect(result.stderr).toContain('we_other');
+  });
+
+  // Defect caught: a retired endpoint for another address blocking this
+  // environment from ever getting one of its own.
+  it('creates one at its own address when the only other endpoint is disabled elsewhere', () => {
+    const result = runScript(CREATE, {
+      typed: 'APPLY', list: [endpoint({ status: 'disabled', url: ELSEWHERE })], env: { FAKE_CREATE_ANSWERS: '1' },
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(writes(result)).toEqual([expect.stringContaining(`-d url=${EXPECTED_URL} `)]);
+  });
+
+  // Defect caught: an unread canonical address taken as "nothing is there", so
+  // a disabled endpoint moved to it gains a duplicate and an enabled one is
+  // reported as another's to disable.
+  it('refuses when a listed endpoint might be at a canonical address it could not read, and creates in an empty account', () => {
+    const env = { FAKE_CREATE_ANSWERS: '1', FAKE_TF_FAIL: 'platform_url' };
+    for (const status of ['disabled', 'enabled']) {
+      const unsure = runScript(CREATE, { typed: 'APPLY', list: [endpoint({ status, url: AT_CANONICAL })], env });
+      expect(writes(unsure), unsure.stderr).toHaveLength(0);
+      expect(unsure.exitCode).toBe(1);
+      expect(closingReport(unsure.stderr), status).toMatch(/REFUSING to create.*platform_url/);
+    }
+
+    const empty = runScript(CREATE, { typed: 'APPLY', list: [], env });
+    expect(empty.exitCode, empty.stderr).toBe(0);
+    expect(writes(empty)).toHaveLength(1);
   });
 });
 

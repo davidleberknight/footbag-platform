@@ -40,14 +40,82 @@ afterEach(() => {
   rmSync(stubDir, { recursive: true, force: true });
 });
 
+interface Alarm {
+  AlarmName: string;
+  Namespace: string;
+  MetricName: string;
+  Dimensions: Array<{ Name: string; Value: string }>;
+}
+
+interface AwsAnswers {
+  /** The metric alarms the account holds. */
+  alarms?: Alarm[];
+  /** What the client prints when the alarm read is refused. */
+  alarmsRefused?: string;
+  /** What the client prints when the read of one metric is refused, by metric name. */
+  metricRefused?: Record<string, string>;
+}
+
+/**
+ * The five host alarms one gate creates, written by hand from the environment's
+ * Terraform: the three critical ones this check speaks for, and the two warning
+ * ones whose names begin with a critical one's.
+ */
+function hostAlarms(target: string): Alarm[] {
+  const Namespace = `CWAgent/${target}`;
+  const cpu = [{ Name: 'cpu', Value: 'cpu-total' }];
+  const disk = [{ Name: 'path', Value: '/' }, { Name: 'fstype', Value: 'xfs' }];
+  return [
+    { AlarmName: `footbag-${target}-high-cpu`, Namespace, MetricName: 'cpu_usage_active', Dimensions: cpu },
+    { AlarmName: `footbag-${target}-high-cpu-warning`, Namespace, MetricName: 'cpu_usage_active', Dimensions: cpu },
+    { AlarmName: `footbag-${target}-high-disk`, Namespace, MetricName: 'disk_used_percent', Dimensions: disk },
+    { AlarmName: `footbag-${target}-high-memory`, Namespace, MetricName: 'mem_used_percent', Dimensions: [] },
+    { AlarmName: `footbag-${target}-high-memory-warning`, Namespace, MetricName: 'mem_used_percent', Dimensions: [] },
+  ];
+}
+
+const refusal = (operation: string) =>
+  `An error occurred (AccessDenied) when calling the ${operation} operation: User is not authorized to perform: cloudwatch:${operation}`;
+
 /**
  * An aws stub that answers get-metric-statistics with a datapoint count chosen
  * per metric name, and records every invocation's arguments one line each so a
  * test can assert on the query that was actually made, not just its answer.
+ *
+ * describe-alarms answers from the alarms the account holds, selected as the
+ * request selects them (by full name or by prefix), one tab-separated row each:
+ * name, namespace, metric, and the dimensions as sorted name=value pairs. A
+ * request for a length gets the number selected. The certificate check asks for
+ * a different row, so its cases hand the answer over whole as `describe-alarms`.
  */
-function awsStub(counts: Record<string, string>): string {
+function awsStub(counts: Record<string, string>, answers: AwsAnswers = {}): string {
   const path = join(stubDir, 'aws-stub.sh');
-  const alarmCount = counts['describe-alarms'] ?? '0';
+  const rowsFile = join(stubDir, 'alarms.tsv');
+  writeFileSync(rowsFile, (answers.alarms ?? []).map((a) => `${[
+    a.AlarmName, a.Namespace, a.MetricName, a.Dimensions.map((d) => `${d.Name}=${d.Value}`).sort().join(','),
+  ].join('\t')}\n`).join(''));
+  const refuse = (message: string) => `echo ${JSON.stringify(message)} >&2; exit 254`;
+  const alarmAnswer = (): string[] => {
+    if (answers.alarmsRefused !== undefined) return [`  ${refuse(answers.alarmsRefused)}`];
+    if (counts['describe-alarms'] !== undefined) return [`  echo '${counts['describe-alarms']}'; exit 0`];
+    return [
+      '  option=""; names=" "; prefix=""; query=""',
+      '  for arg in "$@"; do',
+      '    case "$arg" in --*) option="$arg"; continue ;; esac',
+      '    case "$option" in',
+      '      --alarm-names) names="$names$arg " ;;',
+      '      --alarm-name-prefix) prefix="$arg" ;;',
+      '      --query) query="$arg" ;;',
+      '    esac',
+      '  done',
+      '  chosen() {',
+      `    awk -F'\\t' -v names="$names" -v prefix="$prefix" \\`,
+      `      'index(names, " " $1 " ") || (prefix != "" && index($1, prefix) == 1)' "${rowsFile}"`,
+      '  }',
+      '  case "$query" in length*) chosen | wc -l ;; *) chosen ;; esac',
+      '  exit 0',
+    ];
+  };
   const cases = Object.entries(counts)
     .filter(([key]) => key !== 'describe-alarms')
     .map(([metric, count]) => `    ${metric}) echo '${count}';;`)
@@ -57,7 +125,9 @@ function awsStub(counts: Record<string, string>): string {
     [
       '#!/usr/bin/env bash',
       `echo "$*" >> "${join(stubDir, 'calls.log')}"`,
-      `if [ "$2" = "describe-alarms" ]; then echo '${alarmCount}'; exit 0; fi`,
+      'if [ "$2" = "describe-alarms" ]; then',
+      ...alarmAnswer(),
+      'fi',
       'metric=""',
       'prev=""',
       'for arg in "$@"; do',
@@ -65,6 +135,7 @@ function awsStub(counts: Record<string, string>): string {
       '  prev="$arg"',
       'done',
       'case "$metric" in',
+      ...Object.entries(answers.metricRefused ?? {}).map(([metric, message]) => `    ${metric}) ${refuse(message)};;`),
       cases,
       '    *) echo "0";;',
       'esac',
@@ -76,10 +147,10 @@ function awsStub(counts: Record<string, string>): string {
   return path;
 }
 
-function run(args: string[], counts?: Record<string, string>) {
+function run(args: string[], counts?: Record<string, string>, answers?: AwsAnswers) {
   // The run settles and proves its identity before it reads any metric.
   const env: NodeJS.ProcessEnv = { ...process.env, ...awsIdentityStubEnv(stubDir) };
-  if (counts !== undefined) env.CWAGENT_VERIFY_AWS_BIN = awsStub(counts);
+  if (counts !== undefined) env.CWAGENT_VERIFY_AWS_BIN = awsStub(counts, answers);
   const result = spawnSync('bash', [SCRIPT, ...args], {
     cwd: process.cwd(),
     encoding: 'utf-8',
@@ -207,10 +278,104 @@ describe('verify-cwagent-metrics.sh verdicts', () => {
   });
 
   it('stops telling an already-armed environment to arm itself', () => {
-    const r = run(['--target', 'staging'], { ...ALL_PUBLISHING, 'describe-alarms': '3' });
-    expect(r.status).toBe(0);
+    // Defect caught: with all five host alarms live, the two warning ones throw
+    // the number out and the operator is told to arm what is already armed.
+    const r = run(['--target', 'staging'], ALL_PUBLISHING, { alarms: hostAlarms('staging') });
+    expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('the three alarms exist and');
     expect(r.stdout).not.toContain('arm-cwagent-alarms.sh');
+  });
+
+  it('asks to arm when a critical alarm is missing, whatever warning alarms share its name', () => {
+    // Defect caught: with the memory and disk alarms gone, the two warning
+    // alarms make up the number, so the operator is told all three exist and a
+    // full disk alarms nobody.
+    const alarms = hostAlarms('production').filter((a) => !/-high-(memory|disk)$/.test(a.AlarmName));
+    const r = run(['--target', 'production'], ALL_PUBLISHING, { alarms });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('scripts/arm-cwagent-alarms.sh --target production');
+    expect(r.stdout).not.toContain('the three alarms exist');
+  });
+
+  it.each<[string, string, Partial<Alarm>, string]>([
+    ['another namespace', 'footbag-staging-high-cpu', { Namespace: 'CWAgent' }, 'CWAgent cpu_usage_active cpu=cpu-total'],
+    ['another metric', 'footbag-staging-high-memory', { MetricName: 'swap_used_percent' }, 'CWAgent/staging swap_used_percent'],
+    ['another dimension value', 'footbag-staging-high-disk', { Dimensions: [{ Name: 'path', Value: '/' }, { Name: 'fstype', Value: 'ext4' }] }, 'CWAgent/staging disk_used_percent fstype=ext4,path=/'],
+    ['a dimension the agent does not send', 'footbag-staging-high-memory', { Dimensions: [{ Name: 'host', Value: 'web' }] }, 'CWAgent/staging mem_used_percent host=web'],
+  ])('fails when an existing alarm watches %s', (_label, name, change, watched) => {
+    // Defect caught: an alarm watching something the host never sends, reported
+    // as bound to a reading that arrives, so it can never fire.
+    const alarms = hostAlarms('staging').map((a) => (a.AlarmName === name ? { ...a, ...change } : a));
+    const r = run(['--target', 'staging'], ALL_PUBLISHING, { alarms });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`${name} watches '${watched}'`);
+    expect(r.stdout).not.toContain('Nothing to do');
+    expect(r.stdout).not.toContain('arm-cwagent-alarms.sh');
+  });
+
+  it('reports a refused alarm read as that, never as alarms still to arm', () => {
+    // Defect caught: an operator whose alarms are live told to arm them because
+    // the account refused the read.
+    const r = run(['--target', 'staging'], ALL_PUBLISHING, { alarmsRefused: refusal('DescribeAlarms') });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(refusal('DescribeAlarms'));
+    expect(r.stdout).not.toContain('arm-cwagent-alarms.sh');
+    expect(r.stdout).not.toContain('Nothing to do');
+  });
+
+  it('reports refused metric reads with the client\'s own message, never as an agent that is not publishing', () => {
+    // Defect caught: an operator without the CloudWatch grant sent to debug a
+    // healthy agent on the host.
+    const denied = refusal('GetMetricStatistics');
+    const r = run(['--target', 'staging'], {}, {
+      metricRefused: { cpu_usage_active: denied, mem_used_percent: denied, disk_used_percent: denied },
+    });
+    expect(r.status).toBe(1);
+    for (const metric of ['cpu_usage_active', 'mem_used_percent', 'disk_used_percent']) {
+      expect(r.stdout.split('\n').find((l) => l.includes(metric)), metric).toContain(denied);
+      expect(r.stderr, metric).toMatch(new RegExp(`ERROR: could not read ${metric} .*AccessDenied`));
+    }
+    expect(r.stdout + r.stderr).not.toMatch(/no datapoints|no recent datapoints|not publishing/);
+    expect(r.stderr).toContain('Do not arm the alarms until this passes.');
+  });
+
+  it('keeps a refused read apart from a metric that was read and is absent', () => {
+    // Defect caught: one refused read hides the metric that is really missing,
+    // or is itself listed as missing and blamed on a dimension.
+    const r = run(['--target', 'staging'], { cpu_usage_active: '15', disk_used_percent: '0' }, {
+      metricRefused: { mem_used_percent: refusal('GetMetricStatistics') },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/ERROR: could not read mem_used_percent /);
+    expect(r.stderr).toMatch(/no recent datapoints in CWAgent\/staging for: disk_used_percent$/m);
+    expect(r.stderr).toContain('dimension mismatch');
+  });
+
+  it('draws no conclusion about the agent when one metric is absent and the rest were not read', () => {
+    // Defect caught: a dead agent announced on one empty answer, with the reads
+    // that could show it publishing refused.
+    const denied = refusal('GetMetricStatistics');
+    const r = run(['--target', 'staging'], { disk_used_percent: '0' }, {
+      metricRefused: { cpu_usage_active: denied, mem_used_percent: denied },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).not.toMatch(/not publishing at all|dimension mismatch/);
+    expect(r.stderr).toMatch(/no recent datapoints in CWAgent\/staging for: disk_used_percent$/m);
+  });
+
+  it.each<[string, string, Record<string, string>, string]>([
+    ['--containers', 'container_monitor_heartbeat', { container_memory_percent: '9' }, 'Do not arm the container alarms'],
+    ['--origin-cert', 'origin_cert_days_to_expiry', {}, 'Do not arm the certificate expiry alarm'],
+  ])('with %s, reports a refused read as that, never as a reading that is missing', (flag, metric, counts, hold) => {
+    // Defect caught: a refused read sending the operator to the host's monitor
+    // journal, or to issue a certificate that is already there.
+    const r = run(['--target', 'production', flag], counts, {
+      metricRefused: { [metric]: refusal('GetMetricStatistics') },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(new RegExp(`ERROR: could not read ${metric} .*AccessDenied`));
+    expect(r.stderr).toContain(hold);
+    expect(r.stdout + r.stderr).not.toMatch(/Missing:|no datapoints|no recent datapoints/);
   });
 
   it('reads total silence as an agent that is not publishing, which is a different fix from a wrong dimension', () => {

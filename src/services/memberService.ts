@@ -527,7 +527,7 @@ export interface AccountDeletionContent {
   graceDays: number;
   mediaCount: number;
   hasMedia: boolean;
-  /** A gift still being given, which the member chooses to keep or end here. */
+  /** A gift still being given, which ends with the account. */
   hasRecurringDonation: boolean;
   /** An administrator is refused, and told where the role is handed over. */
   isAdministrator: boolean;
@@ -535,8 +535,6 @@ export interface AccountDeletionContent {
   /** Why the last attempt came back here, in its tone: a refusal, or an
    *  account already on its way out, which changed nothing and refused nothing. */
   notice: OutcomeNoticeView | null;
-  /** One message per refused field, keyed by the field's form name. */
-  fieldErrors?: Record<string, string>;
 }
 
 /** The page a member lands on once the deletion has gone through. */
@@ -1666,8 +1664,8 @@ export const memberService = {
    * The confirmation a member reads before deleting their own account.
    *
    * It exists to make the irreversible parts visible before the fact: the media
-   * goes now and restoring does not bring it back, and a recurring gift is a
-   * separate decision the member makes here rather than discovering later. An
+   * goes now and restoring does not bring it back, and a recurring gift ends
+   * with the account. An
    * administrator sees why they are refused and where the role is handed over,
    * instead of a control that fails when they use it.
    */
@@ -1675,8 +1673,8 @@ export const memberService = {
     slug: string,
     opts: {
       notice?: AccountDeletionNotice;
-      /** A form the page could not read: the refusal, and each field's message. */
-      refusal?: { message: string; fieldErrors: Record<string, string> };
+      /** The message refusing a form the page could not read. */
+      refusal?: string;
     } = {},
   ): PageViewModel<AccountDeletionContent> {
     const row = fetchMemberBySlug(slug);
@@ -1701,14 +1699,13 @@ export const memberService = {
         isAdministrator,
         adminRolesHref: '/admin/admin-roles',
         notice: opts.refusal
-          ? { text: opts.refusal.message, tone: 'no' }
+          ? { text: opts.refusal, tone: 'no' }
           : opts.notice
             ? {
               text: ACCOUNT_DELETION_NOTICES[opts.notice],
               tone: opts.notice === 'already_deleted' ? 'info' : 'no',
             }
             : null,
-        fieldErrors: opts.refusal?.fieldErrors,
       },
     };
   },

@@ -146,6 +146,15 @@ describe('the data checks on the host', () => {
     expect(fs.readdirSync(siteDir).sort()).toEqual(before.listing);
   });
 
+  it('sends back which showcase record is missing, not only that the check failed', () => {
+    // Defect caught: the reason printed where the host discards it, so the
+    // operator reads a bare exit status and cannot tell what to rebuild. The
+    // fixture database holds no showcase record at all.
+    const res = run({ DG_SUBJECT: 'live' });
+    expect(res.stdout).toMatch(/^GATE: SHOWCASE-PRESENCE FAIL: .*events under that tag: 0\b/m);
+    expect(res.stdout).toMatch(/^DG_SHOWCASE_RC=1$/m);
+  });
+
   it('checks the snapshot copy, then removes the host copy, and leaves no scratch', () => {
     // Defect caught: a copy of the member database left on the host, in a temp
     // directory or as the snapshot file itself, once the checks have read it.

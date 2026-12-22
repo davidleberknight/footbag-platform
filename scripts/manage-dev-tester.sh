@@ -47,7 +47,8 @@
 #   bash scripts/manage-dev-tester.sh --verify <dev_tester_name>
 #     Reads and reports. Changes nothing. Includes what CloudTrail recorded
 #     under their name in the last seven days, newest first, which is how a
-#     deploy run through the job role is traced to the person who ran it.
+#     deploy run through the job role is traced to the person who ran it. It
+#     reads the newest 1000 events, and says so when there may be older ones.
 #
 # Flags:
 #   --offboard <name>  Retire the named identity.
@@ -372,10 +373,14 @@ if [[ "$ACTION" == "verify" ]]; then
   # CloudTrail shows an event some minutes after the call, so one made moments
   # ago may not be listed yet.
   _since="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+  # The read is bounded, and CloudTrail returns the newest events first, so at
+  # the bound the older ones in the window went unread: the count is then a
+  # floor, and a missing role assumption is one not seen rather than not made.
+  _trail_limit=1000
   _trail_err="$(mktemp "$(_cr_tmp)/trail.XXXXXX")"
   if _trail="$("$AWS_BIN" cloudtrail lookup-events \
       --lookup-attributes "AttributeKey=Username,AttributeValue=${DEV_TESTER}" \
-      --start-time "$_since" --max-items 1000 \
+      --start-time "$_since" --max-items "$_trail_limit" \
       --query 'Events[].[EventTime,EventName,EventSource]' --output text 2>"$_trail_err")"; then
     # Event rows only, newest first, whatever order the pages arrived in; a
     # pagination line the CLI may add is not an event.
@@ -383,11 +388,21 @@ if [[ "$ACTION" == "verify" ]]; then
     if [[ -z "$_trail" ]]; then
       echo "    trail:     no event as ${DEV_TESTER} since ${_since}"
     else
-      echo "    trail:     $(grep -c . <<<"$_trail") event(s) as ${DEV_TESTER} since ${_since}"
+      _count="$(grep -c . <<<"$_trail")"
+      _none="no role assumption in that window"
+      if (( _count >= _trail_limit )); then
+        IFS=$'\t' read -r _oldest _ <<<"$(tail -n 1 <<<"$_trail")"
+        echo "    trail:     ${_count} or more event(s) as ${DEV_TESTER} since ${_since};"
+        echo "               only the newest ${_trail_limit} were read, back to ${_oldest}"
+        _none="no role assumption among the events read"
+        cr_unproved "what was done as ${DEV_TESTER} between ${_since} and ${_oldest}: only the newest ${_trail_limit} events were read"
+      else
+        echo "    trail:     ${_count} event(s) as ${DEV_TESTER} since ${_since}"
+      fi
       IFS=$'\t' read -r _when _name _source <<<"$(head -1 <<<"$_trail")"
       echo "    latest:    ${_when} ${_name} (${_source})"
       _assumed="$(awk -F'\t' '$2=="AssumeRole"{print $1; exit}' <<<"$_trail")"
-      echo "    assumed:   ${_assumed:-no role assumption in that window}"
+      echo "    assumed:   ${_assumed:-$_none}"
     fi
   else
     echo "    trail:     CloudTrail could not be read, so what was done as"
@@ -395,7 +410,7 @@ if [[ "$ACTION" == "verify" ]]; then
     cr_error "CloudTrail could not be read for ${DEV_TESTER}: $(grep -v '^[[:space:]]*$' "$_trail_err" | tail -n 1)"
     FINDINGS=$(( FINDINGS + 1 ))
   fi
-  unset _since _trail _when _name _source _assumed _trail_err
+  unset _since _trail _when _name _source _assumed _trail_err _trail_limit _count _none _oldest
 
   # The local half. A section's presence is a fact about this workstation's
   # config file and says nothing about whose machine this is, so it is reported

@@ -133,6 +133,9 @@ confirm_from_tty "Type 'APPLY' to send the markers: " "APPLY" || cr_die "not con
 
 # ── The markers, removed on every way out ────────────────────────────────────
 MARKER="footbag-dlq-alarm-proof $(date -u +%Y%m%dT%H%M%SZ)-$$-${RANDOM}"
+# Each queue whose marker may be there: "sent" once the send is confirmed or the
+# marker is received, "unconfirmed" from before the send until then, because a
+# send that fails or is interrupted can still have put the message on the queue.
 declare -A SENT=()
 
 # delete_marker <queue>: receive until this run's marker is found and delete
@@ -148,6 +151,7 @@ delete_marker() {
     while IFS=$'\t' read -r handle mine; do
       [[ -n "$handle" ]] || continue
       if [[ "$mine" == "1" ]]; then
+        SENT[$q]=sent
         aws_q sqs delete-message --queue-url "$url" --receipt-handle "$handle" \
           || { DEL_ERR="$(said)"; return 1; }
         found=1
@@ -170,17 +174,20 @@ remove_markers() {
     if delete_marker "$q"; then
       unset 'SENT[$q]'
       echo "== Deleted this run's marker from ${q}"
+    elif [[ "${SENT[$q]}" == "sent" ]]; then
+      cr_error "this run's marker is not proved off ${q} (${DEL_ERR}); the alarm stays in ALARM while it is there. Delete the message whose body is '${MARKER}' if it is; this script refuses to run while the queue holds any message."
     else
-      cr_error "this run's marker is still on ${q} (${DEL_ERR}); its alarm stays in ALARM until it is gone. Run this script again once the queue holds only the marker, or delete the message whose body is '${MARKER}'."
+      cr_error "this run's marker may be on ${q}: its send was not confirmed, and the search for it did not find it (${DEL_ERR}). If the alarm ${q} goes to ALARM, delete the message whose body is '${MARKER}'."
     fi
   done
 }
 cr_cleanup remove_markers
 
 for q in "${QUEUES[@]}"; do
-  SENT[$q]=1
+  SENT[$q]=unconfirmed
   aws_q sqs send-message --queue-url "${URL[$q]}" --message-body "$MARKER" >/dev/null \
     || cr_die "could not put the marker on ${q}: $(said)"
+  SENT[$q]=sent
   echo "== Put a marker on ${q}"
 done
 

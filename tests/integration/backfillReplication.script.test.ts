@@ -8,12 +8,13 @@
  * the role trusts S3 Batch Operations; S3 generates the manifest, limited to
  * objects never replicated or failed, and writes it and the report under the
  * prefix the role may write, except for the legacy mirror cold copy, which is
- * compared with the archive and given a manifest of exactly what it lacks, or
- * no job when it lacks nothing, and is proved on every object; only the directly authenticated operator user in
- * this account creates a job; production takes a typed confirmation and is
+ * compared with the archive by version id and given a manifest of exactly the
+ * versions it lacks, or no job when it lacks nothing, and is proved on every
+ * object being its current version there; only the directly authenticated
+ * operator user in this account creates a job; production takes a typed confirmation and is
  * refused with no terminal; an unfinished job is resumed rather than doubled;
- * the run is judged on the job's end state and on sampled keys being present in
- * the destination; and nothing is created in the dry-run and status modes.
+ * the run is judged on the job's end state and on sampled keys being in the
+ * destination at the source's current version; and nothing is created in the dry-run and status modes.
  *
  * AWS and Terraform are stand-ins answering from files in a per-test scratch
  * directory; every AWS call is logged so a case can assert what was, and was
@@ -49,6 +50,17 @@ afterEach(() => {
 
 const SNAP_SOURCE = 'footbag-env-db-snapshots';
 
+/** One version, or delete marker, of a key, as a version listing reports it. */
+interface Version {
+  Key: string;
+  VersionId: string;
+  IsLatest: boolean;
+  marker?: boolean;
+}
+
+/** The id S3 gave the only version of a key, which its replica keeps. */
+const only = (Key: string): Version => ({ Key, VersionId: `v-${Key}`, IsLatest: true });
+
 interface World {
   archiveOutput: string;
   destOutput: string;
@@ -71,6 +83,18 @@ interface World {
   present: string[];
   /** Keys present in the destination once a job has been created, as the job's copying would leave it. */
   presentAfterJob?: string[];
+  /** Every version the source holds; one current version of each key unless named. */
+  sourceVersions?: Version[];
+  /** Every version the destination holds; the source's own, for each key present, unless named. */
+  destVersions?: Version[];
+  /** The same once a job has been created. */
+  destVersionsAfterJob?: Version[];
+  /** The CLI's error line when a bucket's version listing is refused. */
+  versionsErr?: { bucket: string; line: string };
+  /** What a bucket's version listing prints instead, with a clean exit. */
+  versionsRaw?: { bucket: string; out: string };
+  /** What the source's key listing prints instead, with a clean exit. */
+  keysRaw?: string;
   /** The poll interval the run is given; zero unless named. */
   pollSeconds?: string;
   /** The CLI's error line when the replication read is refused. */
@@ -126,10 +150,31 @@ function run(args: string[], w: World, typed?: string) {
   writeFileSync(f('describe'), `${w.describe.join('\n')}\n`);
   writeFileSync(f('reasons'), `${w.reasons}\n`);
   writeFileSync(f('keys.json'), JSON.stringify(w.keys));
-  writeFileSync(f('status.tsv'), w.keys.map((k) => `${k}\t${w.status[k] ?? 'COMPLETED'}`).join('\n') + '\n');
+  rmSync(f('keys-raw'), { force: true });
+  if (w.keysRaw !== undefined) writeFileSync(f('keys-raw'), w.keysRaw);
+  writeFileSync(f('status.json'), JSON.stringify(Object.fromEntries(w.keys.map((k) => [k, w.status[k] ?? 'COMPLETED']))));
   writeFileSync(f('present'), w.present.join('\n') + '\n');
   rmSync(f('present-after'), { force: true });
   if (w.presentAfterJob) writeFileSync(f('present-after'), w.presentAfterJob.join('\n') + '\n');
+
+  // A whole ListObjectVersions response: versions and delete markers in their own
+  // lists, and a list with nothing in it left out, as S3 leaves it out.
+  const versionListing = (rows: Version[]) => {
+    const of = (marker: boolean) => rows.filter((v) => (v.marker ?? false) === marker)
+      .map(({ Key, VersionId, IsLatest }) => ({ Key, VersionId, IsLatest, LastModified: '2026-12-01T00:00:00+00:00' }));
+    return JSON.stringify({
+      ...(of(false).length > 0 ? { Versions: of(false) } : {}),
+      ...(of(true).length > 0 ? { DeleteMarkers: of(true) } : {}),
+      RequestCharged: null,
+    });
+  };
+  writeFileSync(f('src-versions.json'), versionListing(w.sourceVersions ?? w.keys.map(only)));
+  writeFileSync(f('dest-versions.json'), versionListing(w.destVersions ?? w.present.map(only)));
+  rmSync(f('dest-versions-after.json'), { force: true });
+  const after = w.destVersionsAfterJob ?? w.presentAfterJob?.map(only);
+  if (after) writeFileSync(f('dest-versions-after.json'), versionListing(after));
+  if (w.versionsErr) writeFileSync(f(`versions-err.${w.versionsErr.bucket}`), `${w.versionsErr.line}\n`);
+  if (w.versionsRaw) writeFileSync(f(`versions-raw.${w.versionsRaw.bucket}`), w.versionsRaw.out);
 
   const aws = f('aws');
   writeFileSync(aws, [
@@ -153,6 +198,7 @@ function run(args: string[], w: World, typed?: string) {
     '  "s3control create-job")',
     '    printf "%s\\n" "$@" > "$F/create-args"',
     '    [[ -f "$F/present-after" ]] && cp "$F/present-after" "$F/present"',
+    '    [[ -f "$F/dest-versions-after.json" ]] && cp "$F/dest-versions-after.json" "$F/dest-versions.json"',
     '    echo job-new-0001 ;;',
     '  "s3control describe-job")',
     '    if [[ "$query" == *FailureReasons* ]]; then cat "$F/reasons"; exit 0; fi',
@@ -162,18 +208,39 @@ function run(args: string[], w: World, typed?: string) {
     // A source answers its keys, filtered by --prefix as S3 does; any other
     // bucket answers the keys present in it.
     '  "s3api list-objects-v2")',
+    '    [[ -f "$F/keys-raw" ]] && { cat "$F/keys-raw"; exit 0; }',
     '    if grep -qxF -- "$bucket" "$F/srcnames"; then jq -c --arg p "$prefix" \'map(select(startswith($p)))\' "$F/keys.json"; exit 0; fi',
     '    jq -R . "$F/present" | jq -sc \'map(select(length > 0))\' ;;',
-    // The current version of each source key, in the shape the --query asks for.
+    // A version listing, put through the --query as the CLI would: a list S3 left
+    // out of its response comes back as null. A query it does not know is refused.
     '  "s3api list-object-versions")',
-    '    jq -c \'map({Key: ., VersionId: ("v-" + .), LastModified: "2026-12-01T00:00:00+00:00"})\' "$F/keys.json" ;;',
+    '    [[ -f "$F/versions-err.$bucket" ]] && { cat "$F/versions-err.$bucket" >&2; exit 254; }',
+    '    [[ -f "$F/versions-raw.$bucket" ]] && { cat "$F/versions-raw.$bucket"; exit 0; }',
+    '    held="$F/dest-versions.json"; grep -qxF -- "$bucket" "$F/srcnames" && held="$F/src-versions.json"',
+    '    case "$query" in',
+    '      "Versions[?IsLatest].{Key: Key, VersionId: VersionId, LastModified: LastModified}")',
+    '        jq "if .Versions then .Versions | map(select(.IsLatest) | {Key, VersionId, LastModified}) else null end" "$held" ;;',
+    '      "Versions[].{Key: Key, VersionId: VersionId, IsLatest: IsLatest}")',
+    '        jq "if .Versions then .Versions | map({Key, VersionId, IsLatest}) else null end" "$held" ;;',
+    '      *) echo "the stand-in has no answer for this --query: $query" >&2; exit 64 ;;',
+    '    esac ;;',
     '  "s3api put-object")',
     '    body=""; prev=""; for a in "$@"; do [[ "$prev" == --body ]] && body="$a"; prev="$a"; done',
     '    cp "$body" "$F/manifest.csv"; printf "%s\\n" "$bucket/$key" > "$F/manifest-at"; echo \'"etag-0001"\' ;;',
+    // The current version of a key: its replication status at the source, and its
+    // version id at either end, tab-separated as --output text prints a list.
     '  "s3api head-object")',
-    `    if grep -qxF -- "$bucket" "$F/srcnames"; then awk -F'\\t' -v k="$key" '$1==k{print $2; found=1} END{exit !found}' "$F/status.tsv"; exit $?; fi`,
-    '    grep -qxF -- "$key" "$F/present" && echo "{}" && exit 0',
-    '    exit 254 ;;',
+    '    held="$F/dest-versions.json"; status=""',
+    '    if grep -qxF -- "$bucket" "$F/srcnames"; then held="$F/src-versions.json"; status="$(jq -r --arg k "$key" ".[\\$k] // empty" "$F/status.json")"; fi',
+    '    version="$(jq -r --arg k "$key" ".Versions // [] | map(select(.Key == \\$k and .IsLatest)) | .[].VersionId" "$held")"',
+    '    [[ -n "$version" ]] || { echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254; }',
+    '    case "$query" in',
+    '      ReplicationStatus) printf "%s\\n" "$status" ;;',
+    '      "[ReplicationStatus,VersionId]") printf "%s\\t%s\\n" "$status" "$version" ;;',
+    '      VersionId) printf "%s\\n" "$version" ;;',
+    '      "") echo "{}" ;;',
+    '      *) exit 64 ;;',
+    '    esac ;;',
     '  *) exit 64 ;;',
     'esac',
   ].join('\n'));
@@ -282,6 +349,59 @@ describe('backfilling replication', () => {
     const res = run(STAGING, w);
     expect(res.status).toBe(1);
     expect(res.stderr).toContain("index.html in footbag-env-archive reports replication status 'FAILED'");
+  });
+
+  it('fails when a sampled key is in the destination at another version than the source\'s current one', () => {
+    // Defect caught: a recovery copy still serving the page as it was before an
+    // edit is counted as holding it, because some version of it is there.
+    const w = healthy();
+    w.destVersions = w.keys.map(only).map((v) => (v.Key === 'index.html' ? { ...v, VersionId: 'v-before-the-edit' } : v));
+    const res = run(STAGING, w);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(`index.html is in ${DEST} at version v-before-the-edit, not the current v-index.html`);
+    expect(res.stdout).not.toContain('backfill proven');
+  });
+
+  it('does not take two version ids it could not read for the same version', () => {
+    // Defect caught: neither end names a version, the CLI prints the same word
+    // for both, and two unknowns pass as a proven copy.
+    for (const VersionId of ['None', 'null']) {
+      const w = healthy();
+      w.sourceVersions = w.keys.map((Key) => ({ Key, VersionId, IsLatest: true }));
+      w.destVersions = w.sourceVersions;
+      const res = run(STAGING, w);
+      expect(res.status, VersionId).toBe(1);
+      expect(res.stderr).toContain(`index.html is in ${DEST} at version ${VersionId}`);
+      expect(res.stdout).not.toContain('backfill proven');
+    }
+  });
+
+  it('refuses a key listing that is not a list of keys, and takes null for an empty bucket', () => {
+    // Defect caught: a listing that came back blank, cut short or in another
+    // shape reads as a bucket with nothing in it, and the run ends well.
+    const shapes = ['', '""', 'not json', '["index.html", "memb', 'a warning\n["index.html"]', '{}', 'false', '[null]', '["index.html"]\nnull'];
+    for (const keysRaw of shapes) {
+      const res = run(STAGING, { ...healthy(), keysRaw });
+      expect(res.status, `answering '${keysRaw}'`).toBe(1);
+      expect(res.stderr).toContain(`the listing of ${SRC}/ is not a list of keys`);
+      expect(res.stdout).not.toContain('holds no objects');
+      expect(res.stdout).not.toContain('backfill proven');
+    }
+    const empty = run(STAGING, { ...healthy(), keysRaw: 'null' });
+    expect(empty.status, empty.stderr).toBe(0);
+    expect(empty.stdout).toContain('holds no objects');
+  });
+
+  it('samples a key holding a newline as the one key it is', () => {
+    // Defect caught: the name is cut at its newline into two keys that do not
+    // exist, and a complete copy fails.
+    const w = healthy();
+    w.keys = ['index.html', 'two\nlines.html', 'ends in one\n'];
+    w.sourceVersions = w.keys.map((Key, i) => ({ Key, VersionId: `v${i}`, IsLatest: true }));
+    w.destVersions = w.sourceVersions;
+    const res = run(STAGING, w);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(`3 sampled key(s) from ${SRC} are in ${DEST}`);
   });
 
   it('samples across a large bucket rather than only its first keys', () => {
@@ -655,6 +775,279 @@ describe('backfilling the archive into the legacy mirror cold copy', () => {
     expect(res.status).toBe(1);
     expect(res.stdout).toContain(`missing from ${COLD}: members/a b.html`);
     expect(res.stdout).toContain(`1 of 3 current object(s) in ${SRC} are not in ${COLD}`);
+  });
+
+  /** The world after `index.html` was edited and the edit never reached the cold copy. */
+  function editNeverArrived(): World {
+    const w = coldCopy();
+    w.sourceVersions = [
+      { Key: 'index.html', VersionId: 'v-edited', IsLatest: true },
+      { Key: 'index.html', VersionId: 'v-index.html', IsLatest: false },
+      only('_gate/denied.html'),
+      only('members/a b.html'),
+    ];
+    return w;
+  }
+
+  // Defect caught: an edited page whose replication failed has its old version in
+  // the cold copy, so a comparison of names calls the copy complete and the
+  // archive's source is switched to a bucket whose edit nothing else holds.
+  it('counts a page as missing when the cold copy holds only its version from before an edit', () => {
+    const w = editNeverArrived();
+    const dry = run(COLD_RUN.concat('--dry-run'), w);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain(`3 current object(s) in ${SRC}; 1 missing from ${COLD}`);
+    expect(dry.stdout).not.toContain('backfill proven');
+
+    const watched = run(COLD_RUN.concat('--status', 'job-cold-0001'), w);
+    expect(watched.status).toBe(1);
+    expect(watched.stderr).toContain(`missing from ${COLD}: index.html (version v-edited)`);
+    expect(watched.stdout).not.toContain('backfill proven');
+  });
+
+  // Defects caught: the job is given the page's old version, or both, and copies
+  // back what the cold copy already holds; or the run never settles once the
+  // edited version has arrived above the old one.
+  it.skipIf(!HAS_PTY_DRIVER)('copies the edited version, and is proved once it is the cold copy\'s current one', () => {
+    const w = editNeverArrived();
+    w.destVersionsAfterJob = w.sourceVersions;
+    const res = run(COLD_RUN, w, 'APPLY\n');
+
+    expect(res.status, res.stdout).toBe(0);
+    expect(readFileSync(join(dir, 'manifest.csv'), 'utf8')).toBe(`${SRC},index.html,v-edited\n`);
+    expect(res.stdout).toContain(`all 3 current object(s) in ${SRC} are in ${COLD}`);
+  });
+
+  // Defects caught: a version held under a delete marker or a later version is
+  // called proven, though the cold copy's lifecycle will expire it and a restore
+  // by name gives something else; or the run copies it again, which changes
+  // nothing, each time it is started.
+  it.each<[string, Version]>([
+    ['a delete marker', { Key: 'index.html', VersionId: 'v-marker', IsLatest: true, marker: true }],
+    ['a later version', { Key: 'index.html', VersionId: 'v-other-writer', IsLatest: true }],
+  ])('never proves, and never re-copies, a version the cold copy holds beneath %s', (_name, top) => {
+    const w = coldCopy();
+    w.destVersions = [top, { ...only('index.html'), IsLatest: false }, only('_gate/denied.html'), only('members/a b.html')];
+    for (const args of [COLD_RUN, COLD_RUN.concat('--dry-run'), COLD_RUN.concat('--status', 'job-cold-0001')]) {
+      const res = run(args, w);
+      expect(res.status, args.join(' ')).toBe(1);
+      expect(res.stderr).toContain(`held in ${COLD} but not as its current version: index.html (version v-index.html)`);
+      expect(res.stderr).toContain('no batch job can repair');
+      expect(res.stdout).not.toContain('backfill proven');
+      expect(res.stdout).not.toContain('every precondition holds');
+    }
+    expect(calls()).not.toContain('create-job');
+    expect(calls()).not.toContain('put-object');
+  });
+
+  // Defects caught: one object a job cannot repair keeps the missing ones from
+  // being copied at all; or it is put in the manifest; or it is forgotten once
+  // the job has filled the rest.
+  it.skipIf(!HAS_PTY_DRIVER)('copies what is missing beside a buried version, and still ends unproven', () => {
+    const w = coldCopy();
+    const buried: Version[] = [
+      { Key: 'index.html', VersionId: 'v-marker', IsLatest: true, marker: true },
+      { ...only('index.html'), IsLatest: false },
+    ];
+    w.destVersions = [...buried, only('_gate/denied.html')];
+    const dry = run(COLD_RUN.concat('--dry-run'), w);
+    expect(dry.status).toBe(1);
+    expect(dry.stdout).not.toContain('every precondition holds');
+
+    w.destVersionsAfterJob = [...w.destVersions, only('members/a b.html')];
+    const res = run(COLD_RUN, w, 'APPLY\n');
+    expect(res.status).toBe(1);
+    expect(readFileSync(join(dir, 'manifest.csv'), 'utf8')).toBe(`${SRC},members%2Fa%20b.html,v-members/a b.html\n`);
+    expect(res.stdout).toContain(`held in ${COLD} but not as its current version: index.html`);
+    expect(res.stdout).not.toContain('backfill proven');
+  });
+
+  // Defect caught: a page deleted from the archive, which the cold copy keeps by
+  // design, or the crawl's own objects beside it, make a complete copy fail.
+  it('is not troubled by what the cold copy holds beyond the archive\'s current objects', () => {
+    const w = coldCopy();
+    w.sourceVersions = [
+      ...w.keys.map(only),
+      { Key: 'dropped.html', VersionId: 'v-delete', IsLatest: true, marker: true },
+      { Key: 'dropped.html', VersionId: 'v-dropped.html', IsLatest: false },
+    ];
+    w.destVersions = [...w.keys.map(only), only('dropped.html'), only('mirror/index.html')];
+    const res = run(COLD_RUN, w);
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(`all 3 current object(s) in ${SRC} are in ${COLD}`);
+  });
+
+  // Defect caught: objects that hold no version id of their own, which every
+  // unversioned object shares, match each other and pass as the same content.
+  it('refuses to compare an object whose version id is null', () => {
+    const w = coldCopy();
+    w.sourceVersions = w.keys.map((Key) => ({ Key, VersionId: Key === 'index.html' ? 'null' : `v-${Key}`, IsLatest: true }));
+    w.destVersions = w.sourceVersions;
+    const res = run(COLD_RUN, w);
+
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('1 current object(s) in the archive carry the null version id');
+    expect(res.stdout).not.toContain('backfill proven');
+  });
+
+  // Defect caught: a listing that was refused, or came back empty or in some
+  // other shape, reads as an archive with nothing left to copy.
+  it('stops with the reason when either listing is refused or is not a list of versions', () => {
+    for (const bucket of [SRC, COLD]) {
+      const denied = coldCopy();
+      denied.versionsErr = { bucket, line: 'An error occurred (AccessDenied) when calling the ListObjectVersions operation: Access Denied' };
+      const res = run(COLD_RUN, denied);
+      expect(res.status, bucket).toBe(1);
+      expect(res.stderr).toContain('(AccessDenied) when calling the ListObjectVersions operation');
+      expect(res.stdout).not.toContain('backfill proven');
+      rmSync(join(dir, `versions-err.${bucket}`));
+
+      // The last is a cold copy that names its versions but not which are current.
+      const shapes = ['', '{}', '[{"Key":"index.html"}]', 'not json']
+        .concat(bucket === COLD ? ['[{"Key":"index.html","VersionId":"v-index.html"}]'] : []);
+      for (const out of shapes) {
+        const odd = coldCopy();
+        odd.versionsRaw = { bucket, out };
+        const r = run(COLD_RUN, odd);
+        expect(r.status, `${bucket} answering '${out}'`).toBe(1);
+        expect(r.stderr).toMatch(/could not (list|compare)/);
+        expect(r.stdout).not.toContain('backfill proven');
+        rmSync(join(dir, `versions-raw.${bucket}`));
+      }
+    }
+    expect(calls()).not.toContain('create-job');
+  });
+
+  // Defect caught: only the first document of a listing is read, so whatever
+  // followed it, the sign of a listing that went wrong, passes unseen.
+  it('refuses a listing of more than one JSON document', () => {
+    for (const bucket of [SRC, COLD]) {
+      const w = coldCopy();
+      const rows = w.keys.map((k) => ({ ...only(k), LastModified: '2026-12-01T00:00:00+00:00' }));
+      w.versionsRaw = { bucket, out: `${JSON.stringify(rows)}\nnull\n` };
+      const res = run(COLD_RUN, w);
+      expect(res.status, bucket).toBe(1);
+      expect(res.stderr).toContain('is not one JSON document');
+      expect(res.stdout).not.toContain('backfill proven');
+      rmSync(join(dir, `versions-raw.${bucket}`));
+    }
+  });
+
+  // Defect caught: a version id and a key run together match another pair whose
+  // text joins to the same string, and an object nobody copied is proven.
+  it('matches a version by its id and its key apart, not by the two run together', () => {
+    const w = coldCopy();
+    w.sourceVersions = [{ Key: 'b c.html', VersionId: 'a', IsLatest: true }];
+    w.destVersions = [{ Key: 'c.html', VersionId: 'a b', IsLatest: true }];
+    const res = run(COLD_RUN.concat('--status', 'job-cold-0001'), w);
+
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(`missing from ${COLD}: b c.html (version a)`);
+  });
+
+  // Defect caught: with the archive listed first, an edit that lands before the
+  // cold copy is listed puts a later version above the one compared, and a
+  // healthy copy is reported as beyond a job's repair.
+  it('lists the cold copy before the archive', () => {
+    const res = run(COLD_RUN, coldCopy());
+
+    expect(res.status, res.stderr).toBe(0);
+    const listed = calls().split('\n').filter((l) => l.includes('list-object-versions'))
+      .map((l) => /--bucket (\S+)/.exec(l)?.[1]);
+    expect(listed).toEqual([COLD, SRC]);
+  });
+
+  // Defect caught: a run that picks up an earlier job, or one S3 failed for
+  // finding nothing to copy, ends well on the job's word alone while the cold
+  // copy still holds the page from before the edit.
+  it('compares every object after a resumed job, and after one that found nothing to copy', () => {
+    const resumed = editNeverArrived();
+    resumed.jobs = [{ JobId: 'job-old-0001', Description: 'backfill-replication archive-cold-copy production' }];
+    const nothingFound = editNeverArrived();
+    nothingFound.describe = ['Failed\t0\t0\t0'];
+    nothingFound.reasons = 'Manifest generation found no keys matching the filter criteria.';
+
+    for (const [args, w] of [[COLD_RUN, resumed], [COLD_RUN.concat('--status', 'job-cold-0001'), nothingFound]] as const) {
+      const res = run(args, w);
+      expect(res.status, args.join(' ')).toBe(1);
+      expect(res.stderr).toContain(`missing from ${COLD}: index.html (version v-edited)`);
+      expect(res.stdout).not.toContain('backfill proven');
+      rmSync(join(dir, 'polls'), { force: true });
+    }
+    expect(calls()).toContain('--job-id job-old-0001');
+    expect(calls()).not.toContain('create-job');
+  });
+
+  // Defect caught: while an earlier job is unfinished, the dry run the source
+  // switch relies on passes without looking at the cold copy at all.
+  it('compares in a dry run while an earlier job is still running, and refuses a buried version there', () => {
+    const w = editNeverArrived();
+    w.jobs = [{ JobId: 'job-old-0001', Description: 'backfill-replication archive-cold-copy production' }];
+    const missing = run(COLD_RUN.concat('--dry-run'), w);
+    expect(missing.status, missing.stderr).toBe(0);
+    expect(missing.stdout).toContain('job-old-0001 is still running');
+    expect(missing.stdout).toContain(`3 current object(s) in ${SRC}; 1 missing from ${COLD}`);
+    expect(missing.stdout).toContain('may still be arriving');
+
+    w.destVersions = [
+      { Key: 'index.html', VersionId: 'v-marker', IsLatest: true, marker: true },
+      { Key: 'index.html', VersionId: 'v-edited', IsLatest: false },
+      only('_gate/denied.html'),
+      only('members/a b.html'),
+    ];
+    const buried = run(COLD_RUN.concat('--dry-run'), w);
+    expect(buried.status).toBe(1);
+    expect(buried.stderr).toContain(`held in ${COLD} but not as its current version: index.html (version v-edited)`);
+    expect(buried.stderr).toContain('no batch job can repair');
+    expect(calls()).not.toContain('create-job');
+    expect(calls()).not.toContain('put-object');
+    expect(calls()).not.toContain('describe-job');
+  });
+
+  // Defect caught: the operator is told to write an object afresh, and tries the
+  // archive's publisher and editor in turn, which both refuse until the switch.
+  it('says the archive\'s own scripts refuse before its source switch, where it advises a fresh write', () => {
+    const buried = coldCopy();
+    buried.destVersions = [
+      { Key: 'index.html', VersionId: 'v-marker', IsLatest: true, marker: true },
+      { ...only('index.html'), IsLatest: false },
+      only('_gate/denied.html'),
+      only('members/a b.html'),
+    ];
+    const unversioned = coldCopy();
+    unversioned.sourceVersions = [{ Key: 'index.html', VersionId: 'null', IsLatest: true }];
+    for (const w of [buried, editNeverArrived(), unversioned]) {
+      const res = run(COLD_RUN.concat('--status', 'job-cold-0001'), w);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('afresh');
+      expect(res.stderr).toMatch(/publish-archive\.sh.*archive-edit\.sh.*before the source switch/s);
+    }
+  });
+
+  // Defect caught: an archive that lists no object at all is "all 0" proven, and
+  // the switch makes an empty bucket the archive's source of truth.
+  it('refuses an archive that lists no current object', () => {
+    const w = coldCopy();
+    w.sourceVersions = [];
+    const res = run(COLD_RUN, w);
+
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(`${SRC} lists no current object`);
+    expect(res.stdout).not.toContain('backfill proven');
+  });
+
+  // Defect caught: with thousands missing, the list of the first few ends the
+  // run on a broken pipe before it says how many there are.
+  it('says how many are missing when they are far more than it names', () => {
+    const w = coldCopy();
+    w.keys = Array.from({ length: 5000 }, (_, i) => `galleries/a-folder-with-a-long-name/page-${i}.html`);
+    w.present = [];
+    const res = run(COLD_RUN.concat('--status', 'job-cold-0001'), w);
+
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('... and 4980 more');
+    expect(res.stderr).toContain(`5000 of 5000 current object(s) in ${SRC} are not in ${COLD}`);
   });
 
   // Defect caught: an archive backfill into the replica re-copies every object

@@ -829,8 +829,12 @@ describe('stopping', () => {
     expect(stepCalls()).toEqual([]);
   });
 
-  /** A copy of the script whose video walk (p92) is blocked; no shipped row is. */
+  /**
+   * A copy of the script whose video walk (p92) is blocked; no shipped row is.
+   * The rebuild the walk stands on is logged done, so nothing else holds it.
+   */
   function withBlockedRow(): string {
+    writeFileSync(logReal, `${LOG_HEAD}\n## 9. Production-readiness sitting\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p90m | x | ok |  |\n`);
     const copy = join(dir, 'copy', 'scripts');
     mkdirSync(copy, { recursive: true });
     symlinkSync(join(REPO_ROOT, 'scripts', 'lib'), join(copy, 'lib'));
@@ -854,7 +858,7 @@ describe('stopping', () => {
     const r = sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p91a'], [], { script: withBlockedRow() });
     expect(r.status, r.out).toBe(3);
     expect(r.out).toMatch(/VERDICT: PENDING: blocked p92 +\(exit 3\)/);
-    expect(rows().map((c) => [c[3], c[5]])).toEqual([['p92', 'blocked'], ['p91a0', 'ok'], ['p91a', 'ok']]);
+    expect(rows().map((c) => [c[3], c[5]])).toEqual([['p90m', 'ok'], ['p92', 'blocked'], ['p91a0', 'ok'], ['p91a', 'ok']]);
   });
 
   // Defect caught: an alarm proof left as a placeholder rather than run.
@@ -908,7 +912,7 @@ describe('stopping', () => {
       expect(ids.at(-1)).toBe('p91d');
       expect(all).toMatch(/^ {2}p91d +once +deploy_to_aws\.sh --target staging --from-csv -m$/m);
       sit(['--target', 'production', '--from-step', 'p92c', '--to-step', 'p92c'], YES(1));
-      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92c', expect.any(String), 'skipped (needs p91)']);
+      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92c', expect.any(String), 'skipped (needs p91 p90m)']);
     });
 
     // Defect caught: the video read after the migrations made to wait on the
@@ -917,7 +921,7 @@ describe('stopping', () => {
     it('reads the video edit in a run resumed after the walk, once the production cases passed', () => {
       const before = sit(['--target', 'production', '--from-step', 'p92c', '--to-step', 'p92c']);
       expect(before.status, before.out).toBe(3);
-      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92c', expect.any(String), 'skipped (needs p91)']);
+      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92c', expect.any(String), 'skipped (needs p91 p90m)']);
       writeFileSync(stubLog, '');
       writeFileSync(logReal, `${log().trimEnd()}\n`
         + '| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p90m | scripts/bootstrap-host.sh --target production --replace-instance | ok |  |\n'
@@ -1036,6 +1040,186 @@ describe('stopping', () => {
     sit(['--target', 'staging', '--from-step', 's14b', '--to-step', 's14c']);
     expect(byId()).toMatchObject({ s14b: 'skipped (needs s14a)', s14c: 'skipped (needs s14a)' });
     expect(firstCall(/sync-archive-to-staging|rehearse-archive-edit/)).toBe(-1);
+  });
+});
+
+describe('what a stop resumes, and what a skipped step leaves behind', () => {
+  const AT = '2026-11-24T01:00:00Z';
+  /** A log holding an ok row for each of `done`, under pass 1's heading or the one given. */
+  const logged = (done: string[], heading = '## 9. Production-readiness sitting') =>
+    writeFileSync(logReal, `${LOG_HEAD}\n${heading}\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n${done.map((id) => `| ${AT} | ${AT} | production | ${id} | x | ok |  |`).join('\n')}\n`);
+  const result = (id: string) => rows().filter((c) => c[3] === id).at(-1)?.[5];
+  const run = (pass: string, from: string, to: string) => ['--target', 'production', '--pass', pass, '--from-step', from, '--to-step', to];
+  /** The stretch the stop told the operator to run next. */
+  const printed = (out: string): string[] => {
+    const m = /Resume with:\s+bash scripts\/production-readiness-sitting\.sh [^\n]*--from-step (\S+) --to-step (\S+)/.exec(out);
+    expect(m, out).not.toBeNull();
+    return [m![1], m![2]];
+  };
+  const LIVE: Rule = { match: 'scripts/production-live-marker.sh --status*', stdout: 'Marker /footbag/production/app/production_live currently reads: true' };
+  const EMAIL_ARMED: Rule = { match: 'scripts/arming.sh --target production --switch email --status*', stdout: 'SSM  (/footbag/production/app/email_send_armed): armed' };
+
+  // Defect caught: a stop between a drill and the reads it must take in the
+  // same run prints a resume at the stopped step, so the resumed run skips the
+  // drill for want of those reads and carries on to the acts after it. Each row
+  // is a stop at another place in such a stretch: every read between the marker
+  // and the restore, the rebuild's second read, the release candidate's data
+  // check, and the go question before the record switch.
+  it.each([
+    ['1', 'p90b', 'p90a', 'p90f', [{ match: 'scripts/terraform-apply-all.sh --target production --check', codes: [1] }], [], []],
+    ['1', 'p90b1', 'p90a', 'p90f', [{ match: 'scripts/verify-production-release.sh*', codes: [1] }], [], []],
+    ['1', 'p90c', 'p90a', 'p90f', [EMAIL_ARMED], [], []],
+    ['1', 'p90d', 'p90a', 'p90f', [{ match: 'scripts/verify-host-snapshots.sh --target production', codes: [1] }], [], []],
+    ['1', 'p90e', 'p90a', 'p90f', [{ match: 'scripts/bootstrap-host.sh --target production --status', codes: [1] }], [], []],
+    ['1', 'p90l2', 'p90l1', 'p90m', [EMAIL_ARMED], [], []],
+    ['3', 'p3-1a', 'p3-1', 'p3-3b', [{ match: 'scripts/check-public-personal-data.sh*', codes: [1] }], ['yes'], []],
+    ['5', 'p6-0', 'p4-0a', 'p4-1', [], ['no'], ['yes']],
+  ] as [string, string, string, string, Rule[], string[], string[]][])('in pass %s, a stop at %s resumes at %s, and that resume runs %s', (pass, stop, resume, drill, fault, first, again) => {
+    const mended = pass === '5' ? [LIVE] : [];
+    writeRules([...fault, ...mended]);
+    const stopped = sit(run(pass, pass === '3' ? 'p3-0' : resume, drill), first);
+    expect(stopped.status, stopped.out).toBe(1);
+    expect(stopped.out).toContain(`VERDICT: STOPPED AT ${stop} `);
+    expect(result(drill)).toBeUndefined();
+    expect(printed(stopped.out)).toEqual([resume, drill]);
+    writeRules(mended);
+    const resumed = sit(run(pass, resume, drill), again);
+    expect(resumed.status, resumed.out).toBe(0);
+    expect(result(drill)).toBe('ok');
+    expect(rows().filter((c) => /^skipped/.test(c[5]))).toEqual([]);
+  });
+
+  // Defect caught: a resume moved back over a step that changes something, so
+  // the operator's next command restores the host a second time; or moved back
+  // for a drill the stretch never reaches.
+  it('resumes at the stopped step when a change lies before it, or the stretch ends before the drill', () => {
+    writeRules([{ match: 'npm run test:deployed *', codes: [1] }]);
+    const restored = sit(run('1', 'p90a', 'p90m'));
+    expect(result('p90f')).toBe('ok');
+    expect(printed(restored.out)).toEqual(['p90g1', 'p90m']);
+
+    writeRules([{ match: 'scripts/verify-host-snapshots.sh --target production', codes: [1] }]);
+    expect(printed(sit(run('1', 'p90a', 'p90e')).out)).toEqual(['p90d', 'p90e']);
+  });
+
+  // Defect caught: a stop between the rollback snapshot and the go-live marker
+  // prints a resume that skips the marker, for want of the data checks taken
+  // before the snapshot, so launch day is handed a command that cannot finish.
+  it.each([
+    ['p4-9a', 'scripts/restore-db.sh --target production --drill*'],
+    ['p4-9b', 'scripts/verify-prod-email.sh *'],
+    ['p4-10', 'scripts/production-live-marker.sh --set live --dry-run*'],
+  ])('a stop at %s, after the rollback snapshot, resumes at the data checks and sets the marker', (stop, match) => {
+    const members: Rule = { match: 'scripts/restore-db.sh --target production --drill*', stdout: '  Members: 42' };
+    logged(['p4-8b'], '## 12. Production-readiness sitting, pass 4');
+    writeRules([{ match, codes: [1] }, members]);
+    const stopped = sit(run('4', 'p4-8c', 'p4-10a'));
+    expect(stopped.out).toContain(`VERDICT: STOPPED AT ${stop} `);
+    expect(result('p4-9')).toBe('ok');
+    expect(result('p4-10a')).toBeUndefined();
+    expect(printed(stopped.out)).toEqual(['p4-8c', 'p4-10a']);
+    writeRules([members]);
+    const resumed = sit(run('4', 'p4-8c', 'p4-10a'));
+    expect(resumed.status, resumed.out).toBe(0);
+    expect(result('p4-10a')).toBe('ok');
+  });
+
+  // Defect caught: a read or walk recorded ok over a window that opened at a
+  // step that was skipped, so the log reads as proof of a restore, a rebuild or
+  // a payment that never happened.
+  it('records nothing ok that is judged from the start of a step this run skipped', () => {
+    sit(run('1', 'p90f', 'p90k'));
+    expect(result('p90f')).toBe('skipped (needs p90a p90c)');
+    expect(result('p90k')).toBe('skipped (needs p90f)');
+
+    sit(run('1', 'p90m', 'p92c'), ['']);
+    expect(result('p90m')).toBe('skipped (needs p90l1 p90l2)');
+    expect(result('p91')).toBe('ok');
+    expect(['p90q', 'p90t', 'p90t1', 'p92', 'p92c'].map(result)).toEqual(Array(5).fill('skipped (needs p90m)'));
+
+    sit(run('1', 'p21f', 'p21z'), ['']);
+    expect(['p21f', 'p21y', 'p21z'].map(result)).toEqual(Array(3).fill('skipped (needs p21d p21e)'));
+    expect(calls().filter((c) => /verify-alarm-mail|require-taken|job-runs|curation-walk|golden-payloads/.test(c.call))).toEqual([]);
+  });
+
+  // Defect caught: a need nothing can meet, so a read resumed on its own after
+  // the step it judges is done can never pass.
+  it('runs the same steps on their own once the step each is judged from is recorded done', () => {
+    logged(['p90f', 'p90m', 'p91', 'p21d', 'p21e', 'p21f']);
+    for (const [from, to, enters] of [['p90k', 'p90k', []], ['p90t', 'p92', ['']], ['p92c', 'p92c', []], ['p21y', 'p21z', ['']]] as [string, string, string[]][]) {
+      const r = sit(run('1', from, to), enters);
+      expect(r.status, r.out).toBe(0);
+    }
+    for (const id of ['p90k', 'p90t', 'p90t1', 'p92', 'p92c', 'p21y', 'p21z']) {
+      expect(result(id), id).toBe('ok');
+    }
+    expect(calls().find((c) => /golden-payloads.* --list/.test(c.call))?.call).toContain(`--since ${AT}`);
+  });
+
+  // Defect caught: a stretch repeated on its own (the full load, the first
+  // administrator, the migration cases, the staging rebuild) held back by a
+  // need only a whole pass could meet.
+  it('runs the load, the first administrator, the migration cases and the staging rebuild each as its own stretch', () => {
+    writeRules([{ match: 'scripts/bringup-status.sh --target production *', stdout: ' 6. First admin      DONE  x' }]);
+    for (const [from, to, enters] of [['p04a', 'p04c', []], ['p10a', 'p10d', ['']], ['p91a0', 'p91', []], ['p91d', 'p91d', []]] as [string, string, string[]][]) {
+      const r = sit(run('1', from, to), enters);
+      expect(r.status, r.out).toBe(0);
+    }
+    expect(rows().map((c) => [c[3], c[5]])).toEqual(
+      ['p04a', 'p04b', 'p04c', 'p10a', 'p10b', 'p10c', 'p10d', 'p91a0', 'p91a', 'p91b', 'p91c', 'p91', 'p91d'].map((id) => [id, 'ok']));
+  });
+
+  // Defect caught: a skipped step's start kept, so a step that reads "since it
+  // started" is given the moment of the skip. Every shipped reader also waits
+  // on the step itself, so the pair that holds this one is taken out of a copy.
+  it('keeps no start time for a step it skipped', () => {
+    const scripts = join(dir, 'copy', 'scripts');
+    mkdirSync(scripts, { recursive: true });
+    symlinkSync(join(REPO_ROOT, 'scripts', 'lib'), join(scripts, 'lib'));
+    const text = readFileSync(SCRIPT, 'utf-8').replace(' p90k:p90f', '');
+    expect(text).not.toContain('p90k:p90f');
+    const script = join(scripts, 'production-readiness-sitting.sh');
+    writeFileSync(script, text);
+    const r = sit(run('1', 'p90f', 'p90k'), [], { script });
+    expect(result('p90f')).toBe('skipped (needs p90a p90c)');
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p90k /);
+    expect(r.out).toContain('no start time recorded for step p90f');
+    expect(calls().filter((c) => /verify-alarm-mail/.test(c.call))).toEqual([]);
+  });
+
+  // Defect caught: a step, in any pass, judged from or timed after one that can
+  // be skipped, without standing on it or on all that it stands on, so it runs
+  // though the other did not. The shipped lists are run on their own, and what
+  // each step's row names is related to what it is held to need.
+  it('holds every step judged from a skippable step to that step, or to all it stands on', () => {
+    const text = readFileSync(SCRIPT, 'utf-8');
+    const lists = text.slice(text.indexOf('\nSTAGING_STEPS=('), text.indexOf('\ncase "${TARGET}:${PASS}" in\n', text.indexOf('\nSTAGING_GROUPS=(')));
+    const sets = [['STAGING_STEPS', 'STAGING_NEEDS'], ['PRODUCTION_STEPS', 'PRODUCTION_NEEDS'],
+      ...[2, 3, 4, 5, 6].map((n) => [`PRODUCTION_PASS${n}_STEPS`, `PRODUCTION_PASS${n}_NEEDS`])];
+    const file = join(dir, 'lists.sh');
+    writeFileSync(file, `set -euo pipefail\n${lists}\n${sets.map(([s, n]) => `printf 'LIST %s\\n' "$${n}"; printf '%s\\n' "\${${s}[@]}"`).join('\n')}\n`);
+    const r = spawnSync('bash', [file], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(r.status, r.stderr).toBe(0);
+    const loose: string[] = [];
+    let judged = 0;
+    for (const list of r.stdout.split(/^LIST /m).slice(1)) {
+      const [pairs, ...steps] = list.trimEnd().split('\n');
+      const needs = new Map<string, string[]>();
+      for (const [step, need] of pairs.split(' ').map((p) => p.split(':'))) needs.set(step, [...(needs.get(step) ?? []), need]);
+      for (const step of steps) {
+        const id = step.split('|')[0];
+        const refs = [...step.matchAll(/(?:SINCE<|RUNS_FILE<|\|after=)([ps]\d[a-z0-9-]*)/g)].map((m) => m[1]);
+        for (const ref of new Set(refs)) {
+          const standsOn = needs.get(ref);
+          if (!standsOn) continue;
+          judged += 1;
+          const held = needs.get(id) ?? [];
+          if (!held.includes(ref) && !standsOn.every((n) => held.includes(n))) loose.push(`${id} is judged from ${ref}`);
+        }
+      }
+    }
+    expect(judged).toBeGreaterThan(5);
+    expect(loose).toEqual([]);
   });
 });
 

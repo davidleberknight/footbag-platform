@@ -42,6 +42,8 @@ function insertPaymentAt(
     payment_type: paymentType,
     amount_cents: 500,
     currency: 'USD',
+    charged_amount: 468,
+    charged_currency: 'EUR',
     status: 'succeeded',
     descriptor,
     purchased_tier_status: purchasedTierStatus,
@@ -78,7 +80,8 @@ function paymentRow(id: string) {
   const probe = new BetterSqlite3(dbPath, { readonly: true });
   const row = probe.prepare(`
     SELECT member_id, donation_note, descriptor, stripe_payment_intent_id, stripe_customer_id,
-           stripe_invoice_id, metadata_json, amount_cents, payment_type, status
+           stripe_invoice_id, metadata_json, amount_cents, charged_amount, charged_currency,
+           payment_type, status
     FROM payments WHERE id = ?
   `).get(id) as Record<string, unknown>;
   probe.close();
@@ -105,6 +108,7 @@ describe('payment compliance cleanup', () => {
     expect(old.descriptor).toBe('Donation');
     // The anonymized financial record is preserved.
     expect(old.amount_cents).toBe(500);
+    expect([old.charged_amount, old.charged_currency]).toEqual([468, 'EUR']);
     expect(old.payment_type).toBe('donation');
     expect(old.status).toBe('succeeded');
 

@@ -65,7 +65,11 @@ beforeEach(() => {
     '    echo "${INSTANCE_STATE-running}" ;;',
     '  "sesv2 get-account")',
     '    [[ -n "${SES_FAIL:-}" ]] && { echo "An error occurred (AccessDeniedException) when calling the GetAccount operation" >&2; exit 254; }',
-    '    printf "%b\\n" "${SES_ROW-True\\tHEALTHY}" ;;',
+    // The reasons come back only when the read asks for them, as the real CLI
+    // answers no more than its --query names.
+    '    row="${SES_ROW-True\\tHEALTHY}"',
+    '    [[ "$*" == *SuppressedReasons* ]] && row="${row}\\t${SES_SUPPRESSED-BOUNCE,COMPLAINT}"',
+    '    printf "%b\\n" "$row" ;;',
     '  "kms describe-key")',
     '    k=""; for a in "$@"; do [[ "$p" == "--key-id" ]] && k="$a"; p="$a"; done',
     '    [[ "$k" == "${KMS_DISABLED:-none}" ]] && { echo Disabled; exit 0; }',
@@ -452,6 +456,39 @@ describe('the incident reads', () => {
     expect(refused.out).toMatch(/could not read the SES account: .*AccessDeniedException/);
     // One refused read hides none of the others.
     expect(refused.out).toMatch(/CloudFront 5xx rate 0\.2%/);
+  });
+
+  it('fails when the suppression list does not cover bounces or complaints, naming which', () => {
+    // Defect caught: SES set to go on sending to addresses that bounced or
+    // complained, so every such send counts against the sending reputation
+    // while the incident read calls mail healthy.
+    const both = incident('production');
+    expect(both.status, both.out).toBe(0);
+    expect(both.out).toMatch(/suppression list covers BOUNCE and COMPLAINT/);
+    // SES promises no order for the reasons.
+    const reversed = incident('production', { SES_SUPPRESSED: 'COMPLAINT,BOUNCE' });
+    expect(reversed.status, reversed.out).toBe(0);
+
+    for (const { held, missing, kept } of [
+      { held: 'COMPLAINT', missing: ['BOUNCE'], kept: ['COMPLAINT'] },
+      { held: 'BOUNCE', missing: ['COMPLAINT'], kept: ['BOUNCE'] },
+      { held: '', missing: ['BOUNCE', 'COMPLAINT'], kept: [] },
+    ]) {
+      const res = incident('production', { SES_SUPPRESSED: held });
+      expect(res.status, held).toBe(1);
+      for (const reason of missing) expect(res.out, held).toMatch(new RegExp(`^ERROR: .*suppression list does not cover ${reason}`, 'm'));
+      for (const reason of kept) expect(res.out, held).not.toMatch(new RegExp(`does not cover ${reason}`));
+      expect(res.out, held).not.toMatch(/suppression list covers/);
+      // Sending itself is not what is wrong, and the other reads still run.
+      expect(res.out, held).toMatch(/SES may send for the account, enforcement HEALTHY/);
+      expect(res.out, held).toMatch(/CloudFront 5xx rate 0\.2%/);
+    }
+
+    // A refused read is neither answer.
+    const refused = incident('production', { SES_FAIL: '1' });
+    expect(refused.status).toBe(1);
+    expect(refused.out).toMatch(/could not read the SES account: .*AccessDeniedException/);
+    expect(refused.out).not.toMatch(/suppression list (covers|does not cover)/);
   });
 
   it('fails a KMS key that is not Enabled', () => {

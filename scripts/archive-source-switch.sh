@@ -32,7 +32,7 @@
 #      rule is what makes every later edit recoverable: it carries every write
 #      to the cold copy and never a delete.
 #   4. States the change and takes a typed APPLY, read from the terminal.
-#   5. Production only: copies any object the archive holds that the cold copy
+#   5. Production only: copies any object whose current version the cold copy
 #      lacks, by running scripts/backfill-replication.sh as a child with
 #      --source archive-cold-copy. Live replication copies only objects written
 #      after the rule, so without this the cold copy could hold the edits but
@@ -199,8 +199,8 @@ fi
 echo ""
 echo "This makes the ${TARGET} archive bucket the archive's source of truth:"
 if [[ "$TARGET" == "production" ]]; then
-  echo "  first    copies any object ${ARCHIVE_BUCKET} holds that is missing from"
-  echo "           ${COLD_BUCKET} by S3 Batch Replication (it asks its own APPLY)"
+  echo "  first    copies any object of ${ARCHIVE_BUCKET} whose current version is missing"
+  echo "           from ${COLD_BUCKET}, by S3 Batch Replication (it asks its own APPLY)"
 else
   echo "  skipped  the cold-copy backfill: staging has no cold copy"
 fi

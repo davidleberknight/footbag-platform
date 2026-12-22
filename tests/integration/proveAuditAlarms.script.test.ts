@@ -4,9 +4,10 @@
  *
  * Driven through its aws seam against a stub that records every call. Pinned:
  * the refusals before any change (identity, an unexpected retention, a missing
- * alarm, no typed confirmation), that each alarm is judged from its own history
- * so one that never fires fails the run, and that the probes are removed on a
- * failed run as on a clean one.
+ * alarm, an alarm not reading OK, no typed confirmation), that each alarm is
+ * judged from its own history, a firing and then a clear in that order, so one
+ * that never fires or is still firing fails the run, and that the probes are
+ * removed on a failed run as on a clean one.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -49,6 +50,16 @@ interface Account {
   clears?: string[];
   /** Alarms whose history shows ALARM only. */
   firesOnly?: string[];
+  /** An alarm's state changes since the run began, oldest first, by alarm name; replaces the two lists above for that alarm. */
+  histories?: Record<string, string[]>;
+  /** The state an alarm reads, by alarm name; OK when unnamed. */
+  alarmStates?: Record<string, string>;
+  /** The alarm whose state read is refused. */
+  stateReadRefused?: string;
+  /** How many of an alarm's first history reads are refused, by alarm name. */
+  historyRefusals?: Record<string, number>;
+  /** State changes, oldest first, made at a time that a read starting later does not return. */
+  earlier?: { at: string; changes: Record<string, string[]> };
   missingAlarm?: string;
   /** Alarms whose actions lack the keyless topic. */
   keylessMissing?: string[];
@@ -99,9 +110,29 @@ const FINDING_RULES = ['staging', 'production'].flatMap((env) => [
 ]);
 const TOPICS = ['staging', 'production'].flatMap((env) => [`footbag-${env}-alarms`, `footbag-${env}-alarms-usw2`]);
 
+// The summaries CloudWatch records for a state change, as captured in
+// alarmHistorySamples.ts; the insufficient-data ones are SYNTHETIC, made from
+// those by changing only the state named.
+const OK_TO_ALARM = 'Alarm updated from OK to ALARM';
+const ALARM_TO_OK = 'Alarm updated from ALARM to OK';
+const ALARM_TO_INSUFFICIENT = 'Alarm updated from ALARM to INSUFFICIENT_DATA';
+const INSUFFICIENT_TO_OK = 'Alarm updated from INSUFFICIENT_DATA to OK';
+
 function awsStub(a: Account): string {
   const clears = a.clears ?? ALARMS;
   const firesOnly = a.firesOnly ?? [];
+  const histories: Record<string, string[]> = {
+    ...Object.fromEntries(firesOnly.map((n) => [n, [OK_TO_ALARM]])),
+    ...Object.fromEntries(clears.map((n) => [n, [OK_TO_ALARM, ALARM_TO_OK]])),
+    ...a.histories,
+  };
+  // One line of tab-separated summaries, as the CLI's text output lists them:
+  // newest first unless oldest first is asked for, the order AWS's own example
+  // and the captured sample show.
+  const answer = (changes: string[]) => [
+    `if [[ "$*" == *"--scan-by TimestampAscending"* ]]; then echo "${changes.join('\t')}";`,
+    `else echo "${[...changes].reverse().join('\t')}"; fi; exit 0`,
+  ].join(' ');
   // Each topic's subscriptions as AWS lists them, a queue beside the mailbox.
   for (const topic of TOPICS) {
     const region = topic.endsWith('-usw2') ? 'us-west-2' : 'us-east-1';
@@ -134,8 +165,13 @@ function awsStub(a: Account): string {
       `  "s3api get-bucket-versioning") echo ${JSON.stringify(a.versioning ?? 'Enabled')} ;;`,
       `  "s3api get-public-access-block") printf '%b\\n' ${JSON.stringify(a.blocks ?? 'True\tTrue\tTrue\tTrue')} ;;`,
       '  "cloudwatch describe-alarms")',
-      // The keyless-topic read asks for the alarm's actions; the presence read
-      // asks for a count.
+      // The keyless-topic read asks for the alarm's actions; the state read for
+      // its state; the presence read for a count.
+      '    if [[ " $* " == *StateValue* ]]; then',
+      `      touch ${JSON.stringify(join(dir, 'states-read'))}`,
+      `      [[ "$name" == ${JSON.stringify(a.stateReadRefused ?? '')} ]] && { echo "An error occurred (AccessDenied) when calling the DescribeAlarms operation" >&2; exit 254; }`,
+      ...Object.entries(a.alarmStates ?? {}).map(([n, s]) => `      [[ "$name" == ${JSON.stringify(n)} ]] && { echo ${s}; exit 0; }`),
+      '      echo OK; exit 0; fi',
       '    if [[ " $* " == *AlarmActions* ]]; then',
       '      printf "arn:aws:sns:us-east-1:111122223333:footbag-production-alarms-critical"',
       `      [[ " ${(a.keylessMissing ?? []).join(' ')} " == *" $name "* ]] || printf "\\tarn:aws:sns:us-east-1:111122223333:footbag-production-alarms-keyless"`,
@@ -197,8 +233,14 @@ function awsStub(a: Account): string {
       ...metricCases,
       '    echo \'{"Datapoints":[]}\' ;;',
       '  "cloudwatch describe-alarm-history")',
-      ...clears.map((n) => `    [[ "$name" == ${JSON.stringify(n)} ]] && { echo "Alarm updated from OK to ALARM	Alarm updated from ALARM to OK"; exit 0; }`),
-      ...firesOnly.map((n) => `    [[ "$name" == ${JSON.stringify(n)} ]] && { echo "Alarm updated from OK to ALARM"; exit 0; }`),
+      '    since=""; prev=""; for x in "$@"; do [[ "$prev" == --start-date ]] && since="$x"; prev="$x"; done',
+      ...Object.entries(a.historyRefusals ?? {}).map(([n, times]) => [
+        `    if [[ "$name" == ${JSON.stringify(n)} ]]; then reads=${JSON.stringify(join(dir, 'history-reads'))};`,
+        'n=$(( $(cat "$reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$reads";',
+        `(( n <= ${times} )) && { echo "An error occurred (Throttling) when calling the DescribeAlarmHistory operation" >&2; exit 254; }; fi`,
+      ].join(' ')),
+      ...Object.entries(a.earlier?.changes ?? {}).map(([n, c]) => `    [[ "$name" == ${JSON.stringify(n)} && ! "$since" > ${JSON.stringify(a.earlier?.at)} ]] && { ${answer(c)}; }`),
+      ...Object.entries(histories).map(([n, c]) => `    [[ "$name" == ${JSON.stringify(n)} ]] && { ${answer(c)}; }`),
       '    echo "" ;;',
       'esac',
       'exit 0',
@@ -209,9 +251,10 @@ function awsStub(a: Account): string {
   return path;
 }
 
-function run(args: string[], a: Account = {}, arn?: string, waitMinutes = '0') {
+function run(args: string[], a: Account = {}, arn?: string, waitMinutes = '0', extraEnv: NodeJS.ProcessEnv = {}) {
   const env = {
     ...process.env,
+    ...extraEnv,
     ...awsIdentityStubEnv(dir, arn ? { arn } : {}),
     PROVE_AUDIT_ALARMS_AWS_BIN: awsStub(a),
     PROVE_AUDIT_ALARMS_POLL_SECONDS: '0',
@@ -327,6 +370,30 @@ describe('prove-audit-alarms.sh: refusals before any change', () => {
     }
   });
 
+  it('refuses before any change while an audit alarm does not read OK', () => {
+    // Defect caught: an alarm already firing, as one is after an apply or an
+    // earlier run, triggered anyway, so nothing the run sees afterwards shows
+    // that the trigger raised it. The last alarm is the one not at rest, so a
+    // check that stops short of the whole list shows.
+    const alarm = 'footbag-production-backup-access-changed';
+    for (const state of ['ALARM', 'INSUFFICIENT_DATA']) {
+      const r = run(['--yes'], { alarmStates: { [alarm]: state } });
+      expect(r.status, state).toBe(1);
+      expect(r.stderr, state).toContain(`${alarm} reads '${state}', not OK`);
+      expect(mutations(), state).toEqual([]);
+    }
+  });
+
+  it('refuses before any change when an audit alarm\'s state cannot be read, with the tool\'s message', () => {
+    // Defect caught: a refused read passing for an alarm at rest, or reported
+    // as a state the alarm is in.
+    const alarm = 'footbag-production-iam-write';
+    const r = run(['--yes'], { stateReadRefused: alarm });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(new RegExp(`could not read alarm ${alarm}'s state: [^\\n]*AccessDenied`));
+    expect(mutations()).toEqual([]);
+  });
+
   it('makes no change without a typed confirmation and no terminal', () => {
     // A probe run started by a script or an agent with nobody watching must stop.
     const r = run([]);
@@ -407,6 +474,92 @@ describe('prove-audit-alarms.sh: judging the outcome', () => {
     expect(out).toMatch(/footbag-production-audit-trail-tampered did not fire/);
     expect(out).toMatch(/footbag-production-iam-write fired but did not clear/);
     expect(calls()).toMatch(/sqs delete-queue/);
+  });
+
+  it('fails an alarm whose only clear came before its firing, as still firing', () => {
+    // Defect caught: a clear left over from an earlier firing counted as this
+    // one's, so an alarm still firing is reported as fired and cleared.
+    const r = run(['--yes'], {
+      histories: Object.fromEntries(ALARMS.map((n) => [n, [ALARM_TO_OK, OK_TO_ALARM]])),
+    });
+    expect(r.status).toBe(1);
+    const out = r.stdout + r.stderr;
+    for (const a of ALARMS) {
+      expect(out).toContain(`${a} fired but did not clear`);
+      expect(out).not.toContain(`${a} fired on its trigger and cleared`);
+    }
+  });
+
+  it('proves an alarm that cleared after firing, by way of insufficient data or before a second firing', () => {
+    // Defect caught: a healthy alarm failed because it returned to OK through
+    // insufficient data, or because it fired again after its clear.
+    const r = run(['--yes'], {
+      histories: {
+        [ALARMS[0]]: [OK_TO_ALARM, ALARM_TO_INSUFFICIENT, INSUFFICIENT_TO_OK],
+        [ALARMS[1]]: [OK_TO_ALARM, ALARM_TO_OK, OK_TO_ALARM],
+      },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    for (const a of ALARMS) expect(r.stdout + r.stderr).toContain(`${a} fired on its trigger and cleared`);
+  });
+
+  it('does not count insufficient data after a firing as the clear', () => {
+    // Defect caught: an alarm that lost its data after firing reported as
+    // cleared, though it never read OK again.
+    const r = run(['--yes'], { histories: { [ALARMS[0]]: [OK_TO_ALARM, ALARM_TO_INSUFFICIENT] } });
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).toContain(`${ALARMS[0]} fired but did not clear`);
+  });
+
+  it('does not count a firing that came and went before the first trigger', () => {
+    // Defect caught: an alarm something else raised while the confirmation
+    // waited for its answer, clear again by the time it was typed, counted as
+    // raised by the trigger. The clock reads an hour ago until the alarms'
+    // states are read, and the real time after.
+    const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
+    const now = Date.now();
+    const bin = mkdtempSync(join(dir, 'bin-'));
+    writeFileSync(
+      join(bin, 'date'),
+      [
+        '#!/usr/bin/env bash',
+        `[[ "$*" == "-u +%Y-%m-%dT%H:%M:%SZ" && ! -e ${JSON.stringify(join(dir, 'states-read'))} ]] && { echo ${iso(now - 3_600_000)}; exit 0; }`,
+        'PATH=/usr/bin:/bin exec date "$@"',
+      ].join('\n'),
+    );
+    chmodSync(join(bin, 'date'), 0o755);
+    const r = run(
+      ['--yes'],
+      {
+        clears: ALARMS.slice(1),
+        earlier: { at: iso(now - 1_800_000), changes: { [ALARMS[0]]: [OK_TO_ALARM, ALARM_TO_OK] } },
+      },
+      undefined,
+      '0',
+      { PATH: `${bin}:${process.env.PATH}` },
+    );
+    expect(r.status).toBe(1);
+    const out = r.stdout + r.stderr;
+    expect(out).toContain(`${ALARMS[0]} did not fire`);
+    expect(out).toContain(`${ALARMS[1]} fired on its trigger and cleared`);
+  });
+
+  it('reports a history it could not read as unread, with the tool\'s message, never as an alarm that did not fire', () => {
+    // Defect caught: a refused read sending the operator after a broken alarm.
+    const r = run(['--yes'], { historyRefusals: { [ALARMS[0]]: 1_000_000 } });
+    expect(r.status).toBe(1);
+    const out = r.stdout + r.stderr;
+    expect(out).toMatch(new RegExp(`could not read alarm ${ALARMS[0]}'s history: [^\\n]*Throttling`));
+    expect(out).not.toContain(`${ALARMS[0]} did not fire`);
+  });
+
+  it('proves an alarm whose history read was refused once and then answered', () => {
+    // Defect caught: one throttled read in a long wait failing a healthy run.
+    // The wait is a minute, well above the second poll this needs, so the
+    // run's own clock never decides the verdict.
+    const r = run(['--yes'], { historyRefusals: { [ALARMS[0]]: 1 } }, undefined, '1');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout + r.stderr).toContain(`${ALARMS[0]} fired on its trigger and cleared`);
   });
 
   it('fails when Access Analyzer never reports the public queue', () => {

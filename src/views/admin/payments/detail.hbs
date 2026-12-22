@@ -37,7 +37,7 @@
           {{#if content.hasEvent}}
             <tr>
               <th>Event</th>
-              <td><a href="{{content.eventHref}}">{{content.eventTitle}}</a></td>
+              <td>{{#if content.eventHref}}<a href="{{content.eventHref}}">{{content.eventTitle}}</a>{{else}}{{content.eventTitle}}{{/if}}</td>
             </tr>
           {{/if}}
           <tr><th>Payment Intent</th><td>{{content.stripePaymentIntentId}}</td></tr>

@@ -45,6 +45,8 @@ const MARKED_ELSEWHERE_ID = 'dm_marked_elsewhere';
 const DONOR_SUB = 'sub_dm_donor';
 const ENDED_SUB = 'sub_dm_ended';
 const DECLINED_SUB = 'sub_dm_declined';
+const OVERDUE_DONOR_ID = 'dm_overdue_donor';
+const OVERDUE_SUB = 'sub_dm_overdue';
 
 const PERSON_ID = 'dm_person_1';
 const UNLINKED_PERSON_ID = 'dm_person_2';
@@ -112,6 +114,7 @@ beforeAll(async () => {
     [PLAIN_ID, 'Pat Plain'], [REVERT_ID, 'Rex Revert'], [STALE_ID, 'Stan Stale'],
     [PROBE_ID, 'Percy Probe'], [QUEUED_ID, 'Quinn Queued'],
     [DONOR_ID, 'Dora Donor'], [ENDED_DONOR_ID, 'Eddie Ended'], [DECLINED_DONOR_ID, 'Dee Declined'],
+    [OVERDUE_DONOR_ID, 'Olga Overdue'],
   ] as const) {
     insertMember(conn, {
       id, slug: id, display_name: name, real_name: name, login_email: `${id}@example.com`,
@@ -155,6 +158,9 @@ beforeAll(async () => {
   });
   insertRecurringDonationSubscription(conn, {
     id: 'rds_dm_declined', member_id: DECLINED_DONOR_ID, stripe_subscription_id: DECLINED_SUB,
+  });
+  insertRecurringDonationSubscription(conn, {
+    id: 'rds_dm_overdue', member_id: OVERDUE_DONOR_ID, stripe_subscription_id: OVERDUE_SUB, status: 'past_due',
   });
 
   conn.close();
@@ -393,9 +399,9 @@ describe('the same flag on a record nobody has claimed', () => {
 });
 
 // A yearly gift left running charges a dead person's card every year, which
-// ends in a dispute by the family. The marking ends each active gift at the
-// close of the period already paid for, so the gift made is kept and nothing
-// further is charged. The provider call cannot sit inside the marking's
+// ends in a dispute by the family. The marking ends each paid-up gift at the
+// close of the period already paid for, and one whose last charge failed at
+// once, so the gift made is kept and nothing further is charged. The provider call cannot sit inside the marking's
 // transaction, so a provider failure leaves the marking in place and tells the
 // administrator rather than undoing it.
 describe('a deceased member\'s recurring donations', () => {
@@ -411,6 +417,9 @@ describe('a deceased member\'s recurring donations', () => {
       async cancelSubscriptionAtPeriodEnd(id: string) {
         cancelCalls.push(id);
         if (fail) throw new Error('injected provider refusal');
+      },
+      async cancelSubscriptionNow(id: string) {
+        cancelCalls.push(`now:${id}`);
       },
     });
   }
@@ -488,6 +497,23 @@ describe('a deceased member\'s recurring donations', () => {
     expect(outbox.c).toBe(0);
 
     expect(page).not.toContain('could not be cancelled');
+  });
+
+  // Defect caught: a gift whose last charge failed is only scheduled to end, so
+  // the provider keeps trying a dead person's card.
+  it('ends a donation whose last charge failed at once', async () => {
+    await watchProvider(false);
+    await markAndLand(OVERDUE_DONOR_ID);
+
+    expect(memberRow(OVERDUE_DONOR_ID).is_deceased).toBe(1);
+    expect(cancelCalls).toEqual([`now:${OVERDUE_SUB}`]);
+    const ledger = db((conn) => conn.prepare(
+      `SELECT reason_text FROM recurring_donation_subscription_transitions
+       WHERE recurring_subscription_id = 'rds_dm_overdue' AND lifecycle_event_code = 'cancel_requested'`,
+    ).all()) as { reason_text: string }[];
+    expect(ledger).toEqual([
+      { reason_text: 'cancelled at once because the member was marked deceased' },
+    ]);
   });
 
   it('asks the provider for nothing when the donation has already ended', async () => {

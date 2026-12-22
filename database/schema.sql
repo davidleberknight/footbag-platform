@@ -1784,6 +1784,14 @@ CREATE TABLE payments (
   amount_cents INTEGER NOT NULL,
   currency     TEXT NOT NULL DEFAULT 'USD',
 
+  -- What the payer was really charged, when they chose their own currency at the
+  -- provider's checkout: the amount in that currency's smallest unit, and its
+  -- code. Null when they paid in the price currency, when nothing has been paid,
+  -- and on yearly donation charges, whose settling event does not carry it.
+  -- amount_cents and currency stay the price and are what the books compare.
+  charged_amount   INTEGER CHECK (charged_amount > 0),
+  charged_currency TEXT,
+
   -- Status vocabulary: 'succeeded' maps to what the US calls "completed".
   -- This aligns with Stripe payment_intent status vocabulary.
   -- State machine: pending → succeeded|failed|canceled; succeeded → refunded.
@@ -1828,6 +1836,7 @@ CREATE TABLE payments (
 
   metadata_json TEXT NOT NULL DEFAULT '{}',
 
+  CHECK ((charged_amount IS NULL) = (charged_currency IS NULL)),
   CHECK (payment_type <> 'membership' OR purchased_tier_status IS NOT NULL),
   CHECK (recurring_subscription_id IS NULL OR payment_type = 'donation')
 );

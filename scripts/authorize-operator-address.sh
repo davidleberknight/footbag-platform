@@ -45,8 +45,8 @@
 # administrator's entry. A failed apply puts the parameter back as it was
 # while the firewall's SSH ports still admit what they did before; once the
 # firewall has changed or cannot be read, the parameter keeps the change and the
-# closing report says so. A removal whose address is still admitted by another
-# holder says which, and is
+# closing report says so. A removal, or a new list that drops an address, says
+# which other holder still admits that address when one does, and that is
 # not a failure: that person's own entry is gone. Onboarding and offboarding are
 # the only callers.
 #
@@ -906,6 +906,31 @@ if [[ -n "$DEV_TESTER" ]]; then
     return 0
   }
 
+  # report_dropped <cidr>...: says of each address this run took off the
+  # parameter whether the firewall last read still admits it. The person's own
+  # entry is gone; whether the address still reaches the host is decided by
+  # whoever else holds it. Named, so it is never mistaken for this account still
+  # having access of its own.
+  report_dropped() {
+    local one
+    for one in "$@"; do
+      ADDRESS="$one"
+      if present_anywhere || COVER="$(still_covered)"; then
+        dev_tester_owners "$ADDRESS"
+        OTHERS="$DEV_TESTER_OWNERS"
+        echo "    ${ADDRESS} is still admitted, because another entry"
+        if [[ -n "$OTHERS" ]]; then
+          echo "    holds it: the dev-and-tester address of ${OTHERS}."
+        else
+          echo "    holds it: the administrators' list in the values file, which this run"
+          echo "    does not change."
+        fi
+      else
+        echo "    ${ADDRESS} is no longer admitted on ports ${SSH_PORTS[*]}"
+      fi
+    done
+  }
+
   # The same set is the same list whatever order it was given in.
   sorted_set() { printf '%s\n' "$@" | sort -u | tr '\n' ' '; }
   if (( ! REMOVE )) \
@@ -1002,13 +1027,15 @@ if [[ -n "$DEV_TESTER" ]]; then
   # not kept go out and the new ones come in, so a values file on this machine
   # that disagrees with the live firewall cannot drop an administrator's address
   # on the way through.
-  declare -a FIREWALL_NAMES=()
+  declare -a FIREWALL_NAMES=() DROPPED=()
   if (( REMOVE )); then
     for one in "${ADDRESSES[@]}"; do FIREWALL_NAMES+=(--firewall-remove "$one"); done
   else
     for one in "${ADDRESSES[@]}"; do FIREWALL_NAMES+=(--firewall-add "$one"); done
     for one in ${CURRENT_ADDRESSES[@]+"${CURRENT_ADDRESSES[@]}"}; do
-      [[ " ${ADDRESSES[*]} " == *" ${one} "* ]] || FIREWALL_NAMES+=(--firewall-remove "$one")
+      [[ " ${ADDRESSES[*]} " == *" ${one} "* ]] && continue
+      FIREWALL_NAMES+=(--firewall-remove "$one")
+      DROPPED+=("$one")
     done
   fi
   echo "== Applying staging's firewall"
@@ -1023,25 +1050,7 @@ if [[ -n "$DEV_TESTER" ]]; then
   live_or_die "The apply ran, so the firewall may or may not carry the change."
   if (( REMOVE )); then
     echo "    ${PARAM} is gone."
-    for one in "${ADDRESSES[@]}"; do
-      ADDRESS="$one"
-      if present_anywhere || COVER="$(still_covered)"; then
-        # The person's own entry is gone; whether the address still reaches the
-        # host is decided by whoever else holds it. Named, so it is never
-        # mistaken for this account still having access of its own.
-        dev_tester_owners "$ADDRESS"
-        OTHERS="$DEV_TESTER_OWNERS"
-        echo "    ${ADDRESS} is still admitted, because another entry"
-        if [[ -n "$OTHERS" ]]; then
-          echo "    holds it: the dev-and-tester address of ${OTHERS}."
-        else
-          echo "    holds it: the administrators' list in the values file, which this run"
-          echo "    does not change."
-        fi
-      else
-        echo "    ${ADDRESS} is no longer admitted on ports ${SSH_PORTS[*]}"
-      fi
-    done
+    report_dropped "${ADDRESSES[@]}"
   else
     for one in "${ADDRESSES[@]}"; do
       ADDRESS="$one"
@@ -1053,6 +1062,7 @@ if [[ -n "$DEV_TESTER" ]]; then
       fi
       echo "    ${ADDRESS} is admitted on ports ${SSH_PORTS[*]}"
     done
+    report_dropped ${DROPPED[@]+"${DROPPED[@]}"}
   fi
   echo ""
   echo "Done, and proved against the firewall rather than the parameter."

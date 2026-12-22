@@ -917,6 +917,40 @@ describe('manage-dev-tester.sh — verify reads what was done under the name', (
     expect(calls().some((c) => c.includes('lookup-events') && c.includes(`AttributeValue=${DEV_TESTER}`))).toBe(true);
   });
 
+  /** The most events one read asks CloudTrail for. */
+  const TRAIL_LIMIT = 1000;
+  /** `count` events one second apart, newest first as CloudTrail returns them. */
+  const trailOf = (count: number) =>
+    Array.from({ length: count }, (_, i) => {
+      const at = new Date(Date.UTC(2026, 9, 1, 12, 0, 0) - i * 1000).toISOString().replace('.000Z', '+00:00');
+      return `${at}\tGetParameter\tssm.amazonaws.com\n`;
+    }).join('');
+
+  it('says the count is a floor, and that older events were not read, when the read stops at its limit', () => {
+    // Defect caught: a busy week's older role assumptions are never read, and
+    // the operator tracing a deploy is told there were none.
+    writeFileSync(join(stateDir, 'trail'), trailOf(TRAIL_LIMIT), 'utf-8');
+    const r = run(['--verify', DEV_TESTER], HELD);
+    expect(r.status, r.stderr).toBe(0);
+    expect(calls().some((c) => c.includes('lookup-events') && c.includes(`--max-items ${TRAIL_LIMIT} `))).toBe(true);
+    expect(r.stdout).toMatch(/trail:\s+1000 or more event\(s\) as test_dev_tester since/);
+    expect(r.stdout).toMatch(/only the newest 1000 were read/);
+    expect(r.stdout).not.toMatch(/no role assumption in that window/);
+    const unproven = closingReport(r.stderr).split('Not proven:')[1] ?? '';
+    // The oldest event read, 999 seconds before the newest.
+    expect(unproven).toContain('2026-10-01T11:43:21+00:00');
+  });
+
+  it('gives the exact count, with nothing left unread, one event short of the limit', () => {
+    writeFileSync(join(stateDir, 'trail'), trailOf(TRAIL_LIMIT - 1), 'utf-8');
+    const r = run(['--verify', DEV_TESTER], HELD);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/trail:\s+999 event\(s\) as test_dev_tester since/);
+    expect(r.stdout).toMatch(/no role assumption in that window/);
+    expect(r.stdout).not.toMatch(/were read/);
+    expect(closingReport(r.stderr)).not.toContain('Not proven:');
+  });
+
   it('reports no events as information, since a new identity has done nothing yet', () => {
     const r = run(['--verify', DEV_TESTER], HELD);
     expect(r.status, r.stderr).toBe(0);

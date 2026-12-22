@@ -150,6 +150,8 @@
                 <td>
                   {{#if this.eventHref}}
                     <a href="{{this.eventHref}}">{{this.eventTitle}}</a>
+                  {{else if this.eventTitle}}
+                    {{this.eventTitle}}
                   {{else}}
                     <span class="text-muted">none</span>
                   {{/if}}

@@ -109,8 +109,8 @@ mechanical findings and the cards, so each question is asked from a small contex
   comment's wording with no change of behaviour or design, is applied in the asking session once
   the maintainer says so. For anything larger a card is one option, not the default: each new
   card, and each step added to one (the `tracker-ops` skill), is its own question. A record
-  names the losing side, the winning passage and the exact change. A feature not yet built is
-  recorded and left. No doc-sync session changes public page wording; wording on the freestyle
+  names the losing side, the winning passage and the exact change. A feature marked for a
+  later version, or tracked as not built yet, is recorded and left. No doc-sync session changes public page wording; wording on the freestyle
   pages goes to the freestyle maintainer.
 - Record the rulings: write `{ "findings": [], "rulings": [{ "id", "title", "ruling" }] }`,
   each id the finding's, and run step 5's `--record` with it and the run's inventory. A ruled

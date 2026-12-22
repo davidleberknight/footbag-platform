@@ -4,8 +4,8 @@
  * an administrator deletes a registration that broke the rules.
  *
  * Owns:
- *   - The deletion request itself: the administrator refusal, the recurring-gift
- *     decision, the hard deletion of the member's media and galleries, the
+ *   - The deletion request itself: the administrator refusal, the end of any
+ *     recurring gift (PaymentService performs it), the hard deletion of the member's media and galleries, the
  *     withdrawal from upcoming events, the withdrawal of open suggested matches
  *     (performed by IdentityAccessService in the same transaction), the
  *     stopping of queued mail, the withdrawal of a community announcement still
@@ -15,9 +15,8 @@
  *     work-queue item for an event left with no organizer, the soft-delete write
  *     and its audit row, and the one message that tells the member what was
  *     deleted and how long their personal details are held before erasure. An
- *     administrator's deletion always ends a recurring gift, names the
- *     administrator and their reason in the audit row, and sends the message
- *     that gives the member that reason.
+ *     administrator's deletion names the administrator and their reason in the
+ *     audit row, and sends the message that gives the member that reason.
  *
  * Does not own:
  *   - Row-level PII clearing after the grace period (MemberService owns
@@ -79,9 +78,6 @@ import { paymentService } from './paymentService';
 import { workQueueService } from './workQueueService';
 import { hashtagDiscoveryService } from './hashtagDiscoveryService';
 import { getMediaStorageAdapter, MediaStorageAdapter } from '../adapters/mediaStorageAdapter';
-
-/** What the member chose to do with a recurring gift they are still giving. */
-export type RecurringDonationChoice = 'keep' | 'cancel';
 
 export type RequestAccountDeletionResult =
   | {
@@ -170,7 +166,6 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
      */
     async requestAccountDeletion(input: {
       memberId: string;
-      recurringDonationChoice: RecurringDonationChoice;
       /** An administrator deleting a registration that broke the rules, with
        *  their reason, or carrying out a board expulsion (`notice: 'expelled'`).
        *  Absent when the member deletes their own account. */
@@ -186,22 +181,22 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
       // offers any more. They hand the role to someone else first.
       if (row.is_admin === 1) return { status: 'administrator' };
 
-      // An administrator's deletion always ends a recurring gift: the account
-      // holder is not there to choose, and nobody should go on being charged
-      // for an account that no longer exists.
+      // A deletion always ends a recurring gift: nobody should go on being
+      // charged for an account that no longer exists, with no page left to
+      // cancel from.
       let recurringDonationCanceled = false;
-      if (byAdmin || input.recurringDonationChoice === 'cancel') {
-        const subs = recurringDonationSubscriptions.listActiveByMember.all(input.memberId) as {
-          stripe_subscription_id: string;
-        }[];
-        for (const sub of subs) {
-          await paymentService.cancelRecurringDonation(
-            input.memberId,
-            sub.stripe_subscription_id,
-            byAdmin ? { adminMemberId: byAdmin.adminMemberId, reason: 'account_deleted_by_admin' } : undefined,
-          );
-          recurringDonationCanceled = true;
-        }
+      const subs = recurringDonationSubscriptions.listActiveByMember.all(input.memberId) as {
+        stripe_subscription_id: string;
+      }[];
+      for (const sub of subs) {
+        await paymentService.cancelRecurringDonation(
+          input.memberId,
+          sub.stripe_subscription_id,
+          byAdmin
+            ? { adminMemberId: byAdmin.adminMemberId, reason: 'account_deleted_by_admin' }
+            : { reason: 'account_deleted' },
+        );
+        recurringDonationCanceled = true;
       }
 
       const mediaRows = account.listOwnedMediaForDeletion.all(input.memberId) as DeletionMediaRow[];

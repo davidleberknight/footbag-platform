@@ -86,8 +86,10 @@
 #   --target staging|production   Target environment (required for the modes
 #                              that reach AWS; no default). A pulled directory
 #                              records its target and refuses any other.
-#   --profile <p>              AWS profile; else the identity this run settles
-#                              and proves.
+#   --profile <p>              AWS profile, for Terraform and the AWS CLI alike;
+#                              refused in a shell that exports AWS keys, which
+#                              Terraform would use instead. Without it, the
+#                              identity this run settles and proves.
 #   --signing-key <pem>        Passed to the edge proof (default the
 #                              environment's own key).
 #
@@ -246,9 +248,13 @@ AWS_ARGS=()
 settle_identity() {
   if [[ -n "$AWS_PROFILE_ARG" ]]; then
     AWS_ARGS+=(--profile "$AWS_PROFILE_ARG")
-    # A named profile is not a principal: what it reaches is proved below like
-    # any other identity.
-    export AWS_PROFILE="$AWS_PROFILE_ARG"
+    # Terraform reads the state through the environment, not through a flag, so
+    # the named profile is exported and proved, and a shell that exports AWS
+    # keys, which Terraform would use instead, is refused before any edit.
+    aws_profile_use "$AWS_PROFILE_ARG" \
+      "The profile named with --profile is the one identity this run reads the state and edits the archive as." \
+      || cr_die "could not settle the AWS identity this run uses"
+    return 0
   fi
   aws_profile_ensure || cr_die "could not settle the AWS identity this run uses"
 }

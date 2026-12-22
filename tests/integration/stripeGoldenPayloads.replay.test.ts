@@ -21,6 +21,7 @@
  * one of those, fails here rather than passing on whatever remains.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import BetterSqlite3 from 'better-sqlite3';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { GOLDEN_PAYLOADS, type GoldenPayload } from '../fixtures/stripeGoldenPayloads';
@@ -143,6 +144,24 @@ describe('replaying captured provider payloads through the real handlers', () =>
         + 'the recorded outcome. Either the provider changed the shape, or a handler changed '
         + 'what it reads.',
       ).toEqual({ outcome: payload.expectedOutcome });
+    }
+  });
+
+  // Defect caught: a buyer who paid in New Zealand dollars is recorded, and told,
+  // that they paid in US dollars, or the difference is raised as a mismatch.
+  it('records what the buyer was charged in their own currency beside the dollar price', () => {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    try {
+      expect(db.prepare(
+        'SELECT amount_cents, currency, charged_amount, charged_currency FROM payments WHERE id = ?',
+      ).get('pay_gold00000000000000000092')).toEqual({
+        amount_cents: 5000, currency: 'USD', charged_amount: 9662, charged_currency: 'NZD',
+      });
+      expect(db.prepare(
+        "SELECT COUNT(*) AS c FROM reconciliation_issues WHERE issue_type = 'payment_amount_mismatch'",
+      ).get()).toEqual({ c: 0 });
+    } finally {
+      db.close();
     }
   });
 });

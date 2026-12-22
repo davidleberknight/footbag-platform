@@ -75,7 +75,9 @@
 # the aws CLI. A run using it says so on stderr, because this script exists to be
 # a proof and a stubbed proof is worth nothing.
 #
-# Exit: 0 all three bound and live, 1 one or more missing, 2 usage error.
+# Exit: 0 every metric checked is arriving, and any of its alarms that exists
+# watches it; 1 a metric is missing, an alarm watches something else, or a read
+# failed; 2 usage error.
 set -euo pipefail
 
 TARGET=""
@@ -186,22 +188,34 @@ END="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 PASSED=0
 FAILED=0
 FAILED_NAMES=""
+UNREAD=0
+ERR_FILE="$(mktemp "$(_cr_tmp)/aws.XXXXXX")"
+
+# The aws CLI's own last word on the read that just failed.
+aws_said() {
+  local said
+  said="$(grep -v '^[[:space:]]*$' "$ERR_FILE" | tail -n 1 || [[ $? == 1 ]])"
+  printf '%s' "${said:-the aws CLI gave no reason}"
+}
 
 # One row. Dimension arguments are passed through verbatim, and mem_used_percent
 # passes none at all, which is what the agent emits and therefore what the alarm
-# must bind to.
+# must bind to. A read that failed says nothing about the metric, so it is
+# counted apart from a metric that was read and had no datapoints.
 check_metric() {
   local metric="$1" described="$2"
   shift 2
   local count
-  count="$("$AWS_BIN" cloudwatch get-metric-statistics \
-    --namespace "$NAMESPACE" --metric-name "$metric" "$@" \
-    --start-time "$START" --end-time "$END" \
-    --period 60 --statistics SampleCount \
-    --query 'length(Datapoints)' --output text \
-    --region "$REGION" 2>/dev/null || echo "")"
-
-  if [[ "$count" =~ ^[0-9]+$ ]] && (( count > 0 )); then
+  if ! count="$("$AWS_BIN" cloudwatch get-metric-statistics \
+      --namespace "$NAMESPACE" --metric-name "$metric" "$@" \
+      --start-time "$START" --end-time "$END" \
+      --period 60 --statistics SampleCount \
+      --query 'length(Datapoints)' --output text \
+      --region "$REGION" 2>"$ERR_FILE")" || [[ ! "$count" =~ ^[0-9]+$ ]]; then
+    printf '  FAIL  %-20s %-24s could not be read: %s\n' "$metric" "$described" "$(aws_said)"
+    cr_error "could not read ${metric} in ${NAMESPACE}: $(aws_said)"
+    UNREAD=$(( UNREAD + 1 ))
+  elif (( count > 0 )); then
     printf '  PASS  %-20s %-24s %s datapoints\n' "$metric" "$described" "$count"
     PASSED=$(( PASSED + 1 ))
   else
@@ -219,6 +233,10 @@ if (( ORIGIN_CERT )); then
   echo "Checking ${TARGET} origin certificate reading in namespace ${NAMESPACE}, from ${START}:"
   check_metric origin_cert_days_to_expiry "no dimensions"
   echo
+  if (( UNREAD )); then
+    echo "Do not arm the certificate expiry alarm until this passes." >&2
+    cr_finish
+  fi
   if (( FAILED == 0 )); then
     cr_proved "origin_cert_days_to_expiry is arriving in ${NAMESPACE}"
     # The reading arriving is half the binding; the alarm, once it exists, must
@@ -259,17 +277,19 @@ if (( CONTAINERS )); then
   check_metric container_monitor_heartbeat "no dimensions"
   check_metric container_memory_percent    "container=web" --dimensions Name=container,Value=web
   echo
-  if (( FAILED == 0 )); then
+  if (( FAILED == 0 && UNREAD == 0 )); then
     echo "The container monitor's readings are arriving. Arm the container alarms with:"
     echo "  bash scripts/set-terraform-gate.sh --target ${TARGET} --gate enable_container_alarms --state on"
     cr_proved "the container monitor's heartbeat and a container=web reading are arriving in ${NAMESPACE}"
     cr_finish
   fi
-  echo "Missing:${FAILED_NAMES}. The deploy installs the monitor and re-applies the" >&2
-  echo "agent's StatsD input. The monitor's own journal on the host says why:" >&2
-  echo "  journalctl -u footbag-container-monitor.service -n 20" >&2
+  if (( FAILED )); then
+    echo "Missing:${FAILED_NAMES}. The deploy installs the monitor and re-applies the" >&2
+    echo "agent's StatsD input. The monitor's own journal on the host says why:" >&2
+    echo "  journalctl -u footbag-container-monitor.service -n 20" >&2
+    cr_error "no recent datapoints in ${NAMESPACE} for:${FAILED_NAMES}"
+  fi
   echo "Do not arm the container alarms until this passes." >&2
-  cr_error "no recent datapoints in ${NAMESPACE} for:${FAILED_NAMES}"
   cr_finish
 fi
 
@@ -279,17 +299,48 @@ check_metric mem_used_percent  "no dimensions"
 check_metric disk_used_percent "path=/ fstype=xfs" --dimensions Name=path,Value=/ Name=fstype,Value=xfs
 echo
 
-if (( FAILED == 0 )); then
+# One alarm against the combination it must watch, from the rows read below. An
+# alarm that does not exist yet is counted, since arming creates it; one that
+# watches anything else is an error, because it can never fire on this reading.
+ALARMS_ABSENT=0
+ALARMS_MISBOUND=0
+check_alarm() {
+  local name="$1" want="${NAMESPACE} $2" row watched
+  row="$(grep -F "${name}"$'\t' <<<"$ALARM_ROWS" || [[ $? == 1 ]])"
+  if [[ -z "$row" ]]; then
+    ALARMS_ABSENT=$(( ALARMS_ABSENT + 1 ))
+    return 0
+  fi
+  watched="${row#*$'\t'}"
+  watched="${watched//$'\t'/ }"
+  watched="${watched% }"
+  if [[ "$watched" != "$want" ]]; then
+    ALARMS_MISBOUND=$(( ALARMS_MISBOUND + 1 ))
+    cr_error "${name} watches '${watched}' (namespace, metric, dimensions), not '${want}'. Restore it with scripts/terraform-apply.sh --target ${TARGET}"
+  fi
+}
+
+if (( FAILED == 0 && UNREAD == 0 )); then
+  cr_proved "all three host metric combinations have recent datapoints in ${NAMESPACE}"
   # Whether to tell the operator to arm depends on whether they already have.
   # Printing arming instructions at an environment whose alarms have been live
   # for months teaches the reader to skim the last paragraph, and the last
-  # paragraph is where a real instruction would go.
-  armed="$("$AWS_BIN" cloudwatch describe-alarms \
-    --alarm-name-prefix "footbag-${TARGET}-high" \
-    --query 'length(MetricAlarms)' --output text \
-    --region "$REGION" 2>/dev/null || echo "")"
+  # paragraph is where a real instruction would go. The alarms are asked for by
+  # full name, because the warning alarms' names begin with two of these.
+  if ! ALARM_ROWS="$("$AWS_BIN" cloudwatch describe-alarms \
+      --alarm-names "footbag-${TARGET}-high-cpu" "footbag-${TARGET}-high-memory" "footbag-${TARGET}-high-disk" \
+      --query 'MetricAlarms[].[AlarmName,Namespace,MetricName,join(`","`,sort(Dimensions[].join(`"="`,[Name,Value])))]' \
+      --output text --region "$REGION" 2>"$ERR_FILE")"; then
+    cr_error "could not read the three host alarms: $(aws_said)"
+    cr_finish
+  fi
+  check_alarm "footbag-${TARGET}-high-cpu"    "cpu_usage_active cpu=cpu-total"
+  check_alarm "footbag-${TARGET}-high-memory" "mem_used_percent"
+  check_alarm "footbag-${TARGET}-high-disk"   "disk_used_percent fstype=xfs,path=/"
 
-  if [[ "$armed" == "3" ]]; then
+  if (( ALARMS_MISBOUND )); then
+    cr_finish
+  elif (( ALARMS_ABSENT == 0 )); then
     echo "All three combinations are publishing, and the three alarms exist and"
     echo "are bound to them. Nothing to do."
   else
@@ -298,20 +349,21 @@ if (( FAILED == 0 )); then
     echo "  scripts/arm-cwagent-alarms.sh --target ${TARGET}"
     echo "which runs this same check first, so there is nothing to remember."
   fi
-  cr_proved "all three host metric combinations have recent datapoints in ${NAMESPACE}"
   cr_finish
 fi
 
 # Which failures appear says which fault it is, and the two have completely
 # different fixes, so the script names the distinction rather than leaving the
-# operator to infer it from three identical FAIL rows.
-if (( PASSED == 0 )); then
+# operator to infer it from three identical FAIL rows. A read that failed is
+# evidence of neither, so nothing arriving is concluded only when every read
+# answered, and a mismatch only when one metric arrived and another did not.
+if (( PASSED == 0 && UNREAD == 0 )); then
   echo "Nothing is arriving in ${NAMESPACE}. The agent is not publishing at all:" >&2
   echo "it is not installed, not running, its credentials are refused, or it is" >&2
   echo "publishing to a different namespace. Check the agent's own log on the" >&2
   echo "host, and confirm the publisher user's PutMetricData grant names" >&2
   echo "${NAMESPACE}; a grant and a config that disagree fail exactly this way." >&2
-else
+elif (( PASSED > 0 && FAILED > 0 )); then
   echo "Some combinations are missing:${FAILED_NAMES}" >&2
   echo "The agent is publishing, so this is a dimension mismatch rather than a" >&2
   echo "dead agent. List what the host actually emits and compare it with the" >&2
@@ -323,5 +375,5 @@ fi
 
 echo >&2
 echo "Do not arm the alarms until this passes." >&2
-cr_error "no recent datapoints in ${NAMESPACE} for:${FAILED_NAMES}"
+(( FAILED == 0 )) || cr_error "no recent datapoints in ${NAMESPACE} for:${FAILED_NAMES}"
 cr_finish

@@ -122,7 +122,10 @@
 
     <details class="admin-action-disclosure" {{#if content.openForm.tier}}open{{/if}}>
       <summary>Change the Membership Tier</summary>
-      <p class="fs-sm">The member is emailed when their membership status changes. Active Player standing is managed separately, and director standing is set on the honour and board page, because it carries a badge and a record of the tier the member returns to.</p>
+      {{#if content.isCurrentDirector}}
+      <p class="fs-sm">This member is a current director. Change their standing on the <a href="/admin/honor-grants">Honor Tier Grants page</a>.</p>
+      {{else}}
+      <p class="fs-sm">The member is emailed when their membership status changes. Active Player standing is managed separately, and director standing is set on the Honor Tier Grants page, because it carries a badge and a record of the tier the member returns to.</p>
       <form method="POST" action="{{content.tierAction}}" class="form-block">
         <div class="form-field">
           <label for="tier">Membership tier</label>
@@ -140,6 +143,7 @@
         </div>
         <button type="submit" class="btn btn-primary">Review the Tier Change</button>
       </form>
+      {{/if}}
     </details>
 
     <details class="admin-action-disclosure" {{#if content.openForm.activePlayer}}open{{/if}}>

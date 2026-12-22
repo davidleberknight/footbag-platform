@@ -816,7 +816,9 @@ PRODUCTION_PASS3_STEPS=(
   # covers, never the live adapter. Launch day re-enables the endpoint, arms
   # and resumes, and nothing replaces a key already set. When the live
   # endpoint does not read correct, its fallback creates one, which refuses
-  # while an enabled live endpoint exists. Make the restricted live key in the
+  # while any live endpoint, disabled included, is at this environment's
+  # address, or an enabled one is anywhere in the account, and says what puts
+  # that right. Make the restricted live key in the
   # Dashboard before p3-4f, which asks for it; p3-4e asks for the standard
   # live secret key.
   'p3-4d|read|cred|stdout=^ 3\. Payments +N-A +payments dark .*SSM key: placeholder,|scripts/bringup-status.sh --target production --profile footbag-operator'
@@ -1001,16 +1003,21 @@ PRODUCTION_NEEDS+=" p14a1:p14a"
 PRODUCTION_NEEDS+=" p94b:p94a p94d:p94c p94i:p94g p94i:p94h"
 # Production meets the migration cases only once all of them passed on staging,
 # on the copy of production put there for them. The video read after them needs
-# only the production cases, not the walk's own read: it runs that same read
+# the production cases but not the walk's own read: it runs that same read
 # again and fails by itself if the walk was never done, and a need on the walk,
 # a read, would hold only within the run that took it, so a run resumed past
 # the walk could never reach it.
 PRODUCTION_NEEDS+=" p91b:p91a p91c:p91b p91:p91c p92c:p91"
+# Each of these is judged from the time the restore or the rebuild ran, so
+# where that step was skipped there is nothing for it to prove.
+PRODUCTION_NEEDS+=" p90k:p90f p90t:p90m p90t1:p90m p92:p90m p92c:p90m"
 # The Stripe test-mode stretch acts on a host holding the test key (p21d) with
 # payments armed (p21e); a yes row without them would read as proof of payments
 # that never ran. The renewal and dunning steps act on the member and clock p21i
-# linked, and the dunning read judges the rehearsal p21k0 ran.
-for id in p21f p21g p21i p21j p21k0 p21k p21l0 p21l1 p21l p21m0 p21m p21n0 p21n1 p21n p21f2; do
+# linked, and the dunning read judges the rehearsal p21k0 ran. The two payload
+# reads list what Stripe sent since p21f, which is skipped without these two; a
+# need on p21f itself, a read, would hold only within the run that took it.
+for id in p21f p21g p21i p21j p21k0 p21k p21l0 p21l1 p21l p21m0 p21m p21n0 p21n1 p21n p21y p21z p21f2; do
   PRODUCTION_NEEDS+=" ${id}:p21d ${id}:p21e"
 done
 PRODUCTION_NEEDS+=" p21j:p21i p21k0:p21i p21k:p21k0"
@@ -1972,6 +1979,31 @@ resume_from() {
   printf '%s' "$from"
 }
 
+# stop_resumes_at <index>: where a stop at that step tells the operator to
+# resume. A later step of this run may stand on reads taken before the stop,
+# which count only in the run that takes them: resumed past them, it would be
+# skipped and the run would carry on to the acts after it. So the resume moves
+# back to those reads, but only while every step in between is itself a read,
+# since a change made once is not made again to resume. The go-live marker is the
+# exception: its data checks come before the rollback snapshot, so every resume
+# that can set it takes a fresh snapshot, as a stop at the marker itself does.
+# Called in a subshell, as resume_from is.
+stop_resumes_at() {
+  local from start j k
+  from="$(index_of "$(resume_from "${STEPS[$1]%%|*}")")"
+  for (( j = $1 + 1; j <= LAST; j++ )); do
+    in_run "$j" && [[ -n "${NEEDS[${STEPS[$j]%%|*}]:-}" ]] || continue
+    start="$(index_of "$(resume_from "${STEPS[$j]%%|*}")")"
+    if [[ "${STEPS[$j]%%|*}" != p4-10a ]]; then
+      for (( k = start; k < from; k++ )); do
+        is_read_step "${STEPS[$k]%%|*}" || continue 2
+      done
+    fi
+    (( start < from )) && from="$start"
+  done
+  printf '%s' "${STEPS[$from]%%|*}"
+}
+
 # deferred_range <id>: the flags that take up a deferred read later: from the
 # earliest read that it, or a step standing on it, must take in the same run, to
 # the last step standing on it. Bounded, because the run has already carried on
@@ -2558,7 +2590,7 @@ stop_at() {
     resume_line p4-2 >&2
   else
     echo "Stopped at ${S_ID}. Resume with:" >&2
-    resume_line "$(resume_from "$S_ID")" >&2
+    resume_line "$(stop_resumes_at "$i")" >&2
   fi
   SITTING_VERDICT="${word} AT ${S_ID}"
   CURRENT=""
@@ -2723,7 +2755,6 @@ for (( i = FIRST; i <= LAST; i++ )); do
   echo ""
   echo "== ${S_ID} (${S_KIND}) =="
   started="$(now_utc)"
-  STARTED["$S_ID"]="$started"
   CURRENT="$S_ID"; CURRENT_START="$started"; CURRENT_CMD="$S_CMD"; CURRENT_RAN=0
 
   unmet="$(unmet_needs "$S_ID")"
@@ -2744,6 +2775,9 @@ for (( i = FIRST; i <= LAST; i++ )); do
     CURRENT=""
     continue
   fi
+  # Only now: a step skipped or deferred above never ran, so nothing after it
+  # may be judged from a start it did not make.
+  STARTED["$S_ID"]="$started"
 
   case "$S_KIND" in
     blocked)

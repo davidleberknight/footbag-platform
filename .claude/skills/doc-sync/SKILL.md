@@ -37,7 +37,7 @@ So when current code or infra disagrees with a canonical doc, **the default is N
 
 1. **The doc is genuinely wrong** — internally inconsistent, contradicts the actual final design (one canonical doc vs another, a diagram vs `DESIGN_DECISIONS.md`), states a stale descriptive fact, or no longer matches clear design intent (a later human decision or a governing document). → propose the smallest canonical-doc edit.
 2. **The implementation has truly deviated from the final design** — a built thing works differently than the final design says. → record the deviation as a private-tracker issue labeled `bug` (drafted per the `tracker-ops` skill). **Never edit the canonical doc down to match the current implementation.**
-3. **The feature is simply not built yet** (future work). → neither a doc edit nor automatically a tracker issue; it is roadmap, not drift.
+3. **The feature is marked for a later version, or tracked as not built yet.** → neither a doc edit nor automatically a tracker issue; it is roadmap, not drift. An unmarked, untracked requirement that nothing carries out is case 2.
 
 A recommended case is always derived from the intent down, never defaulted to the code, even for a renamed identifier, a changed method signature or a schema column.
 

@@ -2175,10 +2175,11 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
       expiredSessions: string[];
       deletedCustomers: string[];
       retrievedSubscriptions: string[];
+      subscriptionCancels: string[];
     } = {
       sessions: [], subscriptionUpdates: [], listCalls: [], intentPageIndex: 0,
       sessionOptions: [], retrievedSessions: [], expiredSessions: [], deletedCustomers: [],
-      retrievedSubscriptions: [],
+      retrievedSubscriptions: [], subscriptionCancels: [],
     };
     const client: import('../../src/adapters/paymentAdapter').StripeClientLike = {
       checkout: {
@@ -2222,6 +2223,10 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
       subscriptions: {
         async update(id, params) {
           captured.subscriptionUpdates.push({ id, params });
+          return {};
+        },
+        async cancel(id) {
+          captured.subscriptionCancels.push(id);
           return {};
         },
         async retrieve(id) {
@@ -2779,6 +2784,52 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
     await expect(unreadable.cancelSubscriptionAtPeriodEnd('sub_unreadable')).rejects.toBe(codeless);
   });
 
+  // Defect caught: a gift that must end at once is only scheduled to end, so
+  // the provider goes on retrying the card; or one that has already ended, or
+  // a real refusal, is reported to the member as the other.
+  it('both implementations end a subscription at once, and name one that has already ended', async () => {
+    const stub = createStubPaymentAdapter();
+    stub.setLedgerSubscription({
+      id: 'sub_stub_overdue', customerId: 'cus_o', status: 'past_due', amountCents: 2500, currency: 'USD',
+    });
+    await expect(stub.cancelSubscriptionNow('sub_stub_overdue')).resolves.toBeUndefined();
+    expect((await stub.retrieveSubscription('sub_stub_overdue'))?.status).toBe('canceled');
+    await expect(stub.cancelSubscriptionNow('sub_stub_overdue'))
+      .rejects.toBeInstanceOf(SubscriptionAlreadyEndedError);
+    await expect(stub.cancelSubscriptionNow('sub_stub_unknown')).resolves.toBeUndefined();
+
+    const { adapter: live, captured } = makeLive();
+    await expect(live.cancelSubscriptionNow('sub_live_overdue')).resolves.toBeUndefined();
+    expect(captured.subscriptionCancels).toEqual(['sub_live_overdue']);
+    expect(captured.subscriptionUpdates).toEqual([]);
+
+    const liveRefusing = (refusal: Error, readBackStatus: string) => {
+      const { client } = makeFakeStripe();
+      const secrets = createStubSecretsAdapter();
+      secrets.setSecret('stripe_secret_key', 'sk_test_parity_fake');
+      return createLivePaymentAdapter({
+        secrets,
+        stripeFactory: () => ({
+          ...client,
+          subscriptions: {
+            ...client.subscriptions,
+            async cancel() { throw refusal; },
+            async retrieve(id: string) { return { id, status: readBackStatus, created: 1700000300 }; },
+          },
+        }),
+      });
+    };
+    const missing = new Stripe.errors.StripeInvalidRequestError({
+      message: 'No such subscription: sub_gone', code: 'resource_missing', type: 'invalid_request_error',
+    });
+    const codeless = new Stripe.errors.StripeInvalidRequestError({ message: 'refused', type: 'invalid_request_error' });
+    await expect(liveRefusing(missing, 'active').cancelSubscriptionNow('sub_gone'))
+      .rejects.toBeInstanceOf(SubscriptionAlreadyEndedError);
+    await expect(liveRefusing(codeless, 'canceled').cancelSubscriptionNow('sub_gone'))
+      .rejects.toBeInstanceOf(SubscriptionAlreadyEndedError);
+    await expect(liveRefusing(codeless, 'past_due').cancelSubscriptionNow('sub_running')).rejects.toBe(codeless);
+  });
+
   // Defect caught: an erasure replay after a backup restore asks the provider to
   // delete a customer it already deleted, the provider's not-found answer is
   // taken as a failure, and the restored site stays down; or the stub answers
@@ -3129,6 +3180,36 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
     await expect(liveThrowing(refusal).openCheckoutUrl('cs_open_1')).rejects.toBe(refusal);
   });
 
+  // Defect caught: an outage at the provider while a checkout is being opened
+  // reaches the buyer as a fault of the site; or a fault of the request is
+  // dressed up as an outage and never looked into.
+  it('live checkout creates name a provider that did not answer, and pass a refusal through unchanged', async () => {
+    const { client } = makeFakeStripe();
+    const secrets = createStubSecretsAdapter();
+    secrets.setSecret('stripe_secret_key', 'sk_test_parity_fake');
+    const liveThrowing = (err: Error) => createLivePaymentAdapter({
+      secrets,
+      stripeFactory: () => ({
+        ...client,
+        checkout: { ...client.checkout, sessions: { ...client.checkout.sessions, async create() { throw err; } } },
+      }),
+    });
+    const timeout = new Stripe.errors.StripeConnectionError({
+      message: 'Request aborted due to timeout being reached (10000ms)', type: 'api_error',
+    });
+    const refusal = new Stripe.errors.StripeAPIError({ message: 'An unknown error occurred', type: 'api_error' });
+    const creates: Array<[string, (a: ReturnType<typeof liveThrowing>) => Promise<unknown>]> = [
+      ['one-time', (a) => a.createCheckoutSession(ONE_TIME_OPTS)],
+      ['recurring', (a) => a.createSubscriptionCheckoutSession({ ...ONE_TIME_OPTS, comment: null })],
+    ];
+    for (const [name, create] of creates) {
+      const unanswered = await create(liveThrowing(timeout)).catch((e: unknown) => e);
+      expect(unanswered, name).toBeInstanceOf(PaymentProviderUnreachableError);
+      expect((unanswered as Error).cause, name).toBe(timeout);
+      await expect(create(liveThrowing(refusal)), name).rejects.toBe(refusal);
+    }
+  });
+
   // Defect caught: an abandoned checkout is reported closed while the provider
   // still holds it open, so a second session can be paid alongside it; or a
   // checkout the buyer paid for is expired and reported closed, so the payment
@@ -3151,8 +3232,9 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
     expect(await stub.closeCheckoutSession('cs_never_opened')).toBe(false);
   });
 
-  it('both checkout modes pin the payment methods, so the provider dashboard cannot widen them', async () => {
-    // A method that settles days after the buyer finishes the checkout has no
+  it('both checkout modes pin the payment methods and ask for local currency, so neither rests on the provider dashboard', async () => {
+    // Without the request for local currency the buyer can pay only in dollars
+    // whenever the account setting is off, and nothing here would show it. A method that settles days after the buyer finishes the checkout has no
     // path through this platform: it fulfils on the payment intent's settlement
     // event, and such a payment would sit pending with reconciliation agreeing.
     const { adapter, captured } = makeLive();
@@ -3166,8 +3248,10 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
       successUrl: 'https://footbag.org/payments/success?session_id={CHECKOUT_SESSION_ID}',
       cancelUrl: 'https://footbag.org/payments/cancel?session_id={CHECKOUT_SESSION_ID}',
     });
+    expect(captured.sessions.map((params) => params.mode)).toEqual(['payment', 'subscription']);
     for (const params of captured.sessions) {
       expect(params.payment_method_types).toEqual(['card']);
+      expect(params.adaptive_pricing).toEqual({ enabled: true });
     }
   });
 

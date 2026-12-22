@@ -9,11 +9,13 @@
  * User story anchors: V_Register_Account, M_Login, M_Verify_Email,
  * M_Reset_Password.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember } from '../fixtures/factories';
+import { hashTestPassword } from '../fixtures/hashTestPassword';
+import { normalizeAntiEnumerationBody } from '../fixtures/normalizeAntiEnumerationBody';
 import { expectLoggedError } from '../setup-env';
 
 const { dbPath } = setTestEnv('3231');
@@ -225,10 +227,14 @@ describe('captcha gate when the verifier cannot answer', () => {
   // the submit through, never tell the visitor their challenge failed, and
   // never take the web process down.
   let run = 0;
-  async function postEach(token: string): Promise<{ path: string; res: import('supertest').Response }[]> {
+  // Every form names `typedAddress` where one is given; the seeded member is
+  // then a bystander.
+  interface Posted { path: string; body: Record<string, string>; res: import('supertest').Response; statements: string[] }
+  async function postEach(token: string, typedAddress?: string): Promise<Posted[]> {
     run += 1;
-    const email = `outage-${run}@example.com`;
-    const memberId = insertMember(db, { slug: `outage_cap_${run}`, login_email: email, real_name: 'Outage Cap' });
+    const ownAddress = `outage-${run}@example.com`;
+    const email = typedAddress ?? ownAddress;
+    const memberId = insertMember(db, { slug: `outage_cap_${run}`, login_email: ownAddress, real_name: 'Outage Cap' });
     const app = createApp();
     const posts: { path: string; body: Record<string, string> }[] = [
       { path: '/login', body: { email, password: 'whatever-password' } },
@@ -236,8 +242,10 @@ describe('captcha gate when the verifier cannot answer', () => {
         path: '/register',
         body: {
           givenNames: 'Outage', familyName: 'Register', displayName: 'Outage Register',
-          slug: `outage_reg_${run}`,
-          email: `outage-reg-${run}@example.com`,
+          // Carries the family name, as registration requires, so only the check
+          // stands between this body and an account.
+          slug: `outage_register_${run}`,
+          email: typedAddress ?? `outage-reg-${run}@example.com`,
           password: 'sufficiently-long-pw', confirmPassword: 'sufficiently-long-pw',
           bylaws_agreed: '1',
         },
@@ -247,13 +255,26 @@ describe('captcha gate when the verifier cannot answer', () => {
       { path: '/password/reset/some-reset-token', body: { newPassword: 'new-strong-password', confirmPassword: 'new-strong-password' } },
     ];
     const before = snapshot(memberId);
-    const results = [];
+    const results: Posted[] = [];
     for (const { path, body } of posts) {
-      const res = await request(app).post(path).type('form').send({ ...body, 'cf-turnstile-response': token });
-      results.push({ path, res });
+      results.push(await postRecordingStatements(app, path, { ...body, 'cf-turnstile-response': token }));
     }
     expect(snapshot(memberId), 'a refused submit changed nothing').toEqual(before);
     return results;
+  }
+
+  /** Post one form and keep every statement the site prepared to answer it. */
+  async function postRecordingStatements(
+    app: ReturnType<typeof createApp>, path: string, body: Record<string, string>,
+  ): Promise<Posted> {
+    const { db: siteDb } = await import('../../src/db/db');
+    const prepare = vi.spyOn(siteDb, 'prepare');
+    try {
+      const res = await request(app).post(path).type('form').send(body);
+      return { path, body, res, statements: prepare.mock.calls.map(([sql]) => sql) };
+    } finally {
+      prepare.mockRestore();
+    }
   }
 
   function snapshot(memberId: string) {
@@ -273,6 +294,44 @@ describe('captcha gate when the verifier cannot answer', () => {
       expect(res.status, path).toBe(503);
       expect(res.headers['retry-after'], path).toMatch(/^\d+$/);
       expect(sessionCookies(res), path).toHaveLength(0);
+    }
+  });
+
+  // Defect caught: the check runs after the account lookup, or its refusal
+  // depends on the account, so a robot that never passes it can still load the
+  // database or learn which addresses are registered.
+  it('a failed check answers a known and an unknown address alike, and looks no account up', async () => {
+    const { STUB_CAPTCHA_FAIL_TOKEN } = await import('../../src/adapters/captchaAdapter');
+    const known = 'captcha-known@example.com';
+    const unknown = 'captcha-unknown@example.com';
+    insertMember(db, { slug: 'captcha_known', login_email: known, password_hash: await hashTestPassword('whatever-password') });
+    // The reset link's own form names no address, and recognises a repeat of a
+    // reset that already landed before it runs the check.
+    const namesAnAddress = (p: Posted) => !p.path.startsWith('/password/reset/');
+    const forKnown = (await postEach(STUB_CAPTCHA_FAIL_TOKEN, known)).filter(namesAnAddress);
+    const forUnknown = (await postEach(STUB_CAPTCHA_FAIL_TOKEN, unknown)).filter(namesAnAddress);
+    // The page that shows a refusal may state a configured link lifetime; no
+    // other table is touched for somebody who failed the check.
+    const readsBeyondSettings = (p: Posted) => p.statements
+      .filter((sql) => !/\bfrom\s+system_config_current\b/i.test(sql));
+    const accountLookups = (p: Posted) => p.statements
+      .filter((sql) => /\b(?:from|join|update|into)\s+(?:members\w*|account_tokens)\b/i.test(sql));
+
+    expect(forKnown.map((p) => p.path)).toEqual(['/login', '/register', '/verify/resend', '/password/forgot']);
+    for (const [i, onKnown] of forKnown.entries()) {
+      const { path } = onKnown;
+      const onUnknown = forUnknown[i];
+      expect([onKnown.res.status, onUnknown.res.status], path).toEqual([422, 422]);
+      expect(normalizeAntiEnumerationBody(onKnown.res.text, [known]), path)
+        .toBe(normalizeAntiEnumerationBody(onUnknown.res.text, [unknown]));
+      expect(readsBeyondSettings(onKnown), path).toEqual([]);
+      expect(readsBeyondSettings(onUnknown), path).toEqual([]);
+
+      // The same form with the check passed does look the account up.
+      const passed = await postRecordingStatements(createApp(), path, {
+        ...onKnown.body, 'cf-turnstile-response': 'stub-captcha-pass',
+      });
+      expect(accountLookups(passed).length, path).toBeGreaterThan(0);
     }
   });
 

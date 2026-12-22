@@ -22,17 +22,22 @@
  * code checks it. A story is checked again only when its own text no longer matches the text
  * it was checked against.
  *
+ * Text outside every story (each global rule, a section's opening) is an item too, named
+ * `RULE_...`, placed in a topic and taken through the steps like a story, so a changed rule
+ * makes only itself due. It has no code of its own; every hunt it applies to is given it.
+ *
  * Modes:
  *   --stories --ledger <file> --work <dir> [--topic <name>] [--unreached <file>]
  *       The topic to work on now and the one that can run beside it (or the one
  *       named): for each open step its stories, who the person is and where to start in the
  *       browser, and for the hunt the lines still to read. A hunt takes the stories in the
  *       topic's order up to what one session holds; every other step takes them all. Lists the serious findings under `--work` that nobody has
- *       settled, and a deployed story in no topic. `--unreached` writes the application code
+ *       settled, and a deployed story or general rule in no topic. `--unreached` writes the application code
  *       nobody has read and no story still to be hunted brings, so it is never missed.
  *   --trace --story <ids> --ledger <file> --out <file>
  *       The hunt inventory of the named stories: where each one's text is and its hash
- *       (`storyText`), and every code unit to read, each with the
+ *       (`storyText`), the lines of each general rule that holds for them (`rules`), and
+ *       every code unit to read, each with the
  *       path of its text and the other stories using it, since a shared unit is read this once
  *       for all of them. A file another topic owns is left to it, and said so. A file larger
  *       than one hunter's pack is taken function by function, the schema rule by rule.
@@ -57,10 +62,11 @@
  *       declaration the parser cannot read is listed, never dropped.
  *   --pack --inventory <file> --out <dir>
  *       Cut the run into work packs: packs of units, every unit in exactly one, each
- *       carrying its files' routes and recipe hits, the stories it serves, every ruling but
+ *       carrying its files' routes and recipe hits, the stories it serves, the run's general
+ *       rules, every ruling but
  *       those about other files, and at most PACK_MAX_LINES lines of unit text (a single larger unit is a
  *       pack alone); and, only when the run holds a route, one pack per group of cross-cutting
- *       classes carrying the run's routes and those classes' recipe hits. Writes one file per
+ *       classes carrying the run's routes, general rules and those classes' recipe hits. Writes one file per
  *       pack and a summary.
  *   --cost [--session <record file>]
  *       What a session has cost so far, its helper agents included, by model: tokens newly
@@ -109,6 +115,7 @@ const SHARED_NAMED = 12;
 // Who the person is, from the story's prefix.
 const PEOPLE: Record<string, string> = {
   V: 'visitor', M: 'member', EO: 'event organizer', CL: 'club leader', GO: 'group owner', A: 'administrator', SYS: 'no one: a background job',
+  RULE: 'everyone: a general rule',
 };
 
 // The application code the route matrix is built from, whatever the run hunts, so every
@@ -159,6 +166,8 @@ interface Unit {
   id: string; file: string; textPath: string; hash: string; slices: string[]; alsoServes: string[];
   rank: number; model: string; skill: string; lines: number; recipeHits: number;
 }
+// A story or job; or, with its last line and the stories it is `over`, a general rule.
+interface Section { id: string; file: string; line: number; hash: string; end?: number; over?: string[] }
 interface HuntUnit { id: string; file: string; hash: string; lines: number; textPath: string; slices?: string[]; alsoServes?: string[]; start?: number; end?: number }
 interface Topic {
   name: string; risk: 'high' | 'low' | 'none'; stories: string[];
@@ -357,9 +366,43 @@ function routeMatrix(root: string, files: string[]): { routes: Route[]; unparsed
   return { routes, unparsed };
 }
 
-/** Each story and job section's text hash, so only a changed story is checked again. */
-function storySections(root: string): Array<{ id: string; file: string; line: number; hash: string }> {
-  const out: Array<{ id: string; file: string; line: number; hash: string }> = [];
+/**
+ * The text of a requirements document that stands outside every story, as items checked like
+ * stories. The global rules are one item a rule, so a changed rule brings back that rule and
+ * nothing else; any other part's opening text is one item. `over` names the stories under the
+ * heading, `*` for all of them. A part put off to a later release is left out.
+ */
+function ruleSections(file: string, lines: string[], stories: Section[]): Section[] {
+  const next = (from: number, stop: RegExp): number => {
+    const i = lines.findIndex((l, k) => k > from && stop.test(l));
+    return i < 0 ? lines.length : i;
+  };
+  // The first line is the document's own title, and what follows it describes the document.
+  return lines.flatMap((l, i) => (i > 0 && /^#{1,2} /.test(l) ? [i] : [])).flatMap((at) => {
+    const title = lines[at].replace(/^#+ (?:[\d.]+ )?/, '');
+    const end = next(at, /^#{1,2} |^### [A-Z]+_\w+/);
+    const text = lines.slice(at + 1, end).join('\n').trim();
+    if (title === 'Table of Contents' || !text || /^<<\s*V[23] SCOPE/.test(text)) return [];
+    const under = next(at, lines[at].startsWith('## ') ? /^#{1,2} / : /^# /);
+    const all = title === 'Global Behaviors';
+    const over = all ? ['*'] : stories.filter((s) => s.file === file && s.line > at && s.line <= under).map((s) => s.id);
+    const labels = all ? lines.flatMap((l, i) => (i > at && i < end && /^[A-Z][^:.]{2,60}: /.test(l) ? [i] : [])) : [];
+    // The line that opens the rules goes with the first of them, so no text is in no item.
+    const starts = [at, ...labels.slice(1)];
+    return starts.map((from, k) => {
+      const to = starts[k + 1] ?? end;
+      const name = labels.length ? lines[labels[k]].split(':')[0] : title;
+      return {
+        id: `RULE_${name.replace(/\W+/g, '_').replace(/_$/, '')}`, file, line: from + 1, end: to, over,
+        hash: sha(lines.slice(from, to).join('\n').trimEnd()),
+      };
+    });
+  });
+}
+
+/** Each story, job and general rule's text hash, so only a changed one is checked again. */
+function storySections(root: string): Section[] {
+  const out: Section[] = [];
   for (const file of [STORIES_DOC, JOBS_DOC]) {
     const lines = read(root, file).split('\n');
     const starts = lines.map((l, i) => ({ m: /^###\s+((?:[A-Z]+|SYS)_\w+)/.exec(l), i })).filter((s) => s.m);
@@ -368,7 +411,11 @@ function storySections(root: string): Array<{ id: string; file: string; line: nu
       const body = lines.slice(s.i, end).join('\n').replace(/\n#{1,2}\s[\s\S]*$/, '');
       out.push({ id: s.m![1], file, line: s.i + 1, hash: sha(body) });
     });
+    out.push(...ruleSections(file, lines, out));
   }
+  // Kept by name, one of two rules sharing a name would be lost without a word.
+  const twice = out.find((s, i) => s.over && out.findIndex((x) => x.id === s.id) !== i);
+  if (twice) fail(`two parts of the documents outside the stories are both named ${twice.id}: ${twice.file}:${twice.line}`);
   return out;
 }
 
@@ -415,7 +462,7 @@ function inventory(root: string, fromPath: string, out: string): void {
   const stories = storySections(root).filter((s) => served.has(s.id));
   const result = {
     head: git(['rev-parse', 'HEAD'], root).trim(),
-    units, routes, unparsedRoutes: unparsed, recipeHits: hits, stories, priorRulings: hunt.priorRulings ?? [],
+    units, routes, unparsedRoutes: unparsed, recipeHits: hits, stories, rules: hunt.rules ?? [], priorRulings: hunt.priorRulings ?? [],
   };
   writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
   process.stdout.write(
@@ -448,7 +495,7 @@ function pack(inventoryPath: string, outDir: string): void {
     for (const [group, classes] of Object.entries(CROSS_CUTTING)) {
       const recipes = RECIPES.filter((r) => r.classes.some((c) => classes.includes(c))).map((r) => r.name);
       emit(`class-${group}`, {
-        classes, routes: inv.routes, unparsedRoutes: inv.unparsedRoutes, stories: inv.stories.map((s: { id: string }) => s.id),
+        classes, routes: inv.routes, unparsedRoutes: inv.unparsedRoutes, stories: inv.stories.map((s: { id: string }) => s.id), rules: inv.rules,
         rulings: rulingsOn([...inv.routes.map((r: Route) => r.handlerFile), ...inv.units.map((u: Unit) => u.file)]),
         recipeHits: inv.recipeHits.filter((h: Hit) => recipes.includes(h.recipe)),
       }, { kind: 'class', model: 'opus', skill: 'bug-hunt', units: 0, lines: 0 });
@@ -482,7 +529,7 @@ function pack(inventoryPath: string, outDir: string): void {
       const cur = bin.units.sort((a, b) => a.file.localeCompare(b.file));
       const set = new Set(cur.map((u) => u.file));
       emit(`units-${++n}`, {
-        skill, units: cur, stories: [...new Set(cur.flatMap((u) => u.slices))].sort(), rulings: rulingsOn([...set]),
+        skill, units: cur, stories: [...new Set(cur.flatMap((u) => u.slices))].sort(), rules: inv.rules, rulings: rulingsOn([...set]),
         routes: inv.routes.filter((r: Route) => set.has(r.file) || (r.handlerFile && set.has(r.handlerFile))),
         recipeHits: inv.recipeHits.filter((h: Hit) => set.has(h.file)),
       }, { kind: 'units', model, skill, units: cur.length, lines: bin.lines });
@@ -511,7 +558,7 @@ const linesOf = (units: Iterable<HuntUnit>): number => [...units].reduce((n, u) 
 
 /** What the topic modes share: the stories, their routes and jobs, and the code each reaches. */
 class Site {
-  readonly sections: Map<string, { id: string; hash: string }>;
+  readonly sections: Map<string, Section>;
 
   readonly topics: Topic[];
 
@@ -723,7 +770,7 @@ function showStories(root: string, flags: Record<string, string>): void {
       for (const id of part.ids) {
         const prefix = id.split('_')[0];
         out.push(`    ${id.slice(prefix.length + 1).replace(/_/g, ' ')} | ${id} | ${PEOPLE[prefix] ?? prefix} | ${site.startOf(id)}` +
-          `${site.textChanged(id) ? ' | its text changed since it was checked' : ''}${site.unitsOf(id).length ? '' : ' | no code found: name it in the topic'}`);
+          `${site.textChanged(id) ? ' | its text changed since it was checked' : ''}${prefix === 'RULE' || site.unitsOf(id).length ? '' : ' | no code found: name it in the topic'}`);
       }
     }
   };
@@ -785,14 +832,17 @@ function traceStories(root: string, flags: Record<string, string>): void {
     const lines = read(root, u.file).split('\n').slice(u.start - 1, u.end);
     writeFileSync(u.textPath, `${u.file}, from line ${u.start}\n${lines.map((l, i) => `${u.start! + i}\t${l}`).join('\n')}\n`);
   }
+  // The rules that hold for these stories: one no story repeats is otherwise never put beside the code.
+  const rules = [...site.sections.values()].filter((s) => s.over && (ids.includes(s.id) || s.over.some((o) => o === '*' || ids.includes(o))))
+    .map(({ id, file, line, end }) => ({ id, file, line, end }));
   const alreadyRead = [...reached].filter((u) => !due.has(u) && !left.has(u));
   writeFileSync(flags.out, `${JSON.stringify({
-    head: git(['rev-parse', 'HEAD'], root).trim(), purpose: 'hunt', stories: ids, storyText: ids.map((id) => site.sections.get(id)), huntUnits: units,
+    head: git(['rev-parse', 'HEAD'], root).trim(), purpose: 'hunt', stories: ids, storyText: ids.map((id) => site.sections.get(id)), huntUnits: units, rules,
     alreadyRead, leftTo: Object.fromEntries(left), priorRulings: ledger.rulings ?? [],
   }, null, 2)}\n`);
   process.stdout.write(`stories: ${ids.length}; to read: ${units.length} units, ${linesOf(units)} lines; already read: ${alreadyRead.length} units\n`);
   for (const t of new Set(left.values())) process.stdout.write(`Left to the topic that reads it, ${t}: ${[...left.values()].filter((n) => n === t).length} units\n`);
-  const blind = ids.filter((id) => !site.unitsOf(id).length);
+  const blind = ids.filter((id) => !id.startsWith('RULE_') && !site.unitsOf(id).length);
   if (blind.length) process.stdout.write(`No code found for: ${blind.join(', ')}. Name it in the topic's code.\n`);
 }
 

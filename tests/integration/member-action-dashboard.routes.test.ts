@@ -15,6 +15,9 @@ import { isoDaysFromNow } from '../fixtures/clock';
 import {
   insertMember,
   insertActivePlayerGrant,
+  completeOnboarding,
+  createMemberAtTier,
+  insertPaymentStatusTransition,
   insertWorkQueueItem,
   insertMemberMessage,
   insertPayment,
@@ -23,6 +26,7 @@ import {
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3451');
+process.env.PAYMENT_ADAPTER = 'stub';
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 let testDb: BetterSqlite3.Database;
@@ -46,10 +50,34 @@ const PAST_DUE_ID = 'act-past-due';
 const PAST_DUE_SLUG = 'act_past_due';
 const PENDING_PURCHASE_ID = 'act-pending-purchase';
 const PENDING_PURCHASE_SLUG = 'act_pending_purchase';
-
+const DECLINED_ID = 'act-declined';
+const DECLINED_SLUG = 'act_declined';
+const ABANDONED_ID = 'act-abandoned';
+const ABANDONED_SLUG = 'act_abandoned';
+const TIER_HELD_ID = 'act-tier-held';
+const TIER_HELD_SLUG = 'act_tier_held';
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
+
+  // Members who buy a membership through the real pages.
+  for (const [id, slug] of [[DECLINED_ID, DECLINED_SLUG], [ABANDONED_ID, ABANDONED_SLUG]]) {
+    insertMember(db, { id, slug, login_email: `${id}@example.com` });
+    completeOnboarding(db, id);
+  }
+  // A declined, closed checkout for a tier the member has since been given.
+  createMemberAtTier(db, {
+    id: TIER_HELD_ID, slug: TIER_HELD_SLUG, tier: 'tier2',
+    memberOverrides: { login_email: 'act-tier-held@example.com' },
+  });
+  const heldPayment = insertPayment(db, {
+    member_id: TIER_HELD_ID, payment_type: 'membership', status: 'canceled',
+    purchased_tier_status: 'tier1', amount_cents: 1000,
+  });
+  insertPaymentStatusTransition(db, {
+    payment_id: heldPayment, event_type: 'payment_intent.payment_failed',
+    from_status: 'pending', to_status: 'pending',
+  });
 
   // Nothing outstanding: no Active Player history at all, no question waiting.
   insertMember(db, { id: CLEAR_ID, slug: CLEAR_SLUG, login_email: 'act-clear@example.com' });
@@ -354,6 +382,44 @@ describe('a membership payment that failed', () => {
     expect(res.text).toContain(`action="/members/${FAILED_PURCHASE_SLUG}/purchase-tier"`);
     expect(res.text).toContain('value="tier2"');
     expect(res.text).toContain('Try Again');
+  });
+
+  /** Opens a membership checkout and returns a poster for its buttons. */
+  async function openCheckout(memberId: string, slug: string) {
+    const started = await request(createApp())
+      .post(`/members/${slug}/purchase-tier`).set('Cookie', cookieFor(memberId))
+      .type('form').send({ tier: 'tier1' });
+    expect(started.status).toBe(303);
+    const checkout = started.headers.location;
+    return async (button: 'decline' | 'cancel' | 'confirm'): Promise<void> => {
+      const res = await request(createApp()).post(`${checkout}/${button}`).set('Cookie', cookieFor(memberId));
+      expect(res.status, button).toBe(303);
+    };
+  }
+  const showsFailedPurchase = async (memberId: string, slug: string): Promise<boolean> =>
+    (await ownProfile(memberId, slug)).text.includes('Your membership payment did not go through');
+
+  // Defect caught: a member whose card was declined and whose checkout then
+  // closed is told nothing on the site, or is still told after paying.
+  it('shows once a declined checkout closes unpaid, and clears when a later purchase succeeds', async () => {
+    const first = await openCheckout(DECLINED_ID, DECLINED_SLUG);
+    await first('decline');
+    expect(await showsFailedPurchase(DECLINED_ID, DECLINED_SLUG)).toBe(false);
+    await first('cancel');
+    expect(await showsFailedPurchase(DECLINED_ID, DECLINED_SLUG)).toBe(true);
+
+    const second = await openCheckout(DECLINED_ID, DECLINED_SLUG);
+    await second('confirm');
+    expect(await showsFailedPurchase(DECLINED_ID, DECLINED_SLUG)).toBe(false);
+  });
+
+  // Defect caught: a member who only walked away from checkout is told their
+  // payment failed; or one who holds the tier is offered a purchase the site refuses.
+  it('says nothing for a checkout simply abandoned, or a tier the member already holds', async () => {
+    const abandoned = await openCheckout(ABANDONED_ID, ABANDONED_SLUG);
+    await abandoned('cancel');
+    expect(await showsFailedPurchase(ABANDONED_ID, ABANDONED_SLUG)).toBe(false);
+    expect(await showsFailedPurchase(TIER_HELD_ID, TIER_HELD_SLUG)).toBe(false);
   });
 
   it('says nothing while a checkout is still live and another card may yet work', async () => {

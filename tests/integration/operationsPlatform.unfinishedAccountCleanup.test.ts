@@ -10,7 +10,7 @@
  * the job writes no audit row, because the audit log holds none about a
  * prospective member.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
 import {
@@ -21,8 +21,10 @@ import {
   insertMemberDeclaredAnchor,
   insertOnboardingTask,
   insertOutboxEmail,
+  insertSystemConfig,
 } from '../fixtures/factories';
 import { isoDaysAgo } from '../fixtures/clock';
+import { oneRowAddedSince, rowPin, snapshotIds } from '../fixtures/rowPinning';
 import { expectLoggedError } from '../setup-env';
 
 const { dbPath } = setTestEnv('4734');
@@ -240,5 +242,164 @@ describe('the copy held by the mail provider', () => {
     expect(second).toMatchObject({ deleted: 1, failed: 0 });
     expect(ownedRowCounts(idle)).toEqual(NO_ROW);
     expect(mail.liftedAddresses).toContain(`${s}@example.com`);
+  });
+});
+
+describe('what counts as recent activity', () => {
+  // Defect caught: the administrator's period is ignored, so personal data is
+  // held for the default ninety days whatever is configured.
+  it('measures idleness against the configured period', async () => {
+    const configureDays = (days: number, startedDaysAgo: number) => withDb((db) => insertSystemConfig(db, {
+      config_key: 'unfinished_account_cleanup_days', value_json: String(days),
+      effective_start_at: isoDaysAgo(startedDaysAgo),
+    }));
+    const longerIdle = seedUnfinishedAccount(slug('forty_days'), isoDaysAgo(40));
+    const lessIdle = seedUnfinishedAccount(slug('twenty_days'), isoDaysAgo(20));
+    expect(await ops.runUnfinishedAccountCleanup()).toMatchObject({ eligible: 0, deleted: 0 });
+
+    configureDays(30, 2);
+    try {
+      expect(await ops.runUnfinishedAccountCleanup()).toMatchObject({ eligible: 1, deleted: 1 });
+      expect(ownedRowCounts(longerIdle)).toEqual(NO_ROW);
+      expect(ownedRowCounts(lessIdle)).toEqual(EVERY_ROW);
+    } finally {
+      // Settings are append-only, so the default comes back as a newer row.
+      configureDays(90, 1);
+    }
+  });
+
+  // Defect caught: somebody whose own record changed days ago, such as by a
+  // password reset, loses the account because they registered long before.
+  it('keeps an account whose own record changed recently, while deleting an idle one', async () => {
+    const changed = seedUnfinishedAccount(slug('changed'), isoDaysAgo(200));
+    withDb((db) => db.prepare('UPDATE members SET updated_at = ? WHERE id = ?').run(isoDaysAgo(2), changed));
+    const idle = seedUnfinishedAccount(slug('idle'), isoDaysAgo(120));
+
+    expect(await ops.runUnfinishedAccountCleanup()).toMatchObject({ eligible: 1, deleted: 1 });
+    expect(ownedRowCounts(changed)).toEqual(EVERY_ROW);
+    expect(ownedRowCounts(idle)).toEqual(NO_ROW);
+  });
+
+  // Defect caught: somebody who added a former surname or an old address days
+  // ago, still looking for their old record, loses the account.
+  it('keeps an account whose last declared anchor is recent, while deleting an idle one', async () => {
+    const declaring = seedUnfinishedAccount(slug('declaring'), isoDaysAgo(200));
+    withDb((db) => insertMemberDeclaredAnchor(db, {
+      member_id: declaring, anchor_value: 'formersurname', created_at: isoDaysAgo(2),
+    }));
+    const idle = seedUnfinishedAccount(slug('idle'), isoDaysAgo(120));
+
+    expect(await ops.runUnfinishedAccountCleanup()).toMatchObject({ eligible: 1, deleted: 1 });
+    expect(ownedRowCounts(declaring)).toEqual({ ...EVERY_ROW, anchors: 2 });
+    expect(ownedRowCounts(idle)).toEqual(NO_ROW);
+  });
+});
+
+describe('what happens to each account the run listed', () => {
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
+  let mail: import('../../src/adapters/sesAdapter').StubSesAdapter;
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
+  let runRegistryJob: typeof import('../../src/testkit/runRegistryJob').runRegistryJobNow;
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
+  let logger: typeof import('../../src/config/logger').logger;
+
+  beforeAll(async () => {
+    const sesMod = await import('../../src/adapters/sesAdapter');
+    sesMod.getSesAdapter();
+    mail = sesMod.getStubSesAdapterForTests()!;
+    ({ runRegistryJobNow: runRegistryJob } = await import('../../src/testkit/runRegistryJob'));
+    ({ logger } = await import('../../src/config/logger'));
+  });
+
+  /** Do something for one account after the run has listed it and before its
+   *  rows go: the lift of its address is the step between the two. */
+  function onceListed(acts: Record<string, () => void>) {
+    const lift = mail.liftSuppression.bind(mail);
+    return vi.spyOn(mail, 'liftSuppression').mockImplementation(async (address) => {
+      acts[address]?.();
+      await lift(address);
+    });
+  }
+
+  const address = (s: string) => `${s}@example.com`;
+  const logInNow = (id: string) => withDb((db) => db
+    .prepare('UPDATE members SET last_login_at = ? WHERE id = ?').run(isoDaysAgo(0), id));
+  const finishOnboardingNow = (id: string) => withDb((db) => db.prepare(
+    "UPDATE member_onboarding_tasks SET state = 'completed', completed_at = ?, updated_at = ? WHERE member_id = ?",
+  ).run(isoDaysAgo(0), isoDaysAgo(0), id));
+
+  function seedBlockedAccount(): string {
+    const blocked = seedUnfinishedAccount(slug('blocked'), isoDaysAgo(120));
+    withDb((db) => insertAuditEntry(db, {
+      actor_type: 'member', actor_member_id: blocked,
+      action_type: 'email.address_recovered', entity_type: 'member', entity_id: blocked,
+    }));
+    return blocked;
+  }
+
+  // Defect caught: a person who logs in, or finishes signing up, while the job
+  // is running loses the account they are using.
+  it('keeps every row of an account that came back or finished onboarding after the listing', async () => {
+    const [backSlug, doneSlug] = [slug('came_back'), slug('finished')];
+    const cameBack = seedUnfinishedAccount(backSlug, isoDaysAgo(120));
+    const finished = seedUnfinishedAccount(doneSlug, isoDaysAgo(120));
+    const idle = seedUnfinishedAccount(slug('idle'), isoDaysAgo(120));
+    const listed = onceListed({
+      [address(backSlug)]: () => { logInNow(cameBack); },
+      [address(doneSlug)]: () => { finishOnboardingNow(finished); },
+    });
+    try {
+      expect(await ops.runUnfinishedAccountCleanup())
+        .toMatchObject({ eligible: 3, deleted: 1, noLongerIdle: 2, blocked: 0, failed: 0 });
+    } finally {
+      listed.mockRestore();
+    }
+    expect(ownedRowCounts(cameBack)).toEqual(EVERY_ROW);
+    expect(ownedRowCounts(finished)).toEqual(EVERY_ROW);
+    expect(ownedRowCounts(idle)).toEqual(NO_ROW);
+  });
+
+  // Defect caught: an account is kept because of a row it should never hold, and
+  // nothing tells the operator which one to look at.
+  it('warns with the id of an account a protected row blocked, and of no other', async () => {
+    const blocked = seedBlockedAccount();
+    const idle = seedUnfinishedAccount(slug('idle'), isoDaysAgo(120));
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      expect(await ops.runUnfinishedAccountCleanup()).toMatchObject({ deleted: 1, blocked: 1 });
+      const naming = (id: string) => warn.mock.calls.filter((call) => JSON.stringify(call).includes(id));
+      expect(naming(blocked)).toHaveLength(1);
+      expect(naming(idle)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // Defect caught: the run row an operator reads leaves out an outcome, counts
+  // it as another, or does not say which accounts were blocked.
+  it('saves every count and the blocked ids on the run row, run from the job registry', async () => {
+    expectLoggedError('SYS_Delete_Unfinished_Accounts: account delete failed');
+    const [backSlug, failSlug] = [slug('came_back'), slug('lift_fails')];
+    const cameBack = seedUnfinishedAccount(backSlug, isoDaysAgo(120));
+    seedUnfinishedAccount(failSlug, isoDaysAgo(120));
+    const blocked = seedBlockedAccount();
+    seedUnfinishedAccount(slug('idle_one'), isoDaysAgo(120));
+    seedUnfinishedAccount(slug('idle_two'), isoDaysAgo(120));
+    const runs = rowPin('system_job_runs', 'job_name = ?', ['SYS_Delete_Unfinished_Accounts']);
+    const before = withDb((db) => snapshotIds(db, runs));
+    const listed = onceListed({
+      [address(backSlug)]: () => { logInNow(cameBack); },
+      [address(failSlug)]: () => { throw new Error('mail provider unreachable'); },
+    });
+    try {
+      expect((await runRegistryJob('SYS_Delete_Unfinished_Accounts')).status).toBe('ran');
+    } finally {
+      listed.mockRestore();
+    }
+    const run = withDb((db) => oneRowAddedSince<{ status: string; details_json: string }>(db, runs, before));
+    expect(run.status).toBe('succeeded');
+    expect(JSON.parse(run.details_json)).toEqual({
+      eligible: 5, deleted: 2, noLongerIdle: 1, blocked: 1, blockedMemberIds: [blocked], failed: 1,
+    });
   });
 });

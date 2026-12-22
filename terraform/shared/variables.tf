@@ -11,7 +11,7 @@ variable "enable_account_alternate_contacts" {
     companion secrets file and the group receives outside mail. Off, every
     notice of those two kinds reaches only the root mailbox, and nobody is told
     if it goes unread. Billing notices stay with the root mailbox by design.
-    The three account controls beside them carry no values and do not wait on
+    The account controls beside them carry no values and do not wait on
     this, which is why they are not behind the same gate.
   EOT
   type        = bool

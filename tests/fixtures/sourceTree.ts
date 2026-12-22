@@ -57,6 +57,8 @@ export interface ScanOptions {
   shallow?: string[];
   /** File extensions to read, with the dot. */
   exts: string[];
+  /** Single files left unread, relative to `root`. Each must exist, so a moved file cannot leave a stale gap. */
+  exclude?: string[];
   /** The checkout to read; a test of this helper passes a scratch tree. */
   root?: string;
 }
@@ -78,10 +80,15 @@ export function scanSource(needle: string, opts: ScanOptions): string[] {
   }
   if (!needle) throw new Error('scanSource needs a non-empty needle');
   const exts = new Set(opts.exts);
+  const excluded = new Set((opts.exclude ?? []).map((rel) => {
+    const abs = path.resolve(root, rel);
+    if (!statSync(abs).isFile()) throw new Error(`scanSource: excluded ${rel} is not a file`);
+    return abs;
+  }));
   const hits: string[] = [];
 
   const consider = (abs: string, name: string) => {
-    if (!exts.has(path.extname(name))) return;
+    if (!exts.has(path.extname(name)) || excluded.has(abs)) return;
     const buf = readFileSync(abs);
     if (!isBinary(buf) && buf.includes(needle)) {
       hits.push(path.relative(root, abs).split(path.sep).join('/'));

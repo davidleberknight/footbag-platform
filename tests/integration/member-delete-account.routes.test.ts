@@ -110,62 +110,87 @@ describe('the confirmation screen', () => {
     expect(res.status).toBe(404);
   });
 
-  // Defect caught: a member with a running recurring donation deletes their
-  // account with no way to stop the charges, or a member without one is asked
-  // about a gift they never set up.
-  it('offers the keep-or-end choice only when a recurring gift is running', async () => {
+  // Defect caught: a member with a running recurring donation is not told that
+  // it ends with the account, or is offered a way to keep being charged; or a
+  // member without one is told about a gift they never set up.
+  it('says a running recurring gift ends with the account, and offers no way to keep it', async () => {
     const noGift = makeMember({ slug: 'del_no_gift' });
     const without = await request(createApp()).get('/members/del_no_gift/delete').set('Cookie', cookieFor(noGift));
     expect(without.status).toBe(200);
-    expect(without.text).not.toContain('name="recurringDonation"');
+    expect(without.text).not.toContain('id="recurring-donation-ends"');
 
     const giver = makeMember({ slug: 'del_with_gift' });
     withDb((db) => insertRecurringDonationSubscription(db, { member_id: giver, status: 'active' }));
     const withGift = await request(createApp()).get('/members/del_with_gift/delete').set('Cookie', cookieFor(giver));
     expect(withGift.status).toBe(200);
-    expect(withGift.text).toContain('name="recurringDonation" value="cancel"');
-    expect(withGift.text).toContain('name="recurringDonation" value="keep"');
+    expect(withGift.text).toContain('id="recurring-donation-ends"');
+    expect(withGift.text).not.toContain('name="recurringDonation"');
   });
 
-  // Defect caught: a member who asks to end their recurring gift as the
-  // account goes keeps being charged, or one who asks to keep it has it ended.
-  it('ends the recurring gift only when the member chose to end it', async () => {
-    const ender = makeMember({ slug: 'del_choice_end' });
-    const keeper = makeMember({ slug: 'del_choice_keep' });
-    withDb((db) => {
-      insertRecurringDonationSubscription(db, { member_id: ender, status: 'active' });
-      insertRecurringDonationSubscription(db, { member_id: keeper, status: 'active' });
+  // Defect caught: a deleted account's card goes on being charged each year,
+  // with no page left to cancel from: the gift is kept, or is ended only at a
+  // period end while a failed charge is still being retried, or one whose
+  // cancellation the member had already asked for is passed over.
+  it('ends every recurring gift at once at the provider, whatever its state', async () => {
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const stub = mod.getPaymentAdapter();
+    const calls: string[] = [];
+    mod.setPaymentAdapterForTests({
+      ...stub,
+      async cancelSubscriptionAtPeriodEnd(id: string) { calls.push(`period_end:${id}`); },
+      async cancelSubscriptionNow(id: string) { calls.push(`now:${id}`); },
     });
-    const cancelFlagOf = (memberId: string) => withDb((db) => (db.prepare(
-      'SELECT is_cancel_at_period_end FROM recurring_donation_subscriptions WHERE member_id = ?',
-    ).get(memberId) as { is_cancel_at_period_end: number }).is_cancel_at_period_end);
-    for (const [slug, id, choice] of [['del_choice_end', ender, 'cancel'], ['del_choice_keep', keeper, 'keep']] as const) {
-      const res = await request(createApp())
-        .post(`/members/${slug}/delete`)
-        .set('Cookie', cookieFor(id))
-        .type('form')
-        .send(`confirmed=1&recurringDonation=${choice}`);
-      expect(res.status, slug).toBe(200);
+    try {
+      for (const [slug, gift] of [
+        ['del_gift_paid_up', { status: 'active' }],
+        ['del_gift_overdue', { status: 'past_due' }],
+        ['del_gift_ending', { status: 'active', is_cancel_at_period_end: 1, cancel_requested_at: '2026-01-01T00:00:00.000Z' }],
+      ] as const) {
+        const id = makeMember({ slug });
+        const sub = `sub_${slug}`;
+        const subId = withDb((db) => insertRecurringDonationSubscription(db, {
+          member_id: id, stripe_subscription_id: sub, ...gift,
+        }));
+        calls.length = 0;
+        // A post that asks to keep the gift is not obeyed: deletion ends it.
+        const res = await request(createApp())
+          .post(`/members/${slug}/delete`)
+          .set('Cookie', cookieFor(id))
+          .type('form')
+          .send('confirmed=1&recurringDonation=keep');
+        expect(res.status, slug).toBe(200);
+        expect(deletedAtOf(id), slug).not.toBeNull();
+        expect(calls, slug).toEqual([`now:${sub}`]);
+        const row = withDb((db) => db.prepare(
+          'SELECT is_cancel_at_period_end FROM recurring_donation_subscriptions WHERE id = ?',
+        ).get(subId)) as { is_cancel_at_period_end: number };
+        expect(row.is_cancel_at_period_end, slug).toBe(1);
+        const audit = withDb((db) => db.prepare(
+          "SELECT actor_type, actor_member_id, reason_text FROM audit_entries WHERE action_type = 'payment.recurring_cancel_requested' AND entity_id = ?",
+        ).all(subId));
+        // A request the member already made is on record, so nothing is added.
+        expect(audit, slug).toEqual(slug === 'del_gift_ending'
+          ? []
+          : [{ actor_type: 'member', actor_member_id: id, reason_text: 'account_deleted' }]);
+      }
+    } finally {
+      mod.resetPaymentAdapterForTests();
     }
-    expect(cancelFlagOf(ender)).toBe(1);
-    expect(cancelFlagOf(keeper)).toBe(0);
   });
 
-  // Defect caught: a deletion posting the donation choice twice (a hand-made
+  // Defect caught: a deletion posting its confirmation twice (a hand-made
   // request) deletes the account on whichever value the code happened to read,
-  // or throws; or the refusal does not say which choice needs fixing.
-  it('refuses a repeated donation choice beside the choice and deletes nothing; the corrected form deletes', async () => {
-    const slug = 'del_repeated_choice';
+  // or throws.
+  it('refuses a repeated confirmation and deletes nothing; the corrected form deletes', async () => {
+    const slug = 'del_repeated_confirm';
     const id = makeMember({ slug });
-    withDb((db) => insertRecurringDonationSubscription(db, { member_id: id, status: 'active' }));
     const res = await request(createApp())
       .post(`/members/${slug}/delete`)
       .set('Cookie', cookieFor(id))
       .type('form')
-      .send('confirmed=1&recurringDonation=cancel&recurringDonation=keep');
+      .send('confirmed=1&confirmed=1');
     expect(res.status).toBe(422);
-    const at = res.text.indexOf('name="recurringDonation" value="keep"');
-    expect(res.text.slice(at, res.text.indexOf('</fieldset>', at))).toContain('class="form-field-error"');
+    expect(res.text).toContain('class="form-error-banner"');
     expect(res.text).toContain('name="confirmed" value="1"');
     expect(deletedAtOf(id)).toBeNull();
 
@@ -173,7 +198,7 @@ describe('the confirmation screen', () => {
       .post(`/members/${slug}/delete`)
       .set('Cookie', cookieFor(id))
       .type('form')
-      .send('confirmed=1&recurringDonation=keep');
+      .send('confirmed=1');
     expect(corrected.status).toBe(200);
     expect(deletedAtOf(id)).not.toBeNull();
   });

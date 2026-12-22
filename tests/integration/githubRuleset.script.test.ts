@@ -93,6 +93,31 @@ const NOT_REACHING_MAIN = [
   { id: 32, name: 'all tags', target: 'tag', enforcement: 'active', conditions: { ref_name: { exclude: [], include: ['~ALL'] } }, rules: [] },
 ];
 
+const onBranches = (id: number, name: string, include: string[], exclude: string[] = []) => ({
+  id, name, target: 'branch', enforcement: 'active', conditions: { ref_name: { include, exclude } }, rules: [{ type: 'pull_request' }],
+});
+
+/**
+ * Rulesets whose conditions may or may not take in the default branch: an
+ * include that could match it by a wildcard or an unknown keyword, or an
+ * exclusion that could take it out again.
+ */
+const UNCLEAR_ON_MAIN = [
+  onBranches(51, 'every top-level branch', ['refs/heads/*']),
+  onBranches(52, 'one letter free', ['refs/heads/ma?n']),
+  onBranches(53, 'a bracket set', ['refs/heads/[lm]ain']),
+  onBranches(54, 'all but some', ['~ALL'], ['refs/heads/m*']),
+  onBranches(55, 'a keyword this script does not know', ['~SOME_NEW_KEYWORD']),
+  onBranches(56, 'an escaped letter', ['refs/heads/m\\ain']),
+  onBranches(57, 'all but an escaped letter', ['~ALL'], ['refs/heads/m\\ain']),
+];
+
+/** Rulesets that name the default branch only to leave it out, which an exclusion always does. */
+const EXCLUDING_MAIN = [
+  onBranches(61, 'all but the default', ['~ALL'], ['~DEFAULT_BRANCH']),
+  onBranches(62, 'all but main by name', ['refs/heads/*'], ['refs/heads/main']),
+];
+
 let dir: string;
 let caseNo = 0;
 const stateFile = () => join(dir, 'rulesets.json');
@@ -259,6 +284,41 @@ describe('github-ruleset.sh: --verify', () => {
     expect(run(['--verify'], [MATCHING, ...NOT_REACHING_MAIN]).status).toBe(0);
   });
 
+  it('names a ruleset whose wildcard may reach the default branch, and does not claim that none does', () => {
+    // Defect caught: a second set of rules holding main by a wildcard, while
+    // the run says it proved that no other ruleset reaches main.
+    for (const s of UNCLEAR_ON_MAIN) {
+      const r = run(['--verify'], [MATCHING, s]);
+      expect(r.status, `${s.name}: ${r.stderr}`).toBe(3);
+      expect(r.stdout, s.name).toContain(`ruleset ${s.id}, "${s.name}"`);
+      expect(r.stderr, s.name).not.toMatch(/no other ruleset reaches/);
+      expect(r.stderr, s.name).toMatch(/Not proven:\n {2}- whether 1 other ruleset\(s\)/);
+    }
+    // A known difference still decides the run beside one that cannot be
+    // judged, which the report goes on listing as not proven.
+    for (const known of [[MATCHING, REACHING_MAIN[0]], [LIVE_CAPTURE]]) {
+      const r = run(['--verify'], [...known, UNCLEAR_ON_MAIN[0]]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/Not proven:\n {2}- whether 1 other ruleset\(s\)/);
+    }
+  });
+
+  it('counts an exclusion: a ruleset that leaves the default branch out does not reach it', () => {
+    // Defect caught: a ruleset kept for every other branch reported as a second
+    // set of rules on main, or one whose exclusion names some other branch
+    // taken for one that spares main.
+    const healthy = run(['--verify'], [MATCHING, ...EXCLUDING_MAIN]);
+    expect(healthy.status, healthy.stderr).toBe(0);
+    for (const stillReaches of [
+      onBranches(63, 'all but releases', ['~ALL'], ['refs/heads/release/*']),
+      onBranches(64, 'releases, and main by name', ['refs/heads/release/*', 'refs/heads/main']),
+    ]) {
+      const r = run(['--verify'], [MATCHING, stillReaches]);
+      expect(r.status, stillReaches.name).toBe(1);
+      expect(r.stderr, stillReaches.name).toMatch(/1 other ruleset\(s\) .* reach main/);
+    }
+  });
+
   it('reports a single leftover ruleset as a difference', () => {
     // Defect caught: a count check that only fires on several leftovers, so
     // the one disabled leftover the repository really carries reads as healthy.
@@ -337,6 +397,23 @@ describe('github-ruleset.sh: --apply', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(writesMade().sort()).toEqual(REACHING_MAIN.map((s) => `api --method DELETE repos/${REPO}/rulesets/${s.id}`).sort());
     expect(stored().map((s) => s.id).sort()).toEqual([MATCHING.id, ...NOT_REACHING_MAIN.map((s) => s.id)].sort());
+  });
+
+  it('never deletes a ruleset that leaves the default branch out, or one it cannot judge', () => {
+    // Defect caught: a ruleset guarding every branch but main, deleted for good
+    // as though it were a leftover on main.
+    const kept = [...EXCLUDING_MAIN, ...UNCLEAR_ON_MAIN];
+    const r = run(['--apply', '--yes'], [LIVE_CAPTURE, REACHING_MAIN[0], ...kept]);
+    expect(writesMade().filter((c) => c.includes('DELETE'))).toEqual([`api --method DELETE repos/${REPO}/rulesets/${REACHING_MAIN[0].id}`]);
+    expect(stored().map((s) => s.id).sort()).toEqual([LIVE_CAPTURE.id, ...kept.map((s) => s.id)].sort());
+    expect(r.status, r.stderr).toBe(3);
+    expect(r.stderr).not.toMatch(/no other ruleset reach/);
+
+    // With nothing else to change there is nothing to confirm or write.
+    rmSync(callLog(), { force: true });
+    const idle = run(['--apply'], [MATCHING, UNCLEAR_ON_MAIN[0]]);
+    expect(idle.status, idle.stderr).toBe(3);
+    expect(writesMade()).toEqual([]);
   });
 
   it('fails when GitHub accepts a delete but the ruleset is still there', () => {

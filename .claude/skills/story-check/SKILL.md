@@ -86,8 +86,13 @@ npx tsx scripts/bug-hunt-inventory.ts --cost
 
 Record each stage when it ends: `check`, `answers` (add
 `--rulings C/rulings.json`), `hunt` (add `--from C/trace.json`), `walk`,
-`tests` (add `--findings C/findings.json`, refused while one is open). When a
-later ruling rewords a story, record `answers` again, so it is not rechecked.
+`tests` (add `--findings C/findings.json`, refused while one is open). Record
+`answers` again, with `--rulings`, as soon as a later ruling is given: until
+then no hunter has it, and a story it rewords is rechecked.
+
+A `RULE_...` item is text that stands outside every story, such as one general
+rule. It goes through the stages like a story, and a trace lists in `rules`
+the ones that hold for its stories.
 
 `C/findings.json` is `{ "topic", "findings": [...] }`, every stage's findings
 in one list. A finding holds `id`, `title`, `kind` (site wrong, story wrong,
@@ -111,8 +116,8 @@ Stages of different topics run side by side, by the "Side by side" paragraph
 of `footbag_private_repo/issue_review.md`.
 
 1. **Text check.** Run `--trace` to locate the stories. A Sonnet agent reads
-   them whole, with the design passages they rest on, following
-   `user-intent`, and writes `C/candidates.json`. No code is read. Fresh Opus
+   them whole, with the trace's `rules` and the design passages they rest on,
+   following `user-intent`, and writes `C/candidates.json`. No code is read. Fresh Opus
    agents, 25 candidates each, see only the quotes and the intent, never the
    reader's reasoning, and try to disprove each one. Merge what survives into
    `C/findings.json`.
@@ -126,7 +131,8 @@ of `footbag_private_repo/issue_review.md`.
 3. **Bug hunt.** Run `--trace` again, then follow
    `.claude/skills/bug-hunt/SKILL.md`, only over code nobody has read. Take
    the stories `--stories` prints for this stage; any left over get another
-   session 2. The stories' success criteria, as ruled, are the expected outcomes. Where the
+   session 2. A hunt with nothing left to read is recorded from its trace, with
+   no agents. The stories' success criteria and the trace's `rules`, as ruled, are the expected outcomes. Where the
    site and a story disagree and the intent is uncertain, hold the question
    for the sitting after the walk; ask sooner about a catastrophic or high
    bug, or where waiting would cost more tokens than the maintainer's
@@ -152,6 +158,13 @@ of `footbag_private_repo/issue_review.md`.
    - A page that breaks a criterion is a bug, handled as in stage 3. A page or
      criterion that may not serve the person's goal is a question about
      intent. Page wording follows the asking rule's "What needs approval".
+   - Name the trace's `rules` in the walker's task. A `RULE_...` item is walked
+     where it shows, on one page of each kind, finished topics' pages included.
+   - A background job's Operation lines (when it runs, what follows a missed
+     run, its alarms, how long its records are kept) are criteria: Opus sets
+     them beside the job registry and the alarms in `terraform/`.
+   - Before recording `walk`, settle each criterion the walk did not reach:
+     name the code or test that carries it out, or write it as a finding.
    - A page several stories share is recorded once. After a fix, walk only
      what it changed.
 5. **New tests.** By `write-tests`: brand new tests of the stories' flow and

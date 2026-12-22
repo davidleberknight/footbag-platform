@@ -76,6 +76,17 @@ resource "aws_accessanalyzer_analyzer" "account_us_west_2" {
   type          = "ACCOUNT"
 }
 
+# SES drops a send to an address that hard-bounced or complained, uncounted
+# toward the account's bounce and complaint rates. The security mail that is
+# sent whatever a mailbox's status rests on that, so both reasons are declared
+# rather than left to the account's default. The list is per region; this
+# tree's region is the one mail is sent from. Creating this resource writes the
+# setting over whatever the account holds, so it needs no import, and
+# destroying it leaves the setting as it stands.
+resource "aws_sesv2_account_suppression_attributes" "account" {
+  suppressed_reasons = ["BOUNCE", "COMPLAINT"]
+}
+
 # Threat detection over the account's own records: the trail's management
 # events, VPC flow and DNS logs, and, with S3 protection on, object-level S3
 # events the trail deliberately does not store. It also reports a stopped or
@@ -161,7 +172,7 @@ resource "aws_guardduty_detector_feature" "account_us_west_2" {
 # maintainers read, so no billing contact is declared.
 #
 # Gated because these are the only part of the baseline carrying values, and the
-# three controls above should not wait on those values being set. The values
+# controls above should not wait on those values being set. The values
 # live in this tree's companion secrets file rather than its ordinary values
 # file, for the reason production's alarm mailbox does: the address is the AWS
 # account's own recovery identity, and the phone number beside it is a named

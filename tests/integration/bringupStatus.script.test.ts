@@ -52,6 +52,44 @@ afterAll(() => {
   rmSync(tmpDir, { recursive: true, force: true });
 });
 
+/** A row by its number and title, and the command printed under it, null when none is. */
+function rowOf(out: string, title: string): { row: string; next: string | null } {
+  const lines = out.split('\n');
+  const at = lines.findIndex((l) => l.trim().startsWith(title));
+  expect(at, `no row "${title}" in:\n${out}`).toBeGreaterThanOrEqual(0);
+  return { row: lines[at], next: /^\s+next: (.*)/.exec(lines[at + 1] ?? '')?.[1] ?? null };
+}
+
+/**
+ * Puts a stand-in host's ssh in `bin` and returns the environment that reaches
+ * it. The host records the environment its alias names and answers the
+ * privileged read with `env` and the backup timer's state. With `status`, it
+ * answers the bootstrap's own read with those KEY=VALUE lines; without, it
+ * refuses that login, so nothing else about it is read.
+ */
+function standInHost(bin: string, env: string, timer: string, status?: string[]): NodeJS.ProcessEnv {
+  const b64 = (s: string) => Buffer.from(s).toString('base64');
+  const pin = join(bin, 'known_hosts');
+  writeFileSync(pin, '[203.0.113.10]:22 ssh-ed25519 AAAA\n', { mode: 0o644 });
+  const ssh = join(bin, 'ssh');
+  writeFileSync(ssh, [
+    '#!/usr/bin/env bash',
+    hostIdentityAnswer(),
+    'for a in "$@"; do [[ "$a" == "-G" ]] && { echo "hostname 203.0.113.10"; echo "user footbag"; exit 0; }; done',
+    'case "$*" in',
+    ...(status
+      ? [
+          '  *FOOTBAG-LOGIN-OK*) echo "---FOOTBAG-LOGIN-OK---" ;;',
+          `  *footbag-bootstrap-status*) cat >/dev/null; printf '%s\\n' ${['---FOOTBAG-BOOTSTRAP-STATUS---', ...status, '---FOOTBAG-END---'].map((l) => JSON.stringify(l)).join(' ')} ;;`,
+        ]
+      : ['  *FOOTBAG-LOGIN-OK*) exit 255 ;;']),
+    `  *'sudo -k -S -p "" bash') cat >/dev/null; printf -- "---FOOTBAG-ENV-B64---\\n%s\\n---FOOTBAG-REPORT-B64---\\n%s\\n" ${JSON.stringify(b64(env))} ${JSON.stringify(b64(`${timer}\n---\n`))} ;;`,
+    '  *) cat >/dev/null ;;',
+    'esac',
+  ].join('\n'), { mode: 0o755 });
+  return { FOOTBAG_HOST_SSH_BIN: ssh, FOOTBAG_KNOWN_HOSTS: pin, HOME: bin, PATH: `${bin}:${process.env.PATH ?? ''}` };
+}
+
 let fileCounter = 0;
 function writeProbeFile(lines: string[]): string {
   fileCounter += 1;
@@ -665,14 +703,20 @@ describe('bringup-status.sh — pending steps name their next command', () => {
     expect(result.stdout).toMatch(/\.\/deploy_to_aws\.sh --target staging +\(ships the local working tree\)/);
   });
 
-  it('an unprobed runtime row on production names a production deploy, never a bare one', () => {
-    // Defect caught: the operator runs the printed deploy and ships to staging
-    // while the report they are reading is production's.
-    const probe = writeProbeFile(['ENV_FETCHED=yes', 'CONTAINERS=unknown']);
-    const result = runScript(['--target', 'production', '--probe-file', probe]);
-    expect(result.stdout).toMatch(/8\. Deployed runtime\s+UNKNOWN\s+container state not probed/);
-    expect(result.stdout).toMatch(/next: \.\/deploy_to_aws\.sh --target production +\(ships/);
-    expect(result.stdout).not.toMatch(/next: \.\/deploy_to_aws\.sh +\(ships/);
+  it('an unprobed runtime row names no command, and an unhealthy one on production names a production deploy', () => {
+    // Defect caught: containers nobody read reported with a deploy to run, so
+    // the operator ships a release onto a host that may be healthy; or a bare
+    // deploy printed on production's report, which would ship to staging.
+    const runtime = (containers: string) => rowOf(
+      runScript(['--target', 'production', '--probe-file', writeProbeFile(['ENV_FETCHED=yes', `CONTAINERS=${containers}`])]).stdout,
+      '8. Deployed runtime',
+    );
+    const unread = runtime('unknown');
+    expect(unread.row).toMatch(/\sUNKNOWN\s+container state not probed/);
+    expect(unread.next).toBeNull();
+    const down = runtime('none running');
+    expect(down.row).toMatch(/\sPENDING\s/);
+    expect(down.next).toMatch(/^\.\/deploy_to_aws\.sh --target production +\(ships/);
   });
 
   it('staging on the stub adapter reads as N-A for payments, not pending', () => {
@@ -861,10 +905,11 @@ describe('bringup-status.sh — the Terraform row covers every tree the environm
 describe('bringup-status.sh — the Stripe key mode read from the parameter', () => {
   // The probe file supplies the mode already classified, so these drive the
   // real aws probe through a stand-in aws ahead of PATH that answers the key
-  // parameter and reports every other parameter absent.
-  function runWithKey(key: string): RunResult {
-    const binDir = join(tmpDir, `aws-bin-${key}`);
-    mkdirSync(binDir, { recursive: true });
+  // parameter and reports every other parameter absent. The row is judged only
+  // once the host's environment was read, so a stand-in host answers with one
+  // armed and still on the stub adapter, its backup timer stopped.
+  function runWithKey(key: string, extra: string[] = []): RunResult {
+    const binDir = mkdtempSync(join(tmpDir, 'aws-bin-'));
     writeFileSync(join(binDir, 'aws'), [
       '#!/usr/bin/env bash',
       'case "$*" in',
@@ -874,13 +919,15 @@ describe('bringup-status.sh — the Stripe key mode read from the parameter', ()
       'esac',
     ].join('\n'));
     chmodSync(join(binDir, 'aws'), 0o755);
-    return runScript(
-      ['--target', 'production', '--profile', 'stand-in', '--skip-remote', '--skip-terraform'],
-      { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` },
+    const host = standInHost(binDir, 'PAYMENTS_ARMED=armed\nPAYMENT_ADAPTER=stub\n', 'inactive');
+    const r = handedOnRun(
+      ['bash', SCRIPT, '--target', 'production', '--profile', 'stand-in', '--skip-terraform', ...extra],
+      'handed-pw', { ...process.env, ...host },
     );
+    return { exitCode: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   }
 
-  it.each([
+  it.skipIf(!HAS_SETSID).each([
     // An operator reading "live" for a test key believes payments take real
     // money while every checkout is a test-mode one.
     ['sk_test_abc123', 'test'],
@@ -889,12 +936,62 @@ describe('bringup-status.sh — the Stripe key mode read from the parameter', ()
     // reading "unknown" leaves the Payments row pending on a live production.
     ['rk_test_abc123', 'test'],
     ['rk_live_abc123', 'live'],
+    // A value activation would refuse was read, so it is work to do, never an
+    // unread key.
+    ['pk_live_abc123', 'unrecognized'],
   ])('reports %s as %s on the Payments row, never printing the key', (key, mode) => {
     const result = runWithKey(key);
     expect(result.exitCode, result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/probes: aws\)/);
+    expect(result.stdout).toMatch(/probes: remote aws\)/);
     expect(result.stdout).toMatch(new RegExp(`3\\. Payments\\s+PENDING\\s+.*SSM key: ${mode},`));
     expect(result.stdout + result.stderr).not.toContain(key);
+  });
+
+  it.skipIf(!HAS_SETSID)('reads Payments and Backup unknown with no command when the host was never read, and pending when it was', () => {
+    // Defect caught: a host nobody reached reported as payments to activate and
+    // a backup timer to install, sending the operator to change a host that may
+    // already be finished.
+    const unread = runWithKey('sk_test_abc123', ['--skip-remote']).stdout;
+    expect(rowOf(unread, '3. Payments').row).toMatch(/Payments\s+UNKNOWN\s.*SSM key: test,/);
+    expect(rowOf(unread, '3. Payments').next).toBeNull();
+    expect(rowOf(unread, '4. Backup pipeline').row).toMatch(/Backup pipeline\s+UNKNOWN\s+timer: unknown, metric: missing/);
+    expect(rowOf(unread, '4. Backup pipeline').next).toBeNull();
+
+    const read = runWithKey('sk_test_abc123').stdout;
+    expect(rowOf(read, '3. Payments').row).toMatch(/Payments\s+PENDING/);
+    expect(rowOf(read, '3. Payments').next).toMatch(/scripts\/activate-payments\.sh --target production/);
+    expect(rowOf(read, '4. Backup pipeline').row).toMatch(/Backup pipeline\s+PENDING\s+timer: inactive/);
+    expect(rowOf(read, '4. Backup pipeline').next).toMatch(/scripts\/install-backup-timer\.sh --target production/);
+  });
+});
+
+describe('bringup-status.sh — Payments and Backup are pending only on what was read', () => {
+  const rowWith = (title: string, change: string[]) => rowOf(
+    runScript(['--target', 'production', '--probe-file', writeProbeFile([...ALL_DONE_PRODUCTION, ...change])]).stdout, title);
+
+  it.each<[string, string, string]>([
+    ['3. Payments', 'the key was not read and the host holds everything else', 'SSM_STRIPE_KEY=unknown'],
+    ['4. Backup pipeline', 'the timer was not read', 'TIMER_ACTIVE=unknown'],
+    ['4. Backup pipeline', 'the host answered with no timer state', 'TIMER_ACTIVE='],
+    ['4. Backup pipeline', 'the metric was not read', 'CW_BACKUP_METRIC=unknown'],
+    ['4. Backup pipeline', 'the alarm was not read', 'TF_BACKUP_ALARM=unknown'],
+  ])('reads %s unknown, naming no command, when %s', (title, _when, change) => {
+    // Defect caught: a finished step reported as work to do, with a command
+    // that changes the host or the estate, because one read did not run.
+    const { row, next } = rowWith(title, [change]);
+    expect(row).toMatch(/\sUNKNOWN\s/);
+    expect(next).toBeNull();
+  });
+
+  it.each<[string, string[], RegExp]>([
+    ['3. Payments', ['SSM_STRIPE_KEY=unknown', 'ENV_WEBHOOK_SECRET=unset'], /activate-payments\.sh/],
+    ['4. Backup pipeline', ['TIMER_ACTIVE=inactive', 'CW_BACKUP_METRIC=unknown', 'TF_BACKUP_ALARM=unknown'], /install-backup-timer\.sh/],
+    ['4. Backup pipeline', ['CW_BACKUP_METRIC=missing', 'TF_BACKUP_ALARM=unknown'], /wait for two timer runs/],
+  ])('keeps %s pending with its command when a read shows it unfinished and another did not run', (title, change, command) => {
+    // Defect caught: a step known to be unfinished hidden behind an unread one.
+    const { row, next } = rowWith(title, change);
+    expect(row).toMatch(/\sPENDING\s/);
+    expect(next).toMatch(command);
   });
 });
 
@@ -1188,5 +1285,106 @@ describe('bringup-status.sh: the host bootstrap probe', () => {
     const pinned = /^AMAZON_LINUX_RELEASE=(\S+)$/m.exec(readFileSync(join(process.cwd(), 'ops/tool-versions.env'), 'utf-8'))![1];
     const stream = existsSync(statusStream) ? readFileSync(statusStream, 'utf-8') : '';
     expect(stream, `${res.stdout}${res.stderr}`).toContain(`PIN_AMAZON_LINUX_RELEASE=${pinned}\n`);
+  });
+});
+
+describe('bringup-status.sh: the agent metrics and the host snapshot are pending only on what was read', () => {
+  const AGENT = 'CloudWatch agent';
+  const SNAPSHOT = 'Recent host snapshot';
+  const REFUSED = (op: string) => `echo "An error occurred (AccessDenied) when calling the ${op} operation: not authorized" >&2; exit 254`;
+  const HOUR = 60 * 60 * 1000;
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString().replace(/\.\d+Z$/, 'Z');
+
+  interface Reads {
+    /** The datapoint count each metric read answers with (0 when unnamed); null for a refused read. */
+    metric?: Record<string, number | null>;
+    /** The automatic snapshots listed, one `<time>\t<status>` line each; null for a refused read. */
+    snapshots?: string | null;
+    /** The instance's creation time and add-on; null for a refused read. */
+    instance?: string | null;
+    identity?: boolean;
+    terraform?: boolean;
+    profile?: boolean;
+    /** The metrics verifier ends as `timeout` ends a client that hangs. */
+    metricsHang?: boolean;
+  }
+
+  // The two verifiers run for real, over a stand-in aws and terraform. The host
+  // answers with a running agent at the pinned version, so its row is judged on
+  // the metrics.
+  function runReads(reads: Reads): string {
+    const { metric = {}, snapshots = '', instance = `${ago(72 * HOUR)}\tEnabled`, identity = true, terraform = true, profile = true, metricsHang = false } = reads;
+    const bin = mkdtempSync(join(tmpDir, 'reads-bin-'));
+    const exe = (path: string, lines: string[]) => writeFileSync(path, ['#!/usr/bin/env bash', ...lines].join('\n') + '\n', { mode: 0o755 });
+    const answers = (text: string | null, op: string) => (text === null ? REFUSED(op) : `printf '%s\\n' '${text}'; exit 0`);
+    exe(join(bin, 'aws'), [
+      'case "$*" in',
+      `  "sts get-caller-identity"*) ${identity ? 'echo arn:aws:iam::000000000000:user/footbag-operator; exit 0' : 'echo "An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation" >&2; exit 254'} ;;`,
+      ...['cpu_usage_active', 'mem_used_percent', 'disk_used_percent'].map((name) => {
+        const count = metric[name] === undefined ? 0 : metric[name];
+        return `  *"--metric-name ${name} "*) ${answers(count === null ? null : String(count), 'GetMetricStatistics')} ;;`;
+      }),
+      `  "lightsail get-auto-snapshots"*) ${answers(snapshots, 'GetAutoSnapshots')} ;;`,
+      `  "lightsail get-instance "*) ${answers(instance, 'GetInstance')} ;;`,
+      'esac',
+      'echo "An error occurred (ParameterNotFound) when calling the GetParameter operation" >&2; exit 254',
+    ]);
+    exe(join(bin, 'terraform'), [terraform ? 'printf footbag-production-web' : 'echo "Error: Backend initialization required" >&2; exit 1']);
+    const siblings = join(bin, 'siblings');
+    mkdirSync(siblings);
+    for (const name of ['install-known-hosts.sh', 'verify-host-env.sh']) exe(join(siblings, name), ['cat >/dev/null']);
+    for (const name of ['verify-cwagent-metrics.sh', 'verify-host-snapshots.sh']) {
+      exe(join(siblings, name), [`exec bash ${JSON.stringify(join(process.cwd(), 'scripts', name))} "$@"`]);
+    }
+    if (metricsHang) exe(join(siblings, 'verify-cwagent-metrics.sh'), ['echo "Checking production host metrics:"', 'exit 124']);
+    const pins = join(bin, 'tool-versions.env');
+    writeFileSync(pins, 'CWAGENT_VERSION=1.300050.0b1\n');
+    const host = standInHost(bin, 'PAYMENTS_ARMED=dark\n', 'active', [
+      'CWAGENT_ACTIVE=active', 'CWAGENT_ENABLED=enabled', 'CWAGENT_VERSION=1.300050.0b1', 'CWAGENT_KEY_ID=AKIAEXAMPLEEXAMPLE01',
+    ]);
+    const r = handedOnRun(
+      ['bash', SCRIPT, '--target', 'production', '--skip-terraform', ...(profile ? ['--profile', 'stand-in'] : [])],
+      'handed-pw', { ...process.env, ...host, BOOTSTRAP_HOST_SCRIPTS_DIR: siblings, FOOTBAG_TOOL_VERSIONS: pins },
+    );
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout;
+  }
+  const rowNamed = (out: string, title: string) => {
+    const row = out.split('-- host bootstrap')[1].split('\n').find((l) => l.includes(` ${title} `));
+    expect(row, `no row "${title}" in:\n${out}`).toBeDefined();
+    return row!;
+  };
+  const ALL_REFUSED = { cpu_usage_active: null, mem_used_percent: null, disk_used_percent: null };
+
+  it.skipIf(!HAS_SETSID).each<[string, string, Reads, RegExp]>([
+    [AGENT, 'no profile was given', { profile: false }, /not read/],
+    [AGENT, 'AWS refused the metric reads', { metric: ALL_REFUSED }, /AccessDenied/],
+    [AGENT, 'the identity does not authenticate', { identity: false }, /identity/],
+    [AGENT, 'the check ran out of time', { metricsHang: true }, /no answer within/],
+    [SNAPSHOT, 'no profile was given', { profile: false }, /not read/],
+    [SNAPSHOT, 'AWS refused the snapshot listing', { snapshots: null }, /AccessDenied/],
+    [SNAPSHOT, 'the instance name was not read from Terraform', { terraform: false }, /Backend initialization required/],
+    [SNAPSHOT, 'the identity does not authenticate', { identity: false }, /did not authenticate/],
+    [SNAPSHOT, 'a snapshot is current but the add-on was not read', { snapshots: `${ago(HOUR)}\tSuccess`, instance: null }, /AccessDenied/],
+  ])('reads %s unknown, with the reason, when %s', (title, _when, reads, reason) => {
+    // Defect caught: a healthy host reported with metrics that are not arriving
+    // or snapshots that have stopped, because the check never got its answer.
+    const row = rowNamed(runReads(reads), title);
+    expect(row).toMatch(/\sUNKNOWN\s/);
+    expect(row).toMatch(reason);
+  });
+
+  it.skipIf(!HAS_SETSID).each<[string, string, Reads, RegExp]>([
+    [AGENT, 'no metric has a datapoint', {}, /not arriving.*no datapoints/],
+    [AGENT, 'one metric has no datapoint and another read was refused', { metric: { cpu_usage_active: null } }, /not arriving.*no datapoints/],
+    [SNAPSHOT, 'the instance has none', {}, /no automatic snapshots/],
+    [SNAPSHOT, 'the instance has none and its add-on was not read', { instance: null }, /no automatic snapshots/],
+    [SNAPSHOT, 'the newest is days old', { snapshots: `${ago(50 * HOUR)}\tSuccess` }, /past the 26-hour limit/],
+  ])('keeps %s pending when %s', (title, _when, reads, reason) => {
+    // Defect caught: a fault the check did read hidden behind an unread one, or
+    // every failure of the check excused as a read that did not answer.
+    const row = rowNamed(runReads(reads), title);
+    expect(row).toMatch(/\sPENDING\s/);
+    expect(row).toMatch(reason);
   });
 });

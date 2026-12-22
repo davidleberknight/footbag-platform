@@ -8,6 +8,14 @@
 # content yet. A removal that fails is a warning in the closing report naming
 # the object left behind.
 #
+# What it refuses to do: write the probe object into a bucket it has not seen to
+# have never held content. That takes S3's own answers that the landing page is
+# missing and that the bucket's version history names nothing beside Terraform's
+# _gate/ pages and this script's own probe. A read that fails, or a listing that
+# is not whole, is not such an answer. An archive whose landing page is gone while
+# other pages remain, or whose pages were all deleted, is broken rather than new.
+# Each of these stops the run.
+#
 # What it proves, one row per claim:
 #   1. Gate page, no cookies          200 + noindex   (unauthenticated behavior serves it)
 #   2. Root, no cookies               403 + denied    (CloudFront validates before the
@@ -54,8 +62,10 @@
 #
 # Flags:
 #   --target staging|production   Target environment (required).
-#   --profile <p>              AWS profile; else the identity this run settles
-#                              and proves.
+#   --profile <p>              AWS profile, for Terraform and the AWS CLI alike;
+#                              refused in a shell that exports AWS keys, which
+#                              Terraform would use instead. Without it, the
+#                              identity this run settles and proves.
 #   --signing-key <pem>        Private key (default the environment's own,
 #                              ~/AWS/archive-signing-key-<env>.pem).
 #   --check-logs               Also assert access-log delivery.
@@ -103,7 +113,8 @@ while [[ $# -gt 0 ]]; do
       ;;
     --profile)
       AWS_PROFILE_ARG="${2:-}"
-      shift 2 || { cr_error "--profile requires an argument"; exit 2; }
+      [[ -n "$AWS_PROFILE_ARG" ]] || { cr_error "--profile requires an argument"; exit 2; }
+      shift 2
       ;;
     --signing-key)
       SIGNING_KEY="${2:-}"
@@ -136,6 +147,11 @@ AWS_BIN="${VERIFY_ARCHIVE_EDGE_AWS_BIN:-aws}"
 AWS_ARGS=()
 if [[ -n "$AWS_PROFILE_ARG" ]]; then
   AWS_ARGS+=(--profile "$AWS_PROFILE_ARG")
+  # Terraform reads the state through the environment, not through a flag, so
+  # the named profile is exported and proved before anything reads.
+  aws_profile_use "$AWS_PROFILE_ARG" \
+    "The profile named with --profile is the one identity this proof reads the state and the bucket as." \
+    || cr_die "no AWS identity to read the archive with (the reason is printed above)"
 else
   # No profile named on the command line, so the identity is the one the shared
   # library settles and proves: whatever this shell already carries, or the
@@ -151,16 +167,24 @@ if [[ ! -r "$SIGNING_KEY" ]]; then
 fi
 
 TF_DIR="${REPO_ROOT}/terraform/${TARGET_ENV}"
-TF_ERR="$(mktemp /tmp/footbag-archive-edge-tf.XXXXXX)"
-cr_cleanup rm -f "$TF_ERR"
+TOOL_ERR="$(mktemp /tmp/footbag-archive-edge-err.XXXXXX)"
+cr_cleanup rm -f "$TOOL_ERR"
+# What the last tool to fail said: its first line naming an error, since
+# Terraform and the AWS CLI can both print more below it, else its last line.
+tool_said() {
+  grep -i -m 1 'error' "$TOOL_ERR" | sed 's/^│ *//' \
+    || grep -v '^[[:space:]]*$' "$TOOL_ERR" | tail -n 1 \
+    || { [[ $? == 1 ]] && echo "it gave no reason"; }
+}
 # tf_read <variable> <output>: reads one output into the named variable, in this
 # shell rather than a command substitution, so a failed read stops the run with
 # Terraform's own message in the closing report.
 tf_read() {
   local -n _tf_into="$1"
-  if ! _tf_into="$("$TF_BIN" -chdir="$TF_DIR" output -raw "$2" 2> "$TF_ERR")"; then
-    cr_error "could not read the Terraform output $2 from ${TF_DIR}: $(grep -v '^[[:space:]]*$' "$TF_ERR" | tail -n 1 || [[ $? == 1 ]])"
-    echo "       The archive stack must be applied (enable_archive = true)." >&2
+  if ! _tf_into="$("$TF_BIN" -chdir="$TF_DIR" output -raw "$2" 2> "$TOOL_ERR")"; then
+    cr_error "could not read the Terraform output $2 from ${TF_DIR}: $(tool_said)"
+    echo "       If Terraform says the output is missing or null, the archive stack" >&2
+    echo "       must be applied (enable_archive = true)." >&2
     exit 1
   fi
 }
@@ -188,23 +212,29 @@ fi
 if [[ "$REQUIRE_COOKIES" == "true" ]]; then
   GATED_CODE=403
   GATED_BODY="Sign in"
-else
+elif [[ "$REQUIRE_COOKIES" == "false" ]]; then
   GATED_CODE=200
   GATED_BODY=""
+else
+  # Anything else declares no posture, and reading it as open would pass an
+  # archive that serves its pages to everybody.
+  cr_die "archive_requires_signed_cookies from ${TF_DIR} is '${REQUIRE_COOKIES}', neither true nor false, so the answers to expect are not known"
 fi
 
 WORK_DIR="$(mktemp -d /tmp/footbag-archive-edge.XXXXXX)"
 cr_cleanup rm -rf "$WORK_DIR"
 PROBE_KEY=""
+PROBE_STORED=0
 remove_probe() {
   # Remove the probe object even on failure, so a failed run never leaves
   # content in an otherwise-empty archive bucket. A removal that fails is a
   # warning naming the object, because the bucket then serves it to members
   # until someone deletes it by hand.
-  local said
+  local state="is still in the bucket; delete it by hand"
   [[ -n "$PROBE_KEY" ]] || return 0
-  if ! said="$("$AWS_BIN" s3 rm "s3://${BUCKET}/${PROBE_KEY}" "${AWS_ARGS[@]}" 2>&1)"; then
-    cr_warn "the probe object s3://${BUCKET}/${PROBE_KEY} could not be removed and is still in the bucket; delete it by hand: $(printf '%s\n' "$said" | grep -v '^[[:space:]]*$' | tail -n 1)"
+  (( PROBE_STORED )) || state="may be in the bucket, since its upload did not finish; look, and delete it by hand if it is"
+  if ! "$AWS_BIN" s3 rm "s3://${BUCKET}/${PROBE_KEY}" "${AWS_ARGS[@]}" >/dev/null 2> "$TOOL_ERR"; then
+    cr_warn "the probe object could not be removed: s3://${BUCKET}/${PROBE_KEY} ${state}: $(tool_said)"
   fi
   return 0
 }
@@ -243,13 +273,53 @@ printf 'Cookie: CloudFront-Policy=%s; CloudFront-Signature=%s; CloudFront-Key-Pa
 
 CONTENT_KEY="index.html"
 DIR_URL="https://${DOMAIN}/"
-if ! "$AWS_BIN" s3api head-object --bucket "$BUCKET" --key "$CONTENT_KEY" "${AWS_ARGS[@]}" >/dev/null 2>&1; then
-  # Empty archive (first bring-up): stand up a probe object under its own
-  # prefix. Never under _gate/, which Terraform owns.
+if ! "$AWS_BIN" s3api head-object --bucket "$BUCKET" --key "$CONTENT_KEY" "${AWS_ARGS[@]}" >/dev/null 2> "$TOOL_ERR"; then
+  # Only S3's own 404 is a missing page. A HEAD answer has no body, so the CLI
+  # reports the bare status as the code.
+  if ! grep -qF 'An error occurred (404) when calling the HeadObject operation' "$TOOL_ERR"; then
+    cr_die "could not tell whether s3://${BUCKET}/${CONTENT_KEY} exists, so nothing was written: $(tool_said)"
+  fi
+  # A missing bucket answers a HEAD with the same 404, and so does an archive
+  # that lost its landing page or every page. Listing the versions tells them
+  # apart: it fails on a missing bucket, and a deleted page still has its old
+  # version or its delete marker there. The delimiter keeps it to the top level.
+  command -v jq >/dev/null 2>&1 \
+    || cr_die "jq is not installed, so s3://${BUCKET} cannot be shown to be new and nothing was written"
+  versions="${WORK_DIR}/versions.json"
+  if ! "$AWS_BIN" s3api list-object-versions --bucket "$BUCKET" --delimiter / --output json \
+      "${AWS_ARGS[@]}" > "$versions" 2> "$TOOL_ERR"; then
+    cr_die "could not list s3://${BUCKET}, so it is not known to be new and nothing was written: $(tool_said)"
+  fi
+  # Counts the names beside the gate pages and the probe, whose own history an
+  # earlier run leaves behind. A list with nothing in it is left out of the
+  # answer, but Prefix and RequestCharged are always there, even for an empty
+  # bucket, so output with none of these fields is not a listing.
+  # shellcheck disable=SC2016
+  if ! others="$(jq -r '
+      def names($list; $name): (.[$list] // [])
+        | if type == "array" then .[] else error("\($list) is not a list") end
+        | .[$name] | if type == "string" then . else error("an entry in \($list) has no \($name)") end;
+      if type != "object" or ([has("Versions", "DeleteMarkers", "CommonPrefixes", "Prefix", "RequestCharged")] | any | not)
+        then error("not a listing of versions")
+      elif .IsTruncated == true or has("NextToken") then error("the listing was cut short")
+      else [names("Versions"; "Key"), names("DeleteMarkers"; "Key"), names("CommonPrefixes"; "Prefix")]
+        | unique - ["_gate/", "edge-proof/"] | length
+      end' "$versions" 2> "$TOOL_ERR")" || [[ ! "$others" =~ ^[0-9]+$ ]]; then
+    cr_die "the version listing of s3://${BUCKET} could not be read, so it is not known to be new and nothing was written: $(tool_said)"
+  fi
+  if (( others > 0 )); then
+    cr_die "the archive's landing page s3://${BUCKET}/${CONTENT_KEY} is missing, but the bucket is not new: its history holds ${others} top-level names beside the gate pages, deleted ones included. Nothing was written. Put the pages back with scripts/restore-bucket.sh --target ${TARGET_ENV} --bucket archive, which copies them from the backup, or with --from-versions --as-of <a time before the loss> added, which undoes deletes and overwrites"
+  fi
+  # New archive (first bring-up): stand up a probe object under its own
+  # prefix. Never under _gate/, which Terraform owns. Its key is recorded before
+  # the upload, because S3 can store an object whose upload is then interrupted
+  # or reported as failed.
   PROBE_KEY="edge-proof/index.html"
   printf '<h1>edge proof</h1>\n' > "${WORK_DIR}/probe.html"
   "$AWS_BIN" s3 cp "${WORK_DIR}/probe.html" "s3://${BUCKET}/${PROBE_KEY}" \
-    --content-type "text/html" "${AWS_ARGS[@]}" >/dev/null
+    --content-type "text/html" "${AWS_ARGS[@]}" >/dev/null 2> "$TOOL_ERR" \
+    || cr_die "the probe object s3://${BUCKET}/${PROBE_KEY} could not be stored: $(tool_said)"
+  PROBE_STORED=1
   CONTENT_KEY="$PROBE_KEY"
   DIR_URL="https://${DOMAIN}/edge-proof/"
   echo "Archive holds no content yet; using a temporary probe object (removed on exit)."
@@ -258,14 +328,17 @@ fi
 # ---- The proof ----------------------------------------------------------------
 
 failures=0
+# A request that got no answer says nothing about what the edge serves, so it
+# stops the run rather than failing a row.
+no_answer() { cr_die "the request for $1 got no answer: $(tool_said)"; }
 check() {
   local name="$1" expected_code="$2" url="$3" cookie="$4" expect_body="${5:-}"
   local body_file="${WORK_DIR}/body.$$"
   local code
   if [[ -n "$cookie" ]]; then
-    code="$("$CURL_BIN" -sS -o "$body_file" -w '%{http_code}' -H "@${cookie}" "$url")"
+    code="$("$CURL_BIN" -sS -o "$body_file" -w '%{http_code}' -H "@${cookie}" "$url" 2> "$TOOL_ERR")" || no_answer "$url"
   else
-    code="$("$CURL_BIN" -sS -o "$body_file" -w '%{http_code}' "$url")"
+    code="$("$CURL_BIN" -sS -o "$body_file" -w '%{http_code}' "$url" 2> "$TOOL_ERR")" || no_answer "$url"
   fi
   local detail=""
   if [[ -n "$expect_body" ]] && ! grep -qi -- "$expect_body" "$body_file"; then
@@ -296,7 +369,9 @@ check "valid cookies, directory URL" 200 "$DIR_URL"                            "
 
 # The noindex header must reach the gate pages both directly and when one is
 # served as an error body, or the archive risks being indexed.
-robots="$("$CURL_BIN" -sSI "https://${DOMAIN}/_gate/denied.html" | tr -d '\r' | grep -i '^x-robots-tag:' || true)"
+gate_headers="$("$CURL_BIN" -sSI "https://${DOMAIN}/_gate/denied.html" 2> "$TOOL_ERR")" \
+  || no_answer "https://${DOMAIN}/_gate/denied.html"
+robots="$(tr -d '\r' <<< "$gate_headers" | grep -i '^x-robots-tag:' || [[ $? == 1 ]])"
 if [[ "$robots" == *noindex* ]]; then
   printf '  PASS  %-34s %s\n' "noindex on gate page" "${robots#*: }"
 else
@@ -309,7 +384,8 @@ fi
 if [[ -n "$EXPECT_CAPTURE" ]]; then
   identity_body="${WORK_DIR}/identity.txt"
   identity_code="$("$CURL_BIN" -sS -o "$identity_body" -w '%{http_code}' -H "@${COOKIE_FILE}" \
-    "https://${DOMAIN}/_capture/identity.txt")"
+    "https://${DOMAIN}/_capture/identity.txt" 2> "$TOOL_ERR")" \
+    || no_answer "https://${DOMAIN}/_capture/identity.txt"
   served_capture=""
   if [[ "$identity_code" == "200" ]]; then
     served_capture="$(sed -n '0,/^capture /s/^capture //p' "$identity_body")"
@@ -327,9 +403,25 @@ fi
 
 if [[ "$CHECK_LOGS" -eq 1 ]]; then
   LOG_BUCKET="${BUCKET}-logs"
-  account="$("$AWS_BIN" sts get-caller-identity --query Account --output text "${AWS_ARGS[@]}" 2>/dev/null || true)"
-  count="$("$AWS_BIN" s3 ls "s3://${LOG_BUCKET}/AWSLogs/${account}/" --recursive "${AWS_ARGS[@]}" 2>/dev/null | grep -c . || true)"
-  if [[ "${count:-0}" -gt 0 ]]; then
+  listing="${WORK_DIR}/logs.txt"
+  log_fault=""
+  count=0
+  if ! account="$("$AWS_BIN" sts get-caller-identity --query Account --output text "${AWS_ARGS[@]}" 2> "$TOOL_ERR")"; then
+    log_fault="the account id could not be read: $(tool_said)"
+  elif [[ ! "$account" =~ ^[0-9]{12}$ ]]; then
+    log_fault="the account id could not be read: AWS answered '${account}'"
+  elif ! "$AWS_BIN" s3 ls "s3://${LOG_BUCKET}/AWSLogs/${account}/" --recursive "${AWS_ARGS[@]}" > "$listing" 2> "$TOOL_ERR" \
+      && [[ -s "$TOOL_ERR" || -s "$listing" ]]; then
+    # An empty prefix exits non-zero too, but prints nothing at all.
+    log_fault="s3://${LOG_BUCKET} could not be listed: $(tool_said)"
+  else
+    count="$(grep -c . "$listing" || [[ $? == 1 ]])"
+  fi
+  if [[ -n "$log_fault" ]]; then
+    printf '  FAIL  %-34s not checked\n' "access-log delivery"
+    cr_error "access-log delivery was not checked: ${log_fault}"
+    failures=$((failures + 1))
+  elif [[ "$count" -gt 0 ]]; then
     printf '  PASS  %-34s %s objects\n' "access-log delivery" "$count"
   else
     printf '  FAIL  %-34s no objects under AWSLogs/%s/\n' "access-log delivery" "$account"

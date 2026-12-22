@@ -443,6 +443,96 @@ describe('access key cleanup', () => {
   });
 });
 
+describe('access key cleanup whose delete is refused', () => {
+  const REFUSAL = 'An error occurred (AccessDenied) when calling the DeleteAccessKey operation: not authorized';
+
+  /** A minted key, and an aws that refuses to delete it. */
+  function refusedDelete(before: string[], after: string[], extraEnv?: Record<string, string>) {
+    const refusing = join(stubDir, 'aws-refusing.sh');
+    writeFileSync(refusing, `#!/usr/bin/env bash\necho "${REFUSAL}" >&2\nexit 254\n`, { mode: 0o755 });
+    return runSnippet(
+      [
+        ...before,
+        `IAM_KEY_AWS_BIN=${JSON.stringify(refusing)}`,
+        'IAM_KEY_AKID=AKIAFAKE',
+        'IAM_KEY_USER=footbag-staging-cwagent-publisher',
+        'IAM_KEY_STATE=minted',
+        ...after,
+      ].join('\n'),
+      { extraEnv },
+    );
+  }
+
+  it('is an error in the closing report, with what AWS said, and fails the run', () => {
+    // Defect caught: a live key nobody holds scrolls past mid-stream while the
+    // report the operator reads says nothing of it.
+    const r = refusedDelete(
+      [`source ${JSON.stringify(join(process.cwd(), 'scripts/lib/closing-report.sh'))}`],
+      ['cr_cleanup iam_key_cleanup', 'cr_finish'],
+    );
+    const report = r.stderr.slice(r.stderr.lastIndexOf('Closing report'));
+    expect(r.status).toBe(1);
+    expect(report).toContain('Errors (1):');
+    expect(report).toContain('AKIAFAKE');
+    expect(report).toContain('footbag-staging-cwagent-publisher');
+    expect(report).toContain(REFUSAL);
+    // Most callers of this library have no such flag.
+    expect(r.stderr).not.toContain('--reissue');
+  });
+
+  it('says the same on stderr for a caller with no closing report, keeping its exit status', () => {
+    const r = refusedDelete([], ['trap iam_key_cleanup EXIT', 'exit 130']);
+    expect(r.status).toBe(130);
+    expect(r.stderr).toMatch(/^ERROR: .*AKIAFAKE.*may still be live/m);
+    expect(r.stderr).toContain(REFUSAL);
+    expect(r.stderr).not.toContain('--reissue');
+  });
+
+  it('prints a removal command that acts as the identity the run used', () => {
+    // Defect caught: the operator pastes the command into a shell whose own
+    // default is another identity, so the live key is not removed, or the
+    // command acts in an account the run never touched. The printed command is
+    // run against a recorder, so its quoting is proved as well as its words.
+    const target = [
+      'iam', 'delete-access-key',
+      '--user-name', 'footbag-staging-cwagent-publisher',
+      '--access-key-id', 'AKIAFAKE',
+    ];
+    const cases = [
+      {
+        name: 'the profile the caller named',
+        before: ["IAM_KEY_AWS_ARGS=(--profile 'ops $HOME profile')"],
+        env: { AWS_PROFILE: 'shell-default', AWS_ACCESS_KEY_ID: '' },
+        identity: ['--profile', 'ops $HOME profile'],
+      },
+      {
+        name: 'the profile the run exported for itself',
+        before: ['export AWS_PROFILE=footbag-operator'],
+        env: { AWS_PROFILE: '', AWS_ACCESS_KEY_ID: '' },
+        identity: ['--profile', 'footbag-operator'],
+      },
+      {
+        // Key material in the shell outranks a profile variable, and the shell
+        // the command is pasted into still carries it.
+        name: 'key material in the shell',
+        before: [],
+        env: { AWS_PROFILE: 'shell-default', AWS_ACCESS_KEY_ID: 'AKIAFAKE' },
+        identity: [],
+      },
+    ];
+    for (const c of cases) {
+      const r = refusedDelete(c.before, ['iam_key_cleanup'], c.env);
+      const printed = /^ {2}aws iam delete-access-key(?:.*\\\n)+.*$/m.exec(r.stderr)?.[0] ?? '';
+      const ran = spawnSync('bash', ['-c', `aws() { printf '%s\\n' "$@"; }\n${printed}`], {
+        encoding: 'utf-8',
+        ...SPAWN_GUARD,
+      });
+      expect(ran.stdout.trim().split('\n'), `${c.name}: ${r.stderr}`).toEqual([...target, ...c.identity]);
+      for (const line of printed.split('\n')) expect(line.length, line).toBeLessThan(80);
+    }
+  });
+});
+
 describe('access key retirement', () => {
   const TWO_KEYS = 'AKIAOLD\\tActive\\nAKIANEW\\tActive\\n';
   const OLD_INACTIVE = 'AKIAOLD\\tInactive\\nAKIANEW\\tActive\\n';

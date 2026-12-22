@@ -785,6 +785,59 @@ describe('onboard-dev-tester.sh — the delivery is placed before its key counts
   });
 });
 
+describe('onboard-dev-tester.sh — a key it could not withdraw', () => {
+  /** A re-onboarding whose placement fails, and whose key IAM then refuses to delete. */
+  function stopWithTheKeyLeftLive() {
+    writeFileSync(join(dir, 'user'), '');
+    writeFileSync(join(dir, 'policy'), '');
+    writeFileSync(join(dir, 'place-fails'), '');
+    writeFileSync(join(dir, 'unreadable-delete-access-key'), '');
+    const r = runInTerminal('APPLY\n');
+    rmSync(join(dir, 'place-fails'));
+    rmSync(join(dir, 'unreadable-delete-access-key'));
+    return r;
+  }
+
+  it('lists the live key in the closing report, with the re-run that retires it', () => {
+    // Defect caught: the report told the operator to re-run the same command,
+    // which finds the live key and stops short of placing anything.
+    const r = stopWithTheKeyLeftLive();
+    expect(r.status).toBe(1);
+    const report = closingReport(r.out);
+    expect(report).toMatch(new RegExp(`${MINTED_KEY_ID}.*may still be live`));
+    expect(report).toContain('AccessDenied');
+    expect(report).toContain('--reissue');
+    expect(report).not.toMatch(/re-run the same command to finish/);
+  });
+
+  it('never tells the next run that a sealed file was placed, and names the way to finish', () => {
+    // Defect caught: with nothing on the host, the re-run took the live key as
+    // proof of the delivery, so the newcomer was sent to fetch a file that never
+    // existed.
+    stopWithTheKeyLeftLive();
+    expect(existsSync(SEALED())).toBe(false);
+    const again = runInTerminal('APPLY\n');
+    expect(again.out).not.toMatch(/exists only once a sealed file has been placed/);
+    const unproven = closingReport(again.out).split('Not proven:')[1] ?? '';
+    expect(unproven).toMatch(/sealed file was placed/);
+    expect(unproven).toContain('--reissue');
+
+    const reissued = runInTerminal('APPLY\n', args({}, ['--reissue']));
+    expect(reissued.status, reissued.out).toBe(0);
+    expect(existsSync(SEALED())).toBe(true);
+  });
+
+  it('asks only for the same command again when the key was withdrawn', () => {
+    writeFileSync(join(dir, 'place-fails'), '');
+    const r = runInTerminal('APPLY\n');
+    expect(r.status).toBe(1);
+    const report = closingReport(r.out);
+    expect(report).toMatch(/re-run the same command to finish/);
+    expect(report).not.toContain('--reissue');
+    expect(report).not.toContain('still be live');
+  });
+});
+
 describe('onboard-dev-tester.sh — the IAM identity it makes', () => {
   it('creates the user under the path the role trusts, with the ownership tags', () => {
     const r = runInTerminal('APPLY\n');

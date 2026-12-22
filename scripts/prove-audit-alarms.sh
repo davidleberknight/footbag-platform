@@ -43,9 +43,9 @@
 #      footbag-production-backup-protection-changed, then re-sets that
 #      bucket's public access block to the four blocks it already reads,
 #      which changes nothing and fires footbag-production-backup-access-changed
-#   9  waits for each of the six alarms to reach ALARM and then OK in its own
-#      history after the run began, then reads from AWS, for both
-#      environments, that each finding rule (GuardDuty and Access Analyzer in
+#   9  waits for each of the six alarms to reach ALARM and then OK, in that
+#      order, in its own history after the triggers began, then reads from
+#      AWS, for both environments, that each finding rule (GuardDuty and Access Analyzer in
 #      each of us-east-1 and us-west-2) handed its topic at least one
 #      finding with no failed invocation, that each alarm topic (-alarms, and
 #      -alarms-usw2 in us-west-2) counted no failed notification, and that
@@ -61,6 +61,9 @@
 #     touch if it reads anything else, and that bucket's public access block,
 #     which it sets to the four blocks it already reads and refuses to touch
 #     unless all four read on.
+#   - Trigger anything while one of the six alarms does not read OK, as after an
+#     apply or an earlier run: an alarm already firing cannot show that its
+#     trigger raised it. Wait until all six read OK, then run again.
 #   - Leave a probe behind. Every probe it created is removed on every exit
 #     path, including an interrupt: the policy and alarm deleted, the queues
 #     deleted, the key's alias deleted, the key disabled and scheduled for
@@ -195,7 +198,6 @@ source "${REPO_ROOT}/scripts/lib/alarm-notice.sh"
 
 STAMP="$(date -u +%Y%m%d%H%M%S)"
 PROBE="footbag-staging-probe-${STAMP}"
-STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # ── Precondition: the retention the run will re-set ──────────────────────────
 retention="$(aws_q logs describe-log-groups --log-group-name-prefix "$TRAIL_LOG_GROUP" \
@@ -290,6 +292,18 @@ done
 if ! confirm_from_tty "Type 'APPLY' to create the footbag-staging-probe-* probes, re-set the trail log retention to ${EXPECTED_RETENTION} days, re-set ${BACKUP_BUCKET}'s versioning to Enabled and its public access block to all four on, and request a GuardDuty sample finding: " "APPLY"; then
   cr_die "aborted before any change. Nothing was changed."
 fi
+
+# ── Precondition: every alarm at rest ────────────────────────────────────────
+# Read after the confirmation, which can wait at the terminal for any length of
+# time, so the states are the ones the triggers meet. The outcomes are judged
+# only from what happens after this.
+for alarm in "${AUDIT_ALARMS[@]}"; do
+  state="$(aws_q cloudwatch describe-alarms --alarm-names "$alarm" \
+    --query 'MetricAlarms[0].StateValue' --output text)" || cr_die "could not read alarm ${alarm}'s state: $(aws_err). Nothing was changed."
+  [[ "$state" == "OK" ]] \
+    || cr_die "alarm ${alarm} reads '${state}', not OK, so this run could not show that its trigger raised it; wait until all six audit alarms read OK, then run again. Nothing was changed."
+done
+STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # ── Cleanup of every probe, registered before each is created ────────────────
 POLICY_ARN=""
@@ -438,14 +452,22 @@ west_analyzer="$(aws_q accessanalyzer list-analyzers --region "$BACKUP_REGION" -
   || cr_error "no active account analyzer in ${BACKUP_REGION}; apply the shared tree with apply-account-baseline.sh"
 finding_seen=0
 west_finding_seen=0
-declare -A fired=() cleared=()
+# An alarm fired once its history, read oldest first, holds a change to ALARM,
+# and cleared once a change to OK follows it. A failed read says nothing about
+# the alarm: it is read again, and reported as a failed read if the wait ends on it.
+declare -A fired=() cleared=() unread=()
 while :; do
   for alarm in "${AUDIT_ALARMS[@]}"; do
     [[ -n "${cleared[$alarm]:-}" ]] && continue
-    states="$(aws_q cloudwatch describe-alarm-history --alarm-name "$alarm" --history-item-type StateUpdate \
-      --start-date "$STARTED" --query 'AlarmHistoryItems[].HistorySummary' --output text)" || states=""
+    if ! states="$(aws_q cloudwatch describe-alarm-history --alarm-name "$alarm" --history-item-type StateUpdate \
+        --scan-by TimestampAscending --start-date "$STARTED" \
+        --query 'AlarmHistoryItems[].HistorySummary' --output text)"; then
+      unread[$alarm]="could not read alarm ${alarm}'s history: $(aws_err)"
+      continue
+    fi
+    unread[$alarm]=""
     [[ "$states" == *"to ALARM"* ]] && fired[$alarm]=1
-    [[ -n "${fired[$alarm]:-}" && "$states" == *"ALARM to OK"* ]] && cleared[$alarm]=1
+    [[ "$states" == *"to ALARM"*"to OK"* ]] && cleared[$alarm]=1
   done
   if (( ! finding_seen )); then
     count="$(aws_q accessanalyzer list-findings --analyzer-arn "$analyzer" \
@@ -465,6 +487,8 @@ done
 for alarm in "${AUDIT_ALARMS[@]}"; do
   if [[ -n "${cleared[$alarm]:-}" ]]; then
     cr_proved "${alarm} fired on its trigger and cleared"
+  elif [[ -n "${unread[$alarm]:-}" ]]; then
+    cr_error "${unread[$alarm]}"
   elif [[ -n "${fired[$alarm]:-}" ]]; then
     cr_error "${alarm} fired but did not clear within ${WAIT_MINUTES} minutes"
   else

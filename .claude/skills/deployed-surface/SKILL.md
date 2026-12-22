@@ -36,6 +36,8 @@ A full-surface audit that must prove it accounted for every candidate may also m
 
 Designed-but-not-deployed, future, and documented-deferred are status facts. A not-yet-built feature is never reported as a gap; reporting one is the error the source-of-truth order and the private tracker exist to prevent.
 
+This covers only what is marked for a later version or recorded in the tracker. Release Scope in `docs/USER_STORIES.md` ships everything else at launch, so any other requirement nothing carries out, a general rule included, is a gap.
+
 ## Every deployed path maps to a named story
 
 Every deployed surface traces upward to a descriptively-named user story in `docs/USER_STORIES.md`, or, for a background job, to its story in `docs/BACKGROUND_JOBS.md`. A deployed feature that lands in "runtime feature without a story id" is therefore a coverage gap the review surfaces: write the missing story, or, if the surface is genuinely unintended, remove it. Legacy data-pipeline surfaces anchor on the pipeline validation gates in `docs/TESTING.md` (the migration and onboarding testing section) instead of a user story.

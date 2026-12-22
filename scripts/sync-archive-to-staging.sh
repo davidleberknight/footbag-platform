@@ -13,7 +13,7 @@
 # accepted the other would be one that writes production from staging.
 #
 # The copy is server-side. `aws s3 sync` between two s3:// locations copies each
-# object with the S3 CopyObject call, so the bytes move inside S3 and never pass
+# object with S3's own copy calls, so the bytes move inside S3 and never pass
 # through the workstation running this; the capture's pages carry old member
 # contact details and have no business landing on a laptop on the way.
 #
@@ -37,22 +37,33 @@
 #      staging with an empty or unread production would empty staging.
 #   4. A typed APPLY, read from the terminal, after the summary of what changes.
 #      --dry-run asks nothing, because it changes nothing.
-#   5. After the sync, staging's keys and sizes outside _gate/ equal
-#      production's, and both of staging's gate pages are still there. Anything
-#      else withholds the invalidation.
+#   5. After the sync, each key both hold with different content is copied
+#      again: `aws s3 sync` takes a same-size key only when production's copy is
+#      the newer, so it skips a page edited on staging to the same size. Then
+#      staging's keys, sizes and content outside _gate/ equal production's, and
+#      both of staging's gate pages are still there. Anything else withholds
+#      the invalidation.
 #   6. One invalidation of /* on staging's archive distribution, a wait until
 #      it completes, then the edge proof,
 #      scripts/verify-archive-edge.sh --target staging.
 #
-# A re-run copies only what differs and proves the same outcome, so a run cut
-# short is finished by running it again.
+# How content is compared without downloading any: equal ETags are equal
+# content. Different ETags are not by themselves different content, since the
+# ETag of an object written in parts depends on how it was split, so those keys
+# are compared by the whole-object checksum S3 stores with each. An object with
+# nothing comparable stored is copied again on every run, named as not proved,
+# and the run ends with status 3. An object's headers, such as its content type,
+# are copied with it but not compared.
+#
+# A run cut short is finished by running it again, which proves the same outcome.
 #
 # Usage:
 #   bash scripts/sync-archive-to-staging.sh              # replace staging, then prove it
 #   bash scripts/sync-archive-to-staging.sh --dry-run    # list what would change
 #
 # Flags:
-#   --dry-run   Print what a sync would copy and delete, and change nothing.
+#   --dry-run   Print what a sync would copy and delete, and every key to be copied
+#               again for its content, and change nothing.
 #   -h, --help  This text.
 #
 # The edge proof signs with staging's archive signing key,
@@ -112,6 +123,8 @@ if [[ ! -r "$SIGNING_KEY" ]]; then
   cr_die "staging's archive signing key is not readable: ${SIGNING_KEY}"
 fi
 
+command -v jq >/dev/null 2>&1 || cr_die "jq is needed to read the bucket listings"
+
 # ---- 1. Identity --------------------------------------------------------------
 
 aws_profile_ensure || cr_die "could not settle the AWS identity this run copies as"
@@ -149,17 +162,99 @@ if ! "$AWS_BIN" s3api head-object --bucket "$SOURCE_BUCKET" --key index.html >/d
   cr_die "production's archive has no landing page (s3://${SOURCE_BUCKET}/index.html): $(tail -n 1 "${WORK_DIR}/head_source.err"). Replacing staging with it would empty staging; nothing was copied."
 fi
 
-# `aws s3 ls --recursive` lines are date, time, size, key. Prints one
-# "key<TAB>size" line per object outside _gate/, sorted, so two buckets compare
-# as two files. The ls must succeed: a failed listing is not an empty bucket.
+count_lines() { grep -c '' "$1" || [[ $? == 1 ]]; }
+
+# Prints a file of keys, indented, up to a limit.
+show_keys() {
+  local file="$1" limit="$2" count
+  count="$(count_lines "$file")"
+  head -n "$limit" "$file" | sed 's/^/  /'
+  if (( count > limit )); then echo "  ... and $((count - limit)) more"; fi
+}
+
+# Writes one "key<TAB>size<TAB>ETag" line per object outside _gate/, sorted by
+# key, so two buckets compare as two files. The listing must succeed: a failed
+# one is not an empty bucket. It is read as JSON because the CLI then applies
+# --query once, to all pages together, and an odd character in a key arrives
+# unambiguous. @tsv escapes such a key onto one line, and raw_key undoes that.
 list_outside_gate() {
   local bucket="$1" out="$2" raw="${2}.raw"
-  if ! "$AWS_BIN" s3 ls "s3://${bucket}" --recursive > "$raw" 2> "${raw}.err"; then
+  if ! "$AWS_BIN" s3api list-objects-v2 --bucket "$bucket" \
+      --query 'Contents[].[Key,Size,ETag]' --output json > "$raw" 2> "${raw}.err"; then
     cr_die "could not list s3://${bucket}: $(grep -v '^[[:space:]]*$' "${raw}.err" | tail -n 1 || [[ $? == 1 ]])"
   fi
-  sed -nE 's/^[0-9-]+ [0-9:]+ +([0-9]+) (.*)$/\2\t\1/p' "$raw" \
-    | { grep -v '^_gate/' || [[ $? == 1 ]]; } \
-    | LC_ALL=C sort > "$out"
+  jq -r '(. // [])[] | select(.[0] | startswith("_gate/") | not)
+         | [.[0], .[1], (.[2] | gsub("\""; ""))] | @tsv' "$raw" 2> "${raw}.err" \
+    | LC_ALL=C sort -t $'\t' -k1,1 > "$out" \
+    || cr_die "could not read the listing of s3://${bucket}: $(tail -n 1 "${raw}.err")"
+}
+
+# Sets RAW_KEY to the key itself from a listing line's escaped form.
+raw_key() { printf -v RAW_KEY '%b' "$1"; }
+
+# Writes one object's facts, its stored checksum among them. Run in the
+# background, so a failure is left as a file for the caller to find.
+head_object() {
+  "$AWS_BIN" s3api head-object --bucket "$1" --key "$2" --checksum-mode ENABLED \
+    --output json > "$3" 2> "${3}.err" < /dev/null || : > "${3}.failed"
+}
+
+# Whether two objects hold the same content: same, differ or unknown. Only a
+# FULL_OBJECT checksum is of the bytes whatever the parts were, and an ETag is
+# the content's MD5 only for a single-part object under AES256.
+CONTENT_VERDICT='
+  def sums: if .ChecksumType == "FULL_OBJECT"
+    then with_entries(select((.key | startswith("Checksum")) and .key != "ChecksumType"))
+    else {} end;
+  def md5: .ServerSideEncryption == "AES256" and (.ETag | test("^\"[0-9a-f]{32}\"$"));
+  .[0] as $s | .[1] as $d | ($s | sums) as $a | ($d | sums) as $b
+  | [$a | keys[] | select($b[.] != null)] as $shared
+  | if $s.ContentLength != $d.ContentLength then "differ"
+    elif $s.ETag == $d.ETag then "same"
+    elif ($shared | length) > 0 then
+      (if all($shared[]; $a[.] == $b[.]) then "same" else "differ" end)
+    elif ($s | md5) and ($d | md5) then "differ"
+    else "unknown" end'
+
+# From two listings, writes the keys both hold whose content differs to
+# <out>.differ, and those nothing stored can settle to <out>.unknown.
+compare_content() {
+  local out="$3" heads="${3}.heads" key n side verdict
+  LC_ALL=C join -t $'\t' "$1" "$2" > "${out}.both"
+  awk -F '\t' '$2 != $4 { print $1 }' "${out}.both" > "${out}.differ"
+  awk -F '\t' '$2 == $4 && $3 != $5 { print $1 }' "${out}.both" > "${out}.ask"
+  : > "${out}.unknown"
+  [[ -s "${out}.ask" ]] || return 0
+  echo "Comparing $(count_lines "${out}.ask") same-size object(s) whose ETags differ by their stored checksums ..."
+  rm -rf "$heads"
+  mkdir "$heads"
+  n=0
+  while IFS= read -r key; do
+    n=$((n + 1))
+    raw_key "$key"
+    head_object "$SOURCE_BUCKET" "$RAW_KEY" "${heads}/${n}.production" &
+    head_object "$DEST_BUCKET" "$RAW_KEY" "${heads}/${n}.staging" &
+    # Eight keys at a time: the archive holds thousands of files large enough
+    # to be written in parts, too many to ask about one by one.
+    if (( n % 8 == 0 )); then wait; fi
+  done < "${out}.ask"
+  wait
+  n=0
+  while IFS= read -r key; do
+    n=$((n + 1))
+    for side in production staging; do
+      if [[ -e "${heads}/${n}.${side}.failed" ]]; then
+        cr_die "could not read ${key} on the ${side} side to compare it: $(grep -v '^[[:space:]]*$' "${heads}/${n}.${side}.err" | tail -n 1 || [[ $? == 1 ]]). NOT invalidating; a re-run compares again."
+      fi
+    done
+    verdict="$(jq -rs "$CONTENT_VERDICT" "${heads}/${n}.production" "${heads}/${n}.staging")" \
+      || cr_die "could not read what S3 answered about ${key}. NOT invalidating; a re-run compares again."
+    case "$verdict" in
+      same) ;;
+      differ) printf '%s\n' "$key" >> "${out}.differ" ;;
+      *) printf '%s\n' "$key" >> "${out}.unknown" ;;
+    esac
+  done < "${out}.ask"
 }
 
 list_outside_gate "$SOURCE_BUCKET" "${WORK_DIR}/source_before.txt"
@@ -168,9 +263,9 @@ cut -f1 "${WORK_DIR}/source_before.txt" > "${WORK_DIR}/source_keys.txt"
 cut -f1 "${WORK_DIR}/dest_before.txt" > "${WORK_DIR}/dest_keys.txt"
 REMOVED_KEYS="${WORK_DIR}/removed_keys.txt"
 LC_ALL=C comm -13 "${WORK_DIR}/source_keys.txt" "${WORK_DIR}/dest_keys.txt" > "$REMOVED_KEYS"
-SOURCE_COUNT="$(grep -c '' "${WORK_DIR}/source_before.txt" || [[ $? == 1 ]])"
-DEST_COUNT="$(grep -c '' "${WORK_DIR}/dest_before.txt" || [[ $? == 1 ]])"
-REMOVED_COUNT="$(grep -c '' "$REMOVED_KEYS" || [[ $? == 1 ]])"
+SOURCE_COUNT="$(count_lines "${WORK_DIR}/source_before.txt")"
+DEST_COUNT="$(count_lines "${WORK_DIR}/dest_before.txt")"
+REMOVED_COUNT="$(count_lines "$REMOVED_KEYS")"
 
 # The head-object above proves the landing page answers; this proves the listing
 # the sync's --delete acts on was read and parsed. An empty listing, or one in a
@@ -183,10 +278,17 @@ fi
 echo "Production archive  s3://${SOURCE_BUCKET}  ${SOURCE_COUNT} objects outside _gate/"
 echo "Staging archive     s3://${DEST_BUCKET}  ${DEST_COUNT} objects outside _gate/"
 echo "Staging keys production does not hold, to be removed: ${REMOVED_COUNT}"
-if [[ "$REMOVED_COUNT" -gt 0 ]]; then
-  head -20 "$REMOVED_KEYS" | sed 's/^/  /'
-  [[ "$REMOVED_COUNT" -gt 20 ]] && echo "  ... and $((REMOVED_COUNT - 20)) more"
-fi
+show_keys "$REMOVED_KEYS" 20
+compare_content "${WORK_DIR}/source_before.txt" "${WORK_DIR}/dest_before.txt" "${WORK_DIR}/before"
+DIFFER_COUNT="$(count_lines "${WORK_DIR}/before.differ")"
+UNKNOWN_COUNT="$(count_lines "${WORK_DIR}/before.unknown")"
+# A dry run exists to be read, so it names every one of these keys.
+KEY_LIMIT=20
+if [[ "$DRY_RUN" -eq 1 ]]; then KEY_LIMIT="$SOURCE_COUNT"; fi
+echo "Keys both hold with different content, to be copied again: ${DIFFER_COUNT}"
+show_keys "${WORK_DIR}/before.differ" "$KEY_LIMIT"
+echo "Keys both hold whose content cannot be compared, to be copied again: ${UNKNOWN_COUNT}"
+show_keys "${WORK_DIR}/before.unknown" "$KEY_LIMIT"
 
 # ---- 4. The sync --------------------------------------------------------------
 
@@ -197,16 +299,16 @@ SYNC_WARNINGS='^warning:'
 # other headers the edge serves, and no object tags. Production's capture
 # objects carry none, and staging's IAM controls read the tag Terraform puts on
 # its own gate pages, so a tag must never arrive on staging by way of a copy.
+COPY_ARGS=(--copy-props metadata-directive --no-progress)
 SYNC_ARGS=(
   s3 sync "s3://${SOURCE_BUCKET}/" "s3://${DEST_BUCKET}/"
   --exclude "_gate/*"
   --delete
-  --copy-props metadata-directive
-  --no-progress
+  "${COPY_ARGS[@]}"
 )
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
-  echo "DRY RUN (--dry-run): listing what a sync would copy and delete."
+  echo "DRY RUN (--dry-run): listing what a sync would copy and delete, beyond the keys to be copied again above."
   dry_rc=0
   "$AWS_BIN" "${SYNC_ARGS[@]}" --dryrun > "${WORK_DIR}/dryrun.txt" 2>&1 || dry_rc=$?
   tail -20 "${WORK_DIR}/dryrun.txt"
@@ -225,13 +327,14 @@ echo ""
 echo "About to replace staging's Legacy Archive with production's:"
 echo "  from          s3://${SOURCE_BUCKET} (${SOURCE_COUNT} objects outside _gate/)"
 echo "  to            s3://${DEST_BUCKET}, ${REMOVED_COUNT} key(s) production lacks DELETED"
+echo "  copied again  ${DIFFER_COUNT} key(s) with different content, ${UNKNOWN_COUNT} that cannot be compared"
 echo "  untouched     _gate/ on both sides"
 echo "  distribution  ${DEST_DIST_ID}, the whole cache invalidated (/*)"
 if ! confirm_from_tty "Type APPLY to replace staging's archive: " "APPLY"; then
   cr_die "Not confirmed; nothing was copied, deleted, or invalidated."
 fi
 
-echo "Copying inside S3 (CopyObject); nothing is downloaded to this machine ..."
+echo "Copying inside S3; nothing is downloaded to this machine ..."
 SYNC_START="$(date +%s)"
 sync_rc=0
 "$AWS_BIN" "${SYNC_ARGS[@]}" > "${WORK_DIR}/sync.txt" 2>&1 || sync_rc=$?
@@ -244,15 +347,47 @@ echo "Sync complete in $(( $(date +%s) - SYNC_START ))s: $(grep -c '' "${WORK_DI
 # ---- 5. Staging now equals production ------------------------------------------
 
 # The outcome, not the invocation: a sync that exited 0 has not shown that
-# staging holds production's capture. Keys and sizes are compared, outside
-# _gate/, from fresh listings of both.
-list_outside_gate "$SOURCE_BUCKET" "${WORK_DIR}/source_after.txt"
-list_outside_gate "$DEST_BUCKET" "${WORK_DIR}/dest_after.txt"
+# staging holds production's capture. Keys, sizes and content are compared,
+# outside _gate/, and always from fresh listings of both, so an edit made to
+# production meanwhile is seen.
+read_both_again() {
+  list_outside_gate "$SOURCE_BUCKET" "${WORK_DIR}/source_after.txt"
+  list_outside_gate "$DEST_BUCKET" "${WORK_DIR}/dest_after.txt"
+  compare_content "${WORK_DIR}/source_after.txt" "${WORK_DIR}/dest_after.txt" "${WORK_DIR}/after"
+}
+read_both_again
+COPY_AGAIN="${WORK_DIR}/copy_again.txt"
+cat "${WORK_DIR}/after.differ" "${WORK_DIR}/after.unknown" > "$COPY_AGAIN"
+if [[ -s "$COPY_AGAIN" ]]; then
+  echo "Copying again $(count_lines "$COPY_AGAIN") key(s) the sync left with different or uncomparable content ..."
+  copy_rc=0
+  # One by one, because a sync filter would read *, ? and [ in a key as a pattern.
+  while IFS= read -r key; do
+    raw_key "$key"
+    "$AWS_BIN" s3 cp "s3://${SOURCE_BUCKET}/${RAW_KEY}" "s3://${DEST_BUCKET}/${RAW_KEY}" \
+      "${COPY_ARGS[@]}" >> "${WORK_DIR}/copy_again.log" 2>&1 < /dev/null || copy_rc=$?
+  done < "$COPY_AGAIN"
+  cr_harvest --errors "$SYNC_ERRORS" --warnings "$SYNC_WARNINGS" "s3 cp" "${WORK_DIR}/copy_again.log"
+  if [[ "$copy_rc" -ne 0 ]]; then
+    cr_die "copying again exited ${copy_rc}; NOT invalidating. Re-running finishes the copy."
+  fi
+  read_both_again
+fi
+SOURCE_COUNT="$(count_lines "${WORK_DIR}/source_after.txt")"
+UNKNOWN_COUNT="$(count_lines "${WORK_DIR}/after.unknown")"
 fail=0
-if ! diff "${WORK_DIR}/source_after.txt" "${WORK_DIR}/dest_after.txt" > "${WORK_DIR}/diff.txt"; then
+cut -f1,2 "${WORK_DIR}/source_after.txt" > "${WORK_DIR}/source_sizes.txt"
+cut -f1,2 "${WORK_DIR}/dest_after.txt" > "${WORK_DIR}/dest_sizes.txt"
+if ! diff "${WORK_DIR}/source_sizes.txt" "${WORK_DIR}/dest_sizes.txt" > "${WORK_DIR}/diff.txt"; then
   echo "Staging differs from production after the sync (< production, > staging):" >&2
   head -20 "${WORK_DIR}/diff.txt" >&2
   cr_error "staging's archive does not match production's after the sync: $(grep -c '^[<>]' "${WORK_DIR}/diff.txt") differing line(s)"
+  fail=1
+fi
+if [[ -s "${WORK_DIR}/after.differ" ]]; then
+  echo "Keys whose content still differs from production's:" >&2
+  show_keys "${WORK_DIR}/after.differ" 20 >&2
+  cr_error "staging's archive does not match production's after the sync: $(count_lines "${WORK_DIR}/after.differ") key(s) hold different content. If production was edited during the run, a re-run copies the edit."
   fail=1
 fi
 for key in _gate/denied.html _gate/not-found.html; do
@@ -265,6 +400,13 @@ if [[ "$fail" -ne 0 ]]; then
   cr_die "SYNC FAILED verification; NOT invalidating. Investigate before re-running."
 fi
 cr_proved "staging's archive holds exactly production's keys and sizes outside _gate/, and both of staging's gate pages"
+cr_proved "$((SOURCE_COUNT - UNKNOWN_COUNT)) of those ${SOURCE_COUNT} objects hold production's content, by ETag or stored checksum"
+cr_unproved "the objects' headers, such as the content type: copied with each object, not compared"
+if [[ "$UNKNOWN_COUNT" -gt 0 ]]; then
+  echo "Copied again, though nothing S3 stores can compare their content:"
+  show_keys "${WORK_DIR}/after.unknown" "$UNKNOWN_COUNT"
+  cr_unproved "the content of ${UNKNOWN_COUNT} object(s) with no comparable checksum, copied again and listed above, the first being $(head -n 1 "${WORK_DIR}/after.unknown")"
+fi
 
 # ---- 6. Invalidation and the edge proof ----------------------------------------
 
@@ -291,5 +433,9 @@ if ! bash "$EDGE_VERIFIER" --target staging --signing-key "$SIGNING_KEY"; then
 fi
 cr_proved "staging's archive distribution serves the copied capture"
 
-echo "SYNC: staging's archive now holds production's (${SOURCE_COUNT} objects, invalidation ${INVALIDATION_ID})"
+if [[ "$UNKNOWN_COUNT" -gt 0 ]]; then
+  echo "SYNC: staging's archive was replaced from production's (${SOURCE_COUNT} objects, ${UNKNOWN_COUNT} not proved equal, invalidation ${INVALIDATION_ID})"
+  cr_finish_with 3 PENDING
+fi
+echo "SYNC: staging's archive now holds production's content (${SOURCE_COUNT} objects, invalidation ${INVALIDATION_ID})"
 cr_finish

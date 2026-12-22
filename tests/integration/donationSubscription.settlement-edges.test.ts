@@ -378,8 +378,8 @@ describe('a unique violation while booking a renewal', () => {
 describe('a notice after the commit never fails the settled event', () => {
   async function breakContactLookup(): Promise<void> {
     const dbMod = await import('../../src/db/db');
-    const real = dbMod.auth.findMemberForSessionAfterVerify;
-    vi.spyOn(dbMod.auth, 'findMemberForSessionAfterVerify', 'get').mockReturnValue({
+    const real = dbMod.memberBilling.findPayerContact;
+    vi.spyOn(dbMod.memberBilling, 'findPayerContact', 'get').mockReturnValue({
       get: () => { throw new Error('contact lookup unavailable'); },
     } as unknown as typeof real);
   }

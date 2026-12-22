@@ -73,6 +73,12 @@ interface Estate {
   /** Whether GuardDuty's usage read answers with no rows, as a fresh account's does. */
   guardDutyUsageEmpty?: boolean;
   /**
+   * The reasons SES adds an address to the account's suppression list, as text
+   * output prints a list: tab-separated on one line, 'None' when the answer
+   * carries no such field.
+   */
+  suppressedReasons?: string;
+  /**
    * Subcommands whose read does not answer at all (an access denial), as
    * distinct from AWS answering that the thing is absent.
    */
@@ -157,6 +163,7 @@ const HEALTHY: Required<Estate> = {
   detectorIdWest: 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3',
   trailStatus: 'True\tNone',
   guardDutyUsageEmpty: false,
+  suppressedReasons: 'BOUNCE\tCOMPLAINT',
   readFails: [],
 };
 
@@ -283,6 +290,12 @@ function awsStub(estate: Estate): string {
       `  get-usage-statistics) ${
         e.guardDutyUsageEmpty ? "printf ''" : "printf 'S3_DATA_EVENTS\\t0.42\\tUSD\\nCLOUD_TRAIL\\t0.03\\tUSD\\n'"
       } ;;`,
+      // The list belongs to one region, so a read of any region but the one mail
+      // is sent from answers with nothing on it. %b turns the escaped tab back
+      // into the real one the CLI prints.
+      `  get-account) if [[ "$1" == "sesv2" && " $* " == *" --region us-east-1 "* ]]; then printf '%b\\n' ${JSON.stringify(
+        e.suppressedReasons,
+      )}; else echo None; fi ;;`,
       // A real `--output text` pair is tab-separated, and the tab must be a real
       // one, for the reason the Identity Center arm below gives.
       `  get-trail-status) ${
@@ -549,6 +562,29 @@ describe('verify-account-baseline.sh — each control is genuinely checked', () 
     }
   });
 
+  it('fails when the SES suppression list does not cover both bounces and complaints, naming which', () => {
+    // Defect caught: a reason turned off in the console and nothing noticing,
+    // so sends to a dead or complaining mailbox count against the sending
+    // reputation, which the mail design relies on their not doing.
+    for (const held of ['BOUNCE\tCOMPLAINT', 'COMPLAINT\tBOUNCE']) {
+      const ok = run({ suppressedReasons: held });
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(ok.stdout).toMatch(/PASS {2}SES account suppression list covers BOUNCE and COMPLAINT/);
+    }
+    for (const { held, missing, kept } of [
+      { held: 'COMPLAINT', missing: ['BOUNCE'], kept: ['COMPLAINT'] },
+      { held: 'BOUNCE', missing: ['COMPLAINT'], kept: ['BOUNCE'] },
+      { held: '', missing: ['BOUNCE', 'COMPLAINT'], kept: [] },
+      { held: 'None', missing: ['BOUNCE', 'COMPLAINT'], kept: [] },
+    ]) {
+      const r = run({ suppressedReasons: held });
+      expect(r.status, held).toBe(1);
+      for (const reason of missing) expect(r.stderr, held).toMatch(new RegExp(`ERROR: .*suppression list does not cover ${reason}`));
+      for (const reason of kept) expect(r.stderr, held).not.toMatch(new RegExp(`does not cover ${reason}`));
+      expect(r.stdout, held).not.toMatch(/suppression list covers/);
+    }
+  });
+
   it('filters on analyzer type, not just on status', () => {
     // The console offers two kinds and only one answers this question. An
     // unused-access analyzer reports unused roles and permissions, which is
@@ -683,6 +719,7 @@ describe('verify-account-baseline.sh — a read that does not answer is never ab
     ['the public access block', 'get-public-access-block', /could not read the account-level public access block: .*AccessDenied/, /not configured/],
     ['the password policy', 'get-account-password-policy', /could not read the IAM account password policy: .*AccessDenied/, /no IAM account password policy/],
     ['an alternate contact', 'get-alternate-contact', /could not read the OPERATIONS alternate contact: .*AccessDenied/, /GATED/],
+    ['the SES suppression list', 'get-account', /could not read the SES account suppression list: .*AccessDenied/, /suppression list does not cover/],
     ['the Identity Center instances', 'list-instances', /could not read the Identity Center instances: .*AccessDenied/, /no Identity Center instance/],
     ['the job role', 'get-role', /could not read the FootbagDevTester role: .*AccessDenied/, /no FootbagDevTester role yet/],
   ])('lists a failed read of %s as an error with the AWS message, not as absence', (_label, sub, error, absence) => {

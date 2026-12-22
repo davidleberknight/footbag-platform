@@ -25,7 +25,7 @@ it. Any other slice holds one document's sections or one directory's comments.
 
 No source wins by default. Code is evidence of what was built, never of what was intended; a
 design passage can be stale. Text marked `<< V2 SCOPE >>` or `<< V3 SCOPE >>` is a later
-release, and a feature not yet built is never drift. Flag only what changes meaning, never
+release, never drift; any other requirement nothing carries out is a candidate. Flag only what changes meaning, never
 wording or form alone.
 
 Severity: `S1` when code breaks a requirement or decision, the design contradicts itself, an

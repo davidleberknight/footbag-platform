@@ -2,8 +2,8 @@
  * PaymentAdapter: interface + implementations + singleton getter for
  * Stripe-backed payment operations. `createLivePaymentAdapter` wraps the
  * Stripe SDK: hosted Checkout sessions (payment and subscription mode),
- * webhook verification through the shared verifier, and
- * cancel-at-period-end. The API key resolves lazily from SecretsAdapter on
+ * webhook verification through the shared verifier, and subscription
+ * cancellation, at the period end or at once. The API key resolves lazily from SecretsAdapter on
  * first use, so construction never performs network I/O and boot stays off
  * AWS; a Stripe authentication failure discards the cached key and client so
  * the next call picks up a rotated one without a restart.
@@ -188,7 +188,7 @@ export interface StripeRefundSummary {
 // ── Errors ───────────────────────────────────────────────────────────────────
 
 /**
- * Raised by `cancelSubscriptionAtPeriodEnd` when the subscription has already
+ * Raised by either subscription cancellation when the subscription has already
  * ended at the provider, or the provider no longer holds it. The cancel the
  * caller asked for is then already true, so this names an outcome rather than
  * an outage: the caller decides what an ended subscription means for its own
@@ -205,9 +205,10 @@ export class SubscriptionAlreadyEndedError extends Error {
 }
 
 /**
- * Raised when the provider never answered a read within its time limit, as
- * against answering with a refusal. A caller holding a web request open has
- * already spent that limit once, so it should not ask the provider again.
+ * Raised when the provider never answered a checkout request (opening one, or
+ * reading one back) within its time limit, as against answering with a refusal.
+ * A caller holding a web request open has already spent that limit once, so it
+ * should not ask the provider again.
  */
 export class PaymentProviderUnreachableError extends Error {
   constructor(options?: ErrorOptions) {
@@ -227,10 +228,17 @@ const STUB_LEDGER_LONG_AGO = '2000-01-01T00:00:00.000Z';
 // ── Adapter interface ────────────────────────────────────────────────────────
 
 export interface PaymentAdapter {
+  /** Both checkout creates throw PaymentProviderUnreachableError when the
+   *  provider did not answer; any refusal passes through unchanged. */
   createCheckoutSession(opts: OneTimeCheckoutOpts): Promise<CheckoutSessionResult>;
   createSubscriptionCheckoutSession(opts: SubscriptionCheckoutOpts): Promise<CheckoutSessionResult>;
   constructWebhookEvent(rawBody: string | Buffer, signature: string): StripeWebhookEvent;
   cancelSubscriptionAtPeriodEnd(stripeSubscriptionId: string): Promise<void>;
+  /**
+   * End a subscription at once. The provider also stops collecting whatever is
+   * still unpaid on it, so a retry of a failed charge never takes the money.
+   */
+  cancelSubscriptionNow(stripeSubscriptionId: string): Promise<void>;
   /**
    * The address of a checkout session the buyer can still complete, or null
    * once it has expired or been completed. A repeated purchase submit sends the
@@ -344,6 +352,9 @@ export interface StubCheckoutEventOpts {
   settledCurrency?: string;
   /** Emits the settlement with no amount or currency fields at all. */
   omitSettledAmount?: boolean;
+  /** What the buyer was charged when they chose their local currency, in that
+   *  currency's smallest unit. The settlement's own amount stays in dollars. */
+  presentment?: { amount: number; currency: string };
 }
 
 export interface StubSubscriptionEventOpts {
@@ -361,6 +372,10 @@ export interface StubSubscriptionEventOpts {
    *  whose collection an administrator paused in the dashboard, which leaves the
    *  status reading active while nothing is collected. */
   collectionPaused?: boolean;
+  /** Why the provider says a deleted subscription ended: `cancellation_requested`
+   *  when somebody asked for it, `payment_failed` when its retries ran out.
+   *  Defaults to no stated reason. */
+  cancellationReason?: 'cancellation_requested' | 'payment_failed';
   /** The intent an invoice-payment event names as settling the invoice, so a
    *  test can refund that exact charge afterwards. Defaults to a fresh stub id. */
   paymentIntentId?: string;
@@ -672,6 +687,14 @@ function buildStubEventObject(
                 amount_received: checkoutOpts.settledAmountCents ?? session.amountCents,
                 currency: (checkoutOpts.settledCurrency ?? session.currency).toLowerCase(),
               }),
+          ...(checkoutOpts.presentment
+            ? {
+                presentment_details: {
+                  presentment_amount: checkoutOpts.presentment.amount,
+                  presentment_currency: checkoutOpts.presentment.currency.toLowerCase(),
+                },
+              }
+            : {}),
           metadata: meta,
         },
       },
@@ -829,6 +852,7 @@ function buildStubSubscriptionEventObject(
         id: session.stripeSubscriptionId,
         customer: session.stripeCustomerId,
         status: 'canceled',
+        cancellation_details: { reason: opts.cancellationReason ?? null },
         metadata: meta,
       },
     },
@@ -1291,6 +1315,15 @@ export function createStubPaymentAdapter(
         throw new SubscriptionAlreadyEndedError(stripeSubscriptionId);
       }
     },
+    async cancelSubscriptionNow(stripeSubscriptionId) {
+      // The same refusal, and the simulated ledger then holds the subscription
+      // ended, as the provider does the moment it answers.
+      const held = ledgerSubscriptions.get(stripeSubscriptionId);
+      if (held && ENDED_SUBSCRIPTION_STATUSES.has(held.status)) {
+        throw new SubscriptionAlreadyEndedError(stripeSubscriptionId);
+      }
+      if (held) ledgerSubscriptions.set(stripeSubscriptionId, { ...held, status: 'canceled' });
+    },
     isSessionClosed(sessionId) {
       return closedSessions.has(sessionId);
     },
@@ -1456,6 +1489,8 @@ export interface StripeCheckoutSessionCreateParams {
   /** Pinned so the provider's dashboard cannot widen what a checkout offers to a
    *  method that settles days later, which this platform has no path for. */
   payment_method_types?: string[];
+  /** Offers the buyer their local currency beside the dollar price. */
+  adaptive_pricing?: { enabled: boolean };
   /** Unix seconds. Bounds how long an unfinished checkout holds its pending row,
    *  which for a membership is what blocks the member from buying again. */
   expires_at?: number;
@@ -1561,6 +1596,7 @@ export interface StripeClientLike {
   };
   subscriptions: {
     update(id: string, params: { cancel_at_period_end: boolean }): Promise<unknown>;
+    cancel(id: string): Promise<unknown>;
     retrieve(id: string): Promise<StripeSubscriptionLike>;
     list(params: StripeListParams): Promise<StripeListPage<StripeSubscriptionLike>>;
   };
@@ -1744,6 +1780,19 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
     return session.payment_intent?.id ?? null;
   }
 
+  /** Runs one checkout request, naming a provider that never answered it.
+   *  Stripe's client raises the same error for a timeout and a lost connection. */
+  async function answered<T>(request: Promise<T>): Promise<T> {
+    try {
+      return await request;
+    } catch (err) {
+      if (err instanceof Stripe.errors.StripeConnectionError) {
+        throw new PaymentProviderUnreachableError({ cause: err });
+      }
+      throw err;
+    }
+  }
+
   return {
     async createCheckoutSession(opts) {
       return withClient(async (stripe) => {
@@ -1752,10 +1801,14 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
           paymentId: opts.paymentId,
           memberId: opts.memberId,
         });
-        const session = await stripe.checkout.sessions.create({
+        const session = await answered(stripe.checkout.sessions.create({
           mode: 'payment',
           client_reference_id: opts.paymentId,
           payment_method_types: [...CHECKOUT_PAYMENT_METHOD_TYPES],
+          // Prices are in US dollars; the provider offers the buyer their local
+          // currency beside them. Asked for here so it never depends on an
+          // account setting.
+          adaptive_pricing: { enabled: true },
           expires_at: checkoutExpiresAt(new Date()),
           ...(opts.stripeCustomerId ? { customer: opts.stripeCustomerId } : {}),
           line_items: [
@@ -1781,7 +1834,7 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
           // the original session instead of opening a second one. It is an
           // internal identifier and carries no personal data.
           idempotencyKey: `checkout:${opts.paymentId}`,
-        });
+        }));
         if (!session.url) {
           throw new Error(`Stripe checkout session ${session.id} returned no redirect URL`);
         }
@@ -1805,10 +1858,14 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
           memberId: opts.memberId,
           ...(opts.comment !== null ? { comment: opts.comment } : {}),
         });
-        const session = await stripe.checkout.sessions.create({
+        const session = await answered(stripe.checkout.sessions.create({
           mode: 'subscription',
           client_reference_id: opts.paymentId,
           payment_method_types: [...CHECKOUT_PAYMENT_METHOD_TYPES],
+          // Prices are in US dollars; the provider offers the buyer their local
+          // currency beside them. Asked for here so it never depends on an
+          // account setting.
+          adaptive_pricing: { enabled: true },
           expires_at: checkoutExpiresAt(new Date()),
           ...(opts.stripeCustomerId ? { customer: opts.stripeCustomerId } : {}),
           line_items: [
@@ -1832,7 +1889,7 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
           // Same reasoning as the one-time path, keyed on the subscription record
           // id: a retried create must not leave the member with two subscriptions.
           idempotencyKey: `subscription-checkout:${opts.paymentId}`,
-        });
+        }));
         if (!session.url) {
           throw new Error(`Stripe checkout session ${session.id} returned no redirect URL`);
         }
@@ -1888,6 +1945,19 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
       });
     },
 
+    async cancelSubscriptionNow(stripeSubscriptionId) {
+      return withClient(async (stripe) => {
+        try {
+          await stripe.subscriptions.cancel(stripeSubscriptionId);
+        } catch (err) {
+          if (await isSubscriptionAlreadyEndedRefusal(stripe, stripeSubscriptionId, err)) {
+            throw new SubscriptionAlreadyEndedError(stripeSubscriptionId);
+          }
+          throw err;
+        }
+      });
+    },
+
     async deleteCustomer(stripeCustomerId) {
       return withClient(async (stripe) => {
         try {
@@ -1905,16 +1975,8 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
 
     async openCheckoutUrl(sessionId) {
       return withClient(async (stripe) => {
-        try {
-          const session = await stripe.checkout.sessions.retrieve(sessionId);
-          return session.status === 'open' && session.url ? session.url : null;
-        } catch (err) {
-          // Stripe's client raises this for a timeout and a lost connection alike.
-          if (err instanceof Stripe.errors.StripeConnectionError) {
-            throw new PaymentProviderUnreachableError({ cause: err });
-          }
-          throw err;
-        }
+        const session = await answered(stripe.checkout.sessions.retrieve(sessionId));
+        return session.status === 'open' && session.url ? session.url : null;
       });
     },
 

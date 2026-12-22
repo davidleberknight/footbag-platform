@@ -42,10 +42,11 @@ let reconfirm: string;
 function put(name: string, body: string): void {
   fs.writeFileSync(path.join(dir, name), body);
 }
-function metricAlarm(name: string, o: { period?: number; evals?: number; alarmTopics?: string[]; okTopics?: string[] } = {}): void {
+function metricAlarm(name: string, o: { period?: number; evals?: number; namespace?: string; alarmTopics?: string[]; okTopics?: string[] } = {}): void {
   put(`alarm-${name}.json`, JSON.stringify({
     MetricAlarms: [{
       AlarmName: name, Period: o.period ?? 300, EvaluationPeriods: o.evals ?? 1,
+      Namespace: o.namespace ?? 'AWS/Lightsail',
       AlarmActions: o.alarmTopics ?? [SAMPLE_TOPIC], OKActions: o.okTopics ?? [SAMPLE_TOPIC],
     }],
     CompositeAlarms: [],
@@ -417,8 +418,8 @@ describe('--unexplained judges each change to ALARM against the run windows', ()
   const ALARM = 'footbag-production-iam-write';
   const START = '2026-12-10T10:00:00Z';
   const FINISH = '2026-12-10T10:20:00Z';
-  function judge(changeAts: string[], period = 300, evals = 1) {
-    metricAlarm(ALARM, { period, evals });
+  function judge(changeAts: string[], period = 300, evals = 1, namespace?: string) {
+    metricAlarm(ALARM, { period, evals, namespace });
     put(`history-${ALARM}-MetricAlarm-StateUpdate.json`, history([
       ...changeAts.map((at) => stateItem({ alarm: ALARM, state: 'ALARM', at })),
       stateItem({ alarm: ALARM, state: 'OK', at: '2026-12-10T09:00:00.000000-08:00' }),
@@ -451,6 +452,21 @@ describe('--unexplained judges each change to ALARM against the run windows', ()
     const late = judge(['2026-12-10T02:30:01.000000-08:00'], 300, 2);
     expect(late.status, late.out).toBe(1);
     expect(late.out).toContain('outside every run');
+  });
+
+  // Defect caught: an alarm a logged run tripped reported as unexplained
+  // because CloudTrail took minutes to deliver the call to the log group the
+  // alarm counts, an error no re-run clears; or the allowance for that left
+  // without a bound, so a later unrelated change passes.
+  it('allows ten minutes more for an alarm fed by the audit trail, and no longer', () => {
+    const trail = 'Footbag/production/Audit';
+    const late = judge(['2026-12-10T02:35:00.000000-08:00'], 300, 1, trail);
+    expect(late.status, late.out).toBe(0);
+    const past = judge(['2026-12-10T02:35:01.000000-08:00'], 300, 1, trail);
+    expect(past.status, past.out).toBe(1);
+    expect(past.out).toContain(`${ALARM} went to ALARM at 2026-12-10T10:35:01Z, outside every run`);
+    // An alarm on any other metric waits for no trail delivery.
+    expect(judge(['2026-12-10T02:35:00.000000-08:00'], 300, 1, 'Footbag/production/App').status).toBe(1);
   });
 
   // Defect caught: a composite alarm's history read as a metric alarm's,

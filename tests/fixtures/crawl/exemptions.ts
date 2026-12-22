@@ -129,7 +129,17 @@ export const TITLE_FINDING_EXEMPTIONS: readonly FindingExemption[] = [
 ];
 
 /** Findings only the persona sweep raises, recorded rather than fixed here. */
-export const SWEEP_FINDING_EXEMPTIONS: readonly FindingExemption[] = [];
+export const SWEEP_FINDING_EXEMPTIONS: readonly FindingExemption[] = [
+  {
+    oracle: 'shown-but-refused', reason: 'harness-by-design',
+    url: /^\/login$/,
+    via: /^\/$/,
+    problem: /^registrant still onboarding offered a member action and redirected into the wizard/,
+    why: 'The home page renders the same Members card for every viewer, and it opens the login page; '
+      + 'a signed-in registrant who follows it lands on the next outstanding onboarding task, which is '
+      + 'where signing in takes them. A login link first met on any other page is still a finding.',
+  },
+];
 
 /** Sitemap findings recorded rather than fixed here. */
 export const SITEMAP_FINDING_EXEMPTIONS: ReadonlyArray<{ entry: RegExp; problem: RegExp; reason: 'known-defect'; why: string }> = [];

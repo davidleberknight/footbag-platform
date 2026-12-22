@@ -213,6 +213,18 @@ describe('canceling an event', () => {
     expect(one<{ cancel_reason: string }>('SELECT cancel_reason FROM events WHERE id = ?', ev.id).cancel_reason).toBe('Venue flooded');
   });
 
+  // Defect caught: a canceled event's organizers are told it is not public yet,
+  // as though it still might be.
+  it('says an event is not public yet only while it still can be', async () => {
+    const ev = seedEvent({ status: 'draft' });
+    expect((await get(olive, `${ev.base}/manage`)).text).toContain('This event is not public yet.');
+    await post(olive, `${ev.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' });
+    const canceled = await get(olive, `${ev.base}/manage`);
+    expect(canceled.status).toBe(200);
+    expect(canceled.text).not.toContain('This event is not public yet.');
+    expect(canceled.text).not.toContain(`href="${ev.base}"`);
+  });
+
   // Defect caught: an event canceled while awaiting its sanction decision
   // leaves the request sitting in the administrators' queue.
   it('closes the open sanction request of an event awaiting its decision', async () => {

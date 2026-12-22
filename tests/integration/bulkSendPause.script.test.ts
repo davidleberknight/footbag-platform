@@ -12,7 +12,11 @@ describePauseLever(
     configKey: 'bulk_send_paused',
     label: 'bulk-send-pause',
     pausedLine: 'bulk sending on staging: STOPPED',
-    clearLine: 'bulk sending on staging: RELEASING',
+    // The switch is one of the things that can hold bulk mail, so a clear one
+    // names the others and never says mail is going out.
+    clearLine: 'bulk sending on staging: NOT PAUSED\n'
+      + '  This switch is not holding bulk mail. The automatic bounce and complaint halt',
+    clearMustNotSay: [/RELEASING/, /is releasing bulk mail/],
   },
   createScratchDir,
 );

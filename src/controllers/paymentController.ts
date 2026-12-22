@@ -478,20 +478,17 @@ export const paymentController = {
 };
 
 /**
- * Resolves the donation amount from either a suggested-amount choice or the
- * custom-amount field. Shape coercion only: the service owns every bound and
- * every error message, so a garbled value arrives as NaN and is rejected there
- * with the same wording a member sees for any other bad amount.
- */
-/**
  * Selects which of the two amount inputs the member actually used, and hands the
- * raw value to the service. Selection only: the service owns every bound, every
- * precision rule, and every message, so a garbled value arrives there and is
- * refused with the same wording as any other bad amount.
+ * raw value to the service, saying when it is the typed field: that one is
+ * dollars, a suggested choice is cents. Selection only: the service owns every
+ * bound, every precision rule, and every message, so a garbled value arrives
+ * there and is refused with the same wording as any other bad amount.
  */
-function selectDonationAmountInput(form: { amountChoice: string | undefined; customAmount: string }): string {
+function selectDonationAmountInput(
+  form: { amountChoice: string | undefined; customAmount: string },
+): string | { typedDollars: string } {
   if (form.amountChoice !== undefined && form.amountChoice !== 'custom') return form.amountChoice;
-  return form.customAmount;
+  return { typedDollars: form.customAmount };
 }
 
 // Suppress unused-import warnings for types imported for JSDoc clarity. These

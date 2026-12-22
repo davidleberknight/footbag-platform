@@ -32,7 +32,7 @@ question for the maintainer.
 
 ## Run it
 
-1. From the trace, with `C` as the `story-check` skill gives it:
+1. From the trace, with `C` and `L` as the `story-check` skill gives them:
 
    ```
    npx tsx scripts/bug-hunt-inventory.ts --inventory --from C/trace.json --out C/inventory.json
@@ -48,7 +48,7 @@ question for the maintainer.
    ```
    Workflow({ name: 'bug-hunt-stages', args: { packs: <the packs in C/packs/summary.json>,
      probes: true, devUrl: <the local stack, when it runs>,
-     scratchDir: 'tests/probes', tracked, resultsPath: 'C/hunt.json' } })
+     scratchDir: 'tests/probes', tracked, rulingsPath: 'L', resultsPath: 'C/hunt.json' } })
    ```
 
    Probes sit in `tests/probes/` (gitignored), the one place the test-run guard accepts a throwaway
@@ -57,11 +57,14 @@ question for the maintainer.
 
    Each hunter reads one pack, with only its stories and every ruling but those about other
    files, and probes its own candidates: Sonnet, or Opus for the riskiest code. A fresh Opus agent then tries to disprove every finding the hunter is at least 80% sure of, whatever its severity.
-4. Hunt again, in a pack of its own, any unit returned as not reached, until none is.
+4. Hunt again, in a pack of its own, any unit returned as not reached, and again whole any pack in
+   `missing` (it returned nothing) or `short` (it answered for fewer units than it holds), until
+   none is left.
 5. Add what stands in `C/hunt.json` to `C/findings.json`, each with an `id`, its `story` and its
    `severity` in lower case, which the script requires. Check any finding that has no failing probe, and settle every lead,
    those `BUGS.md` files under this topic included, by the step it names: real, or dropped. A claim about what a visitor
-   sees is confirmed on the rendered page, never from the template.
+   sees is confirmed on the rendered page, never from the template. Put each of its `questions` that
+   the sources do not settle to the maintainer at the next sitting.
 
 ## Limits
 
@@ -88,7 +91,7 @@ Severity is calibrated from what the reproduction showed, not from what the clas
 
 A finding has the shape the `story-check` skill gives, plus `layer`, `location` (file and line, or
 the document section), `class` (a `REFERENCE.md` or `DESIGN.md` category), `trace`, `intent` (what
-the design intends, with its source), `reproduction` (the command or request and what it returned)
+the design intends, with its source, never a label, comment, test or the code), `reproduction` (the command or request and what it returned)
 and `coverage` (the test that covers it, or none). A candidate nobody could reproduce is a lead,
 naming the step that would settle it. The fix recommended is the smallest at the defective layer, one
 to three lines. In `BUGS.md`, which receives only what the topic did not fix, the IDs run on from
@@ -100,8 +103,8 @@ These calibrate false positives; they never suppress a verified bug.
 
 - "Hard to read", "file too long", an untyped `any` with no wrong result, performance outside
   category 4.4.47, and matters of taste.
-- Features not built yet, deferred work, the captcha's acceptance criteria, the `legacy_data/`
-  pipeline: status facts or exclusions. A tracked deviation is not a finding; a stale tracker issue is.
+- Features marked for a later version, deferred work a tracked issue records, the captcha's
+  acceptance criteria, the `legacy_data/` pipeline: status facts or exclusions. A tracked deviation is not a finding; a stale tracker issue is.
 - A missing test or gate: a `write-tests` hand-off.
 - Speculative risks with no evidence, unlikely attacks stretched into defects, duplicates, and
   anything that stops mattering after launch.

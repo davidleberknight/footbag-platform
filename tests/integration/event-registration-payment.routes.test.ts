@@ -252,6 +252,28 @@ describe('starting the checkout', () => {
     expect(paymentsOf(m).map((p) => p.status)).toEqual(['pending']);
   });
 
+  // Defect caught: the provider is down as the checkout opens, and the member
+  // gets the site's fault page with no hint to try again.
+  it('answers 503 with a retry hint, writing nothing, when the provider does not answer', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const real = await stub();
+    mod.setPaymentAdapterForTests({
+      ...real,
+      createCheckoutSession: async () => { throw new mod.PaymentProviderUnreachableError(); },
+    });
+    try {
+      const res = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] }));
+      expect(res.status).toBe(503);
+      expect(res.headers['retry-after']).toBe('30');
+    } finally {
+      mod.setPaymentAdapterForTests(real);
+    }
+    expect(paymentsOf(m)).toEqual([]);
+    expect(registrationOf(ev.id, m)).toBeUndefined();
+  });
+
   // Defect caught: a changed registration is charged against the old checkout,
   // or leaves the old checkout open beside the new one.
   it('releases the open checkout when the registration changes, and opens a new one', async () => {
@@ -434,6 +456,23 @@ describe('withdrawing and registering again', () => {
     expect(mailCount('event_registration_confirmed', m)).toBe(0);
   });
 
+  // Defect caught: a member who withdrew opens the payment's page and is told
+  // the registration is confirmed, or will be.
+  it('does not call a withdrawn registration confirmed on its payment page', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    await post(m, `/payments/checkout/${sessionId}/confirm`);
+    const paymentPage = `/payments/success?session_id=${sessionId}`;
+    expect((await get(m, paymentPage)).text).toContain('Your registration is confirmed.');
+
+    await post(m, `/events/${ev.key}/withdraw`, { confirmed: '1' });
+    const after = await get(m, paymentPage);
+    expect(after.status).toBe(200);
+    expect(after.text).not.toContain('Your registration is confirmed.');
+    expect(after.text).toContain('Your registration was canceled.');
+  });
+
   // Defect caught: a member who paid, withdrew and came back is charged a
   // second time, or switches to another type on the first payment.
   it('registers a member who withdrew a paid registration again as that type with no new charge', async () => {
@@ -466,6 +505,183 @@ describe('withdrawing and registering again', () => {
     const reg = registrationOf(ev.id, m)!;
     expect(reg).toMatchObject({ status: 'confirmed', registration_type: 'attendee_supporter' });
     expect(paymentById(reg.payment_id!).status).toBe('canceled');
+  });
+});
+
+describe('the payment page of a registration fee whose event was canceled', () => {
+  // Defect caught: the entry is kept as the record of who entered, so a member
+  // opening their payment is told they hold a place at an event that is off.
+  it('says the event was canceled, and leaves a refund as a refund', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    await post(m, `/payments/checkout/${sessionId}/confirm`);
+    expect((await post(organizer, `/events/${ev.key}/cancel`, { reason: 'Venue lost', confirmed: '1' })).status).toBe(303);
+    expect(registrationOf(ev.id, m)!.status).toBe('confirmed');
+
+    const page = await get(m, `/payments/success?session_id=${sessionId}`);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('This event was canceled.');
+    expect(page.text).not.toContain('Your registration is confirmed.');
+
+    expect((await deliver((await stub()).buildSignedStubRefundEvent(sessionId))).status).toBe(200);
+    const refunded = await get(m, `/payments/success?session_id=${sessionId}`);
+    expect(refunded.text).toContain('This payment was refunded.');
+    expect(refunded.text).not.toContain('This event was canceled.');
+  });
+});
+
+describe('registering or paying while the event is being canceled', () => {
+  /** Cancels the event, running `during` when a checkout is first asked to close; returns every session asked. */
+  async function cancelWhile(ev: SeededEvent, during: (sessionId: string) => Promise<void>): Promise<string[]> {
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const real = await stub();
+    const asked: string[] = [];
+    mod.setPaymentAdapterForTests({
+      ...real,
+      closeCheckoutSession: async (sessionId: string) => {
+        asked.push(sessionId);
+        if (asked.length === 1) await during(sessionId);
+        return real.closeCheckoutSession(sessionId);
+      },
+    });
+    try {
+      expect((await post(organizer, `/events/${ev.key}/cancel`, { reason: 'Venue lost', confirmed: '1' })).status).toBe(303);
+    } finally {
+      mod.setPaymentAdapterForTests(real);
+    }
+    return asked;
+  }
+
+  function canceledAudit(eventId: string): { registrants: number; pending_canceled: number } {
+    return withDb((db) => JSON.parse((db.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'event.canceled' AND entity_id = ?",
+    ).get(eventId) as { metadata_json: string }).metadata_json) as { registrants: number; pending_canceled: number });
+  }
+
+  function cancelNoticeTo(memberId: string): string {
+    return withDb((db) => (db.prepare(
+      "SELECT body_text FROM outbox_emails WHERE template_key = 'event_canceled' AND recipient_member_id = ?",
+    ).get(memberId) as { body_text: string }).body_text);
+  }
+
+  // Defect caught: a member registers while the cancellation waits on the
+  // provider, is never told, and can still pay for a place at a dead event.
+  it('cancels, tells and closes the checkout of a member who registered in the gap', async () => {
+    const [first, second] = [makeMember(), makeMember()];
+    const ev = seedEvent();
+    sessionOf(await post(first, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    let secondSession = '';
+    await cancelWhile(ev, async () => {
+      secondSession = sessionOf(await post(second, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    });
+    for (const m of [first, second]) {
+      const reg = registrationOf(ev.id, m)!;
+      expect(reg, m).toMatchObject({ status: 'canceled', cancel_reason: 'Event canceled' });
+      expect(paymentById(reg.payment_id!).status, m).toBe('canceled');
+      expect(mailCount('event_canceled', m), m).toBe(1);
+    }
+    expect(await (await stub()).openCheckoutUrl(secondSession)).toBeNull();
+    expect(canceledAudit(ev.id)).toMatchObject({ registrants: 2, pending_canceled: 2 });
+  });
+
+  // Defect caught: that member had already paid, or the provider does not
+  // answer the second time, and the payment confirms a place at a dead event or
+  // the failure undoes the cancellation.
+  it('leaves the registration canceled when that member had already paid, and keeps the payment', async () => {
+    const [first, second] = [makeMember(), makeMember()];
+    const ev = seedEvent();
+    sessionOf(await post(first, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const real = await stub();
+    let secondSession = '';
+    const askedAfter: string[] = [];
+    await cancelWhile(ev, async () => {
+      secondSession = sessionOf(await post(second, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+      const mod = await import('../../src/adapters/paymentAdapter');
+      mod.setPaymentAdapterForTests({
+        ...real,
+        closeCheckoutSession: async (sessionId: string) => {
+          askedAfter.push(sessionId);
+          throw new mod.PaymentProviderUnreachableError();
+        },
+      });
+    });
+    expect(askedAfter).toEqual([secondSession]);
+    expect(registrationOf(ev.id, second)!.status).toBe('canceled');
+
+    // The payment's page says why, rather than that the member's own place was
+    // canceled, both while the payment is processing and once it has settled.
+    const paymentPage = async () => (await get(second, `/payments/success?session_id=${secondSession}`)).text;
+    expect(paymentById(registrationOf(ev.id, second)!.payment_id!).status).toBe('pending');
+    expect(await paymentPage()).toContain('This event was canceled.');
+
+    expect((await deliver(real.buildSignedStubWebhookEvent(secondSession))).status).toBe(200);
+    expect(await paymentPage()).toContain('This event was canceled.');
+    const reg = registrationOf(ev.id, second)!;
+    expect(reg.status).toBe('canceled');
+    expect(paymentById(reg.payment_id!).status).toBe('succeeded');
+    expect(mailCount('event_registration_confirmed', second)).toBe(0);
+    expect(mailCount('event_canceled', second)).toBe(1);
+  });
+
+  // Defect caught: a payment that settles before the cancellation commits is
+  // told as unpaid, so the member never learns how a refund is arranged.
+  it('tells a member who paid in the gap how a refund is arranged', async () => {
+    const [payer, unpaid] = [makeMember(), makeMember()];
+    const ev = seedEvent();
+    const session = sessionOf(await post(payer, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    sessionOf(await post(unpaid, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    await cancelWhile(ev, async () => {
+      expect((await deliver((await stub()).buildSignedStubWebhookEvent(session))).status).toBe(200);
+    });
+    expect(paymentById(registrationOf(ev.id, payer)!.payment_id!).status).toBe('succeeded');
+    expect(mailCount('event_canceled', payer)).toBe(1);
+    expect(cancelNoticeTo(payer)).toContain('Treasurer');
+    expect(cancelNoticeTo(unpaid)).not.toContain('Treasurer');
+    expect(canceledAudit(ev.id)).toMatchObject({ registrants: 2, pending_canceled: 1 });
+  });
+
+  // Defect caught: the provider's expiry event for a checkout the cancellation
+  // itself closed lands before it commits, and that member is never told.
+  it('tells a member whose checkout expiry lands before the cancellation commits', async () => {
+    const [first, second] = [makeMember(), makeMember()];
+    const ev = seedEvent();
+    const holder = new Map<string, string>();
+    for (const m of [first, second]) {
+      holder.set(sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] }))), m);
+    }
+    let expired = '';
+    await cancelWhile(ev, async (sessionId) => {
+      expired = holder.get(sessionId)!;
+      // The simulated checkout's way of sending the expiry event.
+      expect((await post(expired, `/payments/checkout/${sessionId}/cancel`)).status).toBe(303);
+    });
+    expect(registrationOf(ev.id, expired)).toMatchObject({ status: 'canceled', cancel_reason: CHECKOUT_EXPIRED });
+    for (const m of [first, second]) expect(mailCount('event_canceled', m), m).toBe(1);
+    expect(canceledAudit(ev.id).registrants).toBe(2);
+  });
+
+  // Defect caught: the checkout is still opening as the cancellation commits,
+  // and its registration is written on an event that is already canceled.
+  it('refuses a registration whose checkout was opening when the event was canceled', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const real = await stub();
+    mod.setPaymentAdapterForTests({
+      ...real,
+      createCheckoutSession: async (opts: Parameters<typeof real.createCheckoutSession>[0]) => {
+        expect((await post(organizer, `/events/${ev.key}/cancel`, { reason: 'Venue lost', confirmed: '1' })).status).toBe(303);
+        return real.createCheckoutSession(opts);
+      },
+    });
+    try {
+      expect((await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] }))).status).toBe(404);
+    } finally {
+      mod.setPaymentAdapterForTests(real);
+    }
+    expect(registrationOf(ev.id, m)).toBeUndefined();
+    expect(paymentsOf(m)).toEqual([]);
   });
 });
 

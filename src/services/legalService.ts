@@ -69,7 +69,7 @@ export interface LegalContent {
 // Static content
 // ---------------------------------------------------------------------------
 
-const LAST_UPDATED = '2026-12-10';
+const LAST_UPDATED = '2026-12-23';
 
 const COMMUNITY_STANDARDS_PATH = '/community-standards';
 const COMMUNITY_STANDARDS_LAST_UPDATED = '2026-11-16';
@@ -177,9 +177,9 @@ const TERMS_SECTION: LegalSection = {
     {
       subheading: 'Payments',
       body: [
-        { text: 'Payments on footbag.org (membership dues, event registration fees and donations) are processed by Stripe and charged in US dollars. footbag.org does not issue refunds itself. If you believe a refund is owed, for example because an event you paid for was canceled, contact ' },
+        { text: 'Payments on footbag.org (membership dues, event registration fees and donations) are priced in US dollars and processed by Stripe. Stripe\'s payment page may also offer your local currency, converted at a rate that includes Stripe\'s fee, and shows the exact amount before you pay. footbag.org does not issue refunds itself. If you believe a refund is owed, for example because an event you paid for was canceled, contact ' },
         { text: 'ifpa-treasurer@footbag.org', email: 'ifpa-treasurer@footbag.org' },
-        { text: ' and the IFPA Treasurer will consider it. A recurring donation renews once a year at the amount you chose; you can cancel it at any time from your payment history page, which stops future charges but does not refund earlier ones.' },
+        { text: ' and the IFPA Treasurer will consider it. A recurring donation renews once a year at the US dollar amount you chose; if you pay in another currency, each year\'s charge is converted at the rate on that day. You can cancel it at any time from your payment history page, which stops future charges but does not refund earlier ones.' },
       ],
     },
     {

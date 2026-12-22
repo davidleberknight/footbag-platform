@@ -9,9 +9,10 @@
  *   - Withdrawal of the member's open suggested matches, which they can no
  *     longer answer (IdentityAccessService performs it, in this transaction)
  *   - The same flag on an unlinked historical record, set or unset
- *   - Deciding that the member's active recurring donations end at the close of
- *     their current period (PaymentService performs each cancellation, after
- *     the marking commits, attributed to the administrator)
+ *   - Deciding that the member's active recurring donations end (PaymentService
+ *     performs each cancellation, after the marking commits, attributed to the
+ *     administrator: at the close of the current period, or at once where the
+ *     latest charge failed)
  *   - Raising the needs-organizer work-queue item for each event the member
  *     was the last living organizer of, and closing those items again when the
  *     marking is reversed
@@ -62,8 +63,8 @@
  * dead_letter in the marking transaction. No email: the platform sends nothing
  * to a member it has marked deceased, which the outbox enqueue gate enforces
  * for every audience. A reversal does not replay the dead-lettered mail. After
- * the marking commits, each active recurring donation is cancelled at period
- * end at the payment provider; a refusal leaves the marking in place, is logged
+ * the marking commits, each active recurring donation is cancelled at the
+ * payment provider; a refusal leaves the marking in place, is logged
  * at error level, and is counted in the result for the administrator. A
  * reversal does not restore a cancelled donation.
  *
@@ -151,8 +152,9 @@ export const deceasedMarkingService = {
    * historical ones cannot disagree about it, and the member is withdrawn from
    * events that have not happened yet, which is the one consumer effect no
    * existing exclusion predicate covers. Each active recurring donation is then
-   * cancelled at the end of its current period, so no further charge falls on
-   * the member's card and the gift already made is kept. Everything else the
+   * cancelled at the end of its current period, or at once where its latest
+   * charge failed, so no further charge falls on the member's card and the
+   * gift already made is kept. Everything else the
    * member leaves behind stays exactly as it is.
    *
    * The provider call cannot sit inside the marking's transaction, so the

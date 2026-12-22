@@ -430,7 +430,6 @@ export const memberDisciplineService = {
     if (committed.row.deleted_at) return { status: 'expelled' };
     const deletion = await getDefaultAccountDeletionService().requestAccountDeletion({
       memberId,
-      recurringDonationChoice: 'cancel',
       byAdmin: { adminMemberId: actorId, reason: decision.reason, notice: 'expelled' },
     });
     switch (deletion.status) {

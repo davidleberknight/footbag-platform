@@ -29,7 +29,11 @@
 # branch's own ref) is a second set of rules nothing holds to a committed copy,
 # so --verify reports each one as a difference and --apply deletes it under
 # the same confirmation, then reads the list back to prove it gone. A ruleset
-# on other branches only, or on tags, is left alone.
+# on other branches only, one that excludes the default branch, or one on tags,
+# is left alone. A wildcard that could match the default branch, in what a
+# ruleset includes or excludes, is not evaluated here: that ruleset is named,
+# whether it reaches the default branch is reported as not proven, and it is
+# never deleted.
 #
 # The repository is the public one this checkout's origin remote names, read
 # when the script runs, so no repository name is written into this tree.
@@ -57,7 +61,9 @@
 #   --yes      with --apply, accept the confirmation without being asked.
 #
 # Exit: 0 the live ruleset matches (or now matches) and no other ruleset reaches
-# the default branch, 1 either is not so or a step failed, 2 usage error.
+# the default branch, 1 either is not so or a step failed, 2 usage error, 3 the
+# live ruleset matches (or now matches), but whether another ruleset reaches the
+# default branch could not be told from its wildcards.
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 #   GITHUB_RULESET_GH_BIN       replaces the gh CLI
@@ -181,34 +187,79 @@ DEFAULT_BRANCH="$(jq -r '.default_branch // empty' "${WORK_DIR}/repo.json")" \
   || cr_die "${REPO} did not come back as JSON."
 [[ -n "$DEFAULT_BRANCH" ]] || cr_die "${REPO} named no default branch."
 
+# Whether a ruleset reaches the default branch: yes, no or unclear. GitHub
+# applies one when an include pattern matches and no exclude pattern does. A
+# pattern is a keyword, a ref, or an fnmatch pattern; one with a wildcard or an
+# escape is only ruled out here, by the text before the first, and is otherwise
+# unclear, so a match is never claimed on this script's own reading of fnmatch.
+REACHES='
+  def hits:
+    if . == "~DEFAULT_BRANCH" or . == "~ALL" or . == $ref then "yes"
+    elif startswith("~") then "unclear"
+    else . as $pattern | sub("[*?\\\\\\[{].*$"; "") as $literal
+      | if $literal != $pattern and ($ref | startswith($literal)) then "unclear" else "no" end
+    end;
+  if .target != "branch" then "no"
+  else ((.conditions.ref_name.include // []) | map(hits)) as $in
+    | ((.conditions.ref_name.exclude // []) | map(hits)) as $out
+    | if ($in | all(. == "no")) or ($out | any(. == "yes")) then "no"
+      elif ($in | any(. == "yes")) and ($out | all(. == "no")) then "yes"
+      else "unclear" end
+  end'
+
 # read_strays: reads every other ruleset from the list read_live just wrote and
 # sets STRAY_IDS to those that reach the default branch, one line each in
-# strays.txt. Run after read_live.
+# strays.txt, and UNCLEAR to how many could not be told, listed in unclear.txt.
+# Run after read_live.
 STRAY_IDS=()
+UNCLEAR=0
 read_strays() {
   local id raw reaches
   STRAY_IDS=()
+  UNCLEAR=0
   : > "${WORK_DIR}/strays.txt"
+  : > "${WORK_DIR}/unclear.txt"
   for id in $(jq -r --arg n "$RULESET_NAME" '.[] | select(.name != $n) | .id' "${WORK_DIR}/list.json"); do
     raw="${WORK_DIR}/other-${id}.json"
     if ! "$GH_BIN" api "repos/${REPO}/rulesets/${id}" > "$raw" 2> "${WORK_DIR}/gh.err"; then
       cr_die "could not read ruleset ${id} of ${REPO}: $(tail -n 1 "${WORK_DIR}/gh.err")"
     fi
-    reaches="$(jq -r --arg ref "refs/heads/${DEFAULT_BRANCH}" \
-      '(.target == "branch") and ((.conditions.ref_name.include // []) | any(. == "~DEFAULT_BRANCH" or . == "~ALL" or . == $ref))' \
-      "$raw")" || cr_die "ruleset ${id} of ${REPO} did not come back as JSON."
-    if [[ "$reaches" != false ]]; then
-      STRAY_IDS+=("$id")
-      jq -r '"  ruleset \(.id), \"\(.name)\", \(.enforcement)"' "$raw" >> "${WORK_DIR}/strays.txt"
-    fi
+    reaches="$(jq -r --arg ref "refs/heads/${DEFAULT_BRANCH}" "$REACHES" "$raw")" \
+      || cr_die "ruleset ${id} of ${REPO} did not come back as JSON."
+    case "$reaches" in
+      no) ;;
+      yes)
+        STRAY_IDS+=("$id")
+        jq -r '"  ruleset \(.id), \"\(.name)\", \(.enforcement)"' "$raw" >> "${WORK_DIR}/strays.txt"
+        ;;
+      *)
+        UNCLEAR=$(( UNCLEAR + 1 ))
+        jq -r '"  ruleset \(.id), \"\(.name)\", \(.enforcement)"' "$raw" >> "${WORK_DIR}/unclear.txt"
+        ;;
+    esac
   done
+}
+
+# Records the rulesets that could not be told, which withholds the claim that
+# no other ruleset reaches the default branch.
+unclear_unproved() {
+  cr_unproved "whether ${UNCLEAR} other ruleset(s) of ${REPO}, listed above, reach ${DEFAULT_BRANCH}: a wildcard decides it. Read each in the repository settings, and delete by hand any that does"
 }
 
 read_live
 read_strays
 DIFFERS=no
 show_diff || DIFFERS=yes
+if (( UNCLEAR > 0 )); then
+  echo "Other rulesets that may reach ${DEFAULT_BRANCH} by a wildcard, which this never deletes:"
+  cat "${WORK_DIR}/unclear.txt"
+fi
 if [[ "$DIFFERS" == no && ${#STRAY_IDS[@]} -eq 0 ]]; then
+  if (( UNCLEAR > 0 )); then
+    cr_proved "the live ${RULESET_NAME} ruleset of ${REPO} matches ${COMMITTED##*/}"
+    unclear_unproved
+    cr_finish_with 3 UNKNOWN
+  fi
   cr_proved "the live ${RULESET_NAME} ruleset of ${REPO} matches ${COMMITTED##*/}, and no other ruleset reaches ${DEFAULT_BRANCH}"
   cr_finish
 fi
@@ -226,6 +277,7 @@ if [[ "$MODE" == verify ]]; then
   if (( ${#STRAY_IDS[@]} > 0 )); then
     cr_error "${#STRAY_IDS[@]} other ruleset(s) of ${REPO} reach ${DEFAULT_BRANCH}, listed above; --apply deletes them"
   fi
+  (( UNCLEAR == 0 )) || unclear_unproved
   cr_finish
 fi
 
@@ -239,8 +291,8 @@ elif [[ "$DIFFERS" == yes ]]; then
   echo "removing the lines marked + above and adding the lines marked -."
 fi
 if (( ${#STRAY_IDS[@]} > 0 )); then
-  echo "About to delete every other ruleset listed above from ${REPO}. A deleted ruleset"
-  echo "cannot be restored; it can only be created again by hand."
+  echo "About to delete from ${REPO} the ${#STRAY_IDS[@]} other ruleset(s) listed above as"
+  echo "reaching ${DEFAULT_BRANCH}. A deleted ruleset cannot be restored; it can only be created again by hand."
 fi
 echo ""
 if ! confirm_from_tty "Type 'APPLY' to write the ruleset: " "APPLY"; then
@@ -270,6 +322,11 @@ fi
 if (( ${#STRAY_IDS[@]} > 0 )); then
   cat "${WORK_DIR}/strays.txt"
   cr_die "GitHub accepted the deletes, but these rulesets still reach ${DEFAULT_BRANCH}."
+fi
+if (( UNCLEAR > 0 )); then
+  cr_proved "the live ${RULESET_NAME} ruleset of ${REPO} was read back matching ${COMMITTED##*/}"
+  unclear_unproved
+  cr_finish_with 3 UNKNOWN
 fi
 cr_proved "the live ${RULESET_NAME} ruleset of ${REPO} was read back matching ${COMMITTED##*/}, with no other ruleset reaching ${DEFAULT_BRANCH}"
 cr_finish

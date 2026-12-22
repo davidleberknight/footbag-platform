@@ -806,6 +806,88 @@ describe('offboard-dev-tester resumes a run that stopped after the host step', (
   });
 });
 
+describe('offboard-dev-tester claims only the steps it ran', () => {
+  const resumed = (step: string, options: RunOptions = {}) =>
+    run({ args: [...BASE, '--from-step', step], ...options });
+  /** The closing report's two outcome lists. */
+  const outcomes = (stderr: string) => {
+    const [proven = '', unproven = ''] = (closingReport(stderr).split('Proven:')[1] ?? '').split('Not proven:');
+    return { proven, unproven };
+  };
+
+  it('lists the host account and the AWS identity as not proved when it starts at step 3', () => {
+    // Defect caught: a run that reached neither the host nor IAM told the
+    // operator the departed person holds no shell and no AWS identity.
+    const r = resumed('3', { param: '203.0.113.7/32' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(hostCalls() + awsCalls()).toBe('');
+    expect(r.stdout).not.toMatch(/holds no shell, their IAM user is inert/);
+    expect(r.stdout).not.toMatch(/^Nothing else is owed/m);
+    const { proven, unproven } = outcomes(r.stderr);
+    expect(proven).toMatch(/address/);
+    expect(proven).not.toMatch(/retired|host account|IAM user/);
+    expect(unproven).toMatch(/step 1.*host account/);
+    expect(unproven).toMatch(/step 2.*IAM user/);
+  });
+
+  it('lists only the host account as not proved when it starts at step 2', () => {
+    const r = resumed('2');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toMatch(/holds no shell, their IAM user is inert/);
+    const { proven, unproven } = outcomes(r.stderr);
+    expect(proven).toMatch(/IAM user/);
+    expect(proven).not.toMatch(/host account/);
+    expect(unproven).toMatch(/step 1.*host account/);
+    expect(unproven).not.toMatch(/step 2/);
+  });
+
+  it('claims every step, and lists none as not proved, when it ran them all', () => {
+    const r = run();
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/holds no shell, their IAM user is inert/);
+    const { proven, unproven } = outcomes(r.stderr);
+    expect(proven).toMatch(/steps 1 to 3/);
+    expect(unproven).not.toMatch(/step [123]/);
+  });
+
+  it('does not call an earlier step retired when a resumed run then fails', () => {
+    // The failure text is what the operator acts on: told the host account is
+    // already retired, nobody goes back for it.
+    const atAddress = resumed('3', { param: 'unreadable' });
+    expect(atAddress.status).toBe(1);
+    expect(atAddress.stderr).not.toMatch(/(ARE|IS) retired/);
+    expect(atAddress.stderr).toMatch(/Steps 1 and 2 were not run/);
+
+    const atIdentity = resumed('2', { awsExit: 1 });
+    expect(atIdentity.status).toBe(1);
+    expect(atIdentity.stderr).not.toMatch(/IS retired/);
+    expect(atIdentity.stderr).toMatch(/Step 1 was not run/);
+    expect(atIdentity.stderr).not.toMatch(/no shell/);
+    expect(run({ awsExit: 1 }).stderr).toMatch(/holds an AWS identity and no shell/);
+
+    const identityUnread = resumed('2', { iamUser: 'unreadable' });
+    expect(identityUnread.status).toBe(1);
+    expect(identityUnread.stderr).not.toMatch(/IS retired/);
+    expect(identityUnread.stderr).toMatch(/Step 1 was not run/);
+
+    // The two later stops of the address step: this machine's own address not
+    // confirmed, and a removal that is not proved.
+    for (const stop of [{ here: '203.0.113.7' }, { removeExit: 1 }]) {
+      const r = resumed('3', { param: '203.0.113.7/32', ...stop });
+      expect.soft(r.status, JSON.stringify(stop)).toBe(1);
+      expect.soft(r.stderr, JSON.stringify(stop)).not.toMatch(/(ARE|IS) retired/);
+      expect.soft(r.stderr, JSON.stringify(stop)).toMatch(/Steps 1 and 2 were not run/);
+    }
+
+    const afterIdentity = resumed('2', { param: 'unreadable' });
+    expect(afterIdentity.stderr).toMatch(/The AWS identity IS retired/);
+    expect(afterIdentity.stderr).toMatch(/Step 1 was not run/);
+
+    const full = run({ param: 'unreadable' });
+    expect(full.stderr).toMatch(/The host account and the AWS identity ARE retired/);
+  });
+});
+
 /**
  * Every case above replaces both children with stubs, which is right for
  * testing the parent's sequencing and is exactly how offboarding was once broken

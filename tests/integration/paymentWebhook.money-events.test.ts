@@ -36,13 +36,16 @@ const M_RENEWAL_DELETED = 'me-renewal-deleted';
 const M_RECEIPT_LIVE = 'me-receipt-live';
 const M_RECEIPT_BOUNCED = 'me-receipt-bounced';
 const M_RECEIPT_ADMIN = 'me-receipt-admin';
+const M_RESTRICTED = 'me-restricted';
+const M_LOCAL_CURRENCY = 'me-local-currency';
+const M_LOCAL_YEARLY = 'me-local-yearly';
 
 const MEMBERS = [
   M_REFUND_FAILED, M_REFUND_PROGRESS,
   M_INVOICE_PAID, M_INVOICE_TWICE, M_INVOICE_RESTATE, M_INVOICE_ZERO,
   M_AMOUNT_MISMATCH, M_CURRENCY_MISMATCH, M_AMOUNT_MATCH, M_AMOUNT_ABSENT,
   M_RECEIPT_DECEASED, M_RECEIPT_DELETED, M_RENEWAL_DECEASED, M_RENEWAL_DELETED,
-  M_RECEIPT_LIVE,
+  M_RECEIPT_LIVE, M_RESTRICTED, M_LOCAL_CURRENCY, M_LOCAL_YEARLY,
 ];
 
 beforeAll(async () => {
@@ -459,9 +462,7 @@ describe('the receipt for a payer the platform may no longer mail', () => {
       await deceasedMarkingService.markDeceased(M_RECEIPT_ADMIN, memberId);
     } else {
       const { getDefaultAccountDeletionService } = await import('../../src/services/accountDeletionService');
-      const result = await getDefaultAccountDeletionService().requestAccountDeletion({
-        memberId, recurringDonationChoice: 'keep',
-      });
+      const result = await getDefaultAccountDeletionService().requestAccountDeletion({ memberId });
       expect(result.status).toBe('deleted');
     }
   }
@@ -527,6 +528,27 @@ describe('the receipt for a payer the platform may no longer mail', () => {
     }
   });
 
+  // Defect caught: a restricted member goes on being charged each year, and is
+  // neither sent a receipt nor told when their card is declined.
+  it('still mails a restricted member the receipt and the declined-charge notice', async () => {
+    const { paymentService, stub } = await services();
+    const { sessionId } = await liveSubscription(M_RESTRICTED);
+    const { memberDisciplineService } = await import('../../src/services/memberDisciplineService');
+    expect(memberDisciplineService.restrict(M_RECEIPT_ADMIN, M_RESTRICTED, 'conduct'))
+      .toEqual({ status: 'restricted' });
+    const paid = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_paid', { invoiceId: 'in_me_restricted_1' });
+    expect(paymentService.handleWebhook(paid.rawBody, paid.signature)).toEqual({ outcome: 'processed' });
+    const declined = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_failed', { invoiceId: 'in_me_restricted_2' });
+    expect(paymentService.handleWebhook(declined.rawBody, declined.signature)).toEqual({ outcome: 'processed' });
+
+    const mails = (template: string): number => countRows(
+      'SELECT COUNT(*) AS c FROM outbox_emails WHERE recipient_member_id = ? AND template_key LIKE ?',
+      M_RESTRICTED, template,
+    );
+    expect(mails('payment_receipt%')).toBe(1);
+    expect(mails('donation_subscription_charge_failed')).toBe(1);
+  });
+
   it('records a receipt as sent only when one was queued', async () => {
     const { paymentService, stub } = await services();
     const outcomes: Record<string, { outbox: number; audited: number }> = {};
@@ -549,6 +571,105 @@ describe('the receipt for a payer the platform may no longer mail', () => {
       [M_RECEIPT_LIVE]: { outbox: 1, audited: 1 },
       [M_RECEIPT_BOUNCED]: { outbox: 0, audited: 0 },
     });
+  });
+});
+
+describe('a settlement paid in the buyer\'s own currency', () => {
+  function chargedOf(paymentId: string): { charged_amount: number | null; charged_currency: string | null; status: string } {
+    const db = openDb();
+    try {
+      return db.prepare('SELECT charged_amount, charged_currency, status FROM payments WHERE id = ?')
+        .get(paymentId) as ReturnType<typeof chargedOf>;
+    } finally {
+      db.close();
+    }
+  }
+
+  function receiptOf(paymentId: string): string {
+    const db = openDb();
+    try {
+      return (db.prepare('SELECT body_text FROM outbox_emails WHERE idempotency_key = ?')
+        .get(`payment_receipt:${paymentId}:succeeded`) as { body_text: string }).body_text;
+    } finally {
+      db.close();
+    }
+  }
+
+  // Defect caught: a buyer charged in euros is told by the receipt that dollars
+  // were taken, or the conversion is raised as an amount mismatch.
+  it('stores the amount charged, shows it on the receipt, and raises no mismatch', async () => {
+    const { paymentService, stub } = await services();
+    const started = await paymentService.startDonation(M_LOCAL_CURRENCY, 2500, null, false, '/x');
+    const evt = stub.buildSignedStubWebhookEvent(started.sessionId, { presentment: { amount: 2341, currency: 'EUR' } });
+    expect(paymentService.handleWebhook(evt.rawBody, evt.signature)).toEqual({ outcome: 'processed' });
+
+    const stored = { charged_amount: 2341, charged_currency: 'EUR', status: 'succeeded' };
+    expect(chargedOf(started.reference)).toEqual(stored);
+    expect(receiptOf(started.reference)).toContain('23.41 EUR ($25.00 USD)');
+    expect(mismatchIssuesFor(started.reference)).toHaveLength(0);
+    const db = openDb();
+    try {
+      const audit = db.prepare("SELECT metadata_json FROM audit_entries WHERE action_type = 'payment.succeeded' AND entity_id = ?")
+        .get(started.reference) as { metadata_json: string };
+      expect(JSON.parse(audit.metadata_json)).toMatchObject({
+        amount_cents: 2500, currency: 'USD', charged_amount: 2341, charged_currency: 'EUR',
+      });
+    } finally {
+      db.close();
+    }
+
+    expect(paymentService.handleWebhook(evt.rawBody, evt.signature)).toEqual({ outcome: 'duplicate' });
+    expect(chargedOf(started.reference)).toEqual(stored);
+    expect(countRows('SELECT COUNT(*) AS c FROM outbox_emails WHERE idempotency_key LIKE ?', `payment_receipt:${started.reference}:%`)).toBe(1);
+  });
+
+  // Defect caught: a dollar payment claims a conversion, or a payload the
+  // provider sends half-filled fails the settlement of a buyer who has paid.
+  it('stores nothing for a dollar payment or an unusable figure, and still settles', async () => {
+    const { paymentService, stub } = await services();
+    const { signStripeWebhook } = await import('../../src/adapters/stripeWebhook');
+    const { STUB_WEBHOOK_SECRET } = await import('../../src/adapters/paymentAdapter');
+    for (const details of [
+      undefined,
+      null,
+      'eur',
+      { presentment_currency: 'eur' },
+      { presentment_amount: 2341 },
+      { presentment_amount: 23.41, presentment_currency: 'eur' },
+      { presentment_amount: 0, presentment_currency: 'eur' },
+      { presentment_amount: 2341, presentment_currency: '' },
+      { presentment_amount: 2500, presentment_currency: 'usd' },
+    ]) {
+      const label = JSON.stringify(details) ?? 'none';
+      const started = await paymentService.startDonation(M_LOCAL_CURRENCY, 2500, null, false, '/x');
+      const event = JSON.parse(stub.buildSignedStubWebhookEvent(started.sessionId).rawBody) as {
+        data: { object: Record<string, unknown> };
+      };
+      event.data.object.presentment_details = details;
+      const rawBody = JSON.stringify(event);
+      expect(paymentService.handleWebhook(rawBody, signStripeWebhook(rawBody, STUB_WEBHOOK_SECRET)), label)
+        .toEqual({ outcome: 'processed' });
+      expect(chargedOf(started.reference), label)
+        .toEqual({ charged_amount: null, charged_currency: null, status: 'succeeded' });
+      expect(receiptOf(started.reference), label).toMatch(/\$25\.00 USD(?! \()/);
+    }
+  });
+
+  // Defect caught: a yearly donor charged in euros gets a receipt saying
+  // dollars were taken.
+  it('says on a yearly charge that it may have been converted', async () => {
+    const { paymentService, stub } = await services();
+    const { sessionId, subId } = await liveSubscription(M_LOCAL_YEARLY);
+    const invoice = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_paid');
+    expect(paymentService.handleWebhook(invoice.rawBody, invoice.signature)).toEqual({ outcome: 'processed' });
+    const db = openDb();
+    let paymentId: string;
+    try {
+      paymentId = (db.prepare('SELECT id FROM payments WHERE recurring_subscription_id = ?').get(subId) as { id: string }).id;
+    } finally {
+      db.close();
+    }
+    expect(receiptOf(paymentId)).toContain('$25.00 USD (converted if another currency was chosen at checkout)');
   });
 });
 

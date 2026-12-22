@@ -39,6 +39,11 @@
 # --target staging). An event with no user agent or no instance name still
 # lists, by time and source address, and is classed unattributed.
 #
+# A listing holds only what CloudTrail has delivered. CloudTrail typically
+# delivers a call within about five minutes and does not guarantee it, so a call
+# made in the last minutes can be missing, and the report lists that as not
+# proved.
+#
 # WHAT IT REFUSES TO DO.
 #
 #   - Run without a window: one of --since or --days is required, never both.
@@ -249,14 +254,15 @@ while IFS="$FS" read -r time principal source instance error agent; do
     "$shown_instance" "${error:--}" "${app:--}"
 done <<<"$rows"
 
-cr_proved "every GetInstanceAccessDetails call since ${SINCE} is listed: ${claimed} claimed, ${denied} denied, ${unattributed} unattributed"
+cr_proved "every GetInstanceAccessDetails call since ${SINCE} that CloudTrail has delivered is listed: ${claimed} claimed, ${denied} denied, ${unattributed} unattributed"
 if [[ -n "$EXPECT_OPERATOR" ]]; then
   if (( claimed + unattributed == 0 )); then
-    cr_error "no mint has succeeded since ${SINCE}, so ${EXPECT_OPERATOR} has not reached a host through one"
+    cr_error "CloudTrail shows no mint has succeeded since ${SINCE}, so nothing shows ${EXPECT_OPERATOR} reached a host through one; if one was made in the last minutes, run this again once CloudTrail has had time to deliver it"
   elif (( elsewhere == 0 )); then
     cr_proved "every mint that succeeded came from an address ${TARGET} allows ${EXPECT_OPERATOR}"
   fi
 fi
+cr_unproved "that a call made in the last minutes is listed: CloudTrail typically takes about five minutes to deliver one and does not guarantee it, so a later run can list more"
 cr_unproved "that each claimed mint came from the run its application id names: claimed is not proved, and the person who ran that script confirms the run"
 
 cr_finish

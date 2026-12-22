@@ -424,12 +424,13 @@ else
         # A test-mode key is not a live one: the Payments row reads DONE only
         # on "live", so a test key leaves it pending and says so. Activation
         # accepts a restricted (rk_) or a standard (sk_) key and refuses any
-        # other shape, so anything else reads unknown here.
+        # other shape, so anything else reads unrecognized: it was read, so it
+        # is work to do, never an unread key.
         case "$STRIPE_VAL" in
           TODO-*)              P[SSM_STRIPE_KEY]=placeholder ;;
           sk_live_*|rk_live_*) P[SSM_STRIPE_KEY]=live ;;
           sk_test_*|rk_test_*) P[SSM_STRIPE_KEY]=test ;;
-          *)                   P[SSM_STRIPE_KEY]=unknown ;;
+          *)                   P[SSM_STRIPE_KEY]=unrecognized ;;
         esac
       fi
       unset STRIPE_VAL
@@ -677,6 +678,10 @@ if [[ "${P[SSM_STRIPE_KEY]}" == "placeholder" && "${P[ENV_WEBHOOK_SECRET]}" == "
 fi
 if [[ "$TARGET" == "staging" ]]; then
   row 3 "Payments" N-A "staging runs the stub adapter permanently; the live payment SDK boots only on production"
+elif [[ "${P[ENV_FETCHED]}" != "yes" ]]; then
+  # The switch, the adapter and the signing secret are all the host's, so a host
+  # that was not read shows neither armed nor unfinished.
+  row 3 "Payments" UNKNOWN "the host's environment was not read; SSM key: ${P[SSM_STRIPE_KEY]}, production-live marker: ${P[SSM_PRODUCTION_LIVE]}"
 elif [[ "${P[ENV_PAYMENTS_ARMED]}" == "dark" && "${P[ENV_PAYMENT_ADAPTER]}" != "live" ]]; then
   DARK_DETAIL="payments dark (stub adapter; fake checkout, no real money). SSM key: ${P[SSM_STRIPE_KEY]}, production-live marker: ${P[SSM_PRODUCTION_LIVE]}${ABANDONED_DEACTIVATION}"
   row 3 "Payments" N-A "$DARK_DETAIL"
@@ -690,27 +695,40 @@ elif [[ "${P[SSM_STRIPE_KEY]}" == "live" && "${P[ENV_PAYMENT_ADAPTER]}" == "live
   [[ -n "$ROTATION_NOTE" ]] && next_cmd "$(cred_redirect)bash scripts/activate-payments.sh --target $TARGET --profile <profile> --complete-webhook-rotation   (close the open rotation window)"
 else
   DETAIL="PAYMENTS_ARMED: ${P[ENV_PAYMENTS_ARMED]:-unset}, SSM key: ${P[SSM_STRIPE_KEY]}, PAYMENT_ADAPTER: ${P[ENV_PAYMENT_ADAPTER]:-unset}, webhook secret: ${P[ENV_WEBHOOK_SECRET]}, production-live marker: ${P[SSM_PRODUCTION_LIVE]}${ROTATION_NOTE}${ABANDONED_DEACTIVATION}"
-  row 3 "Payments" PENDING "$DETAIL"
-  next_cmd "$(cred_redirect)bash scripts/activate-payments.sh --target $TARGET --profile <profile>   (at the payments-activation milestone, not before)"
+  if [[ "${P[SSM_STRIPE_KEY]}" == "unknown" && "${P[ENV_PAYMENT_ADAPTER]}" == "live" && "${P[ENV_WEBHOOK_SECRET]}" == "set" ]]; then
+    # Everything the host holds is in place and the key was not read.
+    row 3 "Payments" UNKNOWN "$DETAIL"
+  else
+    row 3 "Payments" PENDING "$DETAIL"
+    next_cmd "$(cred_redirect)bash scripts/activate-payments.sh --target $TARGET --profile <profile>   (at the payments-activation milestone, not before)"
+  fi
 fi
 
-# 4. Backup pipeline
-if [[ "${P[TIMER_ACTIVE]}" == "active" && "${P[CW_BACKUP_METRIC]}" == "flowing" && "${P[TF_BACKUP_ALARM]}" == "present" ]]; then
-  row 4 "Backup pipeline" DONE "timer active, BackupAgeMinutes flowing, staleness alarm armed"
+# 4. Backup pipeline. The timer produces the metric and the alarm watches it, so
+# the first of the three not in place decides the row: one that was read is
+# pending with the command that finishes it, one that was not read is unknown.
+BACKUP_TIMER="${P[TIMER_ACTIVE]:-unknown}"
+DETAIL="timer: ${BACKUP_TIMER}, metric: ${P[CW_BACKUP_METRIC]}, alarm: ${P[TF_BACKUP_ALARM]}"
+BACKUP_NEXT=""
+if [[ "$BACKUP_TIMER" != "active" ]]; then
+  [[ "$BACKUP_TIMER" == "unknown" ]] \
+    || BACKUP_NEXT="$(cred_redirect)bash scripts/install-backup-timer.sh --target $TARGET"
+elif [[ "${P[CW_BACKUP_METRIC]}" != "flowing" ]]; then
+  [[ "${P[CW_BACKUP_METRIC]}" == "unknown" ]] \
+    || BACKUP_NEXT="wait for two timer runs; inspect: ssh $SSH_ALIAS journalctl -u footbag-backup.service -n 20"
+elif [[ "${P[TF_BACKUP_ALARM]}" != "present" ]]; then
+  [[ "${P[TF_BACKUP_ALARM]}" == "unknown" ]] \
+    || BACKUP_NEXT="bash scripts/set-terraform-gate.sh --target $TARGET --gate enable_backup_alarm --state on"
 else
-  DETAIL="timer: ${P[TIMER_ACTIVE]}, metric: ${P[CW_BACKUP_METRIC]}, alarm: ${P[TF_BACKUP_ALARM]}"
-  if [[ "${P[TIMER_ACTIVE]}" == "unknown" && "${P[CW_BACKUP_METRIC]}" == "unknown" && "${P[TF_BACKUP_ALARM]}" == "unknown" ]]; then
-    row 4 "Backup pipeline" UNKNOWN "$DETAIL"
-  else
-    row 4 "Backup pipeline" PENDING "$DETAIL"
-  fi
-  if [[ "${P[TIMER_ACTIVE]}" != "active" ]]; then
-    next_cmd "$(cred_redirect)bash scripts/install-backup-timer.sh --target $TARGET"
-  elif [[ "${P[CW_BACKUP_METRIC]}" != "flowing" ]]; then
-    next_cmd "wait for two timer runs; inspect: ssh $SSH_ALIAS journalctl -u footbag-backup.service -n 20"
-  else
-    next_cmd "bash scripts/set-terraform-gate.sh --target $TARGET --gate enable_backup_alarm --state on"
-  fi
+  DETAIL=""
+fi
+if [[ -z "$DETAIL" ]]; then
+  row 4 "Backup pipeline" DONE "timer active, BackupAgeMinutes flowing, staleness alarm armed"
+elif [[ -z "$BACKUP_NEXT" ]]; then
+  row 4 "Backup pipeline" UNKNOWN "$DETAIL"
+else
+  row 4 "Backup pipeline" PENDING "$DETAIL"
+  next_cmd "$BACKUP_NEXT"
 fi
 
 # 5. SES feedback loop
@@ -774,8 +792,8 @@ fi
 # service serves no media, and either leaves the front page looking fine. A
 # container that is up but still starting or unhealthy is not yet serving.
 if [[ "${P[CONTAINERS]}" == "unknown" ]]; then
+  # Containers nobody read may be healthy, so no deploy is named for them.
   row 8 "Deployed runtime" UNKNOWN "container state not probed"
-  next_cmd "./deploy_to_aws.sh --target $TARGET   (ships the local working tree)"
 else
   RUNTIME_MISSING=""
   for svc in "${BH_CONTAINERS[@]}"; do

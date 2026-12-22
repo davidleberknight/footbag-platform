@@ -413,14 +413,15 @@ const SHAPERS = {
   admin_recurring_donation_ended: (p: {
     referenceId: string;
     amountDisplay: string;
-    memberRequested: boolean;
+    /** Somebody asked for the end: the member, or an administrator's act. */
+    cancelRequested: boolean;
   }): ShapedEmail => ({
     variant: 'admin_recurring_donation_ended',
     merge: {
       referenceId: p.referenceId,
       amountDisplay: p.amountDisplay,
-      endReason: p.memberRequested
-        ? 'The member cancelled it.'
+      endReason: p.cancelRequested
+        ? 'It was cancelled.'
         : 'Stripe ended it after exhausting its retries.',
     },
   }),
@@ -619,7 +620,7 @@ const SHAPERS = {
       canceledBy: p.byAdministrator ? 'an IFPA administrator' : 'its organizers',
       reason: p.reason,
       refundNote: p.paid
-        ? 'Canceling the event does not refund anyone by itself: the IFPA Treasurer arranges any refund outside footbag.org.\n\n'
+        ? 'Canceling the event does not refund anyone by itself: the IFPA Treasurer (ifpa-treasurer@footbag.org) arranges any refund outside footbag.org.\n\n'
         : '',
     },
   }),

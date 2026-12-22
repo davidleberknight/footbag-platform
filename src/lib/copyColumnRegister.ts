@@ -469,7 +469,7 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
   },
   payments: {
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'member_id',
-      'payment_type', 'amount_cents', 'currency', 'status', 'descriptor',
+      'payment_type', 'amount_cents', 'currency', 'charged_amount', 'charged_currency', 'status', 'descriptor',
       'last_stripe_event_created', 'provider_livemode', 'recurring_subscription_id',
       'donation_note', 'purchased_tier_status'],
     drop: {

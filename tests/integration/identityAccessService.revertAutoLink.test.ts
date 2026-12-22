@@ -860,6 +860,163 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
     expect(result.status === 'reverted' && result.originalClaimAuditId).toBe(accountClaimRow.id);
   });
 
+  /**
+   * A member who claimed an old account and, on its own, a competition record
+   * nothing links to that account. The account is the only source of the birth
+   * date and bio; the record is the only source of the country, the first year
+   * and both honors.
+   */
+  function claimAccountAndRecord(
+    order: 'account first' | 'record first',
+    beforeClaims: (memberId: string) => void = () => {},
+  ): { memberId: string; legacyId: string; hpId: string } {
+    const memberId = nextId('mem');
+    const legacyId = nextId('legmem');
+    const hpId = nextId('hp');
+    const db = open();
+    insertMember(db, {
+      id: memberId, login_email: `${memberId}@example.com`, real_name: 'Casey Player',
+      birth_date: null, bio: '', city: null, region: null, country: null, first_competition_year: null,
+    });
+    insertLegacyMember(db, {
+      legacy_member_id: legacyId, real_name: 'Casey Player', birth_date: '1977-03-03', bio: 'old account bio',
+      city: null, region: null, country: null,
+    });
+    insertHistoricalPerson(db, {
+      person_id: hpId, person_name: 'Casey Player', country: 'New Zealand', first_year: 1998,
+      hof_member: 1, hof_induction_year: 2005, bap_member: 1,
+    });
+    db.close();
+    beforeClaims(memberId);
+    const claims = [
+      () => svc.claimLegacyAccount(memberId, legacyId),
+      () => svc.claimHistoricalPerson(memberId, hpId),
+    ];
+    if (order === 'record first') claims.reverse();
+    claims.forEach((claim) => claim());
+    return { memberId, legacyId, hpId };
+  }
+
+  function currentTier(memberId: string): unknown {
+    const db = open();
+    const row = db.prepare('SELECT tier_status FROM member_tier_current WHERE member_id = ?')
+      .get(memberId) as { tier_status: string };
+    db.close();
+    return row.tier_status;
+  }
+
+  function upholdOverAccount(legacyId: string): string {
+    const requesterId = nextId('req');
+    const db = open();
+    insertMember(db, { id: requesterId, login_email: `${requesterId}@example.com` });
+    db.close();
+    const itemId = insertQueueItem({ entityId: requesterId, isDispute: true, disputedLegacyMemberIds: [legacyId] });
+    expect(svc.revertClaimForDispute(ADMIN_ID, itemId, { legacyMemberId: legacyId }, 'upheld').status)
+      .toBe('reverted');
+    return itemId;
+  }
+
+  // Defect caught: a dispute over the old account leaves the competition record
+  // claimed on its own, with its honors and the details it filled in, on a
+  // member an administrator has just found was claiming somebody else's
+  // identity. The two orders fill the member's fields through different merges.
+  it.each(['account first', 'record first'] as const)(
+    'upholding a dispute over the account clears the separately claimed record and all it conferred (%s)',
+    (order) => {
+      seedAdmin();
+      const { memberId, legacyId, hpId } = claimAccountAndRecord(order);
+      const other = claimAccountAndRecord(order);
+      const otherBefore = memberRow(other.memberId);
+      expect(memberRow(memberId)).toMatchObject({
+        historical_person_id: hpId, is_hof: 1, hof_inducted_year: 2005, is_bap: 1,
+        birth_date: '1977-03-03', bio: 'old account bio', country: 'New Zealand', first_competition_year: 1998,
+      });
+      expect(currentTier(memberId)).toBe('tier2');
+
+      const itemId = upholdOverAccount(legacyId);
+
+      expect(memberRow(memberId)).toMatchObject({
+        legacy_member_id: null, historical_person_id: null,
+        is_hof: 0, hof_inducted_year: null, is_bap: 0,
+        birth_date: null, bio: '', country: null, first_competition_year: null,
+      });
+      expect(currentTier(memberId)).toBe('tier0');
+      expect(legacyMemberRow(legacyId).claimed_by_member_id).toBeNull();
+
+      const [applied] = listAuditEntries(memberId, 'claim.revert_applied');
+      expect(JSON.parse(String(applied.metadata_json))).toMatchObject({
+        work_queue_item_id: itemId, legacy_member_id: legacyId, historical_person_id: hpId,
+      });
+      const [revert] = listAuditEntries(memberId, 'legacy.auto_link_revert');
+      expect(JSON.parse(String(revert.metadata_json))).toMatchObject({
+        cleared_historical_person_id: true, cleared_derived_hof: true, cleared_derived_bap: true,
+      });
+
+      // Another member holding an account and a record of their own loses nothing.
+      expect(memberRow(other.memberId)).toEqual(otherBefore);
+      expect(currentTier(other.memberId)).toBe('tier2');
+      expect(legacyMemberRow(other.legacyId).claimed_by_member_id).toBe(other.memberId);
+      expect(listAuditEntries(other.memberId, 'claim.revert_applied')).toHaveLength(0);
+    },
+  );
+
+  // Defect caught: a member corrects the details a claim filled in, and an
+  // upheld dispute then erases the corrections as though the claim had made them.
+  it('an upheld dispute leaves every detail the member corrected after the claim filled it', () => {
+    seedAdmin();
+    const memberId = nextId('mem');
+    const legacyId = nextId('legmem');
+    const db = open();
+    insertMember(db, {
+      id: memberId, login_email: `${memberId}@example.com`, real_name: 'Casey Player',
+      birth_date: null, bio: '', city: null, region: null, country: null, first_competition_year: null,
+    });
+    insertLegacyMember(db, {
+      legacy_member_id: legacyId, real_name: 'Casey Player', birth_date: '1977-03-03', bio: 'old account bio',
+      city: 'Portland', region: 'OR', country: 'US', first_competition_year: 1998,
+    });
+    db.close();
+    svc.claimLegacyAccount(memberId, legacyId);
+    const filled = memberRow(memberId);
+    expect(filled).toMatchObject({
+      birth_date: '1977-03-03', bio: 'old account bio', city: 'Portland', first_competition_year: 1998,
+    });
+    expect(filled.region).not.toBeNull();
+    expect(filled.country).not.toBeNull();
+
+    const corrected = {
+      birth_date: '1981-09-09', bio: 'my own words', city: 'Lyon', region: 'Rhone', country: 'France',
+      first_competition_year: 2003,
+    };
+    const db2 = open();
+    db2.prepare(`
+      UPDATE members SET birth_date = ?, bio = ?, city = ?, region = ?, country = ?, first_competition_year = ?
+       WHERE id = ?`).run(...Object.values(corrected), memberId);
+    db2.close();
+
+    upholdOverAccount(legacyId);
+
+    expect(memberRow(memberId)).toMatchObject({ legacy_member_id: null, ...corrected });
+  });
+
+  // Defect caught: clearing the record strips an honor and the tier it carries
+  // that an administrator granted, which never came from a claim.
+  it('keeps an honor an administrator granted when an upheld dispute clears the record carrying the same honor', async () => {
+    seedAdmin();
+    const { applyHonorGrant } = await import('../../src/services/membershipTieringService');
+    const { memberId, legacyId } = claimAccountAndRecord('account first', (id) => {
+      expect(applyHonorGrant(ADMIN_ID, id, 'bap', 2021).status).toBe('advance');
+    });
+
+    upholdOverAccount(legacyId);
+
+    expect(memberRow(memberId)).toMatchObject({
+      legacy_member_id: null, historical_person_id: null,
+      is_hof: 0, hof_inducted_year: null, is_bap: 1, bap_inducted_year: 2021,
+    });
+    expect(currentTier(memberId)).toBe('tier2');
+  });
+
   it('records an administrator-applied link as the administrator\'s act on every row it writes', () => {
     seedAdmin();
     const requesterId = nextId('req');
@@ -920,6 +1077,53 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
     // The record was never this member's, so its real owner must be able to
     // claim it; left flagged it would be unclaimable for good.
     expect(flag()).toBe(0);
+  });
+
+  // Defect caught: upholding a dispute over a record the member claimed on its
+  // own leaves the member's deceased mark on it, so its real owner can never
+  // claim it, or lifts the mark from a record another member still holds.
+  it('upholding a dispute over a separately claimed record lifts the deceased mark that spread to it, and no other', async () => {
+    seedAdmin();
+    const { memberId, legacyId, hpId } = claimAccountAndRecord('account first');
+    const other = claimAccountAndRecord('account first');
+    const { deceasedMarkingService } = await import('../../src/services/deceasedMarkingService');
+    await deceasedMarkingService.markDeceased(ADMIN_ID, memberId);
+    await deceasedMarkingService.markDeceased(ADMIN_ID, other.memberId);
+    const requesterId = nextId('req');
+    const db = open();
+    insertMember(db, { id: requesterId, login_email: `${requesterId}@example.com` });
+    db.close();
+    const marks = () => {
+      const read = open();
+      const markOn = (id: string) => (read.prepare('SELECT is_deceased FROM historical_persons WHERE person_id = ?')
+        .get(id) as { is_deceased: number }).is_deceased;
+      const result = { disputed: markOn(hpId), other: markOn(other.hpId) };
+      read.close();
+      return result;
+    };
+    expect(marks()).toEqual({ disputed: 1, other: 1 });
+
+    const itemId = insertQueueItem({ entityId: requesterId, isDispute: true, disputedHistoricalPersonIds: [hpId] });
+    expect(svc.revertClaimForDispute(ADMIN_ID, itemId, { historicalPersonId: hpId }, 'upheld').status)
+      .toBe('reverted');
+
+    expect(marks()).toEqual({ disputed: 0, other: 1 });
+    expect(memberRow(memberId)).toMatchObject({ legacy_member_id: null, historical_person_id: null });
+    expect(legacyMemberRow(legacyId).claimed_by_member_id).toBeNull();
+
+    // The trail names the account the dispute did not, and the claim that took
+    // the disputed record, or a later reviewer cannot tell what was undone.
+    const reverts = listAuditEntries(memberId, 'claim.revert_applied');
+    expect(reverts).toHaveLength(1);
+    const trail = open();
+    const recordClaim = trail.prepare(
+      `SELECT id FROM audit_entries WHERE action_type = 'claim.historical_person' AND entity_id = ?`,
+    ).get(memberId) as { id: string };
+    trail.close();
+    expect(JSON.parse(String(reverts[0].metadata_json))).toEqual({
+      original_claim_audit_id: recordClaim.id, work_queue_item_id: itemId,
+      legacy_member_id: legacyId, historical_person_id: hpId,
+    });
   });
 
   // Defect caught: a marking removed as an error still reads as the cascade

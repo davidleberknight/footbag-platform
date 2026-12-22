@@ -189,7 +189,8 @@ Before recording a design candidate, try to disprove it:
 5. Check whether it is legacy-pipeline behavior out of scope, or stops mattering after
    go-live.
 6. Check whether a deterministic gate already covers it.
-7. Check whether it reduces to "the feature is not built yet"; if so, discard it.
+7. Check whether it reduces to a feature marked for a later version, or tracked as not built yet;
+   if so, discard it.
 
 ## Scenario tabletop (optional)
 

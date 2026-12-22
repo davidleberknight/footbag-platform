@@ -44,7 +44,6 @@ const passwordEditForm = z.object({
 // who has not read the screen yet.
 const deleteAccountForm = z.object({
   confirmed: formOptionalText('Confirmation'),
-  recurringDonation: formOptionalText('Your recurring donation'),
 });
 
 // The profile edit form. Each checkbox keeps the default it has always had
@@ -243,7 +242,7 @@ export const memberController = {
     const parsed = parseFormBody(deleteAccountForm, req.body);
     if (!parsed.ok) {
       res.status(422).render('members/delete-account', memberService.getAccountDeletionPage(memberKey, {
-        refusal: { message: parsed.message, fieldErrors: parsed.fieldErrors },
+        refusal: parsed.message,
       }));
       return;
     }
@@ -256,7 +255,6 @@ export const memberController = {
     try {
       const result = await getDefaultAccountDeletionService().requestAccountDeletion({
         memberId: req.user!.userId,
-        recurringDonationChoice: parsed.data.recurringDonation === 'cancel' ? 'cancel' : 'keep',
       });
       // A deletion that already landed (two overlapping submits) is the same
       // outcome as the first, so it gets the same done page.

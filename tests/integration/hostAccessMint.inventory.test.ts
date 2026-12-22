@@ -12,6 +12,8 @@
  *
  * The scan reads the operator tree on disk (scripts/ and the repository-root
  * scripts), not tests or documents, which describe the call without making it.
+ * The hook self-test sits inside that tree, so the scan leaves it out by name
+ * and its own case holds it to proving the call is refused.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -24,7 +26,13 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 
 const LIB_REL = 'scripts/lib/host-access-mint.sh';
 const LIB = join(REPO_ROOT, LIB_REL);
-const OPERATOR_TREE = { roots: ['scripts'], shallow: ['.'], exts: ['.sh', '.bash', '.py', '.ts', '.js', '.mjs', ''] };
+const HOOK_TEST_REL = 'scripts/ci/test_hooks.sh';
+const OPERATOR_TREE = {
+  roots: ['scripts'],
+  shallow: ['.'],
+  exts: ['.sh', '.bash', '.py', '.ts', '.js', '.mjs', ''],
+  exclude: [HOOK_TEST_REL],
+};
 
 /** The application ids the library accepts, read from the library itself. */
 function tableIds(): string[] {
@@ -61,6 +69,15 @@ describe('the minting call has one home', () => {
       expect(hits, `${needle} outside the mint library`).toEqual([]);
     }
     expect(scanSource('get-instance-access-details', OPERATOR_TREE)).toContain(LIB_REL);
+  });
+
+  it('is named in the hook self-test only by cases that expect a refusal', () => {
+    // Defect caught: the one file the scan leaves out makes the call itself, or
+    // expects the read-only AWS wrapper to let it through.
+    const naming = readFileSync(join(REPO_ROOT, HOOK_TEST_REL), 'utf-8').split('\n')
+      .filter((line) => /get[-_]instance[-_]access[-_]details|host_access_mint/.test(line));
+    expect(naming.length).toBeGreaterThan(0);
+    expect(naming.filter((line) => !/^expect_read refuse [a-z0-9 -]+$/.test(line))).toEqual([]);
   });
 
   it('is called only with application ids the library lists', () => {

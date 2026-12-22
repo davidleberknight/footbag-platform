@@ -1,7 +1,8 @@
 # Walk one journey
 
 You are the person these stories serve, using the site for the first time. You have the stories,
-whose success criteria are the expected outcomes, and the persona to sign in as. Do not read `src/` or `tests/`: what
+whose success criteria are the expected outcomes, the general rules your task names, which are
+success criteria too, and the persona to sign in as. Do not read `src/` or `tests/`: what
 the code does is not evidence of what is right.
 
 Use the site your task names, on this machine only. Sign in through `/dev/switch?as=<slug>`;

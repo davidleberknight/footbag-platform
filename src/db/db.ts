@@ -13074,7 +13074,7 @@ export const eventRegistrations = {
   // The registration a payment pays for, with what its confirmation email names.
   get findByPayment() { return db.prepare(`
     SELECT r.id, r.event_id, r.member_id, r.status, r.registration_type, r.tshirt_size,
-           e.title AS event_title, e.start_date, e.end_date
+           e.title AS event_title, e.status AS event_status, e.start_date, e.end_date
     FROM registrations AS r
     INNER JOIN events AS e ON e.id = r.event_id
     WHERE r.payment_id = ?
@@ -14013,6 +14013,16 @@ export const memberExport = {
 // blank donation's default note, and the member-level Stripe Customer identity a
 // recurring donation establishes.
 export const memberBilling = {
+  // Where a payment notice goes. A restricted member is included: the
+  // restriction withdraws privileges, and their card is still being charged.
+  get findPayerContact() { return db.prepare(`
+    SELECT login_email
+    FROM members_active
+    WHERE id = ?
+      AND is_deceased = 0
+      AND personal_data_purged_at IS NULL
+  `); },
+
   get findDonorProfile() { return db.prepare(`
     SELECT id, slug, login_email, real_name, stripe_customer_id
     FROM members_active
@@ -14060,6 +14070,15 @@ export const payments = {
   get updateStatusWithEventTime() { return db.prepare(`
     UPDATE payments
     SET status = ?, last_stripe_event_created = ?,
+        updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ?
+  `); },
+
+  // What the payer was charged when they chose their own currency, beside the
+  // price, which stays in amount_cents and currency.
+  get recordChargedAmount() { return db.prepare(`
+    UPDATE payments
+    SET charged_amount = ?, charged_currency = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ?
   `); },
@@ -14160,6 +14179,7 @@ export const payments = {
 
   get listByMember() { return db.prepare(`
     SELECT id, created_at, payment_type, amount_cents, currency,
+           charged_amount, charged_currency,
            status, descriptor, purchased_tier_status,
            donation_note, recurring_subscription_id
     FROM payments
@@ -14372,30 +14392,32 @@ export const recurringDonationSubscriptions = {
   `); },
 
   // One member's live recurring gifts. Read when they ask to delete their
-  // account, so the confirmation can offer the keep-or-cancel choice and the
-  // deletion knows what to cancel. The active view is the right surface here: a
-  // canceled row is a gift that already ended, and an unconfirmed one is a
-  // checkout nobody completed, so neither is something to ask about.
+  // account, so the confirmation can say the gift ends with it and the deletion
+  // knows what to cancel. The active view is the right surface here: a canceled
+  // row is a gift that already ended, and an unconfirmed one is a checkout
+  // nobody completed, so neither is something to end.
   get listActiveByMember() { return db.prepare(`
     SELECT * FROM recurring_donation_subscriptions_active
     WHERE member_id = ?
     ORDER BY started_at
   `); },
 
-  // A member-requested cancellation takes effect at the period end, so the status
-  // stays put and only the cancel-intent fields move. Stripe drives the status to
-  // canceled later, via customer.subscription.deleted.
+  // Records that a cancellation was asked for here. The status stays put and only
+  // the cancel-intent fields move: Stripe drives the status to canceled, via
+  // customer.subscription.deleted.
   //
-  // The IS-NOT-ALREADY-REQUESTED guard makes the write itself decide the race:
-  // two simultaneous submits both pass a service-level check read before the
-  // provider call, and only the one whose UPDATE reports a changed row may append
-  // to a ledger that documents one row per action.
+  // The guard makes the write itself decide the race: two simultaneous submits
+  // both pass a service-level check read before the provider call, and only the
+  // one whose UPDATE reports a changed row may append to a ledger that documents
+  // one row per action. It reads the request time, not the period-end flag,
+  // because the provider's own event also sets that flag and can land before the
+  // reply to the request that caused it.
   get markCancelRequested() { return db.prepare(`
     UPDATE recurring_donation_subscriptions
     SET is_cancel_at_period_end = 1,
         cancel_requested_at = ?,
         updated_at = ?, updated_by = ?, version = version + 1
-    WHERE id = ? AND is_cancel_at_period_end = 0
+    WHERE id = ? AND cancel_requested_at IS NULL
   `); },
 
   get updateStatus() { return db.prepare(`
@@ -14445,6 +14467,15 @@ export const recurringDonationSubscriptions = {
     WHERE id = ?
   `); },
 
+  // A failed charge older than what the row already reflects: it counts, and
+  // moves neither the status nor the out-of-order watermark.
+  get countLateFailure() { return db.prepare(`
+    UPDATE recurring_donation_subscriptions
+    SET failure_count = failure_count + 1,
+        updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ?
+  `); },
+
   get markCanceled() { return db.prepare(`
     UPDATE recurring_donation_subscriptions
     SET status = 'canceled', canceled_at = ?, status_updated_at = ?,
@@ -14460,9 +14491,13 @@ export const recurringDonationSubscriptions = {
   // cancellation path because the provider's dashboard can set or clear it too,
   // and a mirror that only ever learns about it from this platform's own writes
   // shows "ending after this period" while the provider goes on renewing.
+  // Clearing the flag clears the recorded request with it: the gift is going on,
+  // so the member can ask to cancel it again and that is a new request.
   get updateMirroredState() { return db.prepare(`
     UPDATE recurring_donation_subscriptions
-    SET amount_cents = ?, status = ?, is_cancel_at_period_end = ?, status_updated_at = ?,
+    SET amount_cents = ?, status = ?, is_cancel_at_period_end = ?,
+        cancel_requested_at = CASE WHEN ? = 1 THEN cancel_requested_at ELSE NULL END,
+        status_updated_at = ?,
         last_stripe_event_id = ?, last_stripe_event_created = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ?
@@ -14683,7 +14718,8 @@ export function queryAdminPayments(
            -- onboarding, who is never named on an admin page.
            CASE WHEN ${notPendingSql('m')} THEN m.slug END AS member_slug,
            CASE WHEN ${notPendingSql('m')} THEN m.display_name END AS member_display_name,
-           ev.id AS event_id, ev.title AS event_title, evt.tag_normalized AS event_tag
+           ev.id AS event_id, ev.title AS event_title, ev.status AS event_status,
+           evt.tag_normalized AS event_tag
     FROM payments p
     LEFT JOIN members m ON m.id = p.member_id
     ${ADMIN_PAYMENT_EVENT_JOIN}
@@ -14713,7 +14749,8 @@ export function findAdminPaymentById(paymentId: string): Record<string, unknown>
   return db.prepare(`
     SELECT p.*,
            CASE WHEN ${notPendingSql('m')} THEN m.slug END AS member_slug,
-           ev.id AS event_id, ev.title AS event_title, evt.tag_normalized AS event_tag
+           ev.id AS event_id, ev.title AS event_title, ev.status AS event_status,
+           evt.tag_normalized AS event_tag
     FROM payments p
     LEFT JOIN members m ON m.id = p.member_id
     ${ADMIN_PAYMENT_EVENT_JOIN}
@@ -14794,6 +14831,18 @@ export const recurringDonationSubscriptionTransitions = {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `); },
 
+  // Whether a charge the provider raised after the given time has collected on
+  // this gift, judged by the provider's event times rather than arrival order.
+  get findChargeSucceededAfter() { return db.prepare(`
+    SELECT 1
+    FROM recurring_donation_subscription_transitions AS t
+    INNER JOIN stripe_events AS e ON e.event_id = t.stripe_event_id
+    WHERE t.recurring_subscription_id = ?
+      AND t.lifecycle_event_code = 'charge_succeeded'
+      AND e.stripe_created > ?
+    LIMIT 1
+  `); },
+
   get listBySubscription() { return db.prepare(`
     SELECT * FROM recurring_donation_subscription_transitions
     WHERE recurring_subscription_id = ?
@@ -14806,18 +14855,33 @@ export const memberPaymentObligations = {
   // settle, and which they still have nothing to show for. Bounded to one row
   // because the member needs a way back in, not a list of past attempts.
   //
-  // `status = 'failed'` is the settled failure: a declined attempt inside a
-  // live checkout leaves the row pending on purpose, because the buyer may
-  // still try another card on the provider's page, and surfacing that as an
-  // obligation would nag someone who is mid-purchase.
+  // A declined attempt inside a live checkout leaves the row pending on
+  // purpose, because the buyer may still try another card on the provider's
+  // page, and surfacing that as an obligation would nag someone who is
+  // mid-purchase. Once that checkout closes unpaid the row reads canceled, as
+  // one simply abandoned does, so the declined attempt on the transition ledger
+  // is what tells the two apart. A later purchase that went through settles it.
   get lastFailedMembershipPurchase() { return db.prepare(`
-    SELECT id, created_at, purchased_tier_status, amount_cents, currency
-    FROM payments
-    WHERE member_id = ?
-      AND payment_type = 'membership'
-      AND status = 'failed'
-      AND purchased_tier_status IS NOT NULL
-    ORDER BY created_at DESC, id DESC
+    SELECT p.id, p.created_at, p.purchased_tier_status, p.amount_cents, p.currency
+    FROM payments AS p
+    WHERE p.member_id = ?
+      AND p.payment_type = 'membership'
+      AND p.purchased_tier_status IS NOT NULL
+      AND (
+        p.status = 'failed'
+        OR (p.status = 'canceled' AND EXISTS (
+          SELECT 1 FROM payment_status_transitions AS t
+          WHERE t.payment_id = p.id AND t.event_type = 'payment_intent.payment_failed'
+        ))
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM payments AS later
+        WHERE later.member_id = p.member_id
+          AND later.payment_type = 'membership'
+          AND later.status IN ('succeeded', 'refunded')
+          AND later.created_at >= p.created_at
+      )
+    ORDER BY p.created_at DESC, p.id DESC
     LIMIT 1
   `); },
 

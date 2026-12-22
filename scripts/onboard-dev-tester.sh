@@ -56,9 +56,11 @@
 # and a live key nobody holds is worse than none. Re-running the same command
 # finishes the work: the host account holding exactly the key given is issued a
 # fresh password, and the IAM user's keys are retired and one reissued. An
-# onboarding counts as finished when IAM shows the grant and an active key,
-# because the key is committed only once the sealed file is placed on the host,
-# and the host account reads back live holding exactly the key given.
+# onboarding is left alone as finished when IAM shows the grant and an active
+# key and the host account reads back live holding exactly the key given. That
+# does not prove the sealed file was placed: a key an unfinished run could not
+# withdraw looks the same, so that run names --reissue as the way to finish, and
+# a run that leaves an onboarding alone lists the placement as not proven.
 #
 # Usage. The redirect is the sudo password of the account your alias connects
 # as, which this run reads once and hands to each host step:
@@ -765,10 +767,11 @@ onboard_host_finished() {
   echo "    host:    live, holding exactly ${given}"
 }
 
-# A finished onboarding is read back rather than re-issued. The key is committed
-# only once the sealed file is placed on the host, so an IAM user carrying the
-# grant and an active key is one whose file was placed; re-issuing it would
-# replace the key and the password its owner may already be using.
+# An IAM user carrying the grant and an active key is read back rather than
+# re-issued, because re-issuing it would replace the key and the password its
+# owner may already be using. Whether its sealed file was ever placed cannot be
+# read from here: accepting removes the file, and a key an unfinished run could
+# not withdraw is active too. So that is listed as not proven, with the way out.
 ACTIVE_KEYS=""
 if (( IAM_USER_EXISTS )); then
   POLICY_NOW="$(iam_dev_tester_policy_state "$ACCOUNT")" || cr_die "IAM could not be read; nothing done"
@@ -778,14 +781,14 @@ if (( IAM_USER_EXISTS )); then
     onboard_host_finished
     echo ""
     echo "Already done: ${ACCOUNT} holds the ${FOOTBAG_DEV_TESTER_ROLE} grant and an active key"
-    echo "(${ACTIVE_KEYS% }), which exists only once a sealed file has been placed, and"
-    echo "their host account is live holding exactly the key given."
+    echo "(${ACTIVE_KEYS% }), and their host account is live holding exactly the key given."
     echo "Nothing is re-issued. If they have forgotten their password, or their"
     echo "acceptance finds nothing to fetch and they have not accepted, re-run with"
     echo "--reissue, which replaces both."
     onboard_address
     onboard_readback
-    cr_proved "${ACCOUNT} already onboarded: the grant and an active key read back from IAM, and the host account is live holding exactly the key given; nothing was re-issued"
+    cr_proved "${ACCOUNT}'s grant and an active key read back from IAM, and the host account is live holding exactly the key given; nothing was re-issued"
+    cr_unproved "that a sealed file was placed for ${ACCOUNT}: --verify proves whether they accepted one; if an earlier run stopped before placing it, re-run with --reissue"
     cr_finish
   fi
 fi
@@ -882,11 +885,15 @@ onboard_cleanup() {
   SEAL_TMP=""
   secret_file_sweep
   if (( HOST_DONE )); then
+    # With a live key left behind, the same command can find it and leave the
+    # onboarding alone as finished; --reissue retires the key and finishes.
+    local again="re-run the same command"
+    [[ -z "$IAM_KEY_LEFT_LIVE" ]] || again="re-run the same command with --reissue, which also retires the key ${IAM_KEY_LEFT_LIVE},"
     echo "" >&2
     echo "The host account ${ACCOUNT} is left in place and is NOT being removed." >&2
     echo "Its one-time password was never shown and is now destroyed, so nobody" >&2
-    echo "holds it. Re-run the same command: it issues a fresh one." >&2
-    cr_warn "the host account ${ACCOUNT} is left in place with a password nobody holds; re-run the same command to finish"
+    echo "holds it. The re-run named below issues a fresh one." >&2
+    cr_warn "the host account ${ACCOUNT} is left in place with a password nobody holds; ${again} to finish"
   fi
   HOST_DONE=0
   return 0
@@ -973,7 +980,8 @@ echo ""
 echo "== Placing the sealed file in ${ACCOUNT}'s home on the ${TARGET} host"
 if ! host_step --target "$TARGET" --account "$ACCOUNT" --place-delivery "$SEAL_TMP"; then
   cr_error "the sealed file is not proved in place on the ${TARGET} host. The key"
-  echo "       inside it is withdrawn; re-run the same command." >&2
+  echo "       inside it is withdrawn as this run ends; the closing report says how" >&2
+  echo "       to finish." >&2
   exit 1
 fi
 secret_file_destroy "$SEAL_TMP"

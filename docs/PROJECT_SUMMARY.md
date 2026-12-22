@@ -254,7 +254,7 @@ Ballots are encrypted server-side using AWS KMS envelope encryption. Decryption 
 
 ## 3.4 Payments
 
-Stripe handles all credit card processing with separate Live/Test API keys per environment. IFPA acts as intermediary. The platform collects event registration payments via Stripe and records/reconciles transactions. Transfer of funds to event organizers occurs outside this system, a manual IFPA process.
+Stripe handles all credit card processing with separate Live/Test API keys per environment. Prices are in US dollars, and a buyer may pay in the local currency Stripe offers at checkout. IFPA acts as intermediary. The platform collects event registration payments via Stripe and records/reconciles transactions. Transfer of funds to event organizers occurs outside this system, a manual IFPA process.
 
 Admin approval required before payment features activate for any event. Funds flow to IFPA's Stripe account, not to individual organizers. Manual distribution provides IFPA oversight and reconciliation capability. Organizers never directly handle money. All transactions logged with comprehensive audit trail.
 

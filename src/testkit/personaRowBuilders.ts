@@ -843,6 +843,10 @@ export interface PaymentOverrides {
   payment_type?: 'donation' | 'membership' | 'event_registration';
   amount_cents?: number;
   currency?: string;
+  /** What the payer was charged in a currency of their own; set with
+   *  charged_currency or not at all. */
+  charged_amount?: number | null;
+  charged_currency?: string | null;
   status?: 'pending' | 'succeeded' | 'failed' | 'canceled' | 'refunded';
   descriptor?: string;
   purchased_tier_status?: 'tier1' | 'tier2' | null;
@@ -874,20 +878,22 @@ export function insertPayment(db: BetterSqlite3.Database, o: PaymentOverrides = 
     INSERT INTO payments (
       id, created_at, created_by, updated_at, updated_by, version,
       member_id,
-      payment_type, amount_cents, currency,
+      payment_type, amount_cents, currency, charged_amount, charged_currency,
       status, descriptor,
       purchased_tier_status,
       stripe_payment_intent_id, stripe_checkout_session_id, stripe_subscription_id,
       stripe_invoice_id, stripe_customer_id,
       recurring_subscription_id, donation_note, metadata_json,
       provider_livemode
-    ) VALUES (?, ?, 'system', ?, 'system', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, 'system', ?, 'system', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, createdAt, createdAt,
     o.member_id ?? null,
     paymentType,
     o.amount_cents ?? 1000,
     o.currency ?? 'USD',
+    o.charged_amount ?? null,
+    o.charged_currency ?? null,
     o.status ?? 'succeeded',
     o.descriptor ?? 'Test payment',
     purchasedTier,

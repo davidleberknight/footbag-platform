@@ -44,6 +44,8 @@ function membershipRow(overrides: Partial<PaymentRow> = {}): PaymentRow {
     payment_type: 'membership',
     amount_cents: 1000,
     currency: 'usd',
+    charged_amount: null,
+    charged_currency: null,
     status: 'pending',
     descriptor: 'Membership: Tier 1 IFPA Member',
     stripe_payment_intent_id: 'pi_test_1',
@@ -79,7 +81,9 @@ describe('paymentService.getPaymentSuccessPage', () => {
     const vm = pay.paymentService.getPaymentSuccessPage(membershipRow({ status: 'succeeded' }), '/members/won');
     expect(vm.page.pageKey).toBe('payment_success');
     expect(vm.content.message).toBe('Tier 1 IFPA Member activated!');
-    expect(vm.content.benefits).toContain('vote in IFPA elections');
+    expect(vm.content.benefits).toBe(
+      'You can now share photos and videos, create a club, and create free events on footbag.org.',
+    );
     expect(vm.content.continueHref).toBe('/members/won');
     expect(vm.content.amountDisplay).toBe('$10.00 USD');
   });
@@ -90,8 +94,44 @@ describe('paymentService.getPaymentSuccessPage', () => {
       '/members/tu',
     );
     expect(vm.content.message).toBe('Tier 2 IFPA Organizer Member activated!');
-    expect(vm.content.benefits).toContain('event sanctioning');
+    expect(vm.content.benefits).toBe(
+      'You can now access organizer features, including applying for event sanctioning, vouching for Active Players, sending community announcements to announce@footbag.org, and accessing organizer-only areas of footbag.org.',
+    );
     expect(vm.content.amountDisplay).toBe('$50.00 USD');
+  });
+
+  // Defect caught: a member whose payment was canceled, declined or refunded
+  // opens its page and is told the tier is active or the payment received.
+  it('claims no activation or receipt for a payment that did not stand', () => {
+    for (const status of ['canceled', 'failed', 'refunded'] as const) {
+      for (const payment_type of ['membership', 'donation', 'event_registration'] as const) {
+        const vm = pay.paymentService.getPaymentSuccessPage(
+          membershipRow({ status, payment_type, purchased_tier_status: payment_type === 'membership' ? 'tier1' : null }),
+          '/members/won',
+        );
+        const label = `${status} ${payment_type}`;
+        const shown = `${vm.page.title} ${vm.seo.title} ${vm.content.message} ${vm.content.benefits}`;
+        expect(shown, label).not.toMatch(/activated|You can now|received|Confirmed|is confirmed/);
+        expect(vm.page.title, label).toBe(status === 'refunded' ? 'Payment Refunded' : 'Payment Not Completed');
+        expect(vm.content.message, label)
+          .toBe(status === 'refunded' ? 'This payment was refunded.' : 'This payment was not completed.');
+      }
+    }
+  });
+
+  // Defect caught: someone charged in their own currency is told dollars were
+  // taken, on whichever of the page's versions they open.
+  it('shows the amount charged in the buyer\'s currency beside the price, whatever became of the payment', () => {
+    for (const status of ['succeeded', 'refunded'] as const) {
+      const vm = pay.paymentService.getPaymentSuccessPage(
+        membershipRow({ status, charged_amount: 937, charged_currency: 'EUR' }), '/members/won',
+      );
+      expect(vm.content.amountDisplay, status).toBe('9.37 EUR ($10.00 USD)');
+    }
+    for (const status of ['pending', 'canceled', 'failed'] as const) {
+      const vm = pay.paymentService.getPaymentSuccessPage(membershipRow({ status }), '/members/won');
+      expect(vm.content.amountDisplay, status).toBe('$10.00 USD');
+    }
   });
 
   it('renders generic copy with no benefits for a non-membership payment', () => {
@@ -184,6 +224,27 @@ describe('paymentService.getPaymentHistoryPage', () => {
     }
     // Plain words, never the stored status code.
     expect(vm.content.rows.map((r) => r.statusLabel).sort()).toEqual(['Paid', 'Refunded']);
+  });
+
+  // Defect caught: a member's history says dollars were taken when their card
+  // was charged in another currency.
+  it('shows what was charged in another currency, and that a yearly charge may have been converted', () => {
+    insertMember(db, { id: 'm_local', slug: 'local_owner' });
+    insertPayment(db, {
+      member_id: 'm_local', payment_type: 'donation', created_at: '2025-03-01T00:00:00.000Z',
+      amount_cents: 2500, charged_amount: 3914, charged_currency: 'JPY',
+    });
+    insertPayment(db, {
+      member_id: 'm_local', payment_type: 'donation', created_at: '2025-02-01T00:00:00.000Z',
+      amount_cents: 2500, recurring_subscription_id: insertRecurringDonationSubscription(db, { member_id: 'm_local' }),
+    });
+    const content = pay.paymentService.getPaymentHistoryPage('m_local', 'local_owner').content;
+    expect(content.rows.map((r) => r.amountDisplay)).toEqual([
+      '3914 JPY ($25.00 USD)',
+      '$25.00 USD (converted if another currency was chosen at checkout)',
+    ]);
+    // The gift itself is priced in dollars, so its own row states only that.
+    expect(content.recurringRows[0].amountDisplay).toBe('$25.00 USD');
   });
 
   it('returns an empty rows array for a member with no payments', () => {

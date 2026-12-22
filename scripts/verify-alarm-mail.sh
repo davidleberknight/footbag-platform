@@ -22,8 +22,11 @@
 #   --unexplained: every change of the named alarms to ALARM since --since falls
 #   inside one of the runs in --windows-file. A run's window opens when it
 #   started and closes when it finished plus the alarm's own period times its
-#   evaluation periods, the longest an alarm can take to fire on that run's
-#   last act. Proves an alarm a drill was expected to trip came from the drill.
+#   evaluation periods, plus ten minutes for an alarm on the audit trail's
+#   metrics. Those count a call only once CloudTrail has delivered it to the log
+#   group, which typically takes about five minutes and is not guaranteed, so a
+#   slower delivery still reads as unexplained. Proves an alarm a drill was
+#   expected to trip came from the drill.
 #
 # SNS counts a topic's deliveries a few minutes after it publishes, so a
 # topic that has published but not yet been counted is read again every
@@ -81,6 +84,9 @@ CYCLE_PREFIXES=()
 UNEXPLAINED=()
 WINDOWS_FILE=""
 UTC_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+# How long after a call the alarms on the audit trail's metrics may first see it:
+# twice CloudTrail's typical delivery time to a log group.
+TRAIL_DELIVERY_SECONDS=600
 # The alarms the production tree declares that watch the whole account rather
 # than one environment (IAM writes, alerting turned off, a break-glass host
 # access). They live in the production tree, but a staging run trips them too,
@@ -285,7 +291,9 @@ if (( ${#UNEXPLAINED[@]} )); then
       continue
     fi
     # A composite alarm changes with its members, so it adds no wait of its own.
-    slack="$(jq -r '(.MetricAlarms // [])[0] | if . == null then 0 else ((.Period // 0) * (.EvaluationPeriods // 1)) end' <<<"$def")"
+    slack="$(jq -r --argjson trail "$TRAIL_DELIVERY_SECONDS" '(.MetricAlarms // [])[0]
+        | if . == null then 0 else ((.Period // 0) * (.EvaluationPeriods // 1))
+          + (if (.Namespace // "" | test("^Footbag/[^/]+/Audit$")) then $trail else 0 end) end' <<<"$def")"
     hist=""
     if ! hist="$("$ALARM_NOTICE_AWS_BIN" cloudwatch describe-alarm-history --region us-east-1 --alarm-name "$alarm" \
           --alarm-types "$kind" --history-item-type StateUpdate --start-date "$SINCE" --output json 2>&1)"; then

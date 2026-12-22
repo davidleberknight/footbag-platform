@@ -9,9 +9,10 @@
 # WHAT IT STOPS, AND WHAT IT DOES NOT.
 #
 # Paused, the outbox worker stops draining. Nothing is sent and nothing is lost:
-# every queued message stays pending, and resuming sends them. Enqueuing carries
-# on, so a member who registers while mail is paused still has their
-# verification email waiting rather than never written at all.
+# every queued message stays pending, and resuming sends them, except bulk mail
+# that the bulk-send pause or the automatic bounce and complaint halt still
+# holds. Enqueuing carries on, so a member who registers while mail is paused
+# still has their verification email waiting rather than never written at all.
 #
 # It is therefore the right lever for "stop mail going out while we work out
 # what is wrong". Note what that means for anyone mid-registration: their
@@ -154,7 +155,8 @@ if [[ "$ACTION" != "status" ]]; then
   else
     echo "About to RESUME outbound mail on ${TARGET}."
     echo "  The worker starts draining again, beginning with everything queued"
-    echo "  while it was paused."
+    echo "  while it was paused, except bulk mail that the bulk-send pause or the"
+    echo "  automatic bounce and complaint halt is holding."
   fi
   echo "  Reason recorded: ${REASON}"
   echo ""
@@ -196,7 +198,10 @@ if [[ "$state" == "1" ]]; then
   echo "  Clear it with: scripts/outbound-mail-pause.sh --target ${TARGET} --resume --reason '...'"
 else
   echo "outbound mail on ${TARGET}: DRAINING"
-  echo "  The outbox worker is sending normally."
+  # Only this switch was read, and it is not the only thing that holds bulk mail.
+  echo "  This switch is not holding any mail. The bulk-send pause or the automatic"
+  echo "  bounce and complaint halt may still be holding bulk mail; the admin"
+  echo "  system-health page shows both."
   echo "  Stop it with: scripts/outbound-mail-pause.sh --target ${TARGET} --pause --reason '...'"
 fi
 warn_switch_held "$result"

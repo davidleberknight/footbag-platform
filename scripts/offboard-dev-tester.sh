@@ -103,7 +103,8 @@
 #   --target staging               the only environment a dev-and-tester is
 #                                  onboarded onto; required rather than defaulted
 #   --account <name>               the dev-and-tester being offboarded
-#   --from-step <1-3>              resume a run that stopped part way
+#   --from-step <1-3>              resume a run that stopped part way; each step
+#                                  it skips is listed as not proved
 #   --yes                          accept this command's own confirmations, the
 #                                  AWS step's and the allow-list step's in
 #                                  advance;
@@ -111,7 +112,7 @@
 #                                  terminal, so a person runs this, never a job
 #   -h, --help                     this text
 #
-# Exit: 0 retired and proven, 1 refused or a step failed, 2 usage error.
+# Exit: 0 every step it ran is proven, 1 refused or a step failed, 2 usage error.
 #
 # Test seams (CI only; operators never set these):
 #   OFFBOARD_HOST_CMD     replaces the host-account child
@@ -288,6 +289,23 @@ CONFIG_TMP=""
 remove_config_tmp() { rm -f -- "${CONFIG_TMP:-}"; }
 cr_cleanup remove_config_tmp
 
+# What a later step's failure says about the steps before it. A step this run
+# skipped was not looked at, so it is never called retired.
+case "$FROM_STEP" in
+  1)
+    BEFORE_STEP_2="The host account from step 1 IS retired."
+    BEFORE_STEP_3="The host account and the AWS identity ARE retired."
+    ;;
+  2)
+    BEFORE_STEP_2="Step 1 was not run, so the host account is not proved retired."
+    BEFORE_STEP_3="The AWS identity IS retired. ${BEFORE_STEP_2}"
+    ;;
+  3)
+    BEFORE_STEP_2=""
+    BEFORE_STEP_3="Steps 1 and 2 were not run, so neither the host account nor the AWS identity is proved ended."
+    ;;
+esac
+
 # ── Step 1: the host account ─────────────────────────────────────────────────
 
 if (( FROM_STEP <= 1 )); then
@@ -323,9 +341,12 @@ if (( FROM_STEP <= 2 )); then
     [[ "$ASSUME_YES" == "yes" ]] && AWS_ARGS+=(--yes)
     if ! bash "$AWS_CMD" "${AWS_ARGS[@]}" --driven-by-offboard </dev/null; then
       echo "" >&2
-      cr_error "the AWS identity was not retired. The host account from step 1"
-      echo "       IS retired, so this person currently holds an AWS identity and" >&2
-      echo "       no shell. Finish it:" >&2
+      cr_error "the AWS identity was not retired."
+      echo "       ${BEFORE_STEP_2}" >&2
+      if (( FROM_STEP <= 1 )); then
+        echo "       This person currently holds an AWS identity and no shell." >&2
+      fi
+      echo "       Finish it:" >&2
       echo "         bash scripts/offboard-dev-tester.sh ... --from-step 2" >&2
       exit 1
     fi
@@ -334,7 +355,8 @@ if (( FROM_STEP <= 2 )); then
   else
     cr_error "could not read whether ${ACCOUNT} has an IAM user: $(tail -n 1 <<<"$USER_READ")"
     printf '%s\n' "$USER_READ" | sed 's/^/         /' >&2
-    echo "       The host account from step 1 IS retired. Resume once IAM can be read:" >&2
+    echo "       ${BEFORE_STEP_2}" >&2
+    echo "       Resume once IAM can be read:" >&2
     echo "         bash scripts/offboard-dev-tester.sh ... --from-step 2" >&2
     exit 1
   fi
@@ -362,7 +384,8 @@ if (( FROM_STEP <= 3 )); then
     if [[ "$ADDRESS_READ_ERR" != *ParameterNotFound* ]]; then
       echo "" >&2
       cr_error "could not read ${ACCOUNT}'s staging address: ${ADDRESS_READ_ERR}"
-      echo "       The host account and the AWS identity ARE retired. Once it reads:" >&2
+      echo "       ${BEFORE_STEP_3}" >&2
+      echo "       Once it reads:" >&2
       echo "         bash scripts/offboard-dev-tester.sh ... --from-step 3" >&2
       exit 1
     fi
@@ -402,8 +425,8 @@ if (( FROM_STEP <= 3 )); then
       confirm_from_tty "Type 'APPLY' to remove this machine's own address: " "APPLY" && SELF_OK=1
       ASSUME_YES="$SELF_ASSUME_YES_WAS"
       if (( ! SELF_OK )); then
-        cr_error "Not confirmed. The host account and the AWS identity ARE retired; the"
-        echo "address stays until this is resumed:" >&2
+        cr_error "Not confirmed; the address stays until this is resumed."
+        echo "${BEFORE_STEP_3} Resume:" >&2
         echo "  bash scripts/offboard-dev-tester.sh ... --from-step 3" >&2
         exit 1
       fi
@@ -412,8 +435,9 @@ if (( FROM_STEP <= 3 )); then
     [[ "$ASSUME_YES" == "yes" ]] && ADDRESS_ARGS+=(--yes)
     if ! bash "$ADDRESS_CMD" "${ADDRESS_ARGS[@]}" </dev/null; then
       echo "" >&2
-      cr_error "${OWN_ADDRESS} was not proved off the ${TARGET} allow-list. The host"
-      echo "       account and the AWS identity ARE retired. Resume:" >&2
+      cr_error "${OWN_ADDRESS} was not proved off the ${TARGET} allow-list."
+      echo "       ${BEFORE_STEP_3}" >&2
+      echo "       Resume:" >&2
       echo "         bash scripts/offboard-dev-tester.sh ... --from-step 3" >&2
       exit 1
     fi
@@ -528,20 +552,38 @@ else
   fi
 fi
 
-# Reached only when every step above proved its outcome: each one that could
-# not has already stopped the run, naming where to resume.
+# Reached only when every step this run ran proved its outcome: each one that
+# could not has already stopped the run, naming where to resume. A step
+# --from-step skipped is claimed nowhere and listed as not proven.
 echo ""
-echo "Done. On ${TARGET}, ${ACCOUNT} holds no shell, their IAM user is inert with no"
-echo "job-role session still working, and their own address is off the SSH"
-echo "allow-list. Each step proved its own outcome rather than reporting what it"
-echo "ran."
+if (( FROM_STEP == 1 )); then
+  echo "Done. On ${TARGET}, ${ACCOUNT} holds no shell, their IAM user is inert with no"
+  echo "job-role session still working, and their own address is off the SSH"
+  echo "allow-list. Each step proved its own outcome rather than reporting what it"
+  echo "ran."
+  cr_proved "${ACCOUNT} retired on ${TARGET}, steps 1 to 3, each proved by the step that ran it, and this workstation cleaned of what was theirs"
+else
+  echo "Done from step ${FROM_STEP}. The steps before it were not run, so this run does not"
+  echo "prove ${ACCOUNT} retired on ${TARGET}: the closing report lists what it proved and"
+  echo "what it did not. A run without --from-step proves every step."
+  cr_unproved "step 1: that ${ACCOUNT}'s host account on ${TARGET} is disabled"
+  if (( FROM_STEP == 2 )); then
+    cr_proved "step 2: ${ACCOUNT}'s IAM user is inert or absent, with no job-role session still working"
+  else
+    cr_unproved "step 2: that ${ACCOUNT}'s IAM user is inert, with no job-role session still working"
+  fi
+  cr_proved "step 3: ${ACCOUNT}'s own address is off the ${TARGET} SSH allow-list, and this workstation is cleaned of what was theirs"
+fi
 echo ""
 echo "One thing no step here reaches: a staging runtime session they chained from"
 echo "one of their job-role sessions before now carries no name of theirs to refuse"
 echo "it by, and AWS ends a chained session within the hour."
 echo ""
-echo "Nothing else is owed. A dev-and-tester is onboarded onto staging only, and"
+if (( FROM_STEP == 1 )); then
+  echo "Nothing else is owed. A dev-and-tester is onboarded onto staging only, and"
+else
+  echo "Beyond the steps, nothing is owed: a dev-and-tester is onboarded onto staging only, and"
+fi
 echo "nobody named has a vault entry, so there is nothing to remove there."
-cr_proved "${ACCOUNT} retired on ${TARGET}, steps ${FROM_STEP} to 3, each proved by the step that ran it, and this workstation cleaned of what was theirs"
 cr_unproved "a staging runtime session chained before now: nothing names ${ACCOUNT} to refuse it by, and AWS ends it within the hour"
 cr_finish

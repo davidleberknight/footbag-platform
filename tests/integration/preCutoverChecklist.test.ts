@@ -20,12 +20,12 @@ import {
   insertAuditEntry,
   insertClub,
   insertClubBootstrapLeader,
-  insertHistoricalPerson,
   insertLegacyClubCandidate,
   insertLegacyMember,
   insertNameVariant,
   insertTag,
 } from '../fixtures/factories';
+import { seedShowcaseRecords } from '../fixtures/showcaseRecords';
 import { requireToolInCI } from '../fixtures/toolAvailability';
 import { detachedRun, handedOnRun, HANDED_ON_NOTE, PRODUCTION_PROMPT } from '../fixtures/productionPasswordHandoff';
 import { spawnAtTerminal } from '../fixtures/ptySession';
@@ -105,17 +105,9 @@ function buildFixtureDb(dbPath: string, opts: { withNameVariants?: boolean } = {
     role: 'leader', status: 'provisional', confidence_score: 0.85,
   });
 
-  // The permanent showcase event tag + Footbag Hacky historical person the
-  // SHOWCASE-PRESENCE gate requires to be present before cutover.
-  insertTag(db, {
-    id: 'tag-beaver',
-    tag_normalized: '#event_2025_beaver_open',
-    tag_display: '#event_2025_beaver_open',
-    standard_type: 'event',
-  });
-  insertHistoricalPerson(db, {
-    person_id: 'hp-footbag-hacky', person_name: 'Footbag Hacky', country: null,
-  });
+  // The permanent showcase event, its result and the Footbag Hacky historical
+  // person that the SHOWCASE-PRESENCE gate requires, joined, before cutover.
+  seedShowcaseRecords(db);
 
   // Optional name_variants seed (omit for the red-path test to fail G11).
   if (opts.withNameVariants !== false) {
@@ -384,6 +376,7 @@ describe.runIf(TOOLS_PRESENT)('pre-cutover checklist orchestrator', () => {
   it('red path: showcase records missing → SHOWCASE-PRESENCE FAIL', () => {
     buildFixtureDb(dbPath);
     const db = new BetterSqlite3(dbPath);
+    db.prepare(`DELETE FROM event_result_entry_participants`).run();
     db.prepare(`DELETE FROM historical_persons WHERE person_name = 'Footbag Hacky'`).run();
     db.close();
     const r = runChecklist(dbPath, snapshotDir);

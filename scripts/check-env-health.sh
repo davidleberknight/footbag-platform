@@ -28,7 +28,8 @@
 #   3. With --incident, the reads an incident starts from, every one made from
 #      here so they answer while the host cannot be reached: the instance's
 #      state and its two Lightsail status checks; whether SES may send for the
-#      account; the state of the environment's two KMS keys; on production,
+#      account, and whether its suppression list covers both bounces and
+#      complaints; the state of the environment's two KMS keys; on production,
 #      the site certificate's status, renewal and expiry; the age of the newest
 #      database snapshot in the snapshot bucket and in its recovery copy; and
 #      the CloudFront 5xx rate over the last fifteen minutes; and the address
@@ -365,14 +366,16 @@ incident_instance() {
 }
 
 incident_ses() {
-  local row enabled enforcement
+  local row enabled enforcement suppressed reason covered=1
+  # The reasons are joined into one column; an answer without them reads as none.
   if ! row="$("$AWS_BIN" sesv2 get-account --region "$REGION" \
-      --query '[SendingEnabled,EnforcementStatus]' --output text </dev/null 2>"$ERR_FILE")"; then
+      --query '[SendingEnabled,EnforcementStatus,join(`,`,SuppressionAttributes.SuppressedReasons||`[]`)]' \
+      --output text </dev/null 2>"$ERR_FILE")"; then
     cr_error "could not read the SES account: $(aws_said)"
     return 0
   fi
-  read -r enabled enforcement <<<"$row"
-  echo "== SES account: sending ${enabled:-unknown}, enforcement ${enforcement:-unknown}"
+  read -r enabled enforcement suppressed <<<"$row"
+  echo "== SES account: sending ${enabled:-unknown}, enforcement ${enforcement:-unknown}, suppression list for ${suppressed:-nothing}"
   case "$enforcement" in
     HEALTHY) ;;
     PROBATION) cr_warn "SES has the account on PROBATION: read the reputation dashboard for the bounce and complaint rates before sending anything more" ;;
@@ -382,6 +385,15 @@ incident_ses() {
   # unchanged and shows in the enforcement status above.
   [[ "$enabled" == "True" ]] || cr_error "SES sending is switched off for the account by its owner (SendingEnabled reads '${enabled:-none}')"
   [[ "$enabled" == "True" && "$enforcement" == "HEALTHY" ]] && cr_proved "SES may send for the account, enforcement HEALTHY"
+  # SES drops a send to an address that hard-bounced or complained, uncounted
+  # toward the account's rates, only while the list covers that reason.
+  for reason in BOUNCE COMPLAINT; do
+    if [[ ",${suppressed}," != *",${reason},"* ]]; then
+      cr_error "the SES account suppression list does not cover ${reason}, so mail to such an address is sent again and counts against the sending reputation; bash scripts/terraform-apply-all.sh --target production sets both reasons"
+      covered=0
+    fi
+  done
+  (( covered )) && cr_proved "the SES account suppression list covers BOUNCE and COMPLAINT"
   return 0
 }
 

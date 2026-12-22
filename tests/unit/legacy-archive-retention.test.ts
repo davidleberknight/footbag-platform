@@ -58,6 +58,24 @@ describe('archive version retention', () => {
       }
     }
   });
+
+  it('clears the parts of an upload left unfinished for a week, on every archive bucket in both trees', () => {
+    // Defect caught: parts left by a killed upload or copy are not objects, so
+    // no expiration rule reaches them and they are billed until somebody looks.
+    // A disabled or filtered rule leaves some of them behind.
+    for (const [env, resources] of [['production', production], ['staging', staging]] as const) {
+      const buckets = resources.filter((r) => r.type === 'aws_s3_bucket').map((r) => r.name);
+      expect(buckets, `${env} archive buckets`).toEqual(expect.arrayContaining(['archive', 'archive_dr', 'archive_logs']));
+      for (const name of buckets) {
+        const body = block(resources, 'aws_s3_bucket_lifecycle_configuration', name).body;
+        const rules = body.split(/^ {2}rule \{/m).slice(1).filter((r) => r.includes('abort_incomplete_multipart_upload'));
+        expect(rules, `${env} ${name} abort rules`).toHaveLength(1);
+        expect(rules[0], `${env} ${name}`).toMatch(/abort_incomplete_multipart_upload\s*\{\s*days_after_initiation\s*=\s*7\s*\}/);
+        expect(rules[0], `${env} ${name} covers every key`).toMatch(/^\s*filter\s*\{\s*\}/m);
+        expect(rules[0], `${env} ${name} is on`).toMatch(/^\s*status\s*=\s*"Enabled"\s*$/m);
+      }
+    }
+  });
 });
 
 describe('archive replication to the legacy mirror cold copy', () => {

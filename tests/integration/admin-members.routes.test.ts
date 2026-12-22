@@ -35,6 +35,7 @@ const AP_ID = 'am_ap_001';
 const AP_PAID_ID = 'am_ap_paid_001';
 const TIER_CLEAN_ID = 'am_tier_clean_001';
 const REPEAT_ID = 'am_repeat_001';
+const DIRECTOR_ID = 'am_director_001';
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 
@@ -124,6 +125,10 @@ beforeAll(async () => {
   insertMember(conn, {
     id: AP_ID, slug: 'am_alan_player', display_name: 'Alan Player', real_name: 'Alan Player',
     given_names: 'Alan', family_name: 'Player', login_email: 'am-alan@example.com',
+  });
+  insertMember(conn, {
+    id: DIRECTOR_ID, slug: 'am_dora_rector', display_name: 'Dora Rector', real_name: 'Dora Rector',
+    given_names: 'Dora', family_name: 'Rector', login_email: 'am-dora@example.com',
   });
   createMemberAtTier(conn, {
     id: TIER_ID, slug: 'am_tia_ered', tier: 'tier0',
@@ -422,7 +427,7 @@ describe('the tier change', () => {
       .type('form')
       .send({ tier: 'tier3', reason: 'elected to the board' });
     expect(res.status).toBe(422);
-    expect(res.text).toContain('honour and board page');
+    expect(res.text).toContain('Honor Tier Grants page');
 
     const row = db((conn) => conn.prepare(
       `SELECT is_board FROM members WHERE id = ?`,
@@ -434,6 +439,33 @@ describe('the tier change', () => {
     const res = await request(createApp())
       .get(`/admin/members/${TIER_ID}`).set('Cookie', adminCookie());
     expect(res.text).not.toContain('value="tier3"');
+  });
+
+  // Defect caught: a tier set here on a sitting director takes the tier away but
+  // leaves the board badge, which the board page then refuses to remove.
+  it('offers no tier control for a current director, and refuses one posted directly', async () => {
+    const { setGovernanceTier3 } = await import('../../src/services/membershipTieringService');
+    setGovernanceTier3(ADMIN_ID, DIRECTOR_ID, 'elected');
+    const standing = () => db((conn) => conn.prepare(
+      `SELECT t.tier_status, m.is_board FROM member_tier_current t JOIN members m ON m.id = t.member_id
+       WHERE m.id = ?`,
+    ).get(DIRECTOR_ID));
+    expect(standing()).toEqual({ tier_status: 'tier3', is_board: 1 });
+
+    const page = await request(createApp())
+      .get(`/admin/members/${DIRECTOR_ID}`).set('Cookie', adminCookie());
+    expect(page.status).toBe(200);
+    expect(page.text).not.toContain(`action="/admin/members/${DIRECTOR_ID}/tier"`);
+    expect(page.text).toMatch(/director[^<]*<a href="\/admin\/honor-grants">Honor Tier Grants page</);
+
+    for (const path of ['tier', 'tier/confirm']) {
+      const res = await request(createApp())
+        .post(`/admin/members/${DIRECTOR_ID}/${path}`).set('Cookie', adminCookie())
+        .type('form').send({ tier: 'tier2', reason: 'fix' });
+      expect(res.status, path).toBe(422);
+    }
+    expect(standing()).toEqual({ tier_status: 'tier3', is_board: 1 });
+    expect(readAudit('tier.admin_override', DIRECTOR_ID)).toHaveLength(0);
   });
 
   it('refuses a tier change with no reason', async () => {

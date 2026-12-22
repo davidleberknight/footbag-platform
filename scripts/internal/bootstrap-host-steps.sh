@@ -238,6 +238,20 @@ bh_reason() {
   printf '%s' "${said:0:400}"
 }
 
+# bh_unread <output> <report-file>
+# The line in which a failed check says a read did not answer (AWS or Terraform
+# refused it, or the identity did not authenticate), or nothing. A check that
+# never got its answer has found nothing wrong, so its step is unread, not
+# unfinished. A failure that names no such read stays a failure.
+bh_unread() {
+  local lines
+  lines="$(grep -E $'^ERROR\t' "$2" | cut -f2- || true)"$'\n'"$1"
+  lines="$(grep -E 'could not (be )?(read|settled)|did not authenticate' <<< "$lines" \
+    | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' || true)"
+  lines="${lines%%$'\n'*}"
+  printf '%s' "${lines:0:400}"
+}
+
 # The oldest a healthy host's newest backup can be, in seconds: the fifteen
 # minutes past which the backup-age alarm fires, so this never calls stale what
 # the alarm calls healthy.
@@ -289,9 +303,9 @@ bh_probe_terraform() {
 # The identities a rebuilt host takes over, which keys each holds, whether the
 # agent's metrics arrive where the alarms read them, the automatic snapshot,
 # the feeds flag the values file declares, and on production the go-live
-# marker. Each reads unknown rather than failing when it cannot be read, except
-# the snapshot and the agent metrics, which read fail when their verifier cannot
-# run or read.
+# marker. Each reads unknown rather than failing when it cannot be read. The
+# snapshot and the agent metrics read fail only when their verifier found a
+# fault, or failed without saying that a read did not answer.
 bh_probe_aws() {
   local target="$1" ids rc
   ids="$("$BH_AWS_BIN" iam list-access-keys --user-name "footbag-${target}-source-profile" \
@@ -348,7 +362,11 @@ bh_probe_aws() {
   elif (( rc == 3 )) && [[ "$due_line" =~ $due_re ]]; then
     P[SNAPSHOT]=due; P[SNAPSHOT_INSTANCE]="${BASH_REMATCH[1]}"; P[SNAPSHOT_DUE]="${BASH_REMATCH[2]}"
   else
-    P[SNAPSHOT]=fail; P[SNAPSHOT_SAID]="$(bh_reason "$out" "$BH_PROBE_REPORT")"
+    P[SNAPSHOT]=unknown; P[SNAPSHOT_SAID]="$(bh_unread "$out" "$BH_PROBE_REPORT")"
+    # An instance listed with no snapshot is a finding, whatever else went unread.
+    if [[ -z "${P[SNAPSHOT_SAID]}" ]] || grep -qE 'has no (successful )?automatic snapshot' <<< "$out"; then
+      P[SNAPSHOT]=fail; P[SNAPSHOT_SAID]="$(bh_reason "$out" "$BH_PROBE_REPORT")"
+    fi
   fi
   bh_probe_report_done
 
@@ -387,7 +405,7 @@ bh_probe_aws() {
 # from then on counts: the agent publishes no instance dimension, so the
 # datapoints the host it replaced published in the last minutes would
 # otherwise pass for the new agent's. Each read is bounded, so a client that
-# hangs reads as a failed check rather than holding the run.
+# hangs reads as an unread check rather than holding the run.
 BH_METRICS_PROBE_SECS=180
 bh_probe_cw_metrics() {
   local out rc=0 since=()
@@ -396,7 +414,17 @@ bh_probe_cw_metrics() {
   out="$(FOOTBAG_CR_REPORT_TO="$BH_PROBE_REPORT" timeout "$BH_METRICS_PROBE_SECS" \
     bash "${BH_SCRIPTS}/verify-cwagent-metrics.sh" --target "$1" ${since[@]+"${since[@]}"} </dev/null 2>&1)" || rc=$?
   P[CW_METRICS_SAID]=""
-  if (( rc == 0 )); then P[CW_METRICS]=ok; else P[CW_METRICS]=fail; P[CW_METRICS_SAID]="$(bh_reason "$out" "$BH_PROBE_REPORT")"; fi
+  if (( rc == 0 )); then
+    P[CW_METRICS]=ok
+  else
+    P[CW_METRICS]=unknown; P[CW_METRICS_SAID]="$(bh_unread "$out" "$BH_PROBE_REPORT")"
+    # The status `timeout` ends a client that hangs with.
+    (( rc != 124 )) || P[CW_METRICS_SAID]="no answer within ${BH_METRICS_PROBE_SECS}s"
+    # A metric read to have no datapoint is a finding, whatever else went unread.
+    if [[ -z "${P[CW_METRICS_SAID]}" ]] || grep -q 'no datapoints' <<< "$out"; then
+      P[CW_METRICS]=fail; P[CW_METRICS_SAID]="$(bh_reason "$out" "$BH_PROBE_REPORT")"
+    fi
+  fi
   bh_probe_report_done
 }
 
@@ -779,7 +807,10 @@ bh_verdict() {
         else
           BH_NEXT="${redir}bash ${cw} --rotate"
         fi
-      elif [[ "${P[CW_METRICS]:-}" != "ok" ]]; then
+      elif [[ "${P[CW_METRICS]:-unknown}" == "unknown" ]]; then
+        BH_STATE=UNKNOWN; BH_DETAIL="the agent runs; whether its metrics arrive where the alarms read them was not read${P[CW_METRICS_SAID]:+: ${P[CW_METRICS_SAID]}}"
+        BH_NEXT="bash scripts/verify-cwagent-metrics.sh --target ${t}"
+      elif [[ "${P[CW_METRICS]}" != "ok" ]]; then
         BH_STATE=PENDING; BH_DETAIL="the agent runs, but its metrics are not arriving where the alarms read them${P[CW_METRICS_SAID]:+: ${P[CW_METRICS_SAID]}}"
         BH_NEXT="bash scripts/verify-cwagent-metrics.sh --target ${t}   (allow a few minutes after an install)"
       elif [[ "${P[IAM_CW_KEYS]-unknown}" == "unknown" ]]; then
@@ -1019,7 +1050,7 @@ bh_verdict() {
         # proved the add-on takes snapshots of this instance.
         due) BH_STATE=INFO; BH_DETAIL="not yet due: ${P[SNAPSHOT_INSTANCE]} is new and its AutoSnapshot add-on is Enabled; the first automatic snapshot is due by ${P[SNAPSHOT_DUE]}" ;;
         fail) BH_STATE=PENDING; BH_DETAIL="no automatic snapshot younger than a day and two hours${P[SNAPSHOT_SAID]:+: ${P[SNAPSHOT_SAID]}}" ;;
-        *) BH_STATE=UNKNOWN; BH_DETAIL="not read" ;;
+        *) BH_STATE=UNKNOWN; BH_DETAIL="not read${P[SNAPSHOT_SAID]:+: ${P[SNAPSHOT_SAID]}}" ;;
       esac
       ;;
 

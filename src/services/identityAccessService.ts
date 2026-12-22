@@ -100,12 +100,13 @@
  *     cannot be stripped by a second dispute naming the same record. The member
  *     whose claim is stripped is derived from whoever holds that record and is
  *     never supplied by the caller. Without these bindings the action reached
- *     any claimed member on the platform. A disputed historical record clears
- *     whatever its provenance, so upholding a dispute always undoes the record
- *     it was about rather than only the links that trace to a legacy account.
+ *     any claimed member on the platform. Upholding a dispute clears every
+ *     identity link the member claimed, the old account and the competition
+ *     record alike, whichever the dispute named and whatever its provenance.
  *     Both rows name the claim audit row that took the disputed
- *     record, and the revert clears a deceased flag the member's own deceased
- *     marking cascaded onto that record.
+ *     record, claim.revert_applied names every link cleared, and the revert
+ *     clears a deceased flag the member's own deceased marking cascaded onto
+ *     the competition record.
  *   - The claim-time field merge and its precedence ladder: the member's own
  *     answer beats every import, and the curated historical record beats the
  *     legacy dump. Inside one transaction that ladder is enforced by write
@@ -180,6 +181,9 @@
  *   - A login lockout is audited only for a member's address, naming the
  *     member by id; an address that belongs to no member, and a registration
  *     lockout, write no row.
+ *   - A completed password reset ends every login lockout on the account's
+ *     address and restarts its counts, so the new password works at once.
+ *     Asking for a link clears nothing.
  *   - A soft-deleted member is refused sign-in exactly as an unknown address is,
  *     inside the grace period and after it. The platform offers no restore: a
  *     member who deleted in error asks IFPA out of band, and an administrator
@@ -306,7 +310,7 @@ import { transaction, rehearse, auditEntries } from '../db/db';
 import { accountTokenService } from './accountTokenService';
 import { emailService } from './emailService';
 import { workQueueService } from './workQueueService';
-import { hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
+import { clearAll as rateLimitClearAll, hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
 import { readIntConfig } from './configReader';
 import { hourPhrase } from '../lib/hourPhrase';
 import { config } from '../config/env';
@@ -716,6 +720,20 @@ async function verifyMemberCredentials(
   return member;
 }
 
+/** The two login buckets of one address: per client IP, which is appended, and
+ *  for the account as a whole. Both end on the separator, so clearing one
+ *  address never reaches another that begins the same way. */
+const loginPerIpPrefix = (normalizedEmail: string) => `login:${normalizedEmail}:`;
+const loginAccountKey = (normalizedEmail: string) => `login-account:${normalizedEmail}:`;
+
+/** End every login wait on the address and restart its counts, whichever
+ *  connection the attempts came from. */
+function clearLoginAttempts(email: string): void {
+  const normalized = normalizeEmail(email);
+  rateLimitClearAll(loginPerIpPrefix(normalized));
+  rateLimitClearAll(loginAccountKey(normalized));
+}
+
 /**
  * Attempt a login: rate-limit by normalized email + client IP, with a lockout
  * that outlasts the counting window once the ceiling is reached, then delegate
@@ -735,13 +753,13 @@ async function attemptLogin(
   // attacker who exhausts the attempts late in a window waits seconds.
   const cooldownMinutes = readIntConfig('login_cooldown_minutes', 30);
   // Per (email, IP) bucket: throttles one attacker hammering one account.
-  const rl = rateLimitHit(`login:${normalized}:${ip}`, maxAttempts, windowMinutes, cooldownMinutes);
+  const rl = rateLimitHit(`${loginPerIpPrefix(normalized)}${ip}`, maxAttempts, windowMinutes, cooldownMinutes);
   // Per-account bucket independent of IP: caps distributed credential-stuffing of
   // a single account from many IPs, which the per-IP bucket cannot see. Always
   // hit so the count accrues on every attempt regardless of the per-IP outcome.
   const accountMaxAttempts = readIntConfig('login_account_rate_limit_max_attempts', 30);
   const accountWindowMinutes = readIntConfig('login_account_rate_limit_window_minutes', 60);
-  const accountRl = rateLimitHit(`login-account:${normalized}`, accountMaxAttempts, accountWindowMinutes);
+  const accountRl = rateLimitHit(loginAccountKey(normalized), accountMaxAttempts, accountWindowMinutes);
   // One lockout is one audit row, written on the attempt that crossed a
   // ceiling; the refusals that follow write nothing, or the ledger would read
   // as many lockouts. Audited only when the address is a member's, and then by
@@ -3620,6 +3638,10 @@ async function completePasswordReset(
     return { consumed, member };
   });
 
+  // The page now tells the person to log in with the new password, so a wait
+  // earned by guessing at the old one must not refuse it, on any device.
+  if (member.login_email) clearLoginAttempts(member.login_email);
+
   // Confirmation email. Use the strict enqueue + operational-error pattern
   // (mirroring changePassword) so a degraded outbox during a reset leaves an
   // operator signal instead of a silent drop: the "your password was changed"
@@ -3700,11 +3722,11 @@ function getLinkHistoryViewForWizard(memberId: string): LinkHistoryContent | nul
 //   1. Clear members.legacy_member_id (the linkage anchor).
 //   2. Clear legacy_members.claimed_by_member_id + claimed_at so the legacy
 //      account becomes claimable again.
-//   3. Conditionally clear members.historical_person_id: the HP is cleared
-//      when it came from the claim being reverted (its legacy_member_id
-//      matches the cleared linkage, or it is a direct record claim held with
-//      no legacy link), or when it is the record an upheld dispute names. A
-//      direct record held beside a separate reverted legacy account is kept.
+//   3. Clear members.historical_person_id. An upheld dispute always clears it,
+//      whichever record the dispute named. Reverting one reported claim clears
+//      it only when it came from that claim (its legacy_member_id matches the
+//      cleared linkage, or it is a direct record claim held with no legacy
+//      link) and keeps a record claimed separately from the account.
 //   4. Append a member_tier_grants 'revoke' row with reason_code
 //      'legacy.auto_link_reported_incorrect'.
 //   5. Append an audit_entries row with action_type 'legacy.auto_link_revert'
@@ -3723,21 +3745,20 @@ export type RevertAutoLinkResult =
 
 // Inner body: the CALLER owns the transaction. Composes plain statements only
 // (no nested transaction()), so it can run inside revertAutoLink's wrapper or
-// a future combined transaction (e.g. an admin dispute-revert flow).
+// the administrator's dispute revert.
 /**
- * `disputedHistoricalPersonId` names a historical record an administrator is
- * stripping on an upheld dispute. Without it the historical link clears only
- * where it traces to the legacy account being reverted, so a member holding a
- * legacy account and a separate historical record would keep the very record
- * under dispute while losing the other one -- the revert would report success
- * having undone nothing the dispute was about. Naming it here clears it whatever
- * its provenance.
+ * `disputeUpheld` says an administrator has upheld a dispute against this
+ * member. That finding is about who the member is, not about one link, so every
+ * identity link they claimed goes: the old account and the competition record
+ * alike, whichever the dispute named and whether or not the archive links the
+ * two. Without it the record link clears only where it traces to the legacy
+ * account being reverted.
  */
 function revertAutoLinkInTx(
   memberId: string,
   originalClaimAuditId: string,
   actor: RevertAutoLinkActor,
-  disputedHistoricalPersonId?: string | null,
+  disputeUpheld = false,
 ): RevertAutoLinkResult {
     const member = legacyClaim.findClaimingMember.get(memberId) as
       | {
@@ -3758,12 +3779,13 @@ function revertAutoLinkInTx(
     }
 
     const legacyMemberId = member.legacy_member_id;
-    // The HP back-link clears when it came from the same claim being
-    // reverted: transitively via the legacy account's provenance, or as the
-    // claim itself for a direct historical-record claim with no legacy link.
+    // The HP back-link always clears on an upheld dispute. Otherwise it clears
+    // when it came from the same claim being reverted: transitively via the
+    // legacy account's provenance, or as the claim itself for a direct
+    // historical-record claim with no legacy link.
     let clearedHp = false;
     if (member.historical_person_id !== null) {
-      if (disputedHistoricalPersonId && member.historical_person_id === disputedHistoricalPersonId) {
+      if (disputeUpheld) {
         clearedHp = true;
       } else if (legacyMemberId === null) {
         clearedHp = true;
@@ -4078,7 +4100,7 @@ function findClaimAuditId(memberId: string, recordId: string): string | null {
 
 // The revert's writes, inside the caller's transaction.
 function applyDisputeRevertInTx(adminMemberId: string, r: ResolvedDisputeRevert): DisputeRevertResult {
-  const { trimmed, targetMemberId, personId } = r;
+  const { trimmed, targetMemberId } = r;
   const item = { id: r.itemId };
   const originalClaim = r.originalClaimId ? { id: r.originalClaimId } : undefined;
   {
@@ -4088,8 +4110,11 @@ function applyDisputeRevertInTx(adminMemberId: string, r: ResolvedDisputeRevert)
     // first would leave it committed on the branch below that reverts nothing --
     // one orphan row per resubmitted form, in a ledger that cannot be corrected.
     // The dispute itself was recorded when it was filed, so it is not again here.
+    const held = legacyMembers.findRevertSnapshot.get(targetMemberId) as
+      | { legacy_member_id: string | null; historical_person_id: string | null }
+      | undefined;
     const reverted = revertAutoLinkInTx(
-      targetMemberId, originalClaim?.id ?? 'unknown', actor, personId || null,
+      targetMemberId, originalClaim?.id ?? 'unknown', actor, true,
     );
     if (reverted.status === 'not_found') {
       throw new NotFoundError('Member not found.');
@@ -4107,6 +4132,10 @@ function applyDisputeRevertInTx(adminMemberId: string, r: ResolvedDisputeRevert)
       metadata: {
         original_claim_audit_id: originalClaim?.id ?? null,
         work_queue_item_id:      item.id,
+        // Every link the member held, all of which the revert cleared. The
+        // claim row above names only the disputed one.
+        legacy_member_id:        held?.legacy_member_id ?? null,
+        historical_person_id:    held?.historical_person_id ?? null,
       },
     });
     return { status: 'reverted' as const, originalClaimAuditId: originalClaim?.id ?? null };

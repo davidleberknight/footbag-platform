@@ -1002,6 +1002,27 @@ describe('authorize-operator-address --dev-tester: a person\'s own address param
     );
   });
 
+  it('says of each address a new list drops whether the firewall still admits it, and through whom', () => {
+    // Defect caught: a run that drops an address reports itself done and proved
+    // while the host still admits that address through another person's entry,
+    // so the operator believes the old place no longer reaches the host.
+    const GONE = '192.0.2.9/32';
+    const SHARED = '198.51.100.8/32';
+    const replaced = (before: string[], after: string[], params: Record<string, string>) => {
+      rmSync(appliedMarker, { force: true });
+      const r = run({ args: addFor('jane_doe', NEW_ADDRESS), params, before, after });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    const byAnother = replaced([EXISTING, GONE, SHARED], [EXISTING, SHARED, NEW_ADDRESS], { jane_doe: `${GONE},${SHARED}`, john_roe: SHARED });
+    expect(byAnother).toMatch(/192\.0\.2\.9\/32 is no longer admitted on ports 2222$/m);
+    expect(byAnother).toMatch(/198\.51\.100\.8\/32 is still admitted, because another entry\s+holds it: the dev-and-tester address of john_roe\./);
+
+    const byAdministrators = replaced([EXISTING], [EXISTING, NEW_ADDRESS], { jane_doe: EXISTING });
+    expect(byAdministrators).toContain(`${EXISTING} is still admitted, because another entry`);
+    expect(byAdministrators).toMatch(/holds it: the administrators' list/);
+  });
+
   it('does nothing when the parameter holds the same set in another order and the firewall admits each', () => {
     const SECOND = '198.51.100.8/32';
     const r = run({

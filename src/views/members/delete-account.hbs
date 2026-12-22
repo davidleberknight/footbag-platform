@@ -39,20 +39,14 @@
 
       <p>You are withdrawn from any event you have registered for that has not happened yet. Your past competition results stay on the site as part of the record.</p>
 
+      {{#if content.hasRecurringDonation}}
+        <p id="recurring-donation-ends">Your recurring donation to IFPA ends, and your card is not charged again.</p>
+      {{/if}}
+
       <p>Your personal details are erased within {{content.graceDays}} days.</p>
 
       <form method="POST" action="{{content.formAction}}" class="form-block">
         <input type="hidden" name="confirmed" value="1" />
-
-        {{#if content.hasRecurringDonation}}
-          <fieldset class="choice-fieldset">
-            <legend>Your recurring donation</legend>
-            <p class="fs-sm">You are giving IFPA a recurring donation. Tell us what to do with it.</p>
-            <label class="radio-label"><input type="radio" name="recurringDonation" value="cancel" checked /> End my recurring donation</label>
-            <label class="radio-label"><input type="radio" name="recurringDonation" value="keep" /> Keep giving, and leave my card being charged</label>
-            {{#if content.fieldErrors.recurringDonation}}<p class="form-field-error" role="alert">{{content.fieldErrors.recurringDonation}}</p>{{/if}}
-          </fieldset>
-        {{/if}}
 
         <div class="form-actions">
           <button type="submit" class="btn btn-primary">Yes, Delete My Account</button>

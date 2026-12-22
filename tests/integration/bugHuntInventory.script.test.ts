@@ -760,6 +760,58 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     expect(readFileSync(out, 'utf8')).toContain('src/services/things.ts');
   });
 
+  it('lists a general rule no topic holds, gives it to every hunter, and brings back only the rule that changed', () => {
+    // A rule under no story's heading is otherwise given to nobody, and the site breaks it unseen.
+    const withRules = (money: string): string => [
+      '# Stories', '', 'What this document is.', '', '## Table of Contents', '', '- Lending', '',
+      '# 1. Global Behaviors', '', 'Rules for every story.', '', 'Times: every time is in UTC.', '',
+      `Money: ${money}`, '', 'More about money, under no label.', '',
+      '# 2. Later', '', '<< V2 SCOPE >> Not yet.', '',
+      '# 3. Lending', '', '## 3.1 Things', '', 'Only members lend.', '', storiesDoc().replace('# Stories\n\n', ''),
+      '# 4. Members', '', 'A member is a person.', '',
+    ].join('\n');
+    write('docs/USER_STORIES.md', withRules('any currency.'));
+    expect(status()).toContain('In no topic: RULE_Times, RULE_Money, RULE_Things, RULE_Members\n');
+    // The rules under a heading go only to its own stories; the global ones go to a job too.
+    const t = trace('rules-lend', 'M_Lend_Thing');
+    expect(ids(t.rules)).toEqual(['RULE_Money', 'RULE_Things', 'RULE_Times']);
+    expect(ids(trace('rules-job', 'SYS_Sweep_Things').rules)).toEqual(['RULE_Money', 'RULE_Times']);
+    // Lines a hunter can open: a rule keeps the paragraphs after it, and the opening line is kept.
+    const text = withRules('any currency.').split('\n');
+    const linesOf = (id: string): string => {
+      const r = t.rules.find((x: { id: string }) => x.id === id);
+      return text.slice(r.line - 1, r.end).join('\n');
+    };
+    expect(linesOf('RULE_Times')).toContain('Rules for every story.');
+    expect(linesOf('RULE_Times')).not.toContain('any currency.');
+    expect(linesOf('RULE_Money')).toContain('More about money, under no label.');
+    expect(linesOf('RULE_Money')).not.toContain('Not yet.');
+    const inv = join(scratch, 'rules-inv.json');
+    const out = join(scratch, 'rules-packs');
+    ok(['--inventory', '--from', t.path, '--out', inv]);
+    ok(['--pack', '--inventory', inv, '--out', out]);
+    const packs: Pack[] = JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8')).packs;
+    expect(new Set(packs.map((p) => p.kind))).toEqual(new Set(['class', 'units']));
+    for (const p of packs) expect(ids(JSON.parse(readFileSync(p.file, 'utf8')).rules ?? []), p.file).toEqual(['RULE_Money', 'RULE_Things', 'RULE_Times']);
+
+    const rules = 'RULE_Times,RULE_Money,RULE_Things,RULE_Members';
+    setState({ ...state(), topics: [{ name: 'Rules', risk: 'high', stories: rules.split(',') }, ...TOPICS] });
+    // A rule has no code of its own, and that is no fault of its topic.
+    expect(status('--topic', 'Rules')).not.toContain('no code found');
+    expect(trace('rules-only', rules).said).not.toContain('No code found');
+    hunt(rules);
+    finish(rules);
+    expect(status('--topic', 'Rules')).toContain('4 of 4 stories finished');
+    write('docs/USER_STORIES.md', withRules('dollars only.'));
+    const after = status('--topic', 'Rules');
+    expect(after).toContain('3 of 4 stories finished');
+    expect(after).toContain('| RULE_Money |');
+    expect(after).not.toContain('| RULE_Times |');
+    // Two parts under one name would leave one of them unread, so the script stops instead.
+    write('docs/USER_STORIES.md', `${withRules('any currency.')}\n# 5. Members\n\nSomething else.\n`);
+    refused(['--stories', '--ledger', ledger, '--work', work], 'both named RULE_Members');
+  });
+
   it('checks the text of a topic whole, and splits only its hunt, in its own order, at what one session holds', () => {
     // Two stories that contradict each other, read in different sessions, are never compared; and
     // a hunt too large runs a session out of room before its findings are written down.

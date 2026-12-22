@@ -350,6 +350,19 @@ describe('archive-edit.sh: arguments', () => {
     expect(res.out).toContain('does not authenticate');
     expect(calls().filter((c) => c[0] === 's3api' || c[0] === 's3')).toEqual([]);
   });
+
+  it('refuses a named --profile beside exported keys, before anything reaches AWS', () => {
+    // Defect caught: Terraform obeys the exported keys and the AWS CLI the
+    // profile, so one edit acts as two identities; and the edge proof, which
+    // refuses that shell, says so only after the edit is live.
+    const res = run(
+      ['pull', '--target', 'staging', '--prefix', '', '--dest', dest(), '--profile', 'footbag-operator'],
+      { AWS_ACCESS_KEY_ID: 'AKIAIOSFODNN7EXAMPLE', AWS_SECRET_ACCESS_KEY: 'stub' },
+    );
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('AWS_ACCESS_KEY_ID');
+    expect(calls()).toEqual([]);
+  });
 });
 
 describe('archive-edit.sh pull', () => {

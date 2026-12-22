@@ -43,13 +43,27 @@ const M_REPEAT = 'don-repeat';
 const M_REPEAT_PEER = 'don-repeat-peer';
 const M_ADMIN_ENDED = 'don-admin-ended';
 const M_ADMIN_ENDED_BY = 'don-admin-ended-by';
+const M_LOST_EVENT_FIRST = 'don-lost-event-first';
+const M_LOST_RETRY_FIRST = 'don-lost-retry-first';
+const M_EVENT_BEFORE_REPLY = 'don-event-before-reply';
+const M_OVERDUE_END = 'don-overdue-end';
+const M_OVERDUE_RACE = 'don-overdue-race';
+const M_PAID_UP_END = 'don-paid-up-end';
+const M_RESTORED = 'don-restored';
+const M_LATE_OLDER = 'don-late-older';
+const M_WATERMARK = 'don-watermark';
+const M_FAIL_AFTER_UPDATE = 'don-fail-after-update';
+const M_FAIL_AFTER_SUCCESS = 'don-fail-after-success';
 const ALL_MEMBERS = [
+  M_RESTORED, M_LATE_OLDER, M_WATERMARK, M_FAIL_AFTER_UPDATE, M_FAIL_AFTER_SUCCESS,
   M_PLAIN, M_HOF, M_BAP, M_BOTH, M_OTHER,
   M_FAIL_AGAIN, M_UPDATE_AGAIN, M_SIGNUP,
   M_PROMOTE, M_LEDGER, M_EXPIRE, M_EXPIRE_AGAIN,
   M_OUT_OF_ORDER_SUCCESS, M_RENEWAL_CURRENCY,
   M_LATE_ON_ENDED, M_UPDATE_ON_ENDED, M_DESCRIPTOR, M_RENEWAL_REFUND, M_REPEAT,
   M_REPEAT_PEER, M_ADMIN_ENDED, M_ADMIN_ENDED_BY,
+  M_LOST_EVENT_FIRST, M_LOST_RETRY_FIRST, M_EVENT_BEFORE_REPLY,
+  M_OVERDUE_END, M_OVERDUE_RACE, M_PAID_UP_END,
 ];
 
 beforeAll(async () => {
@@ -165,15 +179,15 @@ describe('startDonation: amount and note handling', () => {
     // is a small dishonesty on a donation form. Refuse and let them retype.
     const paymentService = await svc();
     const { ValidationError } = await import('../../src/services/serviceErrors');
-    await expect(paymentService.startDonation(M_PLAIN, '42.505', null, false, '/x'))
+    await expect(paymentService.startDonation(M_PLAIN, { typedDollars: '42.505' }, null, false, '/x'))
       .rejects.toBeInstanceOf(ValidationError);
-    await expect(paymentService.startDonation(M_PLAIN, '10.999', null, false, '/x'))
+    await expect(paymentService.startDonation(M_PLAIN, { typedDollars: '10.999' }, null, false, '/x'))
       .rejects.toBeInstanceOf(ValidationError);
   });
 
-  it('reads a typed decimal as dollars and a bare integer as cents', async () => {
+  it('reads the typed field as dollars and a suggested amount as cents', async () => {
     const paymentService = await svc();
-    const started = await paymentService.startDonation(M_PLAIN, '42.50', null, false, '/x');
+    const started = await paymentService.startDonation(M_PLAIN, { typedDollars: '42.50' }, null, false, '/x');
     const db = openDb();
     try {
       const row = db.prepare('SELECT amount_cents FROM payments WHERE id = ?')
@@ -198,9 +212,14 @@ describe('startDonation: amount and note handling', () => {
     const paymentService = await svc();
     const { ValidationError } = await import('../../src/services/serviceErrors');
     for (const bad of ['abc', '2e3', '0x64', '25.00.00', '-25', '  ', '25 dollars']) {
-      await expect(paymentService.startDonation(M_PLAIN, bad, null, false, '/x'))
+      await expect(paymentService.startDonation(M_PLAIN, bad, null, false, '/x'), bad)
+        .rejects.toBeInstanceOf(ValidationError);
+      await expect(paymentService.startDonation(M_PLAIN, { typedDollars: bad }, null, false, '/x'), bad)
         .rejects.toBeInstanceOf(ValidationError);
     }
+    // A cents value is never read as dollars because of how it looks.
+    await expect(paymentService.startDonation(M_PLAIN, '42.50', null, false, '/x'))
+      .rejects.toBeInstanceOf(ValidationError);
   });
 
   function storedCents(reference: string): number {
@@ -215,7 +234,7 @@ describe('startDonation: amount and note handling', () => {
 
   it('accepts a currency symbol and thousands separators the member may paste', async () => {
     const paymentService = await svc();
-    const started = await paymentService.startDonation(M_PLAIN, '$1,250.00', null, false, '/x');
+    const started = await paymentService.startDonation(M_PLAIN, { typedDollars: '$1,250.00' }, null, false, '/x');
     expect(storedCents(started.reference)).toBe(125000);
   });
 
@@ -1058,6 +1077,74 @@ describe('invoice.payment_failed', () => {
     )).toBe(1);
   });
 
+  /** What a declined yearly charge leaves behind for the member and the administrators. */
+  function declineTrail(memberId: string, subscriptionId: string) {
+    return {
+      status: readSubscription(subscriptionId)!.status,
+      failureCount: readSubscription(subscriptionId)!.failure_count,
+      emails: countRows(
+        "SELECT COUNT(*) AS c FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'donation_subscription_charge_failed'",
+        memberId,
+      ),
+      audits: countRows(
+        "SELECT COUNT(*) AS c FROM audit_entries WHERE action_type = 'payment.recurring_charge_declined' AND entity_id = ?",
+        subscriptionId,
+      ),
+      workItems: countRows(
+        "SELECT COUNT(*) AS c FROM work_queue_items WHERE task_type = 'recurring_donation_charge_declined' AND entity_id = ?",
+        subscriptionId,
+      ),
+    };
+  }
+
+  // Defect caught: the provider's overdue update lands before the failed charge
+  // it follows from, and the member is never told their card was declined, or
+  // two such attempts produce one notice.
+  it('reports each declined charge once when the overdue update arrives first with a later time', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const { sessionId, subscriptionId } = await activateSubscription(M_FAIL_AFTER_UPDATE);
+    const base = Math.floor(Date.now() / 1000) + 60;
+    const overdue = stub.buildSignedStubSubscriptionEvent(sessionId, 'updated', {
+      status: 'past_due', createdSeconds: base + 10,
+    });
+    expect(paymentService.handleWebhook(overdue.rawBody, overdue.signature)).toEqual({ outcome: 'processed' });
+    const watermark = readSubscription(subscriptionId)!.last_stripe_event_created;
+
+    for (const [attempt, createdSeconds] of [[1, base], [2, base + 5]] as const) {
+      const failed = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_failed', {
+        invoiceId: 'in_fail_after_update', createdSeconds,
+      });
+      expect(paymentService.handleWebhook(failed.rawBody, failed.signature)).toEqual({ outcome: 'processed' });
+      expect(paymentService.handleWebhook(failed.rawBody, failed.signature)).toEqual({ outcome: 'duplicate' });
+      expect(declineTrail(M_FAIL_AFTER_UPDATE, subscriptionId)).toEqual({
+        status: 'past_due', failureCount: attempt, emails: attempt, audits: attempt, workItems: attempt,
+      });
+    }
+    // The older event is on the record without winding the row's clock back.
+    expect(readSubscription(subscriptionId)!.last_stripe_event_created).toBe(watermark);
+  });
+
+  // Defect caught: a declined charge delivered after a later charge collected
+  // moves a paid-up gift to overdue and tells the member their card failed.
+  it('ignores a declined charge older than a later successful one, whichever invoice it was for', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const { sessionId, subscriptionId } = await activateSubscription(M_FAIL_AFTER_SUCCESS);
+    const base = Math.floor(Date.now() / 1000) + 60;
+    const paid = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_paid', {
+      invoiceId: 'in_later_success', createdSeconds: base + 10,
+    });
+    expect(paymentService.handleWebhook(paid.rawBody, paid.signature)).toEqual({ outcome: 'processed' });
+    const failed = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_failed', {
+      invoiceId: 'in_earlier_failure', createdSeconds: base,
+    });
+    expect(paymentService.handleWebhook(failed.rawBody, failed.signature)).toEqual({ outcome: 'duplicate' });
+    expect(declineTrail(M_FAIL_AFTER_SUCCESS, subscriptionId)).toEqual({
+      status: 'active', failureCount: 0, emails: 0, audits: 0, workItems: 0,
+    });
+  });
+
   it('returns a past-due subscription to active on the next successful charge', async () => {
     const paymentService = await svc();
     const stub = await stubAdapter();
@@ -1196,6 +1283,24 @@ describe('customer.subscription.updated', () => {
     });
     expect(paymentService.handleWebhook(restored.rawBody, restored.signature)).toEqual({ outcome: 'processed' });
     expect(readSubscription(subscriptionId)!.is_cancel_at_period_end).toBe(0);
+  });
+
+  // Defect caught: an event that changed nothing leaves no mark of its time, so
+  // an older change delivered after it is taken as news and overwrites the row.
+  it('ignores an older change that arrives after a newer event which changed nothing', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const { sessionId, subscriptionId } = await activateSubscription(M_WATERMARK, { amountCents: 2500 });
+    const base = Math.floor(Date.now() / 1000) + 60;
+    const same = stub.buildSignedStubSubscriptionEvent(sessionId, 'updated', {
+      amountCents: 2500, createdSeconds: base + 60,
+    });
+    expect(paymentService.handleWebhook(same.rawBody, same.signature)).toEqual({ outcome: 'duplicate' });
+    const older = stub.buildSignedStubSubscriptionEvent(sessionId, 'updated', {
+      amountCents: 4000, createdSeconds: base,
+    });
+    expect(paymentService.handleWebhook(older.rawBody, older.signature)).toEqual({ outcome: 'duplicate' });
+    expect(readSubscription(subscriptionId)!.amount_cents).toBe(2500);
   });
 
   it('raises a work item when collection is paused in the dashboard, which leaves the status active', async () => {
@@ -1616,6 +1721,208 @@ describe('cancelRecurringDonation', () => {
         .rejects.toThrow('provider unavailable');
     } finally {
       mod.resetPaymentAdapterForTests();
+    }
+  });
+
+  /** What one cancellation leaves behind: the notices, audit rows and ledger rows. */
+  function cancellationTrail(memberId: string, subscriptionId: string) {
+    return {
+      emails: countRows(
+        "SELECT COUNT(*) AS c FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'donation_subscription_cancel_requested'",
+        memberId,
+      ),
+      audits: countRows(
+        "SELECT COUNT(*) AS c FROM audit_entries WHERE action_type = 'payment.recurring_cancel_requested' AND entity_id = ?",
+        subscriptionId,
+      ),
+      ledger: countRows(
+        "SELECT COUNT(*) AS c FROM recurring_donation_subscription_transitions WHERE recurring_subscription_id = ? AND lifecycle_event_code = 'cancel_requested'",
+        subscriptionId,
+      ),
+    };
+  }
+
+  /** Makes the latest yearly charge fail, so the gift is overdue. */
+  async function failLatestCharge(sessionId: string): Promise<void> {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const failed = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_failed');
+    expect(paymentService.handleWebhook(failed.rawBody, failed.signature)).toEqual({ outcome: 'processed' });
+  }
+
+  // Defect caught: the provider takes the cancellation but its reply is lost,
+  // or its own update event lands first, and the member's request leaves no
+  // confirmation email, audit row or ledger row, or leaves two.
+  it('records a member request once when the provider reply is lost or its event lands first', async () => {
+    const paymentService = await svc();
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const once = { emails: 1, audits: 1, ledger: 1 };
+
+    for (const [memberId, order] of [
+      [M_LOST_EVENT_FIRST, ['event', 'retry']],
+      [M_LOST_RETRY_FIRST, ['retry', 'event']],
+    ] as const) {
+      mod.resetPaymentAdapterForTests();
+      const stub = await stubAdapter();
+      const { sessionId, subscriptionId, stripeSubscriptionId } = await activateSubscription(memberId);
+      let replyLost = false;
+      mod.setPaymentAdapterForTests({
+        ...stub,
+        async cancelSubscriptionAtPeriodEnd(id: string) {
+          await stub.cancelSubscriptionAtPeriodEnd(id);
+          if (!replyLost) {
+            replyLost = true;
+            throw new Error('reply lost');
+          }
+        },
+      });
+      await expect(paymentService.cancelRecurringDonation(memberId, stripeSubscriptionId))
+        .rejects.toThrow('reply lost');
+      for (const step of order) {
+        if (step === 'retry') {
+          await expect(paymentService.cancelRecurringDonation(memberId, stripeSubscriptionId), memberId)
+            .resolves.toMatchObject({ status: 'cancel_requested' });
+        } else {
+          const updated = stub.buildSignedStubSubscriptionEvent(sessionId, 'updated', { cancelAtPeriodEnd: true });
+          paymentService.handleWebhook(updated.rawBody, updated.signature);
+        }
+      }
+      expect(cancellationTrail(memberId, subscriptionId), memberId).toEqual(once);
+      // The member's own repeat afterwards adds nothing.
+      await expect(paymentService.cancelRecurringDonation(memberId, stripeSubscriptionId))
+        .resolves.toEqual({ status: 'already_requested' });
+      expect(cancellationTrail(memberId, subscriptionId), memberId).toEqual(once);
+    }
+
+    mod.resetPaymentAdapterForTests();
+    const stub = await stubAdapter();
+    const raced = await activateSubscription(M_EVENT_BEFORE_REPLY);
+    mod.setPaymentAdapterForTests({
+      ...stub,
+      async cancelSubscriptionAtPeriodEnd() {
+        const updated = stub.buildSignedStubSubscriptionEvent(raced.sessionId, 'updated', { cancelAtPeriodEnd: true });
+        paymentService.handleWebhook(updated.rawBody, updated.signature);
+      },
+    });
+    await expect(paymentService.cancelRecurringDonation(M_EVENT_BEFORE_REPLY, raced.stripeSubscriptionId))
+      .resolves.toMatchObject({ status: 'cancel_requested' });
+    expect(cancellationTrail(M_EVENT_BEFORE_REPLY, raced.subscriptionId)).toEqual(once);
+    mod.resetPaymentAdapterForTests();
+  });
+
+  // Defect caught: a member cancels a gift whose latest charge failed, is told
+  // they will not be charged again, and the provider's next retry charges them;
+  // or a paid-up gift loses the rest of the year the donor gave.
+  it('ends an overdue gift at once at the provider, and a paid-up one at its period end', async () => {
+    const paymentService = await svc();
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const stub = await stubAdapter();
+    const overdue = await activateSubscription(M_OVERDUE_END);
+    await failLatestCharge(overdue.sessionId);
+    const paidUp = await activateSubscription(M_PAID_UP_END);
+    const calls: string[] = [];
+    mod.setPaymentAdapterForTests({
+      ...stub,
+      async cancelSubscriptionAtPeriodEnd(id: string) { calls.push(`period_end:${id}`); },
+      async cancelSubscriptionNow(id: string) { calls.push(`now:${id}`); },
+    });
+    await expect(paymentService.cancelRecurringDonation(M_OVERDUE_END, overdue.stripeSubscriptionId))
+      .resolves.toEqual({ status: 'cancel_requested' });
+    await expect(paymentService.cancelRecurringDonation(M_PAID_UP_END, paidUp.stripeSubscriptionId))
+      .resolves.toEqual({ status: 'cancel_requested' });
+    expect(calls).toEqual([
+      `now:${overdue.stripeSubscriptionId}`,
+      `period_end:${paidUp.stripeSubscriptionId}`,
+    ]);
+    expect(cancellationTrail(M_OVERDUE_END, overdue.subscriptionId)).toEqual({ emails: 1, audits: 1, ledger: 1 });
+    // The status still waits for the provider's own deletion event.
+    expect(readSubscription(overdue.subscriptionId)).toMatchObject({ status: 'past_due' });
+    // The overdue gift has no paid period left to run, so its row must not read
+    // as one that is ending later.
+    const rowOf = (memberId: string) => paymentService.getPaymentHistoryPage(memberId, 'x').content.recurringRows;
+    expect(rowOf(M_OVERDUE_END)).toMatchObject([{ statusLabel: 'Payment overdue', isCancelPending: true, showCancel: false }]);
+    expect(rowOf(M_PAID_UP_END)).toMatchObject([{ statusLabel: 'Ending after this period', isCancelPending: true, showCancel: false }]);
+    mod.resetPaymentAdapterForTests();
+  });
+
+  // Defect caught: a gift the member cancelled is kept going at the provider and
+  // the event fails, so the page says it is ending while the card is charged;
+  // or cancelling it a second time does nothing, or leaves no email or record.
+  it('shows a gift the provider un-cancelled as going on, and records a new cancellation', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const { sessionId, subscriptionId, stripeSubscriptionId } = await activateSubscription(M_RESTORED);
+    await paymentService.cancelRecurringDonation(M_RESTORED, stripeSubscriptionId);
+
+    const restored = stub.buildSignedStubSubscriptionEvent(sessionId, 'updated', {
+      cancelAtPeriodEnd: false, createdSeconds: Math.floor(Date.now() / 1000) + 60,
+    });
+    expect(paymentService.handleWebhook(restored.rawBody, restored.signature)).toEqual({ outcome: 'processed' });
+    expect(readSubscription(subscriptionId)).toMatchObject({
+      status: 'active', is_cancel_at_period_end: 0, cancel_requested_at: null,
+    });
+    expect(paymentService.getPaymentHistoryPage(M_RESTORED, 'x').content.recurringRows)
+      .toMatchObject([{ statusLabel: 'Active', isCancelPending: false, showCancel: true }]);
+
+    await expect(paymentService.cancelRecurringDonation(M_RESTORED, stripeSubscriptionId))
+      .resolves.toEqual({ status: 'cancel_requested' });
+    expect(cancellationTrail(M_RESTORED, subscriptionId)).toEqual({ emails: 2, audits: 2, ledger: 2 });
+  });
+
+  // Defect caught: a change made before the member cancelled, delivered after,
+  // answers with an error or quietly undoes the cancellation they asked for.
+  it('keeps the member cancellation when an older event without it arrives late', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const { sessionId, subscriptionId, stripeSubscriptionId } = await activateSubscription(M_LATE_OLDER);
+    await paymentService.cancelRecurringDonation(M_LATE_OLDER, stripeSubscriptionId);
+    const before = Math.floor(Date.now() / 1000) - 60;
+
+    const plain = stub.buildSignedStubSubscriptionEvent(sessionId, 'updated', {
+      cancelAtPeriodEnd: false, createdSeconds: before,
+    });
+    expect(paymentService.handleWebhook(plain.rawBody, plain.signature)).toEqual({ outcome: 'duplicate' });
+    // One that also carries a real change applies the change and nothing else.
+    const repriced = stub.buildSignedStubSubscriptionEvent(sessionId, 'updated', {
+      cancelAtPeriodEnd: false, amountCents: 4000, createdSeconds: before + 1,
+    });
+    expect(paymentService.handleWebhook(repriced.rawBody, repriced.signature)).toEqual({ outcome: 'processed' });
+
+    const sub = readSubscription(subscriptionId)!;
+    expect(sub).toMatchObject({ is_cancel_at_period_end: 1, amount_cents: 4000 });
+    expect(sub.cancel_requested_at).toBeTruthy();
+    expect(cancellationTrail(M_LATE_OLDER, subscriptionId)).toEqual({ emails: 1, audits: 1, ledger: 1 });
+  });
+
+  // Defect caught: an at-once cancellation whose deletion event beats the reply
+  // is lost from the member's record, or the ledger blames exhausted retries
+  // for an end the member asked for.
+  it('records a request whose deletion event lands before the provider replies', async () => {
+    const paymentService = await svc();
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const stub = await stubAdapter();
+    const gift = await activateSubscription(M_OVERDUE_RACE);
+    await failLatestCharge(gift.sessionId);
+    mod.setPaymentAdapterForTests({
+      ...stub,
+      async cancelSubscriptionNow() {
+        const deleted = stub.buildSignedStubSubscriptionEvent(gift.sessionId, 'deleted', { cancellationReason: 'cancellation_requested' });
+        expect(paymentService.handleWebhook(deleted.rawBody, deleted.signature)).toEqual({ outcome: 'processed' });
+      },
+    });
+    await expect(paymentService.cancelRecurringDonation(M_OVERDUE_RACE, gift.stripeSubscriptionId))
+      .resolves.toEqual({ status: 'cancel_requested' });
+    mod.resetPaymentAdapterForTests();
+    expect(cancellationTrail(M_OVERDUE_RACE, gift.subscriptionId)).toEqual({ emails: 1, audits: 1, ledger: 1 });
+    expect(readSubscription(gift.subscriptionId)).toMatchObject({ status: 'canceled' });
+    const db = openDb();
+    try {
+      const ended = db.prepare(
+        "SELECT reason_text FROM recurring_donation_subscription_transitions WHERE recurring_subscription_id = ? AND lifecycle_event_code = 'canceled'",
+      ).get(gift.subscriptionId) as { reason_text: string };
+      expect(ended.reason_text).not.toMatch(/retries|period end/);
+    } finally {
+      db.close();
     }
   });
 });

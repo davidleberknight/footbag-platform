@@ -153,7 +153,8 @@ if [[ "$ACTION" != "status" ]]; then
   else
     echo "About to RESUME bulk sending on ${TARGET}."
     echo "  The worker starts releasing bulk mail again, beginning with everything"
-    echo "  queued while it was stopped, at the usual paced rate."
+    echo "  queued while it was stopped, at the usual paced rate, unless the automatic"
+    echo "  bounce and complaint halt or the outbound-mail pause is holding it."
   fi
   echo "  Reason recorded: ${REASON}"
   echo ""
@@ -191,13 +192,17 @@ state="$(printf '%s\n' "$result" | sed -n 's/^SWITCH_PAUSED=//p' | tail -1)"
 echo ""
 if [[ "$state" == "1" ]]; then
   echo "bulk sending on ${TARGET}: STOPPED"
-  echo "  Bulk messages are being kept; transactional mail is still going out."
+  echo "  Bulk messages are being kept; this switch does not hold transactional mail."
   echo "  Clear it with: scripts/bulk-send-pause.sh --target ${TARGET} --resume --reason '...'"
 else
-  echo "bulk sending on ${TARGET}: RELEASING"
-  echo "  The worker is releasing bulk mail at the paced rate."
+  # "NOT PAUSED" rather than "RELEASING": this switch is one of the things that
+  # hold bulk mail, and a clear one does not show that any is going out.
+  echo "bulk sending on ${TARGET}: NOT PAUSED"
+  echo "  This switch is not holding bulk mail. The automatic bounce and complaint halt"
+  echo "  or the outbound-mail pause may still be holding it; the admin system-health"
+  echo "  page shows both."
   echo "  Stop it with: scripts/bulk-send-pause.sh --target ${TARGET} --pause --reason '...'"
 fi
 warn_switch_held "$result"
 echo ""
-echo "The admin system-health page shows this same state."
+echo "The admin system-health page shows this switch too."

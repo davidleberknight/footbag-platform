@@ -10,9 +10,9 @@
 # re-asserted them. A console-set control has no Terraform behind it, so nothing
 # detects it being turned off, nothing notices it was never turned on, and the
 # checklist is the only record that it was ever meant to exist. All four, and
-# the GuardDuty detectors beside them, are declared in
-# terraform/shared/account-baseline.tf, so this script reads what that tree
-# asserts rather than what somebody remembered to click; the alternate contacts
+# the GuardDuty detectors and the SES suppression reasons beside them, are
+# declared in terraform/shared/account-baseline.tf, so this script reads what
+# that tree asserts rather than what somebody remembered to click; the alternate contacts
 # sit behind a gate there because they are the only ones carrying values, and
 # GuardDuty behind a gate of its own. Key usage has the same
 # problem from the other direction: reading each key's last-used date meant a
@@ -633,6 +633,34 @@ else
   fi
 fi
 
+# ── 3c. The SES account suppression list ─────────────────────────────────────
+#
+# SES drops a send to an address that hard-bounced or complained, without
+# counting it toward the bounce or complaint rate, only while the list covers
+# that reason. Security mail is sent whatever a mailbox's status, so a reason
+# switched off costs sending reputation with nothing else to show for it. The
+# list is per region, so the region mail is sent from is named here.
+echo ""
+echo "Outbound mail"
+if ! aws_read SUPPRESSED - "the SES account suppression list" sesv2 get-account --region us-east-1 \
+  --query 'SuppressionAttributes.SuppressedReasons' --output text; then
+  note "the read did not answer, so the list was not checked rather than found off"
+else
+  SUPPRESSION_MISSING=0
+  for reason in BOUNCE COMPLAINT; do
+    if [[ " ${SUPPRESSED//$'\t'/ } " != *" ${reason} "* ]]; then
+      fail "the SES account suppression list does not cover ${reason}"
+      SUPPRESSION_MISSING=1
+    fi
+  done
+  if (( SUPPRESSION_MISSING )); then
+    note "mail to such an address is sent again and counts against the sending"
+    note "reputation; bash scripts/terraform-apply-all.sh --target production sets both"
+  else
+    pass "SES account suppression list covers BOUNCE and COMPLAINT"
+  fi
+fi
+
 # ── 4. Alternate contacts ────────────────────────────────────────────────────
 #
 # Unset means every notice of that kind reaches only the root mailbox, and
@@ -977,9 +1005,9 @@ if (( FINDINGS == 0 )); then
 fi
 echo "${FINDINGS} finding(s)." >&2
 echo "" >&2
-echo "All five account controls are declared in terraform/shared/account-baseline.tf." >&2
-echo "The public-access block, the password policy and Access Analyzer carry no" >&2
-echo "values and apply as they stand. Apply the shared tree as the" >&2
-echo "directly authenticated identity; the job role cannot read its state," >&2
-echo "deliberately." >&2
+echo "All six account controls are declared in terraform/shared/account-baseline.tf." >&2
+echo "The public-access block, the password policy, Access Analyzer and the SES" >&2
+echo "suppression list carry no values and apply as they stand. Apply the shared" >&2
+echo "tree as the directly authenticated identity; the job role cannot read its" >&2
+echo "state, deliberately." >&2
 cr_finish

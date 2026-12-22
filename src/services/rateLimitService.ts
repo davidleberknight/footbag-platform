@@ -199,6 +199,18 @@ export function refund(key: string): void {
   if (bucket.count < bucket.maxAttempts) delete bucket.blockedUntil;
 }
 
+/**
+ * Forget every bucket whose key starts with `keyPrefix`, lockouts included. For
+ * an act that makes the counted attempts meaningless wherever they were made,
+ * as replacing a password does to the guesses at the old one. End the prefix on
+ * a separator, or it also reaches keys that merely begin the same way.
+ */
+export function clearAll(keyPrefix: string): void {
+  for (const key of buckets.keys()) {
+    if (key.startsWith(keyPrefix)) buckets.delete(key);
+  }
+}
+
 export function resetRateLimitForTests(): void {
   buckets.clear();
   writesSinceSweep = 0;

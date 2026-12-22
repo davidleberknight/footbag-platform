@@ -182,6 +182,17 @@ function isCorrectionOutcome(value: string): value is CorrectionOutcome {
  */
 const MEMBER_RECORD_TIER_VALUES: readonly MemberTier[] = ['tier0', 'tier1', 'tier2'];
 
+/**
+ * Refuses a tier set here on a sitting director, for the same reason: it would
+ * end the standing without its ledger row or its badge, and the board surface
+ * would then find no standing to remove.
+ */
+function refuseDirectorTierChange(current: MemberTier): void {
+  if (current === 'tier3') {
+    throw new ValidationError('This member is a current director. Change their standing on the Honor Tier Grants page.');
+  }
+}
+
 interface TierOption {
   value: MemberTier;
   label: string;
@@ -391,6 +402,8 @@ export interface AdminMemberRecordContent {
   nameAction: string;
   slugAction: string;
   tierAction: string;
+  /** A sitting director's tier is set on the board page, so no form is offered here. */
+  isCurrentDirector: boolean;
   activePlayerAction: string;
   /**
    * Whether this member has a picture to take down. The control is absent when
@@ -1250,6 +1263,7 @@ export const adminMemberService = {
         nameAction:         `/admin/members/${row.id}/name`,
         slugAction:         `/admin/members/${row.id}/slug`,
         tierAction:         `/admin/members/${row.id}/tier`,
+        isCurrentDirector:  tier.tier_status === 'tier3',
         profileForm:        profileFormFor(row, refusal?.form === 'profile' ? refusal.profile : undefined),
         canCorrectProfile:  profileIsCorrectable(row),
         profileAction:      `/admin/members/${row.id}/profile`,
@@ -1393,10 +1407,11 @@ export const adminMemberService = {
     const tier = rawTier.trim();
     if (!isTier(tier)) {
       throw new ValidationError(
-        'Choose one of the three membership tiers. Director standing is set on the honour and board page.',
+        'Choose one of the three membership tiers. Director standing is set on the Honor Tier Grants page.',
       );
     }
     const current = getTierStatus(row.id);
+    refuseDirectorTierChange(current.tier_status);
 
     const changes: ChangeRow[] = current.tier_status === tier
       ? []
@@ -1436,13 +1451,14 @@ export const adminMemberService = {
     const tier = rawTier.trim();
     if (!isTier(tier)) {
       throw new ValidationError(
-        'Choose one of the three membership tiers. Director standing is set on the honour and board page.',
+        'Choose one of the three membership tiers. Director standing is set on the Honor Tier Grants page.',
       );
     }
     // Read before the write: the ledger owner records a same-tier correction as
     // a reason-only entry and sends no email, and the notice must say which of
     // the two happened.
     const wasTier = getTierStatus(row.id).tier_status;
+    refuseDirectorTierChange(wasTier);
     adminOverride(actorId, row.id, tier, reason);
     return wasTier === tier ? 'tier_recorded' : 'tier_changed';
   },
@@ -1635,9 +1651,8 @@ export const adminMemberService = {
     }
     refuseUndeletable(row);
     const result = await getDefaultAccountDeletionService().requestAccountDeletion({
-      memberId:                row.id,
-      recurringDonationChoice: 'cancel',
-      byAdmin:                 { adminMemberId: actorId, reason },
+      memberId: row.id,
+      byAdmin:  { adminMemberId: actorId, reason },
     });
     switch (result.status) {
       case 'deleted':          return 'account_deleted';

@@ -20,7 +20,8 @@
     </div>
     {{#if content.publicHref}}
       <p class="mt-2"><a href="{{content.publicHref}}" class="action-link">View the Public Event Page</a></p>
-    {{else}}
+    {{/if}}
+    {{#if content.isNotYetPublic}}
       <p class="mt-2">This event is not public yet.</p>
     {{/if}}
   </section>

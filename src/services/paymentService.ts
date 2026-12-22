@@ -6,6 +6,11 @@
  *   - `payment_status_transitions` audit ledger writes
  *   - `stripe_events` idempotency writes
  *   - Stripe webhook dispatch and event-type handling
+ *   - What a payer was charged when they chose another currency at the
+ *     provider's checkout, stored from the settlement event in the transaction
+ *     that settles the payment. Yearly donation charges are booked from an
+ *     invoice event that does not carry it, so their amount says it may have
+ *     been converted.
  *   - `recurring_donation_subscriptions` current-state mirror writes and its
  *     append-only `recurring_donation_subscription_transitions` ledger
  *   - The member-level `members.stripe_customer_id` identity, established by a
@@ -105,7 +110,9 @@
  *     startEventRegistrationPayment throw
  *     ServiceUnavailableError when payments_paused=1 (runtime config), before
  *     any eligibility check, rate-limit token, or createCheckoutSession call,
- *     so an admin halts purchases without a redeploy.
+ *     so an admin halts purchases without a redeploy. A provider that does not
+ *     answer the checkout request is refused the same way, as a passing outage
+ *     with its cause logged; any other provider error surfaces as the fault it is.
  *   - Every member action that reaches the payment provider is throttled before
  *     the provider call: both checkout entry points and the cancellation. The
  *     cancellation reads its guard before an await, so an unthrottled double
@@ -118,22 +125,27 @@
  *     member asked for: the cancellation reports it as already held, records
  *     nothing, and gives back its throttle slot; any other provider refusal
  *     still fails.
- *   - The one cancellation an administrator makes is the deceased marking's,
- *     through the member's own cancel path: the ledger and the audit row name
- *     the administrator and the reason, and the member's throttle does not
- *     apply to it.
+ *   - A deceased marking and an account deletion end the gift through the
+ *     member's own cancel path. The ledger and the audit row name the reason
+ *     and, where an administrator acted, the administrator; the member's
+ *     throttle does not apply to an administrator's act.
  *   - Recurring donations mirror Stripe, never lead it. Stripe owns the annual
  *     billing cycle, the dunning schedule, and every retry; the local
- *     subscription row moves only in response to a webhook. A member's
- *     cancellation sets cancel_at_period_end at Stripe and records the intent
- *     locally, and the local status becomes canceled only when
+ *     subscription row moves only in response to a webhook. A cancellation of a
+ *     paid-up gift sets cancel_at_period_end at Stripe; one of a gift whose
+ *     latest charge failed, or whose account is being deleted, ends it at
+ *     Stripe at once, so no later retry charges the card. Either records the
+ *     intent locally, and the local status becomes canceled only when
  *     customer.subscription.deleted arrives. No platform-side schedule exists.
  *     Mirroring runs both ways: the cancel-at-period-end flag and a paused
  *     collection are read off the provider's own update event, because the
  *     Dashboard sets both as readily as this platform does and neither moves the
  *     status or the amount. A change comparison watching only those two dropped
  *     them, which left a gift reading as ending while the provider renewed it,
- *     and a paused gift reading as collecting normally.
+ *     and a paused gift reading as collecting normally. A flag cleared at the
+ *     provider also clears the member's recorded cancellation request, so the
+ *     gift reads as going on and can be cancelled afresh; an event no later than
+ *     that request does not, because it shows the gift as it was before.
  *   - A subscription charge's payment row records the payment intent that
  *     settled its invoice, taken from invoice_payment.paid: the invoice events
  *     never carry it, since the invoice's payments list is returned only when
@@ -216,8 +228,11 @@
  *     does not exist yet is separately covered by asking for redelivery. This
  *     covers both invoice handlers, in both directions: one billing cycle
  *     raises the declined attempt and the retry that collects, and the provider
- *     guarantees no order between them. Applying the older failure afterwards
- *     tells a member whose card was charged that it was not; applying an older
+ *     guarantees no order between them. Applying a failure a later charge has
+ *     overtaken tells a member whose card was charged that it was not, so only
+ *     that drops one: a failure merely older than the row (the provider's own
+ *     overdue update landed first) is still mailed, counted, audited and raised,
+ *     moving neither the status nor the watermark. Applying an older
  *     success afterwards puts a past-due donation back to active on the
  *     strength of stale news. A renewal charge is always booked, because the
  *     money moved either way, but a stale one does not move the subscription.
@@ -230,7 +245,8 @@
  *     subscribed and both reach the same handler; the first to arrive books
  *     the charge and a second that agrees with what is booked is a duplicate,
  *     not an amount update. An invoice that collected nothing books no charge
- *     and sends no receipt; it is acknowledged with an audit row.
+ *     and sends no receipt; its event is acknowledged with no audit row, since
+ *     nothing changed.
  *   - The settlement is checked against the row, not trusted for its id alone.
  *     payment_intent.succeeded carries what the provider actually collected;
  *     a disagreement with the local amount or currency still settles and
@@ -248,8 +264,9 @@
  *   - A confirmed subscription records the mode the provider confirmed it in,
  *     from the event's own flag, as payments do, so the nightly comparison can
  *     set a rehearsal aside rather than report it as missing at a live ledger.
- *     A charge settling on an already-active subscription still advances the
- *     watermark, since otherwise the guard has nothing to compare against.
+ *     A charge settling on an already-active subscription, and an update that
+ *     changes nothing here, still advance the watermark, since otherwise the
+ *     guard has nothing to compare against.
  *   - Only a full refund reaches the terminal refunded state. The status machine
  *     is monotonic and refunded is terminal, so recording a partial refund there
  *     would be unrecoverable, would misreport the payment on the member's own
@@ -348,8 +365,8 @@
  *
  * Side effects:
  *   - audit_entries append (checkout, status transitions, refunds and a refund
- *     the provider could not return, every dispute stage, a rejected payout, a
- *     zero-amount renewal invoice, subscription lifecycle)
+ *     the provider could not return, every dispute stage, a rejected payout,
+ *     subscription lifecycle)
  *   - outbox_emails enqueue (payment receipt, recurring-donation lifecycle
  *     notices, admin alert when a recurring donation ends; all best-effort
  *     after the commit, the recipient lookup included, so none can turn a
@@ -387,7 +404,6 @@ import {
   recurringDonationSubscriptions as subsDb,
   recurringDonationSubscriptionTransitions as subTransitionsDb,
   memberBilling as memberBillingDb,
-  auth,
   transaction,
 } from '../db/db';
 import { config } from '../config/env';
@@ -404,6 +420,7 @@ import {
   ServiceUnavailableError,
 } from './serviceErrors';
 import { cleanUserText } from '../lib/textSanitizer';
+import { describeCharge, parseTypedDollars } from '../lib/money';
 import { hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
 import {
   applyPurchaseGrantInTx,
@@ -425,6 +442,7 @@ import { paymentReconciliationService } from './paymentReconciliationService';
 import {
   cancelRegistrationForClosedCheckoutInTx,
   confirmPaidRegistrationInTx,
+  registrationStatusForPayment,
 } from './eventRegistrationSettlement';
 import { isSafePath } from '../lib/safePath';
 import type { PageViewModel } from '../types/page';
@@ -453,6 +471,10 @@ export interface PaymentHistoryItem {
   paymentType: 'membership' | 'donation' | 'event_registration';
   amountCents: number;
   currency: string;
+  /** What the member was charged in a currency of their own, in its smallest
+   *  unit; null when they paid in the price currency and on yearly charges. */
+  chargedAmount: number | null;
+  chargedCurrency: string | null;
   status: 'pending' | 'succeeded' | 'failed' | 'canceled' | 'refunded';
   descriptor: string;
   purchasedTierStatus: 'tier1' | 'tier2' | null;
@@ -471,6 +493,10 @@ export interface PaymentRow {
   payment_type: 'membership' | 'donation' | 'event_registration';
   amount_cents: number;
   currency: string;
+  /** What the payer was charged in a currency of their own, in its smallest
+   *  unit; null when they paid in the price currency and on yearly charges. */
+  charged_amount: number | null;
+  charged_currency: string | null;
   status: 'pending' | 'succeeded' | 'failed' | 'canceled' | 'refunded';
   descriptor: string;
   stripe_payment_intent_id: string | null;
@@ -598,7 +624,7 @@ export interface RecurringDonationRow {
   /** True while the donation is live and no cancellation has been requested. */
   showCancel: boolean;
   cancelHref: string;
-  /** True once cancellation is requested but the period has not yet ended. */
+  /** True once cancellation is requested but the gift has not yet ended. */
   isCancelPending: boolean;
 }
 
@@ -766,19 +792,17 @@ function validateEligibility(currentTier: MemberTier, target: 'tier1' | 'tier2')
 
 /**
  * The contact a payment notice goes to, or null when the payer is no longer a
- * member the platform mails: deceased, deleted or erased. Both notice helpers
+ * member the platform mails: deceased, deleted or erased. A restricted member
+ * is still written to, because their card is still charged. Both notice helpers
  * run after their event has committed, so a missing payer is a notice to skip,
  * never a failure that would answer the provider with an error for an event
  * that has already applied.
  */
 function lookupMemberContact(
   memberId: string,
-): { slug: string; loginEmail: string | null; realName: string | null } | null {
-  const row = auth.findMemberForSessionAfterVerify.get(memberId) as
-    | { slug: string; login_email: string | null; real_name: string | null }
-    | undefined;
-  if (!row) return null;
-  return { slug: row.slug, loginEmail: row.login_email, realName: row.real_name };
+): { loginEmail: string | null } | null {
+  const row = memberBillingDb.findPayerContact.get(memberId) as { login_email: string | null } | undefined;
+  return row ? { loginEmail: row.login_email } : null;
 }
 
 interface DonorProfile {
@@ -824,36 +848,36 @@ function normalizeDonationNote(raw: unknown): string | null {
   return trimmed;
 }
 
+const DONATION_AMOUNT_NOT_A_NUMBER = 'Enter a donation amount as a number, for example 25 or 25.00.';
+
+/** A gift's amount: whole cents, or what the donor typed in the dollar field. */
+export type DonationAmountInput = number | string | { typedDollars: string };
+
 /**
- * Turns the member's typed amount into whole cents.
+ * Turns the member's chosen or typed amount into whole cents.
  *
- * Accepts either a cents integer (the suggested-amount buttons post one) or a
- * decimal number of dollars. Anything finer than a cent is refused rather than
- * rounded: silently taking a different amount from the one a donor typed is the
- * kind of small dishonesty that erodes trust in a donation form, and the donor
- * can always type the amount they meant.
+ * The form says which field the amount came from: a suggested amount posts whole
+ * cents, and the typed field is always dollars. The unit is never read from how
+ * the text looks, because 150 is a sensible entry in either. Anything finer than
+ * a cent is refused rather than rounded: silently taking a different amount from
+ * the one a donor typed is the kind of small dishonesty that erodes trust in a
+ * donation form, and the donor can always type the amount they meant.
  */
-function parseDonationAmount(raw: unknown): number {
+function parseDonationAmount(raw: DonationAmountInput): number {
   if (typeof raw === 'number') return validateDonationAmount(raw);
-  if (typeof raw !== 'string') throw new ValidationError('Enter a donation amount.');
-
-  const trimmed = raw.trim().replace(/^\$/, '').replace(/,/g, '');
-  if (trimmed === '') throw new ValidationError('Enter a donation amount.');
-
-  // A bare integer is already cents (the suggested amounts); a decimal is
-  // dollars. Anchored so stray text, scientific notation and hex are refused
-  // rather than coerced into a number nobody typed.
-  if (/^\d+$/.test(trimmed)) return validateDonationAmount(Number(trimmed));
-
-  const decimal = /^(\d+)\.(\d{1,2})$/.exec(trimmed);
-  if (!decimal) {
-    if (/^\d*\.\d{3,}$/.test(trimmed)) {
-      throw new ValidationError('A donation amount cannot be smaller than one cent.');
-    }
-    throw new ValidationError('Enter a donation amount as a number, for example 25 or 25.00.');
+  if (typeof raw === 'string') {
+    // Digits only, so stray text, scientific notation and hex are refused
+    // rather than coerced into a number nobody chose.
+    if (!/^\d+$/.test(raw)) throw new ValidationError(DONATION_AMOUNT_NOT_A_NUMBER);
+    return validateDonationAmount(Number(raw));
   }
-  const cents = Number(decimal[1]) * 100 + Number(decimal[2].padEnd(2, '0'));
-  return validateDonationAmount(cents);
+  const typed = parseTypedDollars(raw.typedDollars);
+  switch (typed.status) {
+    case 'ok': return validateDonationAmount(typed.cents);
+    case 'empty': throw new ValidationError('Enter a donation amount.');
+    case 'finer_than_a_cent': throw new ValidationError('A donation amount cannot be smaller than one cent.');
+    case 'not_a_number': throw new ValidationError(DONATION_AMOUNT_NOT_A_NUMBER);
+  }
 }
 
 function validateDonationAmount(amountCents: unknown): number {
@@ -885,6 +909,16 @@ function formatAmount(cents: number, currency: string): string {
   return `$${(cents / 100).toFixed(2)} ${currency.toUpperCase()}`;
 }
 
+/** A payment's amount as its payer is told it: the charge in their own currency
+ *  beside the price, where they chose one. */
+function paymentAmountDisplay(payment: PaymentRow): string {
+  return describeCharge(formatAmount(payment.amount_cents, payment.currency), {
+    chargedAmount: payment.charged_amount,
+    chargedCurrency: payment.charged_currency,
+    isYearlyCharge: payment.recurring_subscription_id !== null,
+  });
+}
+
 function membershipSuccessMessage(
   tier: 'tier1' | 'tier2' | null,
 ): { message: string; benefits: string } {
@@ -892,14 +926,14 @@ function membershipSuccessMessage(
     return {
       message: 'Tier 1 IFPA Member activated!',
       benefits:
-        'You can now vote in IFPA elections, participate on IFPA committees, and access IFPA-member-only areas of footbag.org.',
+        'You can now share photos and videos, create a club, and create free events on footbag.org.',
     };
   }
   if (tier === 'tier2') {
     return {
       message: 'Tier 2 IFPA Organizer Member activated!',
       benefits:
-        'You can now access organizer features, including applying for event sanctioning, requesting sponsorship, sending community announcements to announce@footbag.org, and accessing organizer-only areas of footbag.org.',
+        'You can now access organizer features, including applying for event sanctioning, vouching for Active Players, sending community announcements to announce@footbag.org, and accessing organizer-only areas of footbag.org.',
     };
   }
   return { message: 'Payment received.', benefits: '' };
@@ -1070,6 +1104,24 @@ async function reopenCheckout(sessionId: string, refusalWhenSilent?: string): Pr
 }
 
 /**
+ * Opens a checkout at the provider. A provider that never answered is an outage
+ * the buyer can retry, so it is reported as one, with the cause logged here
+ * because the refusal carries none; anything else is a fault and surfaces as
+ * it is.
+ */
+async function openNewCheckout<T>(memberId: string, open: () => Promise<T>): Promise<T> {
+  try {
+    return await open();
+  } catch (err) {
+    if (!(err instanceof PaymentProviderUnreachableError)) throw err;
+    logger.warn('payment provider did not answer a checkout request', {
+      memberId, ...describeError(err.cause ?? err),
+    });
+    throw new ServiceUnavailableError('The payment provider is not answering. Please try again later.');
+  }
+}
+
+/**
  * Ask the provider to close a checkout the buyer is not going back to, and
  * report whether it now holds the session expired. False when the buyer paid
  * for it, and when the provider could not be asked, since then its state is
@@ -1180,7 +1232,7 @@ async function startMembershipPurchase(
   // A partial unique index (one pending membership payment per member) makes a
   // concurrent double-submit fail at the insert rather than risk a double tier grant.
   const adapter = getPaymentAdapter();
-  const result = await adapter.createCheckoutSession({
+  const result = await openNewCheckout(memberId, () => adapter.createCheckoutSession({
     memberId,
     paymentId,
     amountCents,
@@ -1192,7 +1244,7 @@ async function startMembershipPurchase(
     cancelUrl: buildCancelUrl(safeReturn),
     stripeCustomerId: profile.stripeCustomerId,
     metadata: { paymentId, memberId, tier },
-  });
+  }));
 
   // The row and its audit row commit together: a failed audit write leaves no
   // pending row behind, so the retry opens a fresh checkout and records both.
@@ -1552,6 +1604,26 @@ function settledAmountFrom(
   return { amountCents, currency: obj.currency.toUpperCase() };
 }
 
+/** What the buyer was charged when they chose another currency at the
+ *  provider's checkout, or null when they paid in the settled currency or the
+ *  payload states it unusably. It is only ever shown, so an unusable figure
+ *  never stops the settlement. */
+function chargedAmountFrom(event: StripeWebhookEvent): { amount: number; currency: string } | null {
+  const obj = event.data?.object as
+    | {
+        currency?: unknown;
+        presentment_details?: { presentment_amount?: unknown; presentment_currency?: unknown } | null;
+      }
+    | undefined;
+  const amount = obj?.presentment_details?.presentment_amount;
+  const currency = obj?.presentment_details?.presentment_currency;
+  if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0) return null;
+  if (typeof currency !== 'string' || currency === '') return null;
+  const code = currency.toUpperCase();
+  if (typeof obj?.currency === 'string' && obj.currency.toUpperCase() === code) return null;
+  return { amount, currency: code };
+}
+
 function extractPaymentIntentId(event: StripeWebhookEvent): string {
   const obj = event.data?.object as { id?: string } | undefined;
   if (!obj?.id || typeof obj.id !== 'string') {
@@ -1696,12 +1768,18 @@ function handlePaymentIntentSucceeded(event: StripeWebhookEvent): WebhookOutcome
   // failure there would answer 500, let the redelivery return early as a
   // duplicate, and leave the over-charge invisible to everyone including the
   // member who paid for it.
+  const charged = chargedAmountFrom(event);
   const claimed = transaction((): boolean => {
     if (!claimEvent(event)) return false;
     const now = new Date().toISOString();
     paymentsDb.updateStatusWithEventTime.run(
       'succeeded', event.createdAt, now, 'payment_service', payment.id,
     );
+    if (charged) {
+      paymentsDb.recordChargedAmount.run(
+        charged.amount, charged.currency, now, 'payment_service', payment.id,
+      );
+    }
     recordTransition({
       paymentId: payment.id,
       fromStatus: 'pending',
@@ -1796,6 +1874,7 @@ function handlePaymentIntentSucceeded(event: StripeWebhookEvent): WebhookOutcome
         // long after anyone would think to join it back to the payment row.
         amount_cents: payment.amount_cents,
         currency: payment.currency,
+        ...(charged ? { charged_amount: charged.amount, charged_currency: charged.currency } : {}),
       },
     });
     return true;
@@ -1805,7 +1884,10 @@ function handlePaymentIntentSucceeded(event: StripeWebhookEvent): WebhookOutcome
   // Best-effort receipt email. Failure does not roll back the tier grant;
   // the payment is recorded, the tier is granted, and the member can see
   // the row on the payment-history page even without the email.
-  enqueueReceiptEmail(payment, 'succeeded');
+  enqueueReceiptEmail(
+    { ...payment, charged_amount: charged?.amount ?? null, charged_currency: charged?.currency ?? null },
+    'succeeded',
+  );
   return { outcome: 'processed' };
 }
 
@@ -2563,7 +2645,7 @@ function enqueueReceiptEmail(payment: PaymentRow, outcome: 'succeeded' | 'failed
       template: 'payment_receipt',
       params: {
         descriptor: payment.descriptor,
-        amountDisplay: `$${(payment.amount_cents / 100).toFixed(2)} ${payment.currency}`,
+        amountDisplay: paymentAmountDisplay(payment),
         paymentDate: formatDateDisplay(payment.created_at, { style: 'long' }),
         // A charge carrying a subscription is one cycle of a yearly gift; every
         // other payment on this platform is charged once.
@@ -3236,12 +3318,18 @@ function handleInvoicePaymentFailed(event: StripeWebhookEvent): WebhookOutcome {
 
   // Out-of-order delivery is expected, not exceptional. A failed attempt and
   // the retry that settles it are two events on one billing cycle, and the
-  // provider does not guarantee the order they arrive in. Applying the older
-  // one would move a paid-up donation to past_due, send the member a
-  // charge-failed notice for money that was collected, raise an administrator
-  // work item, and leave the row wrong until the next event, which on an annual
-  // donation is a year away.
-  if (eventIsStaleForSubscription(sub, event)) return recordIdempotentNoop(event, 'duplicate');
+  // provider does not guarantee the order they arrive in. Applying a failure
+  // that a later charge has already overtaken would move a paid-up donation to
+  // past_due, send the member a charge-failed notice for money that was
+  // collected, raise an administrator work item, and leave the row wrong until
+  // the next event, which on an annual donation is a year away.
+  //
+  // Only a later success settles it. The row's watermark does not: the
+  // provider's own overdue update follows the failure, and when it lands first
+  // the failure is older than the row yet nobody has been told of it.
+  if (subTransitionsDb.findChargeSucceededAfter.get(sub.id, event.createdAt) !== undefined) {
+    return recordIdempotentNoop(event, 'duplicate');
+  }
 
   const invoiceId = (() => {
     const id = eventObject(event).id;
@@ -3278,7 +3366,7 @@ function handleInvoicePaymentFailed(event: StripeWebhookEvent): WebhookOutcome {
         actorMemberId: null,
         entityType: 'recurring_donation_subscription',
         entityId: sub.id,
-        reasonText: 'the donation had already ended when the charge failed',
+        reasonText: 'the donation had already ended when the failed charge was reported',
         metadata: {
           member_id: sub.member_id,
           stripe_event_id: event.id,
@@ -3291,10 +3379,17 @@ function handleInvoicePaymentFailed(event: StripeWebhookEvent): WebhookOutcome {
   }
 
   const now = new Date().toISOString();
+  // Older than what the row already reflects: the failure is reported and
+  // counted, and the row keeps the provider's later status and watermark.
+  const stale = eventIsStaleForSubscription(sub, event);
 
   const claimed = transaction(() => {
     if (!claimEvent(event)) return false;
-    subsDb.markPastDue.run(now, event.id, event.createdAt, now, 'payment_service', sub.id);
+    if (stale) {
+      subsDb.countLateFailure.run(now, 'payment_service', sub.id);
+    } else {
+      subsDb.markPastDue.run(now, event.id, event.createdAt, now, 'payment_service', sub.id);
+    }
     recordSubscriptionTransition({
       subscriptionId: sub.id,
       memberId: sub.member_id,
@@ -3304,7 +3399,7 @@ function handleInvoicePaymentFailed(event: StripeWebhookEvent): WebhookOutcome {
       eventType: event.type,
       lifecycleEventCode: 'charge_failed',
       oldStatus: sub.status,
-      newStatus: 'past_due',
+      newStatus: stale ? sub.status : 'past_due',
       // The platform runs no retry of its own; the dunning schedule configured
       // in the Stripe Dashboard governs every further attempt.
       reasonText: 'stripe reported a failed renewal charge',
@@ -3352,7 +3447,9 @@ function handleInvoicePaymentFailed(event: StripeWebhookEvent): WebhookOutcome {
   if (!claimed) return { outcome: 'duplicate' };
 
   const updated = subsDb.findById.get(sub.id) as RecurringSubscriptionRow;
-  enqueueSubscriptionEmail(updated, 'donation_subscription_charge_failed');
+  // Keyed on the event: a late failure leaves the row's status time where it
+  // was, and two of them would otherwise share one notice.
+  enqueueSubscriptionEmail(updated, 'donation_subscription_charge_failed', event.id);
   return { outcome: 'processed' };
 }
 
@@ -3373,6 +3470,12 @@ function handleSubscriptionDeleted(event: StripeWebhookEvent): WebhookOutcome {
   const { row: sub, stripeSubscriptionId } = found;
   if (sub.status === 'canceled') return recordIdempotentNoop(event, 'duplicate');
 
+  // Stripe ends a subscription both when somebody asked for it and when dunning
+  // is exhausted. The recorded intent tells the two apart, and so does the
+  // provider's own reason, which covers an end whose event arrives before this
+  // platform has recorded the request behind it.
+  const details = eventObject(event).cancellation_details as { reason?: unknown } | null | undefined;
+  const requested = sub.is_cancel_at_period_end === 1 || details?.reason === 'cancellation_requested';
   const now = new Date().toISOString();
   const claimed = transaction(() => {
     if (!claimEvent(event)) return false;
@@ -3387,12 +3490,9 @@ function handleSubscriptionDeleted(event: StripeWebhookEvent): WebhookOutcome {
       lifecycleEventCode: 'canceled',
       oldStatus: sub.status,
       newStatus: 'canceled',
-      // Stripe ends a subscription both when the member asked for it and when
-      // dunning is exhausted; the cancel-intent field distinguishes the two.
-      reasonText:
-        sub.is_cancel_at_period_end === 1
-          ? 'member-requested cancellation took effect at period end'
-          : 'stripe ended the subscription after exhausting retries',
+      reasonText: requested
+        ? 'the requested cancellation took effect'
+        : 'stripe ended the subscription after exhausting retries',
     });
     appendAuditEntry({
       actionType: 'payment.recurring_donation_canceled',
@@ -3405,7 +3505,7 @@ function handleSubscriptionDeleted(event: StripeWebhookEvent): WebhookOutcome {
         member_id: sub.member_id,
         stripe_event_id: event.id,
         stripe_subscription_id: stripeSubscriptionId,
-        member_requested: sub.is_cancel_at_period_end === 1,
+        member_requested: requested,
       },
     });
     return true;
@@ -3422,7 +3522,7 @@ function handleSubscriptionDeleted(event: StripeWebhookEvent): WebhookOutcome {
       params: {
         referenceId: sub.id,
         amountDisplay: formatAmount(sub.amount_cents, sub.currency),
-        memberRequested: sub.is_cancel_at_period_end === 1,
+        cancelRequested: requested,
       },
       idempotencyKeyPrefix: `recurring-donation-ended:${sub.id}`,
     });
@@ -3569,9 +3669,15 @@ function handleSubscriptionUpdated(event: StripeWebhookEvent): WebhookOutcome {
   // while the provider went on renewing and charging, and one setting it left
   // the flag clear, so the eventual deletion was reported to administrators as
   // the provider exhausting its retries rather than as the cancellation it was.
+  //
+  // An event the provider raised no later than this platform's own recorded
+  // request still shows the gift as it was before, so its clear flag undoes
+  // nothing; only a later one means somebody kept the gift going.
   const rawCancelAtPeriodEnd = obj.cancel_at_period_end;
+  const predatesCancelRequest =
+    sub.cancel_requested_at !== null && event.createdAt <= sub.cancel_requested_at;
   const nextCancelAtPeriodEnd =
-    typeof rawCancelAtPeriodEnd === 'boolean'
+    typeof rawCancelAtPeriodEnd === 'boolean' && !(predatesCancelRequest && !rawCancelAtPeriodEnd)
       ? (rawCancelAtPeriodEnd ? 1 : 0)
       : sub.is_cancel_at_period_end;
 
@@ -3588,7 +3694,15 @@ function handleSubscriptionUpdated(event: StripeWebhookEvent): WebhookOutcome {
     nextCancelAtPeriodEnd === sub.is_cancel_at_period_end &&
     !collectionPaused
   ) {
-    return recordIdempotentNoop(event, 'duplicate');
+    // Nothing moved, but the watermark must still advance, or an older change
+    // delivered after this one reads as fresh and overwrites the row.
+    transaction(() => {
+      if (!claimEvent(event)) return;
+      subsDb.advanceEventWatermark.run(
+        event.id, event.createdAt, new Date().toISOString(), 'payment_service', sub.id, event.createdAt,
+      );
+    });
+    return { outcome: 'duplicate' };
   }
   // A Dashboard edit that ends the subscription is recorded by the deleted
   // handler, which owns canceled_at; this one never writes that state.
@@ -3598,7 +3712,7 @@ function handleSubscriptionUpdated(event: StripeWebhookEvent): WebhookOutcome {
   const claimed = transaction(() => {
     if (!claimEvent(event)) return false;
     subsDb.updateMirroredState.run(
-      nextAmount, nextStatus, nextCancelAtPeriodEnd, now,
+      nextAmount, nextStatus, nextCancelAtPeriodEnd, nextCancelAtPeriodEnd, now,
       event.id, event.createdAt, now, 'payment_service', sub.id,
     );
     recordSubscriptionTransition({
@@ -3674,6 +3788,7 @@ type SubscriptionEmailTemplate =
 function enqueueSubscriptionEmail(
   sub: RecurringSubscriptionRow,
   template: SubscriptionEmailTemplate,
+  occurrence: string = sub.status_updated_at,
 ): void {
   // Best-effort as a whole, the donor lookup included, for the reason the
   // receipt gives: the event has already committed.
@@ -3708,7 +3823,7 @@ function enqueueSubscriptionEmail(
       },
       recipientEmail: contact.loginEmail,
       recipientMemberId: sub.member_id,
-      idempotencyKey: `${template}:${sub.id}:${sub.status_updated_at}`,
+      idempotencyKey: `${template}:${sub.id}:${occurrence}`,
     });
   } catch (err) {
     logger.error('recurring donation notice enqueue failed', {
@@ -3730,6 +3845,8 @@ function getPaymentHistoryForMember(memberId: string): PaymentHistoryItem[] {
     payment_type: 'membership' | 'donation' | 'event_registration';
     amount_cents: number;
     currency: string;
+    charged_amount: number | null;
+    charged_currency: string | null;
     status: 'pending' | 'succeeded' | 'failed' | 'canceled' | 'refunded';
     descriptor: string;
     purchased_tier_status: 'tier1' | 'tier2' | null;
@@ -3742,6 +3859,8 @@ function getPaymentHistoryForMember(memberId: string): PaymentHistoryItem[] {
     paymentType: r.payment_type,
     amountCents: r.amount_cents,
     currency: r.currency,
+    chargedAmount: r.charged_amount,
+    chargedCurrency: r.charged_currency,
     status: r.status,
     descriptor: r.descriptor,
     purchasedTierStatus: r.purchased_tier_status,
@@ -3804,7 +3923,7 @@ function getCheckoutPage(payment: PaymentRow): PageViewModel<CheckoutContent> {
       descriptor: payment.descriptor,
       amountCents: payment.amount_cents,
       currency: payment.currency,
-      amountDisplay: formatAmount(payment.amount_cents, payment.currency),
+      amountDisplay: paymentAmountDisplay(payment),
       confirmHref: `/payments/checkout/${payment.stripe_checkout_session_id}/confirm`,
       cancelHref: `/payments/checkout/${payment.stripe_checkout_session_id}/cancel`,
       declineHref: `/payments/checkout/${payment.stripe_checkout_session_id}/decline`,
@@ -3819,10 +3938,54 @@ function getCheckoutPage(payment: PaymentRow): PageViewModel<CheckoutContent> {
   };
 }
 
+/** What the payment page says of a registration that no longer holds a place. */
+const REGISTRATION_ENDED: Record<string, string> = {
+  canceled: 'Your registration was canceled.',
+  event_canceled: 'This event was canceled.',
+};
+
+/** What a payment that closed unpaid did not do. Says "this payment", because a
+ *  later one may since have bought the membership or the place. */
+const UNPAID_EFFECT: Record<PaymentRow['payment_type'], string> = {
+  membership: 'It did not change your membership.',
+  event_registration: 'It did not confirm your registration.',
+  donation: '',
+};
+
+/** What a settled registration fee did. The member may have withdrawn, or been
+ *  withdrawn, since, or the event may have been canceled; a place registered
+ *  again under a later payment is not this payment's to describe. */
+function registrationEffect(paymentId: string): string {
+  const status = registrationStatusForPayment(paymentId);
+  if (status === 'confirmed') return 'Your registration is confirmed.';
+  return REGISTRATION_ENDED[status ?? ''] ?? '';
+}
+
 function getPaymentSuccessPage(
   payment: PaymentRow,
   continueHref: string,
 ): PageViewModel<SuccessContent> {
+  // A member can open this page again long after paying, or for a payment that
+  // never went through, so it says what the payment did rather than assuming it
+  // stood.
+  if (payment.status === 'canceled' || payment.status === 'failed' || payment.status === 'refunded') {
+    const refunded = payment.status === 'refunded';
+    const title = refunded ? 'Payment Refunded' : 'Payment Not Completed';
+    return {
+      seo:  { title },
+      page: { sectionKey: '', pageKey: 'payment_success', title },
+      content: {
+        paymentId: payment.id,
+        paymentType: payment.payment_type,
+        purchasedTierStatus: payment.purchased_tier_status,
+        amountDisplay: paymentAmountDisplay(payment),
+        message: refunded ? 'This payment was refunded.' : 'This payment was not completed.',
+        benefits: refunded ? '' : UNPAID_EFFECT[payment.payment_type],
+        continueHref,
+        continueLabel: paymentContinueLabel(continueHref),
+      },
+    };
+  }
   // The browser can reach the success URL before the provider webhook lands
   // (live mode), so the row may still be 'pending' with the tier ungranted.
   // The page must not claim activation yet; the webhook stays the only
@@ -3835,12 +3998,13 @@ function getPaymentSuccessPage(
         paymentId: payment.id,
         paymentType: payment.payment_type,
         purchasedTierStatus: payment.purchased_tier_status,
-        amountDisplay: formatAmount(payment.amount_cents, payment.currency),
+        amountDisplay: paymentAmountDisplay(payment),
         message: 'Your payment is processing.',
         benefits: payment.payment_type === 'membership'
           ? "We'll activate your membership as soon as your payment is confirmed. You can refresh this page to check for updates."
           : payment.payment_type === 'event_registration'
-            ? "We'll confirm your registration as soon as your payment is confirmed. You can refresh this page to check for updates."
+            ? REGISTRATION_ENDED[registrationStatusForPayment(payment.id) ?? '']
+              ?? "We'll confirm your registration as soon as your payment is confirmed. You can refresh this page to check for updates."
             : 'You can refresh this page to check for updates.',
         continueHref,
         continueLabel: paymentContinueLabel(continueHref),
@@ -3850,7 +4014,7 @@ function getPaymentSuccessPage(
   const { message, benefits } = payment.payment_type === 'membership'
     ? membershipSuccessMessage(payment.purchased_tier_status)
     : payment.payment_type === 'event_registration'
-      ? { message: 'Payment received.', benefits: 'Your registration is confirmed.' }
+      ? { message: 'Payment received.', benefits: registrationEffect(payment.id) }
       : { message: 'Payment received.', benefits: '' };
   return {
     seo:  { title: 'Payment Confirmed' },
@@ -3859,7 +4023,7 @@ function getPaymentSuccessPage(
       paymentId: payment.id,
       paymentType: payment.payment_type,
       purchasedTierStatus: payment.purchased_tier_status,
-      amountDisplay: formatAmount(payment.amount_cents, payment.currency),
+      amountDisplay: paymentAmountDisplay(payment),
       message,
       benefits,
       continueHref,
@@ -3956,7 +4120,9 @@ function shapeRecurringRow(
     reference: sub.id,
     startedDate: sub.started_at.slice(0, 10),
     amountDisplay: formatAmount(sub.amount_cents, sub.currency),
-    statusLabel: isCancelPending
+    // An overdue gift ends at once, with no paid period left to run, so it keeps
+    // its own status until the provider reports the end.
+    statusLabel: isCancelPending && sub.status !== 'past_due'
       ? 'Ending after this period'
       : SUBSCRIPTION_STATUS_LABELS[sub.status],
     noteDisplay: sub.donation_note ?? '',
@@ -3971,9 +4137,9 @@ function shapeRecurringRow(
  * resolve by checkout-session id until its first invoice arrives.
  *
  * Two shapes, because the browser redirect from checkout races Stripe's webhook:
- * once the provider has confirmed the subscription the member sees the confirmed
- * amount; before then they see a truthful "being set up" message rather than a
- * not-found page after having just paid. Presence of the row is not the test,
+ * once the provider has confirmed the subscription the member sees it
+ * confirmed; before then they see their amount and a truthful "being set up"
+ * message rather than a not-found page after having just paid. Presence of the row is not the test,
  * because checkout writes it before the redirect and it is therefore always
  * there by the time this page renders; the test is whether the provider has
  * confirmed it. A reference naming another member's subscription is
@@ -3988,11 +4154,12 @@ function getDonationSuccessPage(
   if (!subscriptionRef.startsWith('rds_')) return null;
   const sub = subsDb.findById.get(subscriptionRef) as RecurringSubscriptionRow | undefined;
 
-  // Confirmed only for the owner's own mirrored subscription. A missing row and
-  // a row owned by someone else both fall through to the same generic page, so
-  // the reference cannot be used to probe another member's subscription.
-  const confirmed =
-    sub !== undefined && sub.member_id === memberId && sub.status !== 'incomplete';
+  // Confirmed only for the owner's own mirrored subscription; the owner sees
+  // their amount before that too. A missing row and a row owned by someone else
+  // both fall through to the same generic page with no amount, so the reference
+  // cannot be used to probe another member's subscription.
+  const own = sub !== undefined && sub.member_id === memberId ? sub : undefined;
+  const confirmed = own !== undefined && own.status !== 'incomplete';
   return {
     seo: { title: 'Thank You' },
     page: { sectionKey: '', pageKey: 'payment_success', title: 'Thank You' },
@@ -4000,7 +4167,11 @@ function getDonationSuccessPage(
       paymentId: subscriptionRef,
       paymentType: 'donation',
       purchasedTierStatus: null,
-      amountDisplay: confirmed ? formatAmount(sub.amount_cents, sub.currency) : '',
+      amountDisplay: own
+        ? describeCharge(formatAmount(own.amount_cents, own.currency), {
+            chargedAmount: null, chargedCurrency: null, isYearlyCharge: true,
+          })
+        : '',
       message: confirmed
         ? 'Your recurring annual donation is set up.'
         : 'Thank you. Your recurring annual donation is being set up.',
@@ -4073,7 +4244,11 @@ function getPaymentHistoryPage(
     statusLabel: PAYMENT_STATUS_LABEL[p.status],
     descriptor: historyItemText(p, opening.has(p.id)),
     noteDisplay: p.donationNote ?? '',
-    amountDisplay: formatAmount(p.amountCents, p.currency),
+    amountDisplay: describeCharge(formatAmount(p.amountCents, p.currency), {
+      chargedAmount: p.chargedAmount,
+      chargedCurrency: p.chargedCurrency,
+      isYearlyCharge: p.recurringSubscriptionId !== null,
+    }),
     reference: p.id,
   }));
   const recurringRows = listRecurringDonationsForMember(memberId).map((s) =>
@@ -4190,7 +4365,7 @@ function getDonatePage(
  */
 async function startDonation(
   memberId: string,
-  amountCents: unknown,
+  rawAmount: DonationAmountInput,
   comment: unknown,
   recurring: boolean,
   returnTo: unknown,
@@ -4203,7 +4378,7 @@ async function startDonation(
     );
   }
 
-  const amount = parseDonationAmount(amountCents);
+  const amount = parseDonationAmount(rawAmount);
   const profile = lookupDonorProfile(memberId);
   const note = normalizeDonationNote(comment);
 
@@ -4275,7 +4450,7 @@ async function startDonation(
   if (recurring) {
     const subscriptionRecordId = newSubscriptionId();
     const openedAt = new Date().toISOString();
-    const result = await adapter.createSubscriptionCheckoutSession({
+    const result = await openNewCheckout(memberId, () => adapter.createSubscriptionCheckoutSession({
       memberId,
       paymentId: subscriptionRecordId,
       amountCents: amount,
@@ -4296,7 +4471,7 @@ async function startDonation(
         memberId,
         amountCents: String(amount),
       },
-    });
+    }));
 
     // Written after the provider call and before the redirect, exactly as the
     // one-time path below orders its own insert. The row opens 'incomplete'
@@ -4344,7 +4519,7 @@ async function startDonation(
 
   const paymentId = newPaymentId();
   const now = new Date().toISOString();
-  const result = await adapter.createCheckoutSession({
+  const result = await openNewCheckout(memberId, () => adapter.createCheckoutSession({
     memberId,
     paymentId,
     amountCents: amount,
@@ -4355,7 +4530,7 @@ async function startDonation(
     cancelUrl: buildCancelUrl(safeReturn),
     stripeCustomerId: profile.stripeCustomerId,
     metadata: { paymentId, memberId },
-  });
+  }));
 
   const oneTimeWinner = transaction(() => {
     const winner = findNewerOpen();
@@ -4398,25 +4573,39 @@ async function startDonation(
   };
 }
 
+/** What ended a gift when it was not the member cancelling it on its own page. */
+type RecurringDonationEndCause =
+  | { reason: 'account_deleted' }
+  | { reason: 'member_deceased' | 'account_deleted_by_admin'; adminMemberId: string };
+
+const CANCEL_CAUSE_TEXT: Record<RecurringDonationEndCause['reason'], string> = {
+  account_deleted: 'because the member deleted the account',
+  member_deceased: 'because the member was marked deceased',
+  account_deleted_by_admin: 'because an administrator deleted the account',
+};
+
 /**
- * Requests cancellation of a member's own recurring donation.
+ * Requests cancellation of a member's recurring donation.
  *
- * Cancellation is at the period end, so the donor keeps the period they already
- * intended to give and no further charge occurs. The local status stays put:
- * only `customer.subscription.deleted` moves it to canceled, which is what keeps
- * local state a mirror of Stripe rather than a second opinion.
+ * A paid-up gift ends at its period end, so the donor keeps the period they
+ * already paid for and no further charge occurs. A gift whose latest charge
+ * failed ends at once: the provider would otherwise go on retrying that charge
+ * and take the money after the donor was told they would not be charged again. A
+ * gift whose account is being deleted ends at once whatever its state, even
+ * where its period end was already asked for. The local status stays put either
+ * way: only `customer.subscription.deleted` moves it to canceled, which is what
+ * keeps local state a mirror of Stripe rather than a second opinion.
  *
- * An administrator marking the member deceased, or deleting the account, ends
- * the gift through this same path, passing `byAdmin`: the ledger and the audit
- * row then name the
- * administrator and the reason, so the trail never reads as the member's own
- * request, and the member's per-person throttle does not apply because the
- * marking that triggers it commits once.
+ * Marking the member deceased and deleting the account end the gift through
+ * this same path, passing `cause`. An administrator's act is recorded in the
+ * ledger and the audit row under their own name and reason, so the trail never
+ * reads as the member's own request, and the member's per-person throttle does
+ * not apply because the act that triggers it commits once.
  */
 async function cancelRecurringDonation(
   memberId: string,
   stripeSubscriptionId: string,
-  byAdmin?: { adminMemberId: string; reason: 'member_deceased' | 'account_deleted_by_admin' },
+  cause?: RecurringDonationEndCause,
 ): Promise<
   | { status: 'cancel_requested' | 'already_requested' }
   | { status: 'already_held'; message: string }
@@ -4434,16 +4623,22 @@ async function cancelRecurringDonation(
   if (sub.status === 'canceled') {
     return { status: 'already_held', message: RECURRING_DONATION_ALREADY_ENDED };
   }
-  if (sub.is_cancel_at_period_end === 1) {
+  const adminMemberId = cause && 'adminMemberId' in cause ? cause.adminMemberId : null;
+  const accountDeleted = cause !== undefined && cause.reason !== 'member_deceased';
+  // Judged on the recorded request, never on the period-end flag: the provider's
+  // own event sets that flag too, and can land before the reply to the request
+  // that caused it, which would leave the member's request unrecorded.
+  if (sub.cancel_requested_at !== null && !accountDeleted) {
     return { status: 'already_requested' };
   }
+  const endsNow = accountDeleted || sub.status === 'past_due';
 
   // Throttle before the provider call, the same way the two checkout entry
   // points do. This path is the one member-facing action that reaches Stripe on
   // every request, and its guard above is read before an await, so a rapid
   // double submit could otherwise call Stripe twice and append two rows to an
   // append-only ledger that documents one row per event.
-  if (!byAdmin) {
+  if (adminMemberId === null) {
     const rlMax = readIntConfig('donation_rate_limit_per_hour', 20);
     const rl = rateLimitHit(`cancel-recurring:${memberId}`, rlMax, 60);
     if (!rl.allowed) {
@@ -4458,14 +4653,15 @@ async function cancelRecurringDonation(
   // untouched, so the member can retry against an unchanged row.
   const adapter = getPaymentAdapter();
   try {
-    await adapter.cancelSubscriptionAtPeriodEnd(stripeSubscriptionId);
+    if (endsNow) await adapter.cancelSubscriptionNow(stripeSubscriptionId);
+    else await adapter.cancelSubscriptionAtPeriodEnd(stripeSubscriptionId);
   } catch (err) {
     // The provider already ended the gift, or no longer holds it, and its
     // deletion event has not reached the mirror yet. What the member asked for
     // already holds, so nothing is recorded and the attempt is given back; the
     // local status still moves only when the deletion event arrives.
     if (err instanceof SubscriptionAlreadyEndedError) {
-      if (!byAdmin) rateLimitRefund(`cancel-recurring:${memberId}`);
+      if (adminMemberId === null) rateLimitRefund(`cancel-recurring:${memberId}`);
       return { status: 'already_held', message: RECURRING_DONATION_ALREADY_ENDED };
     }
     throw err;
@@ -4478,6 +4674,8 @@ async function cancelRecurringDonation(
   // member asked once. The audit row commits with the request, so a failed
   // audit write leaves the row unmoved and the member's retry records both;
   // asking the provider again to cancel at the period end changes nothing there.
+  // A deletion event that beat this reply has already moved the row to canceled;
+  // the request is still recorded, because it is why the gift ended.
   const now = new Date().toISOString();
   const recorded = transaction(() => {
     const res = subsDb.markCancelRequested.run(now, now, 'payment_service', sub.id);
@@ -4492,24 +4690,22 @@ async function cancelRecurringDonation(
       lifecycleEventCode: 'cancel_requested',
       oldStatus: sub.status,
       newStatus: sub.status,
-      reasonText: !byAdmin
-        ? 'member requested cancellation at period end'
-        : byAdmin.reason === 'member_deceased'
-          ? 'cancelled at period end because the member was marked deceased'
-          : 'cancelled at period end because an administrator deleted the account',
+      reasonText: cause
+        ? `cancelled ${endsNow ? 'at once' : 'at period end'} ${CANCEL_CAUSE_TEXT[cause.reason]}`
+        : `member requested cancellation ${endsNow ? 'at once' : 'at period end'}`,
     });
     appendAuditEntry({
       actionType: 'payment.recurring_cancel_requested',
-      actorType: byAdmin ? 'admin' : 'member',
-      actorMemberId: byAdmin ? byAdmin.adminMemberId : memberId,
+      actorType: adminMemberId !== null ? 'admin' : 'member',
+      actorMemberId: adminMemberId ?? memberId,
       entityType: 'recurring_donation_subscription',
       entityId: sub.id,
-      reasonText: byAdmin ? byAdmin.reason : null,
+      reasonText: cause ? cause.reason : null,
       metadata: {
         stripe_subscription_id: stripeSubscriptionId,
         amount_cents: sub.amount_cents,
         currency: sub.currency,
-        ...(byAdmin ? { member_id: memberId } : {}),
+        ...(adminMemberId !== null ? { member_id: memberId } : {}),
       },
     });
     return true;
@@ -4603,7 +4799,7 @@ async function startEventRegistrationPayment(
   const profile = lookupDonorProfile(memberId);
   const paymentId = newPaymentId();
   const currency = args.currency.toUpperCase();
-  const result = await getPaymentAdapter().createCheckoutSession({
+  const result = await openNewCheckout(memberId, () => getPaymentAdapter().createCheckoutSession({
     memberId,
     paymentId,
     amountCents: args.amountCents,
@@ -4614,7 +4810,7 @@ async function startEventRegistrationPayment(
     cancelUrl: buildCancelUrl(args.returnTo),
     stripeCustomerId: profile.stripeCustomerId,
     metadata: { paymentId, memberId },
-  });
+  }));
 
   try {
     transaction(() => {
@@ -4704,10 +4900,12 @@ function releaseEventRegistrationCheckoutInTx(
 // ── Member obligations ───────────────────────────────────────────────────────
 
 /**
- * A membership purchase this member paid for and did not get.
+ * A membership purchase whose card was declined and whose checkout then closed
+ * unpaid, with no later purchase that went through.
  *
  * Returns the tier they were buying, so the way back is one click on the right
- * tier rather than a hunt through a price list.
+ * tier rather than a hunt through a price list. Null when the member has since
+ * come to hold that tier or a higher one, because the purchase would be refused.
  */
 function outstandingFailedMembershipPurchase(
   memberId: string,
@@ -4718,6 +4916,8 @@ function outstandingFailedMembershipPurchase(
   if (!row) return null;
   const tier = row.purchased_tier_status;
   if (tier !== 'tier1' && tier !== 'tier2') return null;
+  // The tier codes sort in tier order.
+  if (getTierStatus(memberId).tier_status >= tier) return null;
   return { tier, amountDisplay: formatAmount(row.amount_cents, row.currency) };
 }
 
@@ -4804,7 +5004,7 @@ async function linkTestClockCustomer(opts: {
  * site and nothing to act on. Both are derived when the page is drawn, like
  * every other obligation, and both clear when the record behind them changes.
  *
- * The failed purchase needs attention now, because the member paid for
+ * The failed purchase needs attention now, because the member tried to pay for
  * something and holds nothing, and it offers the one thing that fixes it. The
  * failed donation charge is pending and offers no action, because the provider
  * is still retrying on its own schedule and there is nothing for the member to

@@ -226,6 +226,22 @@ describe('POST /members/:memberKey/purchase-tier (stub adapter)', () => {
       .send({ tier: 'tier1' });
     expect(second.status).toBe(303);
   });
+
+  // Defect caught: a provider that did not answer reaches the member as a fault
+  // of the site, with no hint to try again and an operator alarm.
+  it('answers 503 with a retry hint when the provider does not answer', async () => {
+    const { getPaymentAdapter, PaymentProviderUnreachableError } = await import('../../src/adapters/paymentAdapter');
+    const spy = vi
+      .spyOn(getPaymentAdapter(), 'createCheckoutSession')
+      .mockRejectedValueOnce(new PaymentProviderUnreachableError({ cause: new Error('timed out') }));
+    const res = await request(createApp())
+      .post(`/members/${MEMBER_SLUG}/purchase-tier`)
+      .set('Cookie', memberCookie())
+      .send({ tier: 'tier1' });
+    spy.mockRestore();
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('30');
+  });
 });
 
 describe('GET /payments/checkout/:sessionId (stub adapter)', () => {
@@ -382,7 +398,7 @@ describe('GET /payments/success (stub adapter)', () => {
       .set('Cookie', memberCookie(OTHER_ID));
     expect(res.status).toBe(200);
     expect(res.text).toContain('Tier 1 IFPA Member activated');
-    expect(res.text).toContain('vote in IFPA elections');
+    expect(res.text).toContain('You can now share photos and videos, create a club, and create free events on footbag.org.');
     expect(res.text).toContain(`/members/${OTHER_SLUG}`);
   });
 });

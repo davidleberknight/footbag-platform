@@ -115,6 +115,18 @@ describe('list-host-access-mints.sh: classing each call', () => {
     expect(r.stderr).toMatch(/claimed is not proved/);
   });
 
+  it('claims only the calls CloudTrail has delivered, and lists the last minutes as not proved', () => {
+    // Defect caught: a listing run minutes after an unknown mint reported as
+    // complete while that mint is still on its way to the trail, so the
+    // operator stops looking.
+    const r = run(['--since', SINCE], []);
+    expect(r.status, r.stderr).toBe(0);
+    const proved = r.stderr.split('\n').filter((l) => l.includes('0 claimed, 0 denied, 0 unattributed'));
+    expect(proved).toHaveLength(1);
+    expect(proved[0]).toMatch(/CloudTrail has delivered/);
+    expect(r.stderr).toMatch(/not prove[dn].*made in the last minutes/is);
+  });
+
   it('lists a denied attempt as a warning naming who tried, without failing the run', () => {
     // Defect caught: a denied attempt dropped from the list, so a job-role
     // session trying to mint a root shell goes unseen.
@@ -251,7 +263,9 @@ describe('list-host-access-mints.sh: the mints held to one operator', () => {
     for (const events of [[], [mint('2026-11-09T02:00:00Z', FROM_JANE, 'AccessDenied')]]) {
       const r = run(expectJane, events);
       expect(r.status).toBe(1);
-      expect(r.stderr).toMatch(/no mint has succeeded since/);
+      // Defect caught: a drill mint still on its way to the trail read as an
+      // operator who never got in, with nothing said to run the listing again.
+      expect(r.stderr).toMatch(/no mint has succeeded since .*run this again/);
     }
   });
 

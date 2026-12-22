@@ -12,7 +12,7 @@
         <p>{{content.benefits}}</p>
       {{/if}}
       <p class="text-muted fs-sm">
-        Amount: {{content.amountDisplay}}<br />
+        {{#if content.amountDisplay}}Amount: {{content.amountDisplay}}<br />{{/if}}
         Reference: {{content.paymentId}}
       </p>
       <div class="card-actions">

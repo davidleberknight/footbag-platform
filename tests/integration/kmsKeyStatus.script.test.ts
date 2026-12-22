@@ -29,7 +29,12 @@ let state: string;
 /**
  * A stand-in for the AWS CLI's KMS calls. Each alias maps to a key id; each key
  * id's state lives in state/<id>, and a DeletionDate in state/<id>.date. A key
- * named in state/<id>.fail-enable refuses enable-key. Every call is logged.
+ * named in state/<id>.fail-enable refuses enable-key, with that file's text when it
+ * has any; state/<id>.after-enable is the state an enable leaves instead of
+ * Enabled. state/<id>.stale counts the reads after an enable that still answer Disabled (state/<id>.stale-alias, the
+ * reads through its alias), and state/<id>.enable-early
+ * the enables refused as pending deletion after a cancel, as KMS can answer while
+ * a change is still spreading. Every call is logged.
  */
 function writeAws(aliasTarget: Record<string, string> = {}) {
   const bin = join(work, 'bin');
@@ -53,16 +58,21 @@ function writeAws(aliasTarget: Record<string, string> = {}) {
     '  "kms describe-key")',
     '    st="$(cat "$S/$id")"',
     '    [[ "$st" == unreadable ]] && { echo "An error occurred (AccessDeniedException): not authorized" >&2; exit 254; }',
+    '    late="$S/$id.stale"; [[ "$key" == alias/* ]] && late="$S/$id.stale-alias"',
+    '    n="$(cat "$late" 2>/dev/null || echo 0)"',
+    '    [[ "$st" == Enabled ]] && (( n > 0 )) && { echo $(( n - 1 )) > "$late"; st=Disabled; }',
     '    d="None"; [[ -f "$S/$id.date" ]] && d="$(cat "$S/$id.date")"',
     '    printf "%s\\t%s\\t%s\\n" "$id" "$st" "$d" ;;',
     '  "kms cancel-key-deletion")',
     '    [[ -f "$S/$id.fail-cancel" ]] && { echo "An error occurred (KMSInternalException)" >&2; exit 254; }',
     '    echo Disabled > "$S/$id"; rm -f "$S/$id.date" ;;',
     '  "kms enable-key")',
-    '    [[ -f "$S/$id.fail-enable" ]] && { echo "An error occurred (KMSInvalidStateException)" >&2; exit 254; }',
+    '    [[ -f "$S/$id.fail-enable" ]] && { m="$(cat "$S/$id.fail-enable")"; echo "${m:-An error occurred (KMSInvalidStateException)}" >&2; exit 254; }',
     '    [[ -f "$S/$id.enable-noop" ]] && exit 0',
+    '    n="$(cat "$S/$id.enable-early" 2>/dev/null || echo 0)"',
+    '    (( n > 0 )) && { echo $(( n - 1 )) > "$S/$id.enable-early"; echo "An error occurred (KMSInvalidStateException): pending deletion" >&2; exit 254; }',
     '    [[ "$(cat "$S/$id")" == PendingDeletion ]] && { echo "An error occurred (KMSInvalidStateException): pending deletion" >&2; exit 254; }',
-    '    echo Enabled > "$S/$id" ;;',
+    '    echo Enabled > "$S/$id"; [[ -f "$S/$id.after-enable" ]] && cat "$S/$id.after-enable" > "$S/$id"; exit 0 ;;',
     '  *) exit 255 ;;',
     'esac',
   ].join('\n') + '\n', { mode: 0o755 });
@@ -86,8 +96,12 @@ beforeEach(() => {
 });
 afterEach(() => removeScratch(work));
 
-function env(aws: string): NodeJS.ProcessEnv {
-  return { ...process.env, KMS_KEY_STATUS_AWS_BIN: aws, FOOTBAG_CR_REPORT_TO: '' };
+function env(aws: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
+    ...process.env, KMS_KEY_STATUS_AWS_BIN: aws, FOOTBAG_CR_REPORT_TO: '',
+    // No wait for a change to show unless a case expects one.
+    KMS_KEY_STATUS_POLL_SECONDS: '0', KMS_KEY_STATUS_WAIT_SECONDS: '0', ...extra,
+  };
 }
 
 /** No terminal: the condition of a scheduled job or an agent session. */
@@ -97,9 +111,9 @@ function run(args: string[], aws = writeAws()) {
 }
 
 /** At a terminal, typing `typed`. */
-function runAtTerminal(args: string[], typed = 'APPLY\n', aws = writeAws()) {
+function runAtTerminal(args: string[], typed = 'APPLY\n', aws = writeAws(), extra: NodeJS.ProcessEnv = {}) {
   const inner = ['bash', JSON.stringify(SCRIPT), ...args.map((a) => JSON.stringify(a)), '</dev/null'].join(' ');
-  const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { typed, env: env(aws) });
+  const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { typed, env: env(aws, extra) });
   const out = r.stdout ?? '';
   const m = out.match(/EXIT=(\d+)/);
   return { status: m ? Number(m[1]) : -1, out };
@@ -241,7 +255,7 @@ describe.skipIf(!HAS_PTY_DRIVER)('kms-key-status.sh: --cancel-deletion', () => {
     const first = runAtTerminal(['--target', 'staging', '--cancel-deletion'], 'APPLY\n', aws);
     expect(first.status).toBe(1);
     expect(keyState(MAIN_ID)).toBe('Disabled');
-    expect(first.out).toMatch(/could not be enabled/);
+    expect(first.out).toMatch(/is not proved enabled/);
     // With the refusal lifted, the re-run enables the now Disabled key.
     rmSync(join(state, `${MAIN_ID}.fail-enable`));
     const before = mutating().length;
@@ -288,10 +302,10 @@ describe.skipIf(!HAS_PTY_DRIVER)('kms-key-status.sh: --cancel-deletion', () => {
     writeFileSync(join(state, `${MAIN_ID}.fail-cancel`), '');
     const r = runAtTerminal(['--target', 'staging', '--cancel-deletion']);
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/the deletion could not be cancelled; it is still scheduled/);
+    expect(r.out).toMatch(/the deletion is not proved cancelled and may still be scheduled/);
     // Defect caught: the operator told the change failed but not why, with
     // AWS's reason dropped.
-    expect(r.out).toMatch(/still scheduled\. AWS answered: An error occurred \(KMSInternalException\)/);
+    expect(r.out).toMatch(/still be scheduled\. AWS answered: An error occurred \(KMSInternalException\)/);
     expect(mutating()).toEqual([`kms cancel-key-deletion --key-id ${MAIN_ID}`]);
   });
 
@@ -302,7 +316,7 @@ describe.skipIf(!HAS_PTY_DRIVER)('kms-key-status.sh: --cancel-deletion', () => {
     writeFileSync(join(state, `${MAIN_ID}.fail-enable`), '');
     const r = runAtTerminal(['--target', 'staging', '--cancel-deletion']);
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/could not be enabled; it stays Disabled\. AWS answered: An error occurred \(KMSInvalidStateException\)/);
+    expect(r.out).toMatch(/is not proved enabled and may still be Disabled\. AWS answered: An error occurred \(KMSInvalidStateException\)/);
   });
 
   it('fails when the key does not read Enabled after the enable call', () => {
@@ -313,6 +327,91 @@ describe.skipIf(!HAS_PTY_DRIVER)('kms-key-status.sh: --cancel-deletion', () => {
     const r = runAtTerminal(['--target', 'staging', '--cancel-deletion']);
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/after enabling, the key reads Disabled, not Enabled/);
+  });
+
+  // Above the few milliseconds the reads take, and under the spawn bound.
+  const WAITS = { KMS_KEY_STATUS_WAIT_SECONDS: '15' };
+
+  it('reads a recovered key again until the change shows', () => {
+    // Defect caught: a recovered key reported as failed because KMS had not
+    // yet shown the change to the read straight after it.
+    setKey(MAIN_ID, 'Disabled');
+    writeFileSync(join(state, `${MAIN_ID}.stale`), '3');
+    writeFileSync(join(state, `${MAIN_ID}.stale-alias`), '2');
+    const r = runAtTerminal(['--target', 'staging', '--cancel-deletion'], 'APPLY\n', writeAws(), WAITS);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toMatch(/alias\/footbag-staging\) is Enabled and its alias resolves to it/);
+    expect(mutating()).toEqual([`kms enable-key --key-id ${MAIN_ID}`]);
+  });
+
+  it('enables again while KMS still refuses the key as pending deletion after the cancel', () => {
+    // Defect caught: a recovery stopped half way, the key left Disabled,
+    // because the enable reached KMS before its own cancel had spread.
+    setKey(MAIN_ID, 'PendingDeletion');
+    writeFileSync(join(state, `${MAIN_ID}.enable-early`), '2');
+    const r = runAtTerminal(['--target', 'staging', '--cancel-deletion'], 'APPLY\n', writeAws(), WAITS);
+    expect(r.status, r.out).toBe(0);
+    expect(keyState(MAIN_ID)).toBe('Enabled');
+    expect(mutating().filter((c) => c.includes('cancel-key-deletion'))).toHaveLength(1);
+  });
+
+  it.each([
+    ['a permission refusal after a cancel', 'PendingDeletion', 'An error occurred (AccessDeniedException) when calling the EnableKey operation: not authorized'],
+    ['a refusal of a key it never cancelled', 'Disabled', 'An error occurred (KMSInvalidStateException) when calling the EnableKey operation: not valid'],
+  ])('tries an enable once on %s', (_label, from, refusal) => {
+    // Defect caught: the operator held for two minutes and told a cancelled
+    // deletion has not spread yet, over a refusal that no wait changes.
+    setKey(MAIN_ID, from);
+    writeFileSync(join(state, `${MAIN_ID}.fail-enable`), refusal);
+    const r = runAtTerminal(['--target', 'staging', '--cancel-deletion'], 'APPLY\n', writeAws(), WAITS);
+    expect(mutating().filter((c) => c.includes('enable-key'))).toHaveLength(1);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(`AWS answered: ${refusal}`);
+  });
+
+  /** The reads of one alias or key made after the enable call. */
+  const readsAfterEnable = (id: string) => {
+    const log = calls();
+    return log
+      .slice(log.findIndex((c) => c.startsWith('kms enable-key')))
+      .filter((c) => c.startsWith('kms describe-key') && c.includes(`--key-id ${id} `));
+  };
+
+  it('reads once when the read after the enable fails', () => {
+    // Defect caught: a lost permission waited on as though it were a change
+    // still spreading.
+    setKey(MAIN_ID, 'Disabled');
+    writeFileSync(join(state, `${MAIN_ID}.after-enable`), 'unreadable');
+    const r = runAtTerminal(['--target', 'staging', '--cancel-deletion'], 'APPLY\n', writeAws(), WAITS);
+    expect(readsAfterEnable(MAIN_ID)).toHaveLength(1);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/after enabling, the key could not be read: .*AccessDeniedException/);
+  });
+
+  it('reads the alias once when it names another key', () => {
+    // Defect caught: an alias moved to a different key, which no wait mends,
+    // held and shown to the operator as a key slow to change.
+    setKey(MAIN_ID, 'Disabled');
+    const other = '3333cccc-3333-4333-8333-333333333333';
+    setKey(other, 'Disabled');
+    const aws = writeAws();
+    writeFileSync(aws, readFileSync(aws, 'utf-8').replace(
+      `  alias/footbag-staging) id=${MAIN_ID} ;;`,
+      `  alias/footbag-staging) id=${MAIN_ID}; [[ "$(cat "$S/${MAIN_ID}")" == Enabled ]] && id=${other} ;;`,
+    ));
+    const r = runAtTerminal(['--target', 'staging', '--cancel-deletion'], 'APPLY\n', aws, WAITS);
+    expect(readsAfterEnable('alias/footbag-staging')).toHaveLength(1);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/alias now resolves to a different key/);
+  });
+
+  it('refuses a wait that is not a whole number, changing nothing', () => {
+    // Defect caught: a malformed bound read as no bound, so the run stops
+    // half way through a recovery.
+    setKey(MAIN_ID, 'Disabled');
+    const r = runAtTerminal(['--target', 'staging', '--cancel-deletion'], 'APPLY\n', writeAws(), { KMS_KEY_STATUS_WAIT_SECONDS: 'soon' });
+    expect(r.status).toBe(2);
+    expect(mutating()).toEqual([]);
   });
 
   it('refuses a key in a state it cannot repair before changing anything', () => {

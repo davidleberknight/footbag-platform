@@ -128,6 +128,11 @@ IAM_KEY_ALLOW_LAST="${IAM_KEY_ALLOW_LAST:-0}"
 #   installed delivered and working
 IAM_KEY_STATE="none"
 
+# The key iam_key_cleanup tried to delete and could not, or nothing. The state
+# above is reset either way, so this is how a caller whose own closing advice
+# depends on it learns that a live key may have been left behind.
+IAM_KEY_LEFT_LIVE=""
+
 # Trap body. Safe to install before anything is minted: in the "none" state it
 # does nothing, so a failure during the preconditions says nothing about a
 # credential that was never created.
@@ -139,21 +144,47 @@ IAM_KEY_STATE="none"
 # to print "COULD NOT DELETE IT. Remove it by hand" about a key that was gone, at
 # the moment the operator is least able to judge it. The state reset at the end is
 # what makes each branch report exactly once.
+#
+# A delete that fails is an error in the caller's closing report when the caller
+# is on that library, and an ERROR line on stderr either way.
 iam_key_cleanup() {
+  local said identity
   case "$IAM_KEY_STATE" in
     minted)
       echo "" >&2
       echo "The run stopped before the key was recorded anywhere, so the access" >&2
       echo "key minted for ${IAM_KEY_USER} is being deleted: ${IAM_KEY_AKID}." >&2
-      if "$IAM_KEY_AWS_BIN" iam delete-access-key \
+      if said="$("$IAM_KEY_AWS_BIN" iam delete-access-key \
         --user-name "$IAM_KEY_USER" \
         --access-key-id "$IAM_KEY_AKID" \
-        ${IAM_KEY_AWS_ARGS[@]+"${IAM_KEY_AWS_ARGS[@]}"} 2>/dev/null; then
+        ${IAM_KEY_AWS_ARGS[@]+"${IAM_KEY_AWS_ARGS[@]}"} 2>&1 >/dev/null)"; then
         echo "Deleted. Nothing was left behind." >&2
       else
+        IAM_KEY_LEFT_LIVE="$IAM_KEY_AKID"
+        said="the access key ${IAM_KEY_AKID} minted for ${IAM_KEY_USER} is not proved deleted and may still be live: ${said##*$'\n'}"
+        if declare -F cr_error >/dev/null; then
+          cr_error "$said"
+        else
+          echo "ERROR: ${said}" >&2
+        fi
         echo "COULD NOT DELETE IT. Remove it by hand before doing anything else:" >&2
-        echo "  aws iam delete-access-key --user-name ${IAM_KEY_USER} \\" >&2
-        echo "    --access-key-id ${IAM_KEY_AKID}" >&2
+        # The command names the identity this run used, because the shell it is
+        # pasted into may default to another. A profile the run exported for
+        # itself is gone by then, so it is named too, unless the shell carries
+        # key material, which AWS prefers over a profile variable.
+        identity=(${IAM_KEY_AWS_ARGS[@]+"${IAM_KEY_AWS_ARGS[@]}"})
+        if (( ${#identity[@]} == 0 )) && [[ -n "${AWS_PROFILE:-}" && -z "${AWS_ACCESS_KEY_ID:-}" ]]; then
+          identity=(--profile "$AWS_PROFILE")
+        fi
+        {
+          echo "  aws iam delete-access-key --user-name ${IAM_KEY_USER} \\"
+          printf '    --access-key-id %s' "$IAM_KEY_AKID"
+          if (( ${#identity[@]} )); then
+            printf ' \\\n   '
+            printf ' %q' "${identity[@]}"
+          fi
+          echo ""
+        } >&2
       fi
       ;;
     vaulted)

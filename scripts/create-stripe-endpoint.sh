@@ -18,6 +18,10 @@
 # so the registered set is proved equal to the dispatcher's rather than merely
 # the right length.
 #
+# Creating refuses while any endpoint, disabled included, is already at this
+# environment's address, or an enabled one is anywhere in the account, and says
+# what puts that account right.
+#
 # --verify exists because a diff run only at creation proves what Stripe had
 # just echoed back and nothing afterwards: an endpoint edited in the Dashboard,
 # or left behind by a code change that added an event, would both pass
@@ -582,7 +586,35 @@ if (( VERIFY )); then
   cr_die "endpoint $EP_ID still disagrees with the dispatcher after the update; the difference is above."
 fi
 
+# An endpoint at this environment's address is its webhook whatever its status,
+# since a disarm and Stripe itself both leave one disabled. A second beside it
+# would carry another signing secret, and the later reads expect exactly one.
 ENABLED="$(jq -r '[.data[] | select(.status=="enabled")] | length' "$WORK/existing.json")"
+HERE="$(jq -r --arg u "$URL" --arg c "$CANONICAL_URL" \
+  '[.data[] | select(.url==$u or ($c != "" and .url==$c))] | length' "$WORK/existing.json")"
+if [[ "$HERE" != "0" ]]; then
+  jq -r '.data[] | "  \(.status): \(.id)  \(.url)"' "$WORK/existing.json" >&2
+  REPAIR_CMD="bash scripts/create-stripe-endpoint.sh --target $TARGET --mode $MODE --verify --repair"
+  # The API version of the endpoint --verify would settle on, or empty where it
+  # would settle on none here, so the refusal never names a repair that refuses.
+  FOUND_VERSION="$(jq -r --arg u "$URL" --arg c "$CANONICAL_URL" '
+    def here: .url==$u or ($c != "" and .url==$c);
+    [.data[] | select(.status=="enabled")] as $enabled
+    | (if ($enabled | length) == 0 then [.data[] | select(here)] else $enabled end)
+    | if length == 1 and (.[0] | here) then (.[0].api_version // "unset") else "" end' "$WORK/existing.json")"
+  if [[ "$FOUND_VERSION" == "$API_VERSION" ]]; then
+    cr_die "REFUSING to create: this environment's ${MODE} endpoint already exists, listed above. Run $REPAIR_CMD, which re-enables it if it is disabled and sets its events."
+  elif [[ -n "$FOUND_VERSION" ]]; then
+    cr_die "REFUSING to create: this environment's ${MODE} endpoint already exists, listed above, but its api_version is $FOUND_VERSION and the adapter pins $API_VERSION. Stripe cannot change that on an existing endpoint, so --repair refuses it: once the pin is confirmed right, delete it in the Stripe Dashboard, then re-run this."
+  fi
+  cr_die "REFUSING to create: the account already holds $HERE ${MODE} endpoint(s) at this environment's address and $ENABLED enabled in all, listed above, and --repair acts only where one is unambiguous. In the Stripe Dashboard, delete the extras at this address, keeping the one whose signing secret the host holds, and disable any enabled one elsewhere; then run $REPAIR_CMD."
+fi
+# With the canonical address unread, a listed endpoint cannot be called absent
+# from it, nor an enabled one called somebody else's to disable.
+if [[ -z "$CANONICAL_URL" && "$(jq -r '.data | length' "$WORK/existing.json")" != "0" ]]; then
+  jq -r '.data[] | "  \(.status): \(.id)  \(.url)"' "$WORK/existing.json" >&2
+  cr_die "REFUSING to create: platform_url could not be read from terraform, so whether an endpoint listed above is already this environment's is unknown. Fix that read, then re-run."
+fi
 if [[ "$ENABLED" != "0" ]]; then
   jq -r '.data[] | select(.status=="enabled") | "  enabled: \(.id)  \(.url)"' "$WORK/existing.json" >&2
   cr_die "REFUSING to create: $ENABLED enabled endpoint(s) already exist in this account, and every enabled endpoint receives every event. Disable or delete them first."

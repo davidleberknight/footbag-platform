@@ -1268,6 +1268,116 @@ describe('admin review: separation of duties', () => {
     expect(preview.status).toBe(200);
     expect(preview.text).toMatch(/<p class="m-0 fw-600">Named Old Account<\/p>\s*<p[^>]*>LM-named-dispute<\/p>/);
   });
+
+  // Defect caught: the administrator upholds a dispute over an old account and
+  // is told the claim was reverted, but the member found to have claimed as
+  // somebody else goes on being shown to the public as that Hall of Famer.
+  it('upholding a dispute over an old account also takes the competition record the member claimed separately', async () => {
+    const { identityAccessService } = await import('../../src/services/identityAccessService');
+    const claimBoth = (memberId: string, name: string, accountId: string, personId: string, year: number) => {
+      insertLegacyMember(db, { legacy_member_id: accountId, real_name: `Old ${name}`, bio: 'old account bio' });
+      // Nothing links the record to the account, so each is its own claim.
+      insertHistoricalPerson(db, {
+        person_id: personId, person_name: `Record ${name}`, hof_member: 1, hof_induction_year: year,
+      });
+      identityAccessService.claimLegacyAccount(memberId, accountId);
+      identityAccessService.claimHistoricalPerson(memberId, personId);
+    };
+    const identityOf = (memberId: string) => db.prepare(`
+      SELECT m.legacy_member_id, m.historical_person_id, m.is_hof, m.hof_inducted_year, t.tier_status
+        FROM members m JOIN member_tier_current t ON t.member_id = m.id
+       WHERE m.id = ?`).get(memberId) as Record<string, unknown>;
+    const accountHolder = (accountId: string) => (db.prepare(
+      'SELECT claimed_by_member_id FROM legacy_members WHERE legacy_member_id = ?',
+    ).get(accountId) as { claimed_by_member_id: string | null }).claimed_by_member_id;
+    const visit = (path: string) => request(createApp()).get(path);
+
+    const holderId = seedRequester('Twofold Wexcombe');
+    claimBoth(holderId, 'Wexcombe', 'LM-twofold', 'hp-twofold', 1997);
+    // Another member in the same position, whom the dispute also reaches by
+    // surname but the administrator does not name.
+    const bystanderId = seedRequester('Bystander Wexcombe');
+    claimBoth(bystanderId, 'Wexcombe', 'LM-neighbour', 'hp-neighbour', 1998);
+
+    const requesterId = seedRequester('Rival Wexcombe');
+    await askAdminToLink(requesterId, 'That old account was mine.');
+    const itemId = String(openItems(requesterId)[0].id);
+    expect((await itemPageOf(requesterId).set('Cookie', adminCookie())).text)
+      .toContain('name="disputed_record" value="account:LM-twofold"');
+
+    const held = {
+      legacy_member_id: 'LM-twofold', historical_person_id: 'hp-twofold',
+      is_hof: 1, hof_inducted_year: 1997, tier_status: 'tier2',
+    };
+    expect(identityOf(holderId)).toEqual(held);
+    expect((await visit(`/members/${slugFor(holderId)}`)).text).toContain('(1997)');
+    expect((await visit('/history/hp-twofold')).headers.location).toBe(`/members/${slugFor(holderId)}`);
+
+    // The confirm page must own up to the record before the administrator agrees.
+    const preview = await request(createApp())
+      .post(`/admin/work-queue/${itemId}/link-help/dispute-revert`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ disputed_record: 'account:LM-twofold', reason: 'Upheld after review.' });
+    expect(preview.status).toBe(200);
+    expect(preview.text).toContain('Record Wexcombe');
+    expect(identityOf(holderId)).toEqual(held);
+
+    const confirm = () => request(createApp())
+      .post(`/admin/work-queue/${itemId}/link-help/dispute-revert/confirm`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ target_legacy_member_id: 'LM-twofold', reason: 'Upheld after review.' });
+    expect((await confirm()).status).toBe(303);
+
+    const cleared = {
+      legacy_member_id: null, historical_person_id: null,
+      is_hof: 0, hof_inducted_year: null, tier_status: 'tier0',
+    };
+    expect(identityOf(holderId)).toEqual(cleared);
+    expect(accountHolder('LM-twofold')).toBeNull();
+
+    // The public no longer meets the member as the Hall of Famer: the profile
+    // closes to visitors and the record stands on its own page again.
+    const visitorProfile = await visit(`/members/${slugFor(holderId)}`);
+    expect(visitorProfile.status).toBe(302);
+    expect(visitorProfile.headers.location).toMatch(/^\/login\?/);
+    const recordPage = await visit('/history/hp-twofold');
+    expect(recordPage.status).toBe(200);
+    expect(recordPage.text).toContain('Record Wexcombe');
+    expect(recordPage.text).not.toContain(`/members/${slugFor(holderId)}`);
+    // The member keeps their own profile, without the honor.
+    const ownProfile = await visit(`/members/${slugFor(holderId)}`).set('Cookie', cookieFor(holderId));
+    expect(ownProfile.status).toBe(200);
+    expect(ownProfile.text).toContain('Twofold Wexcombe');
+    expect(ownProfile.text).not.toContain('(1997)');
+
+    // The trail names both links, or nobody could later tell the record went.
+    const reverts = audits(holderId, 'claim.revert_applied');
+    expect(reverts).toHaveLength(1);
+    expect(reverts[0].reason_text).toBe('Upheld after review.');
+    expect(JSON.parse(String(reverts[0].metadata_json))).toMatchObject({
+      work_queue_item_id: itemId, legacy_member_id: 'LM-twofold', historical_person_id: 'hp-twofold',
+    });
+
+    // The other member is untouched, in the ledger and in public.
+    expect(identityOf(bystanderId)).toEqual({
+      legacy_member_id: 'LM-neighbour', historical_person_id: 'hp-neighbour',
+      is_hof: 1, hof_inducted_year: 1998, tier_status: 'tier2',
+    });
+    expect(accountHolder('LM-neighbour')).toBe(bystanderId);
+    expect((await visit(`/members/${slugFor(bystanderId)}`)).text).toContain('(1998)');
+    expect(audits(bystanderId, 'claim.revert_applied')).toHaveLength(0);
+
+    // Submitted twice: nothing is left to revert, and nothing more is written.
+    const grants = () => (db.prepare('SELECT COUNT(*) AS n FROM member_tier_grants WHERE member_id = ?')
+      .get(holderId) as { n: number }).n;
+    const grantsAfterFirst = grants();
+    expect((await confirm()).status).toBe(303);
+    expect(identityOf(holderId)).toEqual(cleared);
+    expect(grants()).toBe(grantsAfterFirst);
+    expect(audits(holderId, 'claim.revert_applied')).toHaveLength(1);
+  });
 });
 
 describe('approving by choosing the record from a search', () => {

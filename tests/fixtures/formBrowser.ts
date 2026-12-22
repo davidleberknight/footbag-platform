@@ -1,8 +1,11 @@
 /**
- * A browser for whole-journey tests: it keeps cookies, follows redirects, and
- * submits forms as the page rendered them. A case can send only the fields and
- * choices a page offers, and never leaves a required one blank, so a page that
- * loses a control fails the journey instead of being posted around.
+ * A browser for whole-journey tests: it keeps cookies the way a real one does (a
+ * cookie is replaced or cleared only by one of the same name, domain and path),
+ * follows redirects, and submits forms as the page rendered them, naming the page
+ * each form was on in the Referer as far as that page's policy allows. A case can
+ * send only the fields and choices a page offers, and never leaves a required one
+ * blank, so a page that loses a control fails the journey instead of being posted
+ * around.
  *
  * Usage:
  *   const browser = new Browser(app).signedInAs(member);
@@ -17,10 +20,15 @@ import { createTestSessionJwt } from './factories';
 type App = Parameters<typeof request>[0];
 
 interface Field { name: string; type: string; value: string; on: boolean; required: boolean; offered: string[] }
-export interface Form { action: string; fields: Field[] }
-export interface Page { status: number; path: string; html: string; first: Response }
+export interface Form { action: string; fields: Field[]; from?: string }
+export interface Page {
+  status: number; path: string; html: string; first: Response;
+  /** What a form on this page sends as its Referer. */
+  referer: string;
+}
 
 const SESSION_COOKIE = '__Host-footbag_session';
+const SITE = 'http://site.invalid';
 
 export const decode = (s: string): string => s
   .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCodePoint(parseInt(h, 16)))
@@ -90,28 +98,36 @@ function filled(form: Form, answers: Record<string, string>): string {
 }
 
 export class Browser {
-  private cookies = new Map<string, string>();
+  private cookies = new Map<string, { name: string; value: string }>();
 
   constructor(private readonly app: App) {}
 
   signedInAs(who: { id: string }, role?: 'admin'): this {
-    this.cookies.set(SESSION_COOKIE, createTestSessionJwt({ memberId: who.id, ...(role ? { role } : {}) }));
+    this.cookies.set(`${SESSION_COOKIE}||/`, {
+      name: SESSION_COOKIE, value: createTestSessionJwt({ memberId: who.id, ...(role ? { role } : {}) }),
+    });
     return this;
   }
 
-  hasSession(): boolean { return this.cookies.has(SESSION_COOKIE); }
+  /** The names of the cookies held, one entry per cookie. */
+  cookieNames(): string[] { return [...this.cookies.values()].map((c) => c.name).sort(); }
+
+  hasSession(): boolean { return this.cookieNames().includes(SESSION_COOKIE); }
 
   private keep(res: Response): void {
     for (const line of (res.headers['set-cookie'] as unknown as string[] | undefined) ?? []) {
       const [pair] = line.split(';');
       const eq = pair.indexOf('=');
       const gone = /max-age=0\b/i.test(line) || /expires=thu, 01 jan 1970/i.test(line) || eq === pair.length - 1;
-      if (gone) this.cookies.delete(pair.slice(0, eq));
-      else this.cookies.set(pair.slice(0, eq), pair.slice(eq + 1));
+      const name = pair.slice(0, eq);
+      const attr = (a: string) => line.match(new RegExp(`;\\s*${a}=([^;]*)`, 'i'))?.[1].trim().toLowerCase() ?? '';
+      const key = `${name}|${attr('domain').replace(/^\./, '')}|${attr('path')}`;
+      if (gone) this.cookies.delete(key);
+      else this.cookies.set(key, { name, value: pair.slice(eq + 1) });
     }
   }
 
-  private jar(): string { return [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; '); }
+  private jar(): string { return [...this.cookies.values()].map((c) => `${c.name}=${c.value}`).join('; '); }
 
   private async settle(first: Response, from: string): Promise<Page> {
     let res = first;
@@ -119,12 +135,17 @@ export class Browser {
     this.keep(res);
     for (let hops = 0; res.status >= 300 && res.status < 400; hops += 1) {
       expect(hops, `redirect loop from ${from}`).toBeLessThan(6);
-      const to = new URL(res.headers.location, 'http://site.invalid');
+      const to = new URL(res.headers.location, SITE);
       path = to.pathname + to.search;
       res = await request(this.app).get(path).set('Cookie', this.jar());
       this.keep(res);
     }
-    return { status: res.status, path: path.split('?')[0], html: res.text, first };
+    // The one stricter policy the site sets sends the bare origin, never the path.
+    const originOnly = res.headers['referrer-policy'] === 'strict-origin';
+    return {
+      status: res.status, path: path.split('?')[0], html: res.text, first,
+      referer: `${SITE}${originOnly ? '/' : path}`,
+    };
   }
 
   async visit(path: string): Promise<Page> {
@@ -134,7 +155,9 @@ export class Browser {
   async submit(form: Form, answers: Record<string, string> = {}): Promise<Page> {
     const body = filled(form, answers);
     return this.settle(
-      await request(this.app).post(form.action).set('Cookie', this.jar()).type('form').send(body), form.action,
+      await request(this.app).post(form.action).set('Cookie', this.jar())
+        .set(form.from ? { Referer: form.from } : {}).type('form').send(body),
+      form.action,
     );
   }
 }
@@ -144,5 +167,5 @@ export function theForm(page: Page, action: string, holding: Record<string, stri
   const found = formsOn(page.html).filter((f) => f.action === action
     && Object.entries(holding).every(([n, v]) => f.fields.some((x) => x.name === n && x.value === v)));
   expect(found.length, `one ${action} form on ${page.path} (${page.status})`).toBe(1);
-  return found[0];
+  return { ...found[0], from: page.referer };
 }

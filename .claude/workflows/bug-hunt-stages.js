@@ -71,6 +71,9 @@ const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, the
   )))
   const missing = args.packs.filter((_, i) => !found[i]).map((p) => p.file)
   if (missing.length) log(`${missing.length} pack(s) returned nothing: ${missing.join(', ')}`)
+  // Recording the hunt marks every unit as read, so a unit no hunter answered for would never be read.
+  const short = args.packs.filter((p, i) => found[i] && new Set(found[i].units.map((u) => u.file)).size < p.units).map((p) => p.file)
+  if (short.length) log(`${short.length} pack(s) answered for fewer units than they hold: ${short.join(', ')}`)
   // Each hunter numbers its own candidates, so ids are prefixed with the pack before pooling.
   const all = found.flatMap((f, i) => (f ? f.candidates.map((c) => ({ ...c, id: `${i}:${c.id}` })) : []))
   const notReached = found.flatMap((f) => (f ? f.units.filter((u) => u.status === 'not-reached').map((u) => u.file) : []))
@@ -80,11 +83,14 @@ const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, the
   const confident = all.filter(refutable)
   const leads = all.filter((c) => !refutable(c)).map((c) => ({ ...c, verdict: 'below-confidence' }))
 
+  // A pack carries its hunter's rulings; without them here a settled point is judged again as a defect.
+  const rulings = `Rulings already made, each outranking the text it covers: print them with \`jq .rulings ${args.rulingsPath}\`, never reading the whole file.\n`
+
   phase('Refute')
   const pools = []
   for (let i = 0; i < confident.length; i += REFUTE_POOL) pools.push(confident.slice(i, i + REFUTE_POOL))
   const verdictSets = await parallel(pools.map((pool, i) => () => agent(
-    `Read ${BRIEFS}REFUTE_BRIEF.md and follow it.\nCandidates:\n${JSON.stringify(pool.map(({ id, title, file, line, trace, governing, probe }) => ({ id, title, file, line, trace, governing, probe })), null, 1)}`,
+    `Read ${BRIEFS}REFUTE_BRIEF.md and follow it.\n${rulings}Candidates:\n${JSON.stringify(pool.map(({ id, title, file, line, trace, governing, probe }) => ({ id, title, file, line, trace, governing, probe })), null, 1)}`,
     { label: `refute:${i + 1}`, phase: 'Refute', model: 'opus', effort: 'medium', schema: VERDICTS },
   )))
   const byId = new Map(verdictSets.filter(Boolean).flatMap((v) => v.verdicts).map((v) => [v.id, v]))
@@ -105,13 +111,13 @@ const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, the
     'with no ID yet; write each Lead with the step that would settle it, and list each question ' +
     'with its owner. Keep every finding and Lead. Write one JSON object ' +
     `{ "findings": [...], "leads": [...], "questions": [...] } to ${args.resultsPath}. ${WRITE_CHECKED} Return the counts.\n` +
-    `Findings:\n${JSON.stringify(real, null, 1)}\nLeads:\n${JSON.stringify(leads, null, 1)}\nQuestions:\n${JSON.stringify(questions, null, 1)}`,
+    `${rulings}Findings:\n${JSON.stringify(real, null, 1)}\nLeads:\n${JSON.stringify(leads, null, 1)}\nQuestions:\n${JSON.stringify(questions, null, 1)}`,
     { label: 'cluster', phase: 'Cluster', model: 'opus', effort: 'medium', schema: CLUSTERED },
   )
   const written = clustered && clustered.file ? clustered.file : null
   if (!written) log(`results file not written: ${clustered ? clustered.error || 'no reason given' : 'the cluster agent returned nothing'}`)
   return {
-    packs: args.packs.length, missing, candidates: all.length, refuted, real: real.length, leads: leads.length,
+    packs: args.packs.length, missing, short, candidates: all.length, refuted, real: real.length, leads: leads.length,
     notReached, resultsPath: written, resultsError: written ? null : (clustered && clustered.error) || 'not written',
   }
 

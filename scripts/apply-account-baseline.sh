@@ -4,7 +4,7 @@
 # Applies the account baseline declared in terraform/shared/account-baseline.tf
 # (the account-level public-access block, the IAM password policy, the
 # external-access Access Analyzers in the account region and in us-west-2,
-# and, behind enable_guardduty, the GuardDuty
+# the SES suppression reasons, and, behind enable_guardduty, the GuardDuty
 # detectors in the account region and in us-west-2) and proves the outcome, as
 # one operation.
 #
@@ -94,6 +94,7 @@ ALLOWED_CREATES=(
   "aws_iam_account_password_policy.account"
   "aws_accessanalyzer_analyzer.account"
   "aws_accessanalyzer_analyzer.account_us_west_2"
+  "aws_sesv2_account_suppression_attributes.account"
   "aws_guardduty_detector.account[0]"
   'aws_guardduty_detector_feature.account["S3_DATA_EVENTS"]'
   'aws_guardduty_detector_feature.account["EKS_AUDIT_LOGS"]'

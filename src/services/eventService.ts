@@ -160,6 +160,9 @@
  *     and the notice. Canceling an event keeps its confirmed registrations as the
  *     record of who entered, ends the open checkouts, cancels the pending ones,
  *     closes its open sanction item, and emails every registrant and organizer.
+ *     The registrants are the ones standing when the cancellation commits, not
+ *     when it was asked for; a registration still opening its checkout then is
+ *     refused.
  *     Canceling a registration emails its member. A paid registrant is told that
  *     the Treasurer arranges any refund outside the platform.
  *   - Closing registration (`reg_open -> closed`) is irreversible; the
@@ -383,6 +386,7 @@ import {
   RESULTS_FILE_MAX_BYTES, RESULTS_FILE_MAX_ROWS, readResultsFile, resultsFileTemplate, type ResultsPreview,
 } from './eventResultsFile';
 import {
+  CHECKOUT_EXPIRED,
   REGISTRATION_TYPE_LABELS,
   eventDatesPhrase,
   registrationSummary,
@@ -395,6 +399,8 @@ import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import {
   onboardingMembershipPrompt, visitorMembershipPrompt, type MembershipPromptView,
 } from './membershipPrompt';
+import { logger } from '../config/logger';
+import { describeError } from '../lib/logRedaction';
 import { personHref } from './personLink';
 import { runSqliteRead } from './sqliteRetry';
 import { PageViewModel, type TierBenefitNotice } from '../types/page';
@@ -1027,6 +1033,8 @@ export interface ManageEventContent {
   typeLabel: string;
   hashtag: string;
   publicHref: string | null;
+  /** Not public now but still may be; a canceled event never will be. */
+  isNotYetPublic: boolean;
   detailsAction: string;
   detailsMessage: string | null;
   fieldErrors: Record<string, string>;
@@ -3669,6 +3677,8 @@ export class EventService {
         openPaymentId: pending ? own.payment_id : null,
         samePurchase: pending && sameRegistration(own, type, entries, tshirtSize),
         writeRegistration: (paymentId, at) => {
+          // The event may have been canceled while the checkout was opening.
+          this.requirePublicEvent(eventKey);
           // Read again inside the transaction: the release of an earlier
           // checkout, or an overlapping submit, may have moved the row.
           const row = eventRegistrations.findForMember.get(event.id, memberId) as OwnRegistrationRow | undefined;
@@ -3712,6 +3722,8 @@ export class EventService {
 
     const registrationId = own?.id ?? `reg_${newId()}`;
     transaction(() => {
+      // The event may have been canceled while the open checkout was closing.
+      this.requirePublicEvent(eventKey);
       if (pending) {
         paymentService.releaseEventRegistrationCheckoutInTx(own.payment_id, memberId);
       }
@@ -4268,6 +4280,7 @@ export class EventService {
         typeLabel: isFreeEvent(event) ? 'Free event' : 'Sanctioned event',
         hashtag: event.tag_normalized,
         publicHref: isPublic ? base : null,
+        isNotYetPublic: !isPublic && event.status !== 'canceled',
         detailsAction: `${base}/edit`,
         detailsMessage: opts.detailsForm?.message ?? null,
         fieldErrors: opts.detailsForm?.fieldErrors ?? {},
@@ -5612,10 +5625,10 @@ export class EventService {
     // A registration waiting at checkout ends its checkout first, as a
     // withdrawal does; one paid meanwhile settles by its webhook and is told
     // of the cancellation with everyone else.
-    const released = new Set<string>();
+    const released = new Map<string, StandingRegistrationRow>();
     for (const r of standing) {
       if (r.status === 'pending' && r.payment_id && await paymentService.closeEventRegistrationCheckout(r.payment_id)) {
-        released.add(r.payment_id);
+        released.set(r.payment_id, r);
       }
     }
 
@@ -5623,25 +5636,39 @@ export class EventService {
     const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string; display_name: string }>;
     const eventDates = eventDatesPhrase(event.start_date, event.end_date);
     const now = new Date().toISOString();
+    const releaseInTx = (paymentId: string): void => paymentService.releaseEventRegistrationCheckoutInTx(
+      paymentId, actor.memberId, 'released by the event being canceled', actorType,
+    );
+    const stillOpen: string[] = [];
     let canceled = false;
     let notified = 0;
     transaction(() => {
       canceled = eventWrites.cancelEvent.run(now, reason, actor.memberId, now, actor.memberId, event.id).changes === 1;
       if (!canceled) return;
+      // Read again: while the provider was asked, members may have registered,
+      // paid or withdrawn, and this is the list the cancellation acts on.
+      const registrants = eventRegistrations.listStandingForEvent.all(event.id) as StandingRegistrationRow[];
       let pendingCanceled = 0;
-      for (const r of standing) {
+      for (const r of registrants) {
         if (r.status !== 'pending') continue;
         pendingCanceled += eventRegistrations.cancel.run(EVENT_CANCELED, now, now, actor.memberId, r.id).changes;
-        if (r.payment_id && released.has(r.payment_id)) {
-          paymentService.releaseEventRegistrationCheckoutInTx(r.payment_id, actor.memberId, 'released by the event being canceled', actorType);
-        }
+        if (!r.payment_id) continue;
+        if (released.has(r.payment_id)) releaseInTx(r.payment_id);
+        else stillOpen.push(r.payment_id);
+      }
+      // The provider's own expiry event for a checkout closed above may have
+      // canceled its registration already. That member did not withdraw, so
+      // they are told with everyone else.
+      for (const [paymentId, r] of released) {
+        const row = eventRegistrations.findForEventById.get(r.id, event.id) as EventRegistrationRow | undefined;
+        if (row?.status === 'canceled' && row.payment_id === paymentId && row.cancel_reason === CHECKOUT_EXPIRED) registrants.push(r);
       }
       const item = workQueue.findOpenByEntity.get(SANCTION_TASK_TYPE, 'event', event.id) as { id: string } | undefined;
       if (item) workQueue.closeReview.run(now, actor.memberId, 'The event was canceled.', now, actor.memberId, item.id);
 
       // Every registrant and every organizer, once each.
       const recipients = new Map<string, { name: string; paid: boolean }>();
-      for (const r of standing) recipients.set(r.member_id, { name: r.display_name, paid: r.payment_status === 'succeeded' });
+      for (const r of registrants) recipients.set(r.member_id, { name: r.display_name, paid: r.payment_status === 'succeeded' });
       for (const o of organizers) {
         if (!recipients.has(o.member_id)) recipients.set(o.member_id, { name: o.display_name, paid: false });
       }
@@ -5654,7 +5681,7 @@ export class EventService {
         reasonText: reason,
         metadata: {
           before_status: event.status,
-          registrants: standing.length,
+          registrants: registrants.length,
           pending_canceled: pendingCanceled,
           work_queue_item_id: item?.id ?? null,
         },
@@ -5672,6 +5699,15 @@ export class EventService {
         if (sent) notified += 1;
       }
     });
+    // Best effort, once the cancellation stands. A buyer who has already paid
+    // keeps a canceled registration, and their payment settles by its webhook.
+    for (const paymentId of stillOpen) {
+      try {
+        if (await paymentService.closeEventRegistrationCheckout(paymentId)) transaction(() => releaseInTx(paymentId));
+      } catch (err) {
+        logger.warn('could not release a checkout of a canceled event', { eventId: event.id, paymentId, ...describeError(err) });
+      }
+    }
     return { branch: canceled ? 'canceled' : 'already_held', eventTitle: event.title, notified };
   }
 

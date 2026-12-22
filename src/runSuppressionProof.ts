@@ -98,10 +98,7 @@ function findAccountId(address: string): string | null {
  *  throws: the caller reports the outcome on its GATE line. */
 async function deleteAccount(memberId: string): Promise<{ ok: boolean; status: string }> {
   try {
-    const result = await getDefaultAccountDeletionService().requestAccountDeletion({
-      memberId,
-      recurringDonationChoice: 'keep',
-    });
+    const result = await getDefaultAccountDeletionService().requestAccountDeletion({ memberId });
     return {
       ok: result.status === 'deleted' || result.status === 'already_deleted',
       status: result.status,

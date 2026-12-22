@@ -80,7 +80,6 @@ scripts/validate-name-variants.sh
 scripts/validate-payments-boot.sh
 scripts/validate-qc-absence.sh
 scripts/validate-realdata-ri.sh
-scripts/validate-showcase-presence.sh
 scripts/verify-captcha-outage-alarm.sh
 scripts/verify-cutover-notice.sh
 scripts/verify-host-snapshots.sh

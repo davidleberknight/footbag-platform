@@ -124,6 +124,7 @@ interface PaidRegistrationRow {
   registration_type: RegistrationType;
   tshirt_size: string | null;
   event_title: string;
+  event_status: string;
   start_date: string;
   end_date: string;
 }
@@ -156,6 +157,18 @@ export function confirmPaidRegistrationInTx(
   });
   notifyNamedPartnersInTx(reg.id);
   return { status: 'confirmed', registrationId: reg.id };
+}
+
+/**
+ * The status of the registration a payment is for, or null when it is for none.
+ * A canceled event answers for its registrations whatever their own status: it
+ * keeps the confirmed ones as the record of who entered, and nobody holds a
+ * place at it.
+ */
+export function registrationStatusForPayment(paymentId: string): string | null {
+  const reg = eventRegistrations.findByPayment.get(paymentId) as PaidRegistrationRow | undefined;
+  if (!reg) return null;
+  return reg.event_status === 'canceled' ? 'event_canceled' : reg.status;
 }
 
 /**

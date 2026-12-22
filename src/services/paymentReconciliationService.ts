@@ -224,8 +224,10 @@ import { describeError } from '../lib/logRedaction';
 import { config } from '../config/env';
 import { appendAuditEntry } from './auditService';
 import { readIntConfig } from './configReader';
+import { PUBLIC_EVENT_DETAIL_VISIBLE_STATUSES } from './eventVisibility';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { cleanUserText } from '../lib/textSanitizer';
+import { describeCharge } from '../lib/money';
 import { emailService } from './emailService';
 import { workQueueService } from './workQueueService';
 import {
@@ -1127,7 +1129,7 @@ export const paymentReconciliationService = {
           providerModeLabel: providerModeLabel(r.provider_livemode),
           hasProviderModeBadge: providerModeLabel(r.provider_livemode) !== null,
           eventTitle: r.event_title ? String(r.event_title) : null,
-          eventHref: eventHrefFrom(r.event_tag),
+          eventHref: eventHrefFrom(r.event_tag, r.event_status),
           detailHref: `/admin/payments/${String(r.id)}`,
         })),
         hasRows: rows.length > 0,
@@ -1194,7 +1196,13 @@ export const paymentReconciliationService = {
         id: String(r.id),
         dateDisplay: dateDisplay(String(r.created_at)),
         typeLabel: PAYMENT_TYPE_LABELS[String(r.payment_type)] ?? String(r.payment_type),
-        amountDisplay: formatAmount(Number(r.amount_cents), String(r.currency)),
+        // What the payer was charged, so an administrator can answer them. The
+        // list, the totals and the reports stay in the price currency.
+        amountDisplay: describeCharge(formatAmount(Number(r.amount_cents), String(r.currency)), {
+          chargedAmount: r.charged_amount === null ? null : Number(r.charged_amount),
+          chargedCurrency: r.charged_currency === null ? null : String(r.charged_currency),
+          isYearlyCharge: r.recurring_subscription_id !== null,
+        }),
         statusLabel: String(r.status),
         descriptor: String(r.descriptor),
         donationNote: note,
@@ -1208,7 +1216,7 @@ export const paymentReconciliationService = {
         providerModeLabel: providerModeLabel(r.provider_livemode),
         hasProviderModeBadge: providerModeLabel(r.provider_livemode) !== null,
         eventTitle: r.event_title ? String(r.event_title) : null,
-        eventHref: eventHrefFrom(r.event_tag),
+        eventHref: eventHrefFrom(r.event_tag, r.event_status),
         hasEvent: Boolean(r.event_title),
         moneyHistory,
         hasMoneyHistory: moneyHistory.length > 0,
@@ -1638,11 +1646,9 @@ export interface AdminReconciliationContent {
 
 /** The amount with its own currency code and no invented symbol. A dollar sign
  *  in front of a euro total is a false statement about money, and this figure is
- *  read by whoever has to reconcile the books. Every payment settles in one
- *  currency today, so the wrong symbol is currently latent rather than visible —
- *  but the reconciliation design's own worked example of an amount mismatch is
- *  the same number in two currencies, which is exactly the case that would print
- *  it. */
+ *  read by whoever has to reconcile the books. Prices are in US dollars, but an
+ *  amount mismatch can be the same number in two currencies, which only the code
+ *  tells apart. */
 function formatAmount(cents: number, currency: string): string {
   return `${(cents / 100).toFixed(2)} ${currency.toUpperCase()}`;
 }
@@ -1654,9 +1660,11 @@ function formatAmount(cents: number, currency: string): string {
 // means "ordinary payment" and a missing value can never be read as one.
 // The public event page is keyed on the event's hashtag with the leading marker
 // dropped, the same derivation the event service applies. Null whenever the
-// payment settles no registration, which is every donation and membership.
-function eventHrefFrom(tagNormalized: unknown): string | null {
+// payment settles no registration, which is every donation and membership, and
+// for an event the public does not see, which has no page to link to.
+function eventHrefFrom(tagNormalized: unknown, status: unknown): string | null {
   if (!tagNormalized) return null;
+  if (!(PUBLIC_EVENT_DETAIL_VISIBLE_STATUSES as readonly unknown[]).includes(status)) return null;
   const tag = String(tagNormalized);
   return `/events/${tag.startsWith('#') ? tag.slice(1) : tag}`;
 }

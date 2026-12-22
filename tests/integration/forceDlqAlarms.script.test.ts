@@ -65,13 +65,18 @@ beforeEach(() => {
     '  "sqs send-message")',
     '    q="$(basename "$(arg --queue-url)")"',
     '    [[ "$q" == "${SEND_FAIL_QUEUE:-}" ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }',
-    '    printf "h-%s-%s\\t%s\\n" "$q" "$RANDOM" "$(arg --message-body)" >> "$S/$q" ;;',
+    '    printf "h-%s-%s\\t%s\\n" "$q" "$RANDOM" "$(arg --message-body)" >> "$S/$q"',
+    // The message lands but its answer is lost, as on a dropped connection.
+    '    [[ "$q" == "${SEND_LOST_QUEUE:-}" ]] && { echo "Read timeout on endpoint URL" >&2; exit 255; }',
+    '    : ;;',
     '  "sqs receive-message")',
     '    q="$(basename "$(arg --queue-url)")"',
+    '    [[ "$q" == "${RECEIVE_FAIL_QUEUE:-}" ]] && { echo "An error occurred (Throttling)" >&2; exit 254; }',
     '    { [[ -n "${REAL:-}" && "$q" == *ses-feedback* ]] && printf "h-real\\t%s\\n" "$REAL"; cat "$S/$q" 2>/dev/null; } \\',
     '      | jq -R -s \'{Messages: [split("\\n")[] | select(length > 0) | split("\\t") | {ReceiptHandle: .[0], Body: .[1]}]}\' ;;',
     '  "sqs delete-message")',
     '    q="$(basename "$(arg --queue-url)")"; h="$(arg --receipt-handle)"',
+    '    [[ "$q" == "${DELETE_FAIL_QUEUE:-}" ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }',
     '    grep -v "^${h}	" "$S/$q" > "$S/$q.new" || [[ $? == 1 ]]; mv "$S/$q.new" "$S/$q" ;;',
     '  "sqs change-message-visibility") : ;;',
     '  *) echo "stand-in aws: unhandled $*" >&2; exit 2 ;;',
@@ -199,5 +204,43 @@ describe.skipIf(!HAS_PTY_DRIVER)('the proof, at a terminal', () => {
     expect(sends()).toHaveLength(2);
     expect(read(join(st, SES))).toBe('');
     expect(deletes()).toHaveLength(1);
+  });
+
+  it('says a marker whose send failed only may be on the queue', () => {
+    // Defect caught: the operator sent to delete a message that was never
+    // sent, told as fact that it holds the alarm in ALARM.
+    const res = runAtTerminal(['APPLY'], { SEND_FAIL_QUEUE: SES });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(new RegExp(`marker may be on ${SES}`));
+    expect(res.out).not.toMatch(/marker is not proved off/);
+  });
+
+  it('deletes a marker that landed though its send reported a failure', () => {
+    // Defect caught: a failed send taken to mean nothing was sent, leaving a
+    // marker that holds the alarm in ALARM for fourteen days.
+    const res = runAtTerminal(['APPLY'], { SEND_LOST_QUEUE: SES });
+    expect(res.status).toBe(1);
+    expect(read(join(st, SES))).toBe('');
+    expect(deletes()).toHaveLength(1);
+    expect(res.out).not.toMatch(/marker (is not proved off|may be on)/);
+  });
+
+  it('says a marker it sent and could not delete is not proved off the queue, and gives advice that works', () => {
+    // Defect caught: the operator told to run the script again while the
+    // marker is on the queue, which this script refuses.
+    const res = runAtTerminal(['APPLY'], { RECEIVE_FAIL_QUEUE: SES });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(new RegExp(`marker is not proved off ${SES} \\(.*Throttling`));
+    expect(res.out).toMatch(/Delete the message whose body is 'footbag-dlq-alarm-proof /);
+    expect(res.out).not.toMatch(/once the queue holds only the marker/);
+  });
+
+  it('says a marker it received but could not delete is not proved off the queue, though its send was not confirmed', () => {
+    // Defect caught: a marker the run has seen on the queue reported as one
+    // that only may be there, so nobody removes what holds the alarm.
+    const res = runAtTerminal(['APPLY'], { SEND_LOST_QUEUE: SES, DELETE_FAIL_QUEUE: SES });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(new RegExp(`marker is not proved off ${SES} \\(.*AccessDenied`));
+    expect(res.out).not.toMatch(/marker may be on/);
   });
 });

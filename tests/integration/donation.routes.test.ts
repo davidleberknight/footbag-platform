@@ -34,6 +34,8 @@ const REPEAT_REC = `member_persona_${REPEAT_REC_SLUG}`;
 const RL = `member_persona_${RL_SLUG}`;
 const NOTE_SLUG = 'don_route_note';
 const NOTE_DONOR = `member_persona_${NOTE_SLUG}`;
+const AMOUNT_SLUG = 'don_route_amount';
+const AMOUNT_DONOR = `member_persona_${AMOUNT_SLUG}`;
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 
@@ -78,6 +80,7 @@ beforeAll(async () => {
     [REPEAT_REC_SLUG, 'recurring gift submitted twice'],
     [RL_SLUG, 'repeated gifts against the hourly attempt limit'],
     [NOTE_SLUG, 'gift whose typed note is cleaned before it is stored'],
+    [AMOUNT_SLUG, 'gift of an amount typed in dollars'],
   ] as const) {
     seedPersona(db, {
       slug,
@@ -214,6 +217,83 @@ describe('POST /donate', () => {
     expect(res.status).toBe(422);
     const at = res.text.indexOf('id="note"');
     expect(res.text.slice(at, res.text.indexOf('</div>', at))).toContain('class="form-field-error"');
+  });
+
+  // Defect caught: a donor who types 150 dollars is charged a dollar fifty,
+  // because the unit was guessed from how the text looked.
+  it('charges exactly the dollars typed, once or every year', async () => {
+    const mod = await import('../../src/adapters/paymentAdapter');
+    mod.getPaymentAdapter();
+    const stub = mod.getStubPaymentAdapterForTests()!;
+    for (const recurring of ['no', 'yes'] as const) {
+      for (const [typed, cents] of [
+        ['150', 15_000], ['25', 2_500], ['42.50', 4_250], ['$30', 3_000],
+        ['1,250', 125_000], ['1,260.00', 126_000],
+      ] as const) {
+        const label = `${typed} recurring=${recurring}`;
+        const res = await request(createApp())
+          .post('/donate').set('Cookie', cookie(AMOUNT_DONOR)).type('form')
+          .send({ amountChoice: 'custom', customAmount: typed, recurring });
+        expect(res.status, label).toBe(303);
+        const sessionId = String(res.headers.location).split('/').pop()!;
+        expect(stub.sessions.get(sessionId)!.amountCents, label).toBe(cents);
+        const db = new BetterSqlite3(dbPath, { readonly: true });
+        try {
+          const row = db.prepare(recurring === 'yes'
+            ? 'SELECT amount_cents FROM recurring_donation_subscriptions WHERE checkout_session_id = ?'
+            : 'SELECT amount_cents FROM payments WHERE stripe_checkout_session_id = ?',
+          ).get(sessionId);
+          expect(row, label).toEqual({ amount_cents: cents });
+        } finally {
+          db.close();
+        }
+      }
+    }
+  });
+
+  // Defect caught: a decimal comma is dropped and the donor is charged a
+  // hundred times what they typed; or the refusal loses what they typed.
+  it('refuses a comma that is not a thousands group, keeping the text and the choice', async () => {
+    const before = donationFootprint(AMOUNT_DONOR);
+    for (const recurring of ['no', 'yes'] as const) {
+      for (const typed of ['150,00', '12,50', '10,5', '1,00', '1,2500', ',500', '42.505', '20000.01', '0.99']) {
+        const label = `${typed} recurring=${recurring}`;
+        const res = await request(createApp())
+          .post('/donate').set('Cookie', cookie(AMOUNT_DONOR)).type('form')
+          .send({ amountChoice: 'custom', customAmount: typed, recurring });
+        expect(res.status, label).toBe(422);
+        if (typed.includes(',')) {
+          expect(res.text, label).toContain('Enter a donation amount as a number, for example 25 or 25.00.');
+        }
+        expect(res.text, label).toContain(`value="${typed}"`);
+        expect(res.text, label).toMatch(/name="amountChoice" value="custom" checked/);
+        expect(res.text, label).toMatch(new RegExp(`name="recurring" value="${recurring}" checked`));
+      }
+    }
+    expect(donationFootprint(AMOUNT_DONOR)).toEqual(before);
+  });
+
+  // Defect caught: the provider is down as the checkout opens, and the donor
+  // gets the site's fault page with no hint to try again.
+  it('answers 503 with a retry hint when the provider does not answer', async () => {
+    const mod = await import('../../src/adapters/paymentAdapter');
+    mod.getPaymentAdapter();
+    const stub = mod.getStubPaymentAdapterForTests()!;
+    const silent = async (): Promise<never> => { throw new mod.PaymentProviderUnreachableError(); };
+    mod.setPaymentAdapterForTests({
+      ...stub, createCheckoutSession: silent, createSubscriptionCheckoutSession: silent,
+    });
+    try {
+      for (const recurring of ['no', 'yes']) {
+        const res = await request(createApp())
+          .post('/donate').set('Cookie', cookie(AMOUNT_DONOR)).type('form')
+          .send({ amountChoice: '2500', recurring, note: 'provider silent' });
+        expect(res.status, recurring).toBe(503);
+        expect(res.headers['retry-after'], recurring).toBe('30');
+      }
+    } finally {
+      mod.setPaymentAdapterForTests(stub);
+    }
   });
 
   it('re-renders at 422 when no amount was chosen at all', async () => {
@@ -660,6 +740,9 @@ describe('the recurring donation checkout and confirmation pages', () => {
       .set('Cookie', cookie(OTHER));
     expect(res.status).toBe(200);
     expect(res.text).toContain('being set up');
+    // Defect caught: the donor sees an empty amount line instead of their gift.
+    // Nor may it claim dollars from a donor who chose another currency.
+    expect(res.text).toContain('$25.00 USD (converted if another currency was chosen at checkout)');
   });
 
   it('shows the generic being-set-up page for another member reference, indistinguishable from an unknown one', async () => {
@@ -685,6 +768,8 @@ describe('the recurring donation checkout and confirmation pages', () => {
       .set('Cookie', cookie(OWNER));
     expect(unknown.status).toBe(200);
     expect(unknown.text).toContain('being set up');
+    // Neither names an amount, nor leaves an empty line where one would be.
+    for (const page of [foreign, unknown]) expect(page.text).not.toMatch(/Amount:|\$25\.00/);
   });
 
   it('404s a malformed reference', async () => {

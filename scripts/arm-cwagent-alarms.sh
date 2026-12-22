@@ -146,7 +146,7 @@ if (( ! SYNTHETIC )); then
   [[ -n "$PROFILE" ]] && VERIFY_ARGS+=(--profile "$PROFILE")
   if ! bash "${SCRIPT_DIR}/verify-cwagent-metrics.sh" "${VERIFY_ARGS[@]}"; then
     echo "" >&2
-    cr_die "REFUSING to arm: the host is not publishing what these alarms bind to. Nothing has been changed. Fix what the check reported, then re-run."
+    cr_die "REFUSING to arm: the check did not prove what these alarms bind to. Nothing has been changed. Fix what the check reported, then re-run."
   fi
   echo ""
 fi

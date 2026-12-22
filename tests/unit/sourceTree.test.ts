@@ -78,6 +78,16 @@ describe('sourceTree', () => {
     expect(scan({ roots: ['data'], shallow: ['.'] })).toEqual(['root-file.sh']);
   });
 
+  // Defect caught: leaving one file out hides its neighbours too, or an exclusion
+  // whose file has moved stays behind unnoticed.
+  it('leaves out only the file named, and refuses one that is missing or a folder', () => {
+    const both = { roots: ['src', 'outside'] };
+    expect(scan({ ...both, exclude: ['outside/leak.ts'] })).toEqual(['src/deep/hit.ts']);
+    expect(scan({ ...both, exclude: ['src/deep/hit.ts'] })).toEqual(['outside/leak.ts']);
+    expect(() => scan({ exclude: ['src/gone.ts'] })).toThrow();
+    expect(() => scan({ exclude: ['src/deep'] })).toThrow(/not a file/);
+  });
+
   // Defect caught: a scan given nothing to read, or the whole checkout, passes
   // having checked nothing or crawls every machine-only tree.
   it('refuses no roots, a missing root, and the whole checkout as a root', () => {

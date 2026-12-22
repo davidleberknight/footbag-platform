@@ -239,6 +239,25 @@ describe('GET /admin/payments/:paymentId', () => {
     expect(res.text).not.toContain('name="donationNote"');
   });
 
+  // Defect caught: an administrator answering a member charged in euros sees only
+  // dollars; or the list, which is the books, stops reading in dollars.
+  it('shows the amount charged in the buyer\'s currency beside the price, and lists the price', async () => {
+    const db = openDb();
+    try {
+      insertPayment(db, {
+        id: 'pay-eur', member_id: MEMBER, payment_type: 'donation', created_at: IN_WINDOW,
+        amount_cents: 2500, charged_amount: 2341, charged_currency: 'EUR',
+      });
+    } finally {
+      db.close();
+    }
+    const detail = await plainRequest(createApp()).get('/admin/payments/pay-eur').set('Cookie', cookie(ADMIN));
+    expect(detail.text).toContain('23.41 EUR (25.00 USD)');
+    const list = await plainRequest(createApp()).get('/admin/payments').set('Cookie', cookie(ADMIN));
+    expect(list.text).toContain('25.00 USD');
+    expect(list.text).not.toContain('EUR');
+  });
+
   it('shows no donor-note block for a payment that carries none', async () => {
     seedPayments();
     const res = await plainRequest(createApp())
@@ -863,6 +882,27 @@ describe('All Payments event column and filter', () => {
     const plain = await plainRequest(createApp())
       .get('/admin/payments/pay-plain').set('Cookie', cookie(ADMIN));
     expect(plain.text).not.toContain('Admin Open 2026');
+  });
+});
+
+describe('a registration fee whose event has no public page', () => {
+  // Defect caught: an administrator following a payment to its canceled event
+  // lands on Page Not Found, or the event's name vanishes with the link.
+  it('names the event without a link, on the list and the detail', async () => {
+    const { eventId, eventKey } = seedEventPayment();
+    const title = `Admin Open 2026 #${eventSeq}`;
+    const db = openDb();
+    try {
+      db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(eventId);
+    } finally {
+      db.close();
+    }
+    for (const path of ['/admin/payments', '/admin/payments/pay-reg']) {
+      const res = await plainRequest(createApp()).get(path).set('Cookie', cookie(ADMIN));
+      expect(res.status, path).toBe(200);
+      expect(res.text, path).toMatch(new RegExp(`<td>\\s*${title}\\s*</td>`));
+      expect(res.text, path).not.toContain(`/events/${eventKey}`);
+    }
   });
 });
 

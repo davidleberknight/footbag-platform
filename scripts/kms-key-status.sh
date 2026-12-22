@@ -22,7 +22,10 @@
 #     after the typed confirmation, cancels the deletion (which leaves the key
 #     Disabled) and enables it. A Disabled key that was never scheduled is
 #     enabled the same way. Then proves the outcome: the key reads Enabled and
-#     its alias still resolves to that same key.
+#     its alias still resolves to that same key. A change to a key usually shows
+#     within seconds but can take minutes, so a key that does not read Enabled
+#     yet, or that KMS still refuses to enable straight after the cancel, is
+#     tried again every 5 seconds for up to 2 minutes before that is an error.
 #
 # What it refuses:
 #   - a target it was not given; there is no default.
@@ -46,8 +49,10 @@
 # --cancel-deletion), 1 when a key is not or could not be read or recovered,
 # and 2 on a usage error.
 #
-# Test seam (CI only; operators never set this): KMS_KEY_STATUS_AWS_BIN
-# replaces the AWS CLI. A run using it says so on stderr, because a stubbed run
+# Test seams (CI only; operators never set these): KMS_KEY_STATUS_AWS_BIN
+# replaces the AWS CLI, and KMS_KEY_STATUS_POLL_SECONDS and
+# KMS_KEY_STATUS_WAIT_SECONDS replace the 5 seconds between tries and the 2
+# minutes they last. A run using one says so on stderr, because a stubbed run
 # proves nothing about the account.
 set -euo pipefail
 
@@ -83,6 +88,16 @@ if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
 fi
 if [[ "$ASSUME_YES" == "yes" && "$CANCEL" != 1 ]]; then
   echo "ERROR: --yes confirms --cancel-deletion; a status read asks nothing." >&2
+  exit 2
+fi
+
+POLL_SECONDS="${KMS_KEY_STATUS_POLL_SECONDS:-5}"
+WAIT_SECONDS="${KMS_KEY_STATUS_WAIT_SECONDS:-120}"
+for seam in KMS_KEY_STATUS_POLL_SECONDS KMS_KEY_STATUS_WAIT_SECONDS; do
+  [[ -n "${!seam:-}" ]] && echo "NOTE: ${seam} is set (test seam); the wait for a key's change to show is not the operator's." >&2
+done
+if [[ ! "$POLL_SECONDS" =~ ^[0-9]+$ || ! "$WAIT_SECONDS" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: the wait must be whole seconds (between tries '${POLL_SECONDS}', in all '${WAIT_SECONDS}')" >&2
   exit 2
 fi
 
@@ -130,6 +145,31 @@ read_key() {
   fi
   [[ "$KEY_READ_DATE" == "None" ]] && KEY_READ_DATE=""
   return 0
+}
+
+# read_key_settled <alias-or-id> <key id>: read_key, repeated until that key
+# reads Enabled or DEADLINE passes. A failed read, or an answer naming another
+# key, is returned at once: waiting changes neither.
+read_key_settled() {
+  while :; do
+    read_key "$1" || return 1
+    [[ "$KEY_READ_STATE" == Enabled || "$KEY_READ_ID" != "$2" ]] && return 0
+    (( SECONDS >= DEADLINE )) && return 0
+    echo "  ${1} reads ${KEY_READ_STATE}; reading again in ${POLL_SECONDS}s"
+    sleep "$POLL_SECONDS"
+  done
+}
+
+# enable_key <key id> <state it was read in>: enable it. KMS can still refuse a
+# key as pending deletion just after its deletion was cancelled, so that refusal,
+# for a key this run cancelled, is tried again until DEADLINE.
+enable_key() {
+  until "$AWS_BIN" kms enable-key --key-id "$1" </dev/null >/dev/null 2>"$CHANGE_ERR"; do
+    [[ "$2" == PendingDeletion ]] && grep -q 'KMSInvalidStateException' "$CHANGE_ERR" || return 1
+    (( SECONDS >= DEADLINE )) && return 1
+    echo "  KMS does not show the cancelled deletion yet; enabling again in ${POLL_SECONDS}s"
+    sleep "$POLL_SECONDS"
+  done
 }
 
 describe_state() {
@@ -211,24 +251,25 @@ for i in "${TODO[@]}"; do
   name="${LABELS[$i]} (${ALIASES[$i]})"
   if [[ "${STATES[$i]}" == PendingDeletion ]]; then
     "$AWS_BIN" kms cancel-key-deletion --key-id "$key" </dev/null >/dev/null 2>"$CHANGE_ERR" \
-      || { cr_error "${name}: the deletion could not be cancelled; it is still scheduled. AWS answered: $(aws_said)"; continue; }
+      || { cr_error "${name}: the deletion is not proved cancelled and may still be scheduled. AWS answered: $(aws_said)"; continue; }
     echo "  ${name}: deletion cancelled"
   fi
   # Cancelling leaves the key Disabled, so enabling is the second half of the
   # same recovery, and the whole of it for a key that was only disabled.
-  "$AWS_BIN" kms enable-key --key-id "$key" </dev/null >/dev/null 2>"$CHANGE_ERR" \
-    || { cr_error "${name}: could not be enabled; it stays Disabled. AWS answered: $(aws_said). Re-run this command."; continue; }
+  DEADLINE=$(( SECONDS + WAIT_SECONDS ))
+  enable_key "$key" "${STATES[$i]}" \
+    || { cr_error "${name}: the key is not proved enabled and may still be Disabled. AWS answered: $(aws_said). Re-run this command."; continue; }
   # The proof: the key itself reads Enabled, and the alias the platform reaches
   # it by resolves to this same key.
-  if ! read_key "$key"; then
+  if ! read_key_settled "$key" "$key"; then
     cr_error "${name}: after enabling, the key ${KEY_READ_ERROR}"
     continue
   fi
   if [[ "$KEY_READ_STATE" != Enabled ]]; then
-    cr_error "${name}: after enabling, the key reads ${KEY_READ_STATE}, not Enabled"
+    cr_error "${name}: after enabling, the key reads ${KEY_READ_STATE}, not Enabled; a change can take several minutes to show, so read it again with bash scripts/kms-key-status.sh --target ${TARGET}"
     continue
   fi
-  if ! read_key "${ALIASES[$i]}"; then
+  if ! read_key_settled "${ALIASES[$i]}" "$key"; then
     cr_error "${name}: the key is Enabled, but the alias ${KEY_READ_ERROR}"
     continue
   fi

@@ -267,7 +267,8 @@ export function insertResultsUpload(
 export function insertResultEntry(
   db: BetterSqlite3.Database,
   eventId: string,
-  uploadId: string,
+  // Null is a result the historical load wrote, which no upload produced.
+  uploadId: string | null,
   disciplineId: string,
   o: { id?: string; placement?: number; score_text?: string | null } = {},
 ): string {

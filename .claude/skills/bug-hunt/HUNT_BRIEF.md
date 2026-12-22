@@ -8,7 +8,8 @@ question, not a guess.
 Read first: the pack file; each unit's text file (its `textPath`) whole, never in parts: the
 full source, or the numbered lines of one function of a large file; each story the pack
 lists, whole, under its own heading in `docs/USER_STORIES.md` or `docs/BACKGROUND_JOBS.md`, whose
-success criteria are the expected outcomes; in `.claude/skills/bug-hunt/REFERENCE.md`, only the
+success criteria are the expected outcomes; the lines of each general rule in the pack's `rules`,
+which are expected outcomes too; in `.claude/skills/bug-hunt/REFERENCE.md`, only the
 categories the pack's classes or files invite; `DESIGN.md` beside it when the pack is on a
 highest-risk surface; the `.claude/rules/*.md` its paths attach; and the do-not-flag list in the bug
 hunt skill's "Anti-patterns: what not to flag" section.
@@ -30,6 +31,10 @@ hunt skill's "Anti-patterns: what not to flag" section.
    boundary missed; deletes only after the new copy proves itself; nothing lost on interrupt;
    no retention window anyone can silently shorten. The lens is part of the unit's one hunt,
    never a separate pass.
+   A criterion or general rule about your units or routes that nothing carries out is a candidate,
+   unless its text is marked for a later version or a tracked issue records it. A label, message,
+   comment, test or the code itself shows what was built, never what was intended: quote a
+   requirement, a design passage or a ruling.
 2. When probes are allowed, probe every candidate: a throwaway test, request or script run in
    the scratch directory, as your task's Probes line allows, never staging, production or any
    real AWS account or host, seeding its own
@@ -44,5 +49,5 @@ hunt skill's "Anti-patterns: what not to flag" section.
 Return, per candidate: id, title, layer, file and line, trace (the success criterion, decision or
 invariant it breaks), class (a REFERENCE.md category), severity by the skill's rubric,
 confidence, the governing passage quoted, and the probe (command, output, failed, passed or
-not-run). Return each unit, read or not-reached, and each question only the maintainer can answer, with its
+not-run). Return each unit of the pack, its `id` as `file`, read or not-reached, and each question only the maintainer can answer, with its
 context and your recommended answer.

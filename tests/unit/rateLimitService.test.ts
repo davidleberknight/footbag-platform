@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import {
   hit,
   refund,
+  clearAll,
   resetRateLimitForTests,
   rateLimitBucketCountForTests,
   onRateLimitRefusal,
@@ -308,6 +309,19 @@ describe('rateLimitService.refund', () => {
     vi.setSystemTime(new Date('2026-04-17T12:02:00Z'));
     expect(hit('k', 2, 1, 10).allowed).toBe(true);
     expect(hit('k', 2, 1, 10).allowed).toBe(true);
+  });
+});
+
+describe('rateLimitService.clearAll', () => {
+  // Defect caught: a lockout started on one connection survives a clear that
+  // was meant for all of them, or the clear reaches a neighbouring key.
+  it('ends every lockout under the prefix and no other', () => {
+    const cleared = ['login:ann@example.com:203.0.113.9', 'login:ann@example.com:2001:db8::7'];
+    const kept = ['login:joann@example.com:203.0.113.9', 'login:ann@example.community:203.0.113.9'];
+    for (const key of [...cleared, ...kept]) hit(key, 1, 5, 30);
+    clearAll('login:ann@example.com:');
+    for (const key of kept) expect(hit(key, 1, 5, 30).allowed, key).toBe(false);
+    for (const key of cleared) expect(hit(key, 1, 5, 30).allowed, key).toBe(true);
   });
 });
 
