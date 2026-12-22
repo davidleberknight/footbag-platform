@@ -68,6 +68,17 @@ require_host_ssh_opts() {
   HOST_SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
   return 0
 }
+
+# warn_switch_held <output of runtime-pause-remote.sh>
+# A runtime switch is written even while a restore or a deploy holds the host,
+# because an emergency stop is never refused. That operation may replace the
+# database the switch went into, so the operator is told to read it again.
+warn_switch_held() {
+  local holder
+  holder="$(sed -n 's/^SWITCH_HELD_BY=//p' <<< "$1" | tail -1)"
+  [[ -z "$holder" ]] || echo "WARNING: ${holder} is running on this host and may replace the database this was written to. When it ends, check with --status and set it again if it was lost." >&2
+}
+
 HOST_ENV_READ_HALF="${HOST_ENV_LIB_DIR}/../internal/host-env-read-remote.sh"
 HOST_ENV_WRITE_HALF="${HOST_ENV_LIB_DIR}/../internal/host-env-write-remote.sh"
 HOST_IDENTITY_HALF="${HOST_ENV_LIB_DIR}/../internal/host-identity-remote.sh"

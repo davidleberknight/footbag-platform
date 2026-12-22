@@ -1160,6 +1160,28 @@ describe('the operator-facing script', () => {
     expect(res.stderr).toMatch(/Warnings \(1\):\n  - deploy-code\.sh: stand-in code deploy warning/);
   });
 
+  // Defect caught: a migration too large to hand to another program confirmed by
+  // the operator, then failing with a bare "Argument list too long"; or the
+  // limit set where a migration that would have deployed is refused. The limit
+  // that matters is the kernel's 131072 bytes for one environment variable, name
+  // included, so the accepted case really starts the next script with it.
+  it.each([[131000, true], [131001, false]] as const)('a migration of %d bytes reaches the code deploy: %s', (size, deploys) => {
+    const { root, script, stdinLog } = stagedHandoff(0);
+    const sql = 'ALTER TABLE payments ADD COLUMN x TEXT;\n';
+    const line = `-- ${'x'.repeat(96)}\n`;
+    const body = sql + line.repeat(Math.ceil(size / line.length));
+    writeFileSync(join(root, 'database', 'migrations', 'ordinary.sql'), `${body.slice(0, size - 1)}\n`);
+    const res = spawnSync('setsid', ['bash', script, '--target', 'staging', '--migration', 'ordinary.sql', '--yes'], {
+      env: (() => { const e = { ...process.env }; delete e.DEPLOY_TARGET; return e; })(),
+      encoding: 'utf8', input: 'fixture-password\n', ...SPAWN_GUARD,
+    });
+    const reached = existsSync(stdinLog);
+    rmSync(root, { recursive: true, force: true });
+    expect(reached, res.stderr).toBe(deploys);
+    expect(res.status, res.stderr).toBe(deploys ? 0 : 1);
+    if (!deploys) expect(res.stderr).toMatch(/is 131001 bytes .*Split it into smaller migrations/);
+  });
+
   // Defect caught: a migration stopping the site on a host with no CPU left to
   // start it again; a reading nobody could take refusing the migration or
   // passing as enough; or no way through for a site already down.

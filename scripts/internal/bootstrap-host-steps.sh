@@ -238,26 +238,10 @@ bh_reason() {
   printf '%s' "${said:0:400}"
 }
 
-# bh_backup_limit
-# Sets BH_BACKUP_LIMIT to the oldest a healthy host's newest backup can be, in
-# seconds: one timer interval plus the timer's own jitter, read from the unit the
-# deploy installs. Returns 1 when the timer file cannot be read.
-bh_backup_limit() {
-  local timer="${BH_REPO_ROOT}/ops/systemd/footbag-backup.timer" interval jitter
-  BH_BACKUP_LIMIT=""
-  bh_to_secs() {
-    local v="$1"
-    case "$v" in
-      *min) echo $(( ${v%min} * 60 )) ;;
-      *s) echo "${v%s}" ;;
-      *) echo "$v" ;;
-    esac
-  }
-  interval="$(bh_to_secs "$(grep -E '^OnUnitActiveSec=' "$timer" 2>/dev/null | cut -d= -f2)")"
-  jitter="$(bh_to_secs "$(grep -E '^RandomizedDelaySec=' "$timer" 2>/dev/null | cut -d= -f2)")"
-  [[ "$interval" =~ ^[0-9]+$ && "${jitter:-0}" =~ ^[0-9]+$ ]] || return 1
-  BH_BACKUP_LIMIT=$(( interval + ${jitter:-0} ))
-}
+# The oldest a healthy host's newest backup can be, in seconds: the fifteen
+# minutes past which the backup-age alarm fires, so this never calls stale what
+# the alarm calls healthy.
+BH_BACKUP_LIMIT=900
 
 # bh_probe_pin <target>
 bh_probe_pin() {
@@ -934,19 +918,18 @@ bh_verdict() {
         return 0
       fi
       # The timer running is not the backups landing: what the step exists to
-      # produce is an object in the bucket, recent enough that a host lost now
-      # loses at most one interval.
-      local age="${P[BACKUP_AGE]:-unknown}" limit=""
-      bh_backup_limit && limit="$BH_BACKUP_LIMIT"
+      # produce is an object in the bucket, recent enough that the backup-age
+      # alarm is quiet.
+      local age="${P[BACKUP_AGE]:-unknown}"
       local inspect="bash scripts/host-diagnostics.sh --target ${t} systemd   (the backup service's journal says why its runs fail)"
       if [[ "$age" == "none" ]]; then
         BH_STATE=PENDING; BH_DETAIL="the timer is active and enabled, but the bucket holds no backup from today or yesterday"
         BH_NEXT="$inspect"
-      elif [[ ! "$age" =~ ^[0-9]+$ || -z "$limit" ]]; then
+      elif [[ ! "$age" =~ ^[0-9]+$ ]]; then
         BH_STATE=UNKNOWN; BH_DETAIL="the timer is active and enabled; the newest backup object was not read"
         BH_NEXT=""
-      elif (( age > limit )); then
-        BH_STATE=PENDING; BH_DETAIL="the timer is active and enabled, but the newest backup is ${age}s old, older than one interval (${limit}s)"
+      elif (( age > BH_BACKUP_LIMIT )); then
+        BH_STATE=PENDING; BH_DETAIL="the timer is active and enabled, but the newest backup is ${age}s old, older than $(( BH_BACKUP_LIMIT / 60 )) minutes"
         BH_NEXT="$inspect"
       else
         BH_STATE=DONE; BH_DETAIL="footbag-backup.timer active and enabled; the newest backup is ${age}s old"

@@ -25,7 +25,8 @@
 #      alarms exist, and waits for all three to read OK: one still clearing
 #      after a deploy or a restart is no fault.
 #   3. Asks for APPLY, then stops the web container, through the same root-side
-#      half the staging incident drill uses.
+#      half the staging incident drill uses. While a restore, a deploy or a
+#      rebuild holds the host it ends here, stopping and starting nothing.
 #   4. Requests /health/ready at the edge every few seconds, which keeps the 5xx
 #      rate fed, until all three alarms read ALARM or the wait ends.
 #   5. Restarts the stack with scripts/restart-host.sh, which asks for APPLY
@@ -118,6 +119,8 @@ REMOTE_HALF="${SCRIPT_DIR}/internal/incident-drill-stop-remote.sh"
 REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
 [[ -r "$REMOTE_HALF" ]] || cr_die "missing remote half: $REMOTE_HALF"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
+[[ -r "$LOCK_LIB" ]] || cr_die "missing host lock library: $LOCK_LIB"
 
 ALARMS=("footbag-${TARGET}-cloudfront-5xx" "footbag-${TARGET}-site-unavailable" "footbag-${TARGET}-container-unhealthy-web")
 
@@ -236,14 +239,20 @@ cr_cleanup recover_on_exit
 send_stop() {
   {
     printf '%s\n' "$SUDO_PASS"
-    cat "$REMOTE_REPORT_LIB" "$REMOTE_HALF"
+    cat "$REMOTE_REPORT_LIB" "$LOCK_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'
 }
 
 STOPPED=1
 errors_before=${#CR_ERRORS[@]}
-if ! cr_run_marked "stop the web container on ${ALIAS}" -- send_stop \
-   || (( ${#CR_ERRORS[@]} > errors_before )); then
+stop_status=0
+cr_run_marked "stop the web container on ${ALIAS}" -- send_stop || stop_status=$?
+if (( stop_status == 4 )); then
+  # The half's refusal: another operation holds the host and may have the app
+  # down on purpose, so the restart this run registered is not its to send.
+  STOPPED=0
+  cr_die "another operation holds ${ALIAS}, so no outage was made: nothing was stopped and nothing was started"
+elif (( stop_status != 0 || ${#CR_ERRORS[@]} > errors_before )); then
   cr_die "the web container could not be stopped, so no outage was made"
 fi
 cr_proved "the web container on ${ALIAS} was stopped and read back as not running"

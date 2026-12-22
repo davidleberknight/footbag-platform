@@ -22,7 +22,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -395,7 +395,10 @@ describe('the operator half', () => {
       `cat "$body" >> ${JSON.stringify(sessions)}`,
       ...Object.entries(host).map(([k, v]) => `export ${k}=${JSON.stringify(v)}`),
       printsOwnLine ? 'echo "SESSION-ONLY-LINE from the host"' : ':',
-      'bash "$body"; rc=$?',
+      // A case can lose one marked value line of one mode's session.
+      `if [[ -e ${JSON.stringify(join(state, 'loses-marker'))} ]] && grep -q "^MODE=$(cut -d' ' -f1 ${JSON.stringify(join(state, 'loses-marker'))} 2>/dev/null)$" "$body"; then`,
+      `  bash "$body" | grep -v -e "^---FOOTBAG-$(cut -d' ' -f2 ${JSON.stringify(join(state, 'loses-marker'))})---"; rc=\${PIPESTATUS[0]}`,
+      'else bash "$body"; rc=$?; fi',
       // The stop session ends as a dropped connection does, after its body ran.
       `[[ -e ${JSON.stringify(join(state, 'stop-session-drops'))} ]] && grep -q '^MODE=stop' "$body" && exit 255`,
       'exit "$rc"',
@@ -572,6 +575,34 @@ describe('the operator half', () => {
     expect(rep).toMatch(/scriptlet failed/);
     expect(rep).toMatch(/still STOPPED, deliberately/);
     expect(calls()).not.toMatch(/systemctl restart footbag/);
+  });
+
+  it('names the last backup as well as the snapshot once that backup is proved', () => {
+    // Defect caught: an operator sent back to the snapshot alone, taken while
+    // the site still wrote, who loses every write between it and the stop that
+    // the last backup holds.
+    // Before a backup is proved there is none to name.
+    flag('backup-old');
+    const unproved = report(runOperator(['--target', 'staging'], standInHost().env).out);
+    expect(unproved).toMatch(/still STOPPED, deliberately/);
+    expect(unproved).not.toMatch(/the last backup, /);
+
+    rmSync(join(state, 'backup-old'));
+    flag('scriptlet-error');
+    const stepped = report(runOperator(['--target', 'staging'], standInHost().env).out);
+    expect(stepped).toMatch(/manual snapshot footbag-staging-web-pre-step-\S+.*the last backup, 2\S+, in footbag-staging-snapshots/);
+  });
+
+  it.each([
+    ['preview PREVIEW', /the host reported no package count; nothing was changed/],
+    ['step REBOOT', /the host did not say whether a reboot is needed/],
+  ])('says what the host left out when %s is missing', (lost, said) => {
+    // Defect caught: the run ending at the missing line with no reason given,
+    // in the second case with the site stopped and the host half way through.
+    flag('loses-marker', lost);
+    const r = runOperator(['--target', 'staging'], standInHost().env);
+    expect(r.status).toBe(1);
+    expect(report(r.out)).toMatch(said);
   });
 
   it('touches nothing on the host when the snapshot does not complete', () => {

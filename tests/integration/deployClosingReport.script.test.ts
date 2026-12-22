@@ -149,20 +149,22 @@ describe('deploy_to_aws.sh reports a held database by how the hold ended', () =>
   /**
    * The lock check against a stand-in holder: `lsof` names it while the file
    * `held` exists, and `kill` removes that file when `dies`. Every process tool
-   * is a stand-in, so no real process is looked up or signalled.
+   * is a stand-in, so no real process is looked up or signalled. `devServer`
+   * makes the holder the local dev server, which has a manual fix of its own.
    */
-  function drive(stopHolder: boolean, dies = true) {
+  function drive(stopHolder: boolean, dies = true, devServer = false) {
     const dir = world();
     mkdirSync(join(dir, 'database'));
     writeFileSync(join(dir, 'database/footbag.db'), '');
     writeFileSync(join(dir, 'held'), '');
-    return runScript(dir, [
+    writeFileSync(join(dir, 'database/footbag.db-wal'), 'committed writes');
+    const res = runScript(dir, [
       'set -euo pipefail',
       `source ${JSON.stringify(REPORT_LIB)}`,
       'DB_REBUILD_INVOLVED=1; MODE_REUSE=0; DEPLOY_TARGET=footbag-staging',
       'lsof() { [[ -f held ]] || return 1; echo 4242; }',
       `kill() { ${dies ? 'rm -f held' : ':'}; }`,
-      'pgrep() { return 1; }',
+      `pgrep() { return ${devServer ? 0 : 1}; }`,
       'pkill() { echo UNEXPECTED-PKILL; }',
       'sleep() { :; }',
       'load_confirm() { :; }',
@@ -171,7 +173,21 @@ describe('deploy_to_aws.sh reports a held database by how the hold ended', () =>
       'echo REACHED-PAST-LOCK-CHECK',
       'cr_finish',
     ], { env: { FOOTBAG_AUTO_KILL_DB_LOCK_HOLDERS: stopHolder ? '1' : '' } });
+    const wal = join(dir, 'database/footbag.db-wal');
+    return { ...res, wal: existsSync(wal) ? readFileSync(wal, 'utf8') : null };
   }
+
+  // Defect caught: the write-ahead log a stopped process leaves deleted, or its
+  // deletion offered as the manual fix. Its last committed writes are only
+  // there, so a deploy that ships this database silently loses them.
+  it.each([['stops the holder', true], ['tells the operator to', false]] as const)(
+    'keeps the committed writes the holder left in the log when it %s', (_, stopHolder) => {
+      const r = drive(stopHolder, true, true);
+      expect(r.status).toBe(stopHolder ? 0 : 1);
+      expect(r.wal).toBe('committed writes');
+      if (!stopHolder) expect(r.stderr).toMatch(/Manual fix:\n {2}pkill /);
+      expect(r.stderr).not.toMatch(/rm -f|-wal/);
+    });
 
   // Defect caught: a deploy that stopped the holder as asked and carried on ends
   // saying a check failed, so a good release reads as a bad one.

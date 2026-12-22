@@ -15,8 +15,9 @@
 # one nobody exercises.
 #
 # What it does, in order:
-#   1. Refuses without a migration file, refuses a file it cannot read, and
-#      refuses a host too short of CPU to start the site again.
+#   1. Refuses without a migration file, refuses a file it cannot read or one
+#      over 131000 bytes, which must be split, and refuses a host too short of
+#      CPU to start the site again.
 #   2. Shows the operator the migration and requires them to confirm it.
 #   3. Hands the file to the shared deploy, which promotes the code.
 #   4. Stops the service, copies the database, applies the migration and its
@@ -189,6 +190,15 @@ fi
 resolved_migration="$(realpath -e -- "$MIGRATION_FILE" 2>&1)" \
   || die "cannot resolve migration file '${MIGRATION_FILE}': ${resolved_migration}"
 MIGRATION_FILE="$resolved_migration"
+
+# The code deploy is handed the SQL in one environment variable, and Linux
+# refuses to start a program given a single one over 128 KiB, name included.
+# Refused here with the way round it, not after the confirmation with a bare
+# "Argument list too long".
+MIGRATION_MAX_BYTES=131000
+migration_bytes="$(wc -c < "$MIGRATION_FILE")"
+(( migration_bytes <= MIGRATION_MAX_BYTES )) \
+  || die "migration file '${MIGRATION_FILE}' is ${migration_bytes} bytes and the deploy can carry at most ${MIGRATION_MAX_BYTES}. Split it into smaller migrations and deploy them in order. Nothing was deployed."
 
 MIGRATION_SQL="$(cat "$MIGRATION_FILE")"
 

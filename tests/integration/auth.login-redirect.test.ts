@@ -111,6 +111,108 @@ describe('logout returns only to a page that can be opened again', () => {
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/');
   });
+
+  // Defect caught: logging out from a page only its owner may open leaves that
+  // page as the login's return address, so the next member to log in on the
+  // same computer lands on a not-found page.
+  it('from a page that needs a login ends on the home page, saying so, and the next member lands on their own page', async () => {
+    // Pages guarded by the member gate, by the wizard's gate and by the profile
+    // page itself.
+    for (const page of [EDIT_PAGE, WIZARD_PAGE, `/members/${SLUG}`]) {
+      const browser = request.agent(createApp());
+      const loggedOut = await browser
+        .post('/logout')
+        .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: 'login-redirect-001' })}`)
+        .set('Referer', `http://127.0.0.1${page}`)
+        .type('form')
+        .send({});
+      let next: string = loggedOut.headers.location;
+      const visited = [next];
+      let shown = await browser.get(next);
+      while (shown.status >= 300 && shown.status < 400 && visited.length < 5) {
+        next = shown.headers.location;
+        visited.push(next);
+        shown = await browser.get(next);
+      }
+      expect(shown.status, page).toBe(200);
+      expect(visited.at(-1), page).toBe('/');
+      expect(shown.text, page).toContain('You have been logged out.');
+
+      // The notice was shown, so opening the page again asks for a login.
+      const reopened = await browser.get(page);
+      expect(reopened.headers.location, page).toMatch(/^\/login(\?|$)/);
+      expect((await browser.get(reopened.headers.location)).status, page).toBe(200);
+
+      const loginPage = await browser.get('/login');
+      expect(loginPage.status, page).toBe(200);
+      expect(loginPage.text, page).not.toMatch(/name="returnTo"/);
+      const signIn = await browser.post('/login').type('form')
+        .send({ email: NEXT_EMAIL, password: process.env.STUB_PASSWORD! });
+      expect(signIn.headers.location, page).toBe(`/members/${NEXT_SLUG}`);
+    }
+  });
+
+  // Defect caught: the logout rule catches everyone, so a visitor who follows a
+  // link to a member page is sent home instead of asked to log in.
+  it('a visitor who has not just logged out still gets the login page and its return address', async () => {
+    const res = await request(createApp()).get(`/login?returnTo=${encodeURIComponent(EDIT_PAGE)}`);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`name="returnTo" value="${EDIT_PAGE}"`);
+  });
+});
+
+describe('the login page opened by someone already logged in', () => {
+  // Defect caught: a member who logged in from another tab presses the log-in
+  // button on the page they were reading and loses that page; or the button
+  // takes them off-site or to another payment's page; or a registrant is let
+  // out of the unfinished sign-up.
+  it('goes to the page the link names when it is one a login may return to, else to their own page', async () => {
+    const openAs = (memberId: string, query: string) => request(createApp())
+      .get(`/login${query}`)
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId })}`);
+    const named = (page: string) => `?returnTo=${encodeURIComponent(page)}`;
+    const cases = [
+      { member: 'login-redirect-001', query: named('/clubs?country=usa'), to: '/clubs?country=usa' },
+      { member: 'login-redirect-001', query: '', to: `/members/${SLUG}` },
+      { member: 'login-redirect-001', query: named('//evil.example'), to: `/members/${SLUG}` },
+      { member: 'login-redirect-001', query: named('/payments/success?ref=x'), to: `/members/${SLUG}` },
+    ];
+    for (const { member, query, to } of cases) {
+      const res = await openAs(member, query);
+      expect(res.status, query).toBe(303);
+      expect(res.headers.location, query).toBe(to);
+    }
+
+    const prospect = await openAs('login-redirect-prospect', named('/clubs'));
+    expect(prospect.headers.location).toBe(FIRST_WIZARD_TASK);
+  });
+});
+
+describe('a refused login keeps the email address typed', () => {
+  const typedEmail = (html: string): string | undefined => html.match(/<input[^>]*id="email"[^>]*>/)?.[0];
+
+  // Defect caught: a member who mistypes the password has to type the address
+  // again too; or the password itself is written back into the page.
+  it('after a wrong password and after a form that cannot be read, and never the password', async () => {
+    const wrong = await request(createApp()).post('/login').type('form')
+      .send({ email: NEXT_EMAIL, password: 'Mistyped!Pass9' });
+    expect(wrong.status).toBe(200);
+    expect(typedEmail(wrong.text)).toContain(`value="${NEXT_EMAIL}"`);
+    expect(wrong.text).not.toContain('Mistyped!Pass9');
+
+    // The password arrives twice, which the form reader refuses.
+    const unreadable = await request(createApp()).post('/login').type('form')
+      .send(`email=${encodeURIComponent(NEXT_EMAIL)}&password=one&password=two`);
+    expect(unreadable.status).toBe(422);
+    expect(typedEmail(unreadable.text)).toContain(`value="${NEXT_EMAIL}"`);
+  });
+
+  // Defect caught: an address carrying markup is written into the page as markup.
+  it('as text, never as markup', async () => {
+    const res = await request(createApp()).post('/login').type('form')
+      .send({ email: '"><script>alert(1)</script>', password: 'Mistyped!Pass9' });
+    expect(res.text).not.toContain('<script>alert(1)</script>');
+  });
 });
 
 afterAll(() => cleanupTestDb(dbPath));

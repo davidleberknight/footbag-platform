@@ -7,7 +7,7 @@
 #   { printf '%s\n' "$SUDO_PASS"; cat scripts/lib/closing-report-remote.sh \
 #       scripts/lib/host-db-lock-remote.sh scripts/lib/stack-readiness-remote.sh \
 #       scripts/internal/restart-host-remote.sh; } \
-#     | ssh REMOTE 'sudo -k -S -p "" timeout 540 bash'
+#     | ssh REMOTE 'sudo -k -S -p "" timeout 960 bash'
 #
 # It takes the host's database operation lock before anything else and holds it
 # until the stack has answered ready. A restore, a deploy or a rebuild keeps the
@@ -26,8 +26,8 @@
 # the stack shares (scripts/lib/stack-readiness-remote.sh, sent ahead of this
 # body), until the unit is active, every container is running and healthy, and
 # the application's readiness endpoint answers from inside the web container.
-# The session runs under twice that wait's bound, so nothing on the host can
-# hold it open longer.
+# The session runs under a bound just past the unit's stop and start limits and
+# that wait together, so nothing on the host can hold it open longer.
 #
 # Optional shell variables, overridable so this body also runs standalone for
 # its tests:

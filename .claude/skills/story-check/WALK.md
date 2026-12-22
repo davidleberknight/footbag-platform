@@ -14,6 +14,8 @@ screenshot only for a layout doubt.
 2. **Do the whole task**, once as it should go and once with the mistake a real person would make.
    Then reload, press back, submit twice, and come back later. Look for dead ends, lost entries, a
    button that does not say what it does, and a message that does not say what to do next.
+   Type with `browser_type` and `slowly: true`, never a form fill, which ignores length limits,
+   and try one character past each limit.
 3. **Read every word as a newcomer.** Is each heading, label and message clear without knowing the
    site? Is one thing called by one name on every page and in the mail? Does the page promise what
    actually happens?

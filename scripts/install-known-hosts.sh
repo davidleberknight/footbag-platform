@@ -71,7 +71,8 @@
 #                                  from ambient state.
 #   --check                        report whether the pin is proven current,
 #                                  change nothing, mint nothing, and exit
-#                                  non-zero if an install would change it.
+#                                  1 if an install would change it, or 3 if it
+#                                  could not be judged.
 #
 # Re-run it whenever an instance is rebuilt: new instance, new host keys, and the
 # deploy then fails closed with SSH's host-key warning. Re-running is the fix;
@@ -107,8 +108,8 @@ Terraform outputs, covering both algorithms on both SSH ports, then proves it
 with ssh-keygen. Lines for other environments are preserved.
 
   --target <env>   staging or production. Required; never defaulted.
-  --check          report only, change nothing, mint nothing, non-zero if a
-                   change is needed.
+  --check          report only, change nothing, mint nothing. Exits 1 if a
+                   change is needed, 3 if that could not be judged.
 
 A pin proven current is left alone and nothing is minted. Override the file
 location with FOOTBAG_KNOWN_HOSTS; the instance record sits beside it, with
@@ -148,7 +149,17 @@ PIN="${FOOTBAG_KNOWN_HOSTS:-$FOOTBAG_KNOWN_HOSTS_DEFAULT}"
 # The AWS profile, supplied rather than exported. Both reads below reach
 # AWS, so a run with no identity should say so here rather than failing twice
 # with two different messages.
-aws_profile_ensure || cr_die "could not settle the AWS identity this run acts as. Nothing was minted or written."
+
+# cannot_judge <why>: ends a run that never learned whether the pin is current.
+# Under --check that has its own status, because a caller that took it for a
+# stale pin would send the operator to rebuild a good one, which mints a
+# certificate and fires the break-glass alarm.
+cannot_judge() {
+  cr_error "$1"
+  (( CHECK )) && exit 3
+  exit 1
+}
+aws_profile_ensure || cannot_judge "could not settle the AWS identity this run acts as. Nothing was minted or written."
 
 [[ "$AWS_BIN" != "aws" ]] && echo "SYNTHETIC: aws='${AWS_BIN}' -- this run proves nothing about the account." >&2
 
@@ -169,7 +180,7 @@ echo "== Checking the ${TARGET} pin in ${PIN}, minting nothing"
 # from Terraform, the instance's ARN and creation time from GetInstance.
 CURRENT_RC=0
 known_hosts_pin_current "$TARGET" "$AWS_BIN" || CURRENT_RC=$?
-(( CURRENT_RC == 2 )) && cr_die "could not judge whether the ${TARGET} pin is current; the reason is above. Nothing was minted or written."
+(( CURRENT_RC == 2 )) && cannot_judge "could not judge whether the ${TARGET} pin is current; the reason is above. Nothing was minted or written."
 IP="$KNOWN_HOSTS_PIN_IP"
 INSTANCE="$KNOWN_HOSTS_PIN_INSTANCE"
 RECORD_LINE="$KNOWN_HOSTS_INSTANCE_RECORD"

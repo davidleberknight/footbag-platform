@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Root-side body of scripts/reclaim-host-disk.sh. Never run directly: it runs
 # as root because the wrapper pipes it into sudo, after the password line and
-# its one assignment on the same stdin stream, behind the remote report library
-# and the database-copy pruning helper.
+# its one assignment on the same stdin stream, behind the remote report library,
+# the host lock library and the database-copy pruning helper.
 #
 # Invoked via:
 #   { printf '%s\n' "$SUDO_PASS"; printf 'APPLY=%q\n' "$APPLY";
-#     cat scripts/lib/closing-report-remote.sh scripts/internal/prune-db-copies.sh \
+#     cat scripts/lib/closing-report-remote.sh scripts/lib/host-db-lock-remote.sh \
+#         scripts/internal/prune-db-copies.sh \
 #         scripts/internal/reclaim-host-disk-remote.sh; } \
 #     | ssh REMOTE 'sudo -k -S -p "" bash'
 #
@@ -75,6 +76,10 @@ if [[ "$APPLY" == 0 ]]; then
   echo "== report only: nothing was removed"
   crr_finish
 fi
+
+# A restore or a deploy running now set one of these copies aside as its way
+# back, or has just loaded the images, so nothing is removed under it.
+host_db_lock "disk reclaim" || crr_finish
 
 echo "== reclaiming"
 step "journal vacuum" -- journalctl --vacuum-time=7d

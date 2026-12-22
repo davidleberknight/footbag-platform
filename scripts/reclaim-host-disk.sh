@@ -26,7 +26,9 @@
 #
 # WHAT IT REFUSES TO TOUCH: a tagged image, so the current release survives a
 # stopped stack; any container; the live database and its sidecars; any file
-# other than the named copies. Without --apply it changes nothing.
+# other than the named copies. Without --apply it changes nothing. With it, it
+# refuses while a restore, a deploy or a rebuild is running on the host, since
+# those are what set the copies aside and load the images.
 #
 # Usage. On staging the sudo password is read from stdin, line 1, and which file
 # holds it follows the account the alias connects as:
@@ -58,6 +60,9 @@ source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 
 REMOTE_HALF="${SCRIPT_DIR}/internal/reclaim-host-disk-remote.sh"
 REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+# Travels after the report library and defines the host-wide lock an applied run
+# takes before it removes anything.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 PRUNE_LIB="${SCRIPT_DIR}/internal/prune-db-copies.sh"
 
 TARGET=""
@@ -84,7 +89,7 @@ require_target "$TARGET" staging production || exit 2
 source "${SCRIPT_DIR}/lib/closing-report.sh"
 die() { cr_die "$*"; }
 
-for f in "$REMOTE_HALF" "$REPORT_LIB" "$PRUNE_LIB"; do
+for f in "$REMOTE_HALF" "$REPORT_LIB" "$LOCK_LIB" "$PRUNE_LIB"; do
   [[ -r "$f" ]] || die "missing helper: $f"
 done
 
@@ -139,7 +144,7 @@ send_reclaim() {
   {
     printf '%s\n' "$SUDO_PASS"
     printf 'APPLY=%q\n' "$APPLY"
-    cat "$REPORT_LIB" "$PRUNE_LIB" "$REMOTE_HALF"
+    cat "$REPORT_LIB" "$LOCK_LIB" "$PRUNE_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 600 bash'
 }
 # A session that ends non-zero is already an error in the report, with each

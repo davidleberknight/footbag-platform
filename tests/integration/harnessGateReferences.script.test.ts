@@ -8,6 +8,8 @@
  * never attaches anywhere. A glob under a gitignored companion checkout is exempt:
  * that tree is never tracked, so matching nothing is its normal state.
  *
+ * It also pins the AWS permission entries: one allowed read script, everything else asks.
+ *
  * Each case builds a throwaway repository holding the real gate script and the
  * AWS-isolation library it sources, a settings file wiring only the hooks the gate
  * requires, and one rule whose glob matches a real file, which passes every check;
@@ -28,7 +30,14 @@ const ISOLATION_REL = path.join('scripts', 'lib', 'aws-isolation.sh');
 // The gate requires the public wording guard wired once on the file-writing tools,
 // blocking when it fails, and pointing at an executable file.
 const WORDING_GUARD = '.claude/hooks/guard-ui-wording.sh';
-const WIRED_SETTINGS = `${JSON.stringify({
+// It also requires the listed-reads script to be the only allowed AWS command, with
+// every bare aws command and every edit to that script's folder asking first.
+const AWS_PERMISSIONS = {
+  allow: ['Bash(bash .claude/bin/aws-read.sh:*)'],
+  ask: ['Edit(./.claude/bin/**)', 'Bash(aws:*)'],
+};
+const wiredSettings = (permissions: { allow: string[]; ask: string[] }): string => `${JSON.stringify({
+  permissions,
   hooks: {
     PreToolUse: [
       {
@@ -57,7 +66,7 @@ function runGate(label: string, extra: Record<string, string>): GateRun {
   const files: Record<string, string> = {
     'CLAUDE.md': '# Root\n\nSee `.claude/rules/layer.md`.\n',
     'PROJECT_SUMMARY_CONCISE.md': '# Summary\n',
-    '.claude/settings.json': WIRED_SETTINGS,
+    '.claude/settings.json': wiredSettings(AWS_PERMISSIONS),
     [WORDING_GUARD]: '#!/usr/bin/env bash\nexit 0\n',
     '.claude/rules/layer.md': rule(['src/**']),
     'src/app.ts': 'export {};\n',
@@ -111,6 +120,23 @@ describe('the harness gate: dangling references outside the root harness files',
     });
     expect(r.status).toBe(1);
     expect(r.out).toContain('.claude/rules/missing.md');
+  });
+});
+
+describe('the harness gate: AWS permissions', () => {
+  it('fails when another AWS command is allowed, or a bare aws command or a script edit stops asking', () => {
+    const { allow, ask } = AWS_PERMISSIONS;
+    const weakened = {
+      'extra-allow': { allow: [...allow, 'Bash(aws s3 ls:*)'], ask },
+      'folder-allow': { allow: ['Bash(bash .claude/bin/*)'], ask },
+      'bare-aws-silent': { allow, ask: ['Edit(./.claude/bin/**)'] },
+      'script-edit-silent': { allow, ask: ['Bash(aws:*)'] },
+    };
+    for (const [label, permissions] of Object.entries(weakened)) {
+      const r = runGate(`aws-${label}`, { '.claude/settings.json': wiredSettings(permissions) });
+      expect(r.status, label).toBe(1);
+      expect(r.out, label).toContain('settings.json must allow exactly .claude/bin/aws-read.sh');
+    }
   });
 });
 

@@ -841,7 +841,7 @@ Success Criteria:
 
 A **prospective member** is someone who has registered an account but not yet answered all three onboarding tasks, whether or not their email is verified yet. Once verified they can sign in and work through the onboarding wizard, but they are not a member: they have no member authorization, no profile page, and no presence in member search or on any administrator surface. A **member** is someone who has completed email verification and all three onboarding tasks. All new members start at Tier 0 (free, lifetime). Members can upgrade to Tier 1 or Tier 2 to unlock additional features. Members can hold multiple contextual roles simultaneously: a member can organize events (Event Organizer) and lead a club (Club Leader) without separate accounts. Tier 3 is governance status assigned by IFPA governance.
 
-Important note: All stories below (except for M_Login and M_Verify_Email) assume an active authenticated session. Every story assumes member authorization except M_Claim_Legacy_Account and M_Complete_Onboarding_Wizard, which a prospective member performs.
+Important note: All stories below (except for M_Login, M_Verify_Email, M_Reset_Password and M_Unsubscribe_One_Click) assume an active authenticated session. Every story that assumes a session also assumes member authorization, except M_Claim_Legacy_Account and M_Complete_Onboarding_Wizard, which a prospective member performs, and M_Logout, which a prospective member may also perform.
 
 ## 3.1 Account Lifecycle
 
@@ -903,7 +903,10 @@ Success Criteria:
 - Passwords are stored securely using one-way hashing; they are never stored or logged in plaintext.
 - passwordVersion field incremented for immediate token invalidation.
 - Reset token is single-use and invalidated immediately after successful reset or after expiration.
+- Completing it cancels every other unused password reset link for the account.
 - Member receives a confirmation email that their password has been changed.
+- New password must meet the same security requirements as registration (V_Register_Account).
+- A reset accepts any password that meets the requirements, including the one the account already had.
 - Reset flow follows the same validation and session security assumptions defined in Global Behaviors and Constraints (sanitization, secure session handling, etc.).
 
 ### M_Change_Password
@@ -916,25 +919,28 @@ Success Criteria:
 
 - Change password form requires: current password (for verification), new password, confirm new password.
 - System validates that current password is correct before allowing change.
-- New password must meet the same security requirements as registration (minimum length, complexity as defined in validation rules).
+- New password must meet the same security requirements as registration (V_Register_Account).
 - System validates that new password matches confirmation field.
+- The new password must differ from the current one; the member is told so if it does not.
 - On successful password change: passwordVersion field is incremented (invalidates all existing JWT sessions immediately), new password hash replaces old password hash, member receives confirmation email at verified email address, member sees success message.
 - Current device stays logged in because the system issues a new session JWT (with updated passwordVersion) immediately after the password change; all other sessions become invalid.
 - All other active sessions on other devices are immediately invalidated (due to passwordVersion increment).
+- Completing it cancels every other unused password reset link for the account.
 - On failure: clear error messages guide the member: "Current password is incorrect" (if current password wrong), "New password does not meet requirements: specific requirements" (if validation fails), "Passwords do not match" (if new and confirm don't match).
-- Failed change password attempts are rate-limited per member account to prevent brute-force attacks on current password verification (same rate limiting as login).
+- Failed change password attempts are rate-limited per member account to prevent brute-force attacks on current password verification (Administrator-configurable threshold and window; safe defaults).
 - All password changes audit-logged with member ID, timestamp (but never log actual passwords).
 - Passwords are stored securely using one-way hashing with argon2id; they are never stored or logged in plaintext.
 
 ### M_Logout
-Access: Logged-in members.
+Access: Anyone logged in, member or prospective member.
 
 Story: As a member, I can log out so that my current session ends and the site no longer treats me as authenticated.
 
 Success Criteria:
 
-- Logout action clears the authentication session cookie.
+- Logout action clears the authentication session cookie and the legacy archive's signed cookies.
 - Logging out happens on a POST and there is no GET route that reaches it, so a link on another site cannot log a member out. A page that submitted such a form for the visitor would be the same defect wearing a disguise, because the submission would carry this site's own origin.
+- Logging out from a page that needs a login lands on the home page; logging out from a public page stays there.
 - After logout, any attempt to access member-only pages redirects to login page.
 - Member sees a clear confirmation message that they are logged out.
 

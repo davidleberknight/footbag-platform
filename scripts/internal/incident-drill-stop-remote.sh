@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Root-side body of scripts/incident-drill.sh. Never run directly: it runs as
-# root because the wrapper pipes it into sudo, after the password line and the
-# closing-report remote library on the same stdin stream.
+# Root-side body of scripts/incident-drill.sh and scripts/force-site-outage-alarm.sh:
+# the stop. Never run directly: it runs as root because the wrapper pipes it into
+# sudo, after the password line, the closing-report remote library and the host
+# lock library on the same stdin stream.
 #
 # It induces the drill's failure: it stops the web container, leaving nginx and
 # the rest of the stack up, so the origin answers every request with a 502 and
@@ -13,7 +14,16 @@
 # Optional shell variable, overridable so this body also runs standalone for
 # its tests:
 #   ENV_PATH     the host env file compose reads (default /srv/footbag/env)
+#
+# It takes the host's database operation lock first (scripts/lib/host-db-lock-remote.sh,
+# sent after the report library), so it never stops the app under a restore, a
+# deploy or a rebuild. The lock ends with this session; the restart takes its own.
+#
+# Exit: 0 stopped; 1 the stop failed; 4 refused because another operation holds
+# the host, with nothing stopped, so the wrapper has nothing to start again.
 set -euo pipefail
+
+host_db_lock "outage drill stop" || exit 4
 
 ENV_PATH="${ENV_PATH:-/srv/footbag/env}"
 if [[ ! -r "$ENV_PATH" ]]; then

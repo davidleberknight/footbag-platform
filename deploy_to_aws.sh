@@ -662,8 +662,8 @@ if (( (DB_REBUILD_INVOLVED == 1) || (MODE_REUSE == 1) )) && command -v lsof >/de
         _do_kill=1
       elif [[ -r /dev/tty ]]; then
         echo "  Typing APPLY stops the process(es) listed above (asked first, then forced" >&2
-        echo "  after 5 seconds), removes the database's leftover -wal and -shm files, and" >&2
-        echo "  the deploy carries on. Anything else stops the deploy, changing nothing." >&2
+        echo "  after 5 seconds), and the deploy carries on. Anything else stops the" >&2
+        echo "  deploy, changing nothing." >&2
         load_confirm
         confirm_from_tty "  Type APPLY to stop them and continue: " APPLY && _do_kill=1
       fi
@@ -694,8 +694,9 @@ if (( (DB_REBUILD_INVOLVED == 1) || (MODE_REUSE == 1) )) && command -v lsof >/de
           fi
           sleep 1
         fi
-        # Clean up stale WAL/SHM left behind by the killed process.
-        rm -f database/footbag.db-wal database/footbag.db-shm
+        # The -wal file a killed process leaves holds committed writes that are not
+        # in the database file yet, so it stays: SQLite reads it on the next open,
+        # and a rebuild removes it with the database it replaces.
         # Re-verify before continuing.
         if [[ -n "$(lsof -t database/footbag.db 2>/dev/null || true)" ]]; then
           cr_error "database/footbag.db is still locked after kill attempt."
@@ -709,7 +710,7 @@ if (( (DB_REBUILD_INVOLVED == 1) || (MODE_REUSE == 1) )) && command -v lsof >/de
         cr_error "database/footbag.db is locked by another process."
         echo "Aborted. Manual fix:" >&2
         if (( _is_dev_server == 1 )); then
-          echo "  pkill -f 'tsx watch.*src/server\\.ts' && rm -f database/footbag.db-wal database/footbag.db-shm" >&2
+          echo "  pkill -f 'tsx watch.*src/server\\.ts'" >&2
         else
           echo "  Stop the process(es) listed above, then re-run." >&2
         fi

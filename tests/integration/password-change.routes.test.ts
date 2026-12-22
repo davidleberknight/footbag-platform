@@ -236,6 +236,29 @@ describe('POST /members/:slug/edit/password', () => {
     expect(res.headers.location).toBe(`/members/${OWN_SLUG}/edit/password`);
   });
 
+  // Defect caught: on a form holding two passwords, the refusal does not say
+  // which one is wrong, so the member retypes the current one. The story gives
+  // the opening words.
+  it('a new password of the wrong length is refused by name, with the limit it broke', async () => {
+    const hash = await hashTestPassword(OLD_PASSWORD);
+    const db = new BetterSqlite3(dbPath);
+    db.prepare('UPDATE members SET password_hash=?, password_version=1 WHERE id=?')
+      .run(hash, OWN_ID);
+    db.close();
+
+    const refusedFor = async (newPassword: string): Promise<string> => {
+      const res = await request(createApp())
+        .post(`/members/${OWN_SLUG}/edit/password`)
+        .set('Cookie', ownCookie())
+        .type('form')
+        .send({ oldPassword: OLD_PASSWORD, newPassword, confirmPassword: newPassword });
+      expect(res.status).toBe(422);
+      return res.text;
+    };
+    expect(await refusedFor('a'.repeat(7))).toMatch(/New password does not meet requirements:[^<]*\b8 characters/);
+    expect(await refusedFor('a'.repeat(129))).toMatch(/New password does not meet requirements:[^<]*\b128 characters/);
+  });
+
   it('129-char new password → 422 (upper boundary, just above MAX_PASSWORD_LENGTH=128)', async () => {
     const hash = await hashTestPassword(OLD_PASSWORD);
     const db = new BetterSqlite3(dbPath);

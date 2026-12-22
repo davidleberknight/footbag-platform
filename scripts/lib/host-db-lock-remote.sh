@@ -10,10 +10,16 @@
 # held, naming the run that holds it.
 #
 # The halves that only start or stop the app take it too: the restart, held until
-# the stack answers ready, and the origin-failure rehearsal's stop. An app
-# started while one of the operations above has it stopped takes writes into a
-# database about to be replaced. So does the rotation of the web-to-worker
-# secret, which rewrites the host env file a deploy also rewrites.
+# the stack answers ready, the origin-failure rehearsal's stop, and the stop the
+# two outage drills share. An app started while one of the operations above has
+# it stopped takes writes into a database about to be replaced. So does the
+# rotation of the web-to-worker secret, which rewrites the host env file a deploy
+# also rewrites, and an applied disk reclaim, which deletes the database copies
+# and images those operations set aside or load.
+#
+# The runtime pause switches take it only when it is free. They are the emergency
+# stop for payments and mail, so nothing holding the host may refuse one; the run
+# goes ahead and warns that the database it wrote to may be replaced.
 #
 # The lock is the kernel's (flock) on a file under /run: it is released when the
 # process holding it ends, however it ends, and /run is emptied at boot, so no
@@ -42,6 +48,25 @@ host_db_lock() {
   if ! flock -n "$HOST_DB_LOCK_FD"; then
     holder="$(head -n 1 "$HOST_DB_LOCK_FILE" 2>/dev/null)" || holder=""
     crr_error "another database operation is running on this host (${holder:-holder not recorded}), so this ${what} was refused. Let it finish, or find it with scripts/host-diagnostics.sh. Nothing was changed."
+    return 1
+  fi
+  printf '%s, process %s, started %s\n' "$what" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$HOST_DB_LOCK_FILE"
+}
+
+# host_db_lock_try <operation>: takes the lock as host_db_lock does, or returns 1
+# with who holds it in HOST_DB_LOCK_HOLDER, reporting nothing. For an emergency
+# stop, which goes ahead either way and only has to say what it ran beside.
+HOST_DB_LOCK_HOLDER=""
+host_db_lock_try() {
+  local what="$1"
+  HOST_DB_LOCK_HOLDER=""
+  if ! exec {HOST_DB_LOCK_FD}>>"$HOST_DB_LOCK_FILE"; then
+    HOST_DB_LOCK_HOLDER="an operation that could not be ruled out (${HOST_DB_LOCK_FILE} could not be opened)"
+    return 1
+  fi
+  if ! flock -n "$HOST_DB_LOCK_FD"; then
+    HOST_DB_LOCK_HOLDER="$(head -n 1 "$HOST_DB_LOCK_FILE" 2>/dev/null)" || HOST_DB_LOCK_HOLDER=""
+    HOST_DB_LOCK_HOLDER="${HOST_DB_LOCK_HOLDER:-an operation that did not record its name}"
     return 1
   fi
   printf '%s, process %s, started %s\n' "$what" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$HOST_DB_LOCK_FILE"

@@ -70,7 +70,8 @@ export function recordOperationalError(p: OperationalErrorParams): void {
   });
 }
 
-/** The operator alarm alone, for a failure about someone who is not a member.
+/** The operator alarm alone, for a failure about someone who is not a member,
+ *  or one whose audit row could not be written.
  *  Its line does not say `audit:`, so nobody searches for a row never written. */
 export function logOperationalError(p: OperationalErrorParams): void {
   assertFailedSuffix(p.actionType);

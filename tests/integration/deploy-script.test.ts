@@ -3540,6 +3540,16 @@ describe('both deploy halves leave a host able to survive on its own', () => {
     expect(source).not.toMatch(/systemctl enable footbag-backup\.timer/);
   });
 
+  it.each(HALVES)('%s reinstalls every service unit the release ships', (file) => {
+    // Defect caught: a changed unit that no deploy copies, so the host keeps
+    // running the old one until someone remembers to install it by hand.
+    const source = read(file);
+    const units = fs.readdirSync(path.join(REPO_ROOT, 'ops/systemd')).filter((f) => /\.(service|timer)$/.test(f));
+    expect(units).toContain('footbag-restore-test.timer');
+    const notCopied = units.filter((u) => !source.includes(`cp "$LIVE_DIR/ops/systemd/${u}" /etc/systemd/system/`));
+    expect(notCopied).toEqual([]);
+  });
+
   it.each(HALVES)('%s installs the container log-shipping driver', (file) => {
     const source = read(file);
     expect(source).toContain('/etc/systemd/system/docker.service.d/awslogs.conf');

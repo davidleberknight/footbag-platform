@@ -16,7 +16,7 @@
 #     printf 'CONFIG_KEY=%q\n' "payments_paused|email_outbox_paused|bulk_send_paused";
 #     printf 'ACTION=%q\n' "status|pause|resume";
 #     printf 'REASON=%q\n' "$reason";
-#     cat scripts/internal/runtime-pause-remote.sh;
+#     cat scripts/lib/host-db-lock-remote.sh scripts/internal/runtime-pause-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash'
 #
 # The database file and its directory belong to the account the containers run
@@ -48,7 +48,8 @@
 # was an error. A caller that does not send it gets the same two calls in plain
 # form below: the problem printed as an ERROR line, and the exit status still
 # following from it. The SWITCH_PAUSED line on stdout is the read-back every
-# caller judges, and is the same either way.
+# caller judges, and is the same either way. A SWITCH_HELD_BY line on stdout names
+# the operation holding the host while the switch was written.
 
 set -euo pipefail
 
@@ -122,6 +123,15 @@ case "$ACTION" in
   resume) want=0 ;;
   *) crr_error "unknown ACTION '$ACTION'."; crr_finish ;;
 esac
+
+# A restore or a deploy running now may replace the database this row goes into,
+# and the switch would silently go back with it. An emergency stop is never
+# refused for that, so the lock is held through the write when it is free, and
+# when it is not the caller is told who has it. A caller that does not send the
+# lock library runs under a lock of its own or takes none.
+if declare -F host_db_lock_try >/dev/null && ! host_db_lock_try "runtime switch ${CONFIG_KEY}"; then
+  printf 'SWITCH_HELD_BY=%s\n' "$HOST_DB_LOCK_HOLDER"
+fi
 
 if [[ "$before" == "$want" ]]; then
   echo "    already in the requested state; no row written" >&2

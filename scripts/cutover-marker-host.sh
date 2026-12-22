@@ -190,7 +190,14 @@ db_state="$(sed -n 's/^MARKER_DB=//p' "$OUT" | tail -1)"
 echo ""
 if [[ "$ACTION" == "status" || "$DRY_RUN" == "yes" ]]; then
   echo "markers on ${TARGET}: env file ${env_state}, database ${db_state}"
-  if [[ "$env_state" == "$db_state" ]]; then
+  # The rebuild deploy's guard gives a database it cannot read no vote, so the
+  # env file's marker decides alone there.
+  if [[ "$env_state" == "unreadable" ]]; then
+    cr_warn "the env file's marker on ${TARGET} could not be read (database ${db_state}), so whether the destructive rebuild deploy is refused cannot be told"
+  elif [[ "$db_state" == "unreadable" || "$db_state" == "no-database" ]]; then
+    if [[ "$env_state" == "complete" ]]; then verdict="refuses"; else verdict="is ALLOWED"; fi
+    cr_warn "the database's marker on ${TARGET} could not be read (${db_state}), so the env file's marker (${env_state}) decides alone: the destructive rebuild deploy ${verdict}"
+  elif [[ "$env_state" == "$db_state" ]]; then
     cr_proved "both cutover markers on ${TARGET} read ${env_state}"
   else
     cr_warn "the two cutover markers on ${TARGET} disagree (env file ${env_state}, database ${db_state}); the destructive rebuild deploy refuses in this state"

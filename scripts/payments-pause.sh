@@ -76,6 +76,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 
 REMOTE_HALF="${SCRIPT_DIR}/internal/runtime-pause-remote.sh"
+# Travels ahead of the half, which holds the host's database operation lock
+# through the write when it is free and never waits for it.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 DB_FILE_DEFAULT="/srv/footbag/db/footbag.db"
 
 TARGET=""
@@ -165,8 +168,8 @@ if [[ "$ACTION" != "status" ]]; then
 fi
 
 result=""
-# The remote half writes progress to stderr and only the switch-state line to
-# stdout, so a diagnostic can never be mistaken for the value.
+# The remote half writes progress to stderr and only its SWITCH_ lines
+# to stdout, so a diagnostic can never be mistaken for the value.
 if ! result="$(
   {
     printf '%s\n' "$SUDO_PASS"
@@ -175,7 +178,7 @@ if ! result="$(
     printf 'ACTION=%q\n' "$ACTION"
     printf 'REASON=%q\n' "${REASON:-status read}"
     printf 'ACTOR=%q\n' "${ACTOR:-}"
-    cat "$REMOTE_HALF"
+    cat "$LOCK_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'
 )"; then
   die "the remote step failed; nothing is assumed about the switch state"
@@ -211,5 +214,6 @@ else
   echo "    scripts/bringup-status.sh --target ${TARGET}"
   echo "  Pause with: scripts/payments-pause.sh --target ${TARGET} --pause --reason '...'"
 fi
+warn_switch_held "$result"
 echo ""
 echo "The admin payments-health page shows this same state at /admin/payments/health."

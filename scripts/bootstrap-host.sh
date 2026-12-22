@@ -143,7 +143,7 @@
 # the instance Terraform records, under whatever name a restore gave it. It asks
 # for its own typed APPLY naming the instance and the snapshot. On
 # production after go-live it first refuses unless the snapshots bucket holds a
-# database backup newer than one backup interval, and after the APPLY it stops
+# database backup under fifteen minutes old, and after the APPLY it stops
 # footbag.service and runs one backup to completion, proved by a new object in
 # the bucket, so no write the host took is lost with it. It then takes a manual
 # snapshot of the instance and waits until Lightsail reports it complete, and
@@ -739,10 +739,6 @@ if [[ "$MODE" == "replace" ]]; then
       false) echo "    production-live marker: false (pre-live); no backup freshness required" ;;
       true)
         LIVE=1
-        # One interval plus the timer's own jitter is the oldest a healthy host's
-        # newest backup can be.
-        bh_backup_limit \
-          || cr_die "could not read the backup interval from ops/systemd/footbag-backup.timer. Nothing was changed."
         limit="$BH_BACKUP_LIMIT"
         tf_output_read terraform/production snapshots_bucket_name \
           || cr_die "could not read the snapshots bucket from Terraform. Nothing was changed."
@@ -755,7 +751,7 @@ if [[ "$MODE" == "replace" ]]; then
           age=$(( $(date -u +%s) - newest_epoch ))
         fi
         if [[ -z "$newest" ]] || (( age > limit )); then
-          cr_error "production is live and the newest database backup in ${bucket} is ${newest:-absent}, older than one backup interval (${limit}s)."
+          cr_error "production is live and the newest database backup in ${bucket} is ${newest:-absent}, older than $(( limit / 60 )) minutes."
           echo "       The database between that backup and now lives only on this host's" >&2
           echo "       disk. Find why the backups stopped before replacing it:" >&2
           echo "         ${BH_REDIRECT}bash scripts/bringup-status.sh --target production --profile <prod-profile>" >&2

@@ -26,10 +26,12 @@ import { spawnAtTerminal } from '../fixtures/ptySession';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
+import { LOCK_HOLDER, whileHostLockHeld } from '../fixtures/hostLock';
 
 const SCRIPT = join(process.cwd(), 'scripts/incident-drill.sh');
 const REMOTE_HALF = join(process.cwd(), 'scripts/internal/incident-drill-stop-remote.sh');
 const REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
+const LOCK_LIB = join(process.cwd(), 'scripts/lib/host-db-lock-remote.sh');
 const PASSWORD = 'fixture-sudo-password';
 const ALARM = 'footbag-staging-site-unavailable';
 
@@ -422,6 +424,19 @@ describe('a drill that goes wrong', () => {
     expect(count(/^restart-host\.sh /)).toBe(1);
     expect(writeups()).toEqual([]);
   });
+
+  // Defect caught: a stop the host refused because a restore or deploy holds it
+  // answered with a restart, which starts the app under that operation; or the
+  // stop sent without the lock it takes, which the host answers as a refusal
+  // every time, so no drill can ever run.
+  it('ends without a restart when the host refused the stop', () => {
+    const r = drill(['--target', 'staging'], FULL, { STOP_RC: '4' });
+    expect(r.status).toBe(1);
+    expect(readFileSync(sessions, 'utf-8')).toContain('host_db_lock() {');
+    expect(r.out).toMatch(/another operation holds footbag-staging.*nothing was stopped/);
+    expect(count(/^restart-host\.sh /)).toBe(0);
+    expect(writeups()).toEqual([]);
+  });
 });
 
 describe('the root-side stop', () => {
@@ -438,8 +453,8 @@ describe('the root-side stop', () => {
     writeFileSync(envFile, 'FOOTBAG_ENV=staging\n');
     const r = spawnSync('bash', [], {
       encoding: 'utf-8',
-      input: readFileSync(REPORT_LIB, 'utf-8') + readFileSync(REMOTE_HALF, 'utf-8'),
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ENV_PATH: envFile, ...extra },
+      input: readFileSync(REPORT_LIB, 'utf-8') + readFileSync(LOCK_LIB, 'utf-8') + readFileSync(REMOTE_HALF, 'utf-8'),
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ENV_PATH: envFile, HOST_DB_LOCK_FILE: join(dir, 'db-operation.lock'), ...extra },
       ...SPAWN_GUARD,
     });
     return { status: r.status ?? -1, stderr: r.stderr ?? '' };
@@ -453,6 +468,17 @@ describe('the root-side stop', () => {
     const r = runHalf({ PS_OUT: 'web running\\nnginx running\\n' });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('still reads');
+  });
+
+  // Defect caught: the web container stopped under a restore or a deploy that
+  // is waiting for it to come up healthy, so that operation fails.
+  it('refuses with its own status, stopping nothing, while another operation holds the host', async () => {
+    await whileHostLockHeld(join(dir, 'db-operation.lock'), () => {
+      const r = runHalf({ PS_OUT: 'web exited\\n' });
+      expect(r.status).toBe(4);
+      expect(r.stderr).toContain(`another database operation is running on this host (${LOCK_HOLDER})`);
+      expect(existsSync(calls) ? readFileSync(calls, 'utf-8') : '').not.toContain('docker');
+    });
   });
 
   // Defect caught: a stop sent without the host env file, so compose acts on

@@ -68,9 +68,10 @@ LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 # Travels just ahead of the remote half and defines the readiness wait it runs,
 # the one every half that starts the stack shares.
 READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
-# The remote session below runs under `timeout 540`, twice the readiness wait's
-# bound of 270 s: the restart and the wait are the whole of it, so nothing on
-# the host can hold the session open past that.
+# The remote session below runs under `timeout 960`, just past the most a restart
+# may take: the unit's own limits, 300 s to stop and 360 s to start, then the
+# readiness wait's 270 s. Nothing on the host can hold the session open past
+# that, and no restart within its own limits is cut off.
 
 TARGET=""
 
@@ -126,7 +127,7 @@ send_restart() {
   {
     printf '%s\n' "$SUDO_PASS"
     cat "$REPORT_LIB" "$LOCK_LIB" "$READINESS_LIB" "$REMOTE_HALF"
-  } | ssh "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 540 bash'
+  } | ssh "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 960 bash'
 }
 # The session carries the sudo password, so only the lines the half marked are
 # kept, never its whole output.

@@ -163,7 +163,9 @@ send_reported() {
   return "$rc"
 }
 _send_into() { local log="$1"; shift; send "$@" | cr_keep_marked "$log"; return "${PIPESTATUS[0]}"; }
-marked() { grep -m1 -e "^---FOOTBAG-$1--- " -- "$LAST_LOG" | cut -d' ' -f2-; }
+# Prints nothing for a value the host did not report, so the caller refuses by
+# name rather than ending here.
+marked() { { grep -m1 -e "^---FOOTBAG-$1--- " -- "$LAST_LOG" || [[ $? == 1 ]]; } | cut -d' ' -f2-; }
 
 if [[ "$MODE" == status ]]; then
   echo "== status of Amazon Linux on ${ALIAS} (pinned ${PIN})"
@@ -233,9 +235,14 @@ cr_proved "Lightsail reports ${SNAP} complete"
 # ── 4. The stop and the proved backup ────────────────────────────────────────
 STOPPED=0
 STARTED=0
+# The backup taken after the stop, once it is proved to be in the bucket. The
+# snapshot is older, so going back to it alone loses the writes in between.
+LAST_BACKUP=""
 left_stopped() {
+  local writes=""
   if (( STOPPED && ! STARTED )); then
-    cr_error "footbag.service on ${ALIAS} is still STOPPED, deliberately: what the step changed is not known from here. Read the report above, then either start it with 'bash scripts/restart-host.sh --target ${TARGET}' or go back to the pre-step host from the manual snapshot ${SNAP}"
+    [[ -z "$LAST_BACKUP" ]] || writes="; the snapshot was taken while the site still ran, and the last backup, ${LAST_BACKUP}, in ${BUCKET} holds every write made since"
+    cr_error "footbag.service on ${ALIAS} is still STOPPED, deliberately: what the step changed is not known from here. Read the report above, then either start it with 'bash scripts/restart-host.sh --target ${TARGET}' or go back to the pre-step host from the manual snapshot ${SNAP}${writes}"
   fi
 }
 cr_cleanup left_stopped
@@ -262,6 +269,7 @@ last_epoch="$(date -u -d "${HS_NEWEST_BACKUP:-}" +%s 2>/dev/null)" \
   || cr_die "the newest backup in ${BUCKET} has no readable time ('${HS_NEWEST_BACKUP:-none}')"
 [[ -n "$HS_NEWEST_BACKUP" ]] && (( last_epoch >= quiesce_from )) \
   || cr_die "no backup object in ${BUCKET} is newer than the stop (newest: ${HS_NEWEST_BACKUP:-none})"
+LAST_BACKUP="$HS_NEWEST_BACKUP"
 cr_proved "footbag.service stopped; the last backup, ${HS_NEWEST_BACKUP}, is in ${BUCKET}"
 
 # ── 5. What visitors see ─────────────────────────────────────────────────────
@@ -311,7 +319,7 @@ _restart() {
   {
     printf '%s\n' "$SUDO_PASS"
     cat "$REPORT_LIB" "$LOCK_LIB" "$READINESS_LIB" "$RESTART_HALF"
-  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 540 bash'
+  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 960 bash'
 }
 cr_run_marked --errors "$FOOTBAG_FAILURE_GRAMMAR" --warnings "$FOOTBAG_NOTICE_GRAMMAR" \
   "start and prove the stack" -- _restart \

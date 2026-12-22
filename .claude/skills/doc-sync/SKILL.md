@@ -1,6 +1,6 @@
 ---
 name: doc-sync
-description: Detect documentation drift against current code and confirmed decisions, then apply or propose only the smallest accurate doc updates. Settled drift your own change caused is applied and shown; any other edit needs explicit human approval. Use when user asks whether docs need updating, code behavior has changed, interfaces or identifiers have changed, or suspected drift needs investigation. Not the full drift audit, which is the separate extended-doc-sync skill.
+description: Detect documentation drift against current code and confirmed decisions, then apply or propose only the smallest accurate doc updates. Settled technical drift, and an edit a ruling requires, is applied and shown; an edit that changes intent needs human approval. Use when user asks whether docs need updating, code behavior has changed, interfaces or identifiers have changed, or suspected drift needs investigation. Not the full drift audit, which is the separate extended-doc-sync skill.
 ---
 
 # Doc Sync
@@ -41,7 +41,7 @@ So when current code or infra disagrees with a canonical doc, **the default is N
 
 A recommended case is always derived from the intent down, never defaulted to the code, even for a renamed identifier, a changed method signature or a schema column.
 
-Never silently pick, and never silently edit. Which gaps are applied and shown and which go to the human, with the passages and the case you recommend, is `.claude/rules/doc-edits.md`. Name-only gaps from one run go in one table. Editing a final-design doc to match a current shortcut destroys the design of record.
+Never silently pick, and never silently edit. Which gaps are applied and shown and which go to the human, with the passages and the case you recommend, is `.claude/rules/asking.md`, "What needs approval". Name-only gaps from one run go in one table. Editing a final-design doc to match a current shortcut destroys the design of record.
 
 ## Read first
 
@@ -108,7 +108,7 @@ Do not treat these as drift:
 - missing nice-to-have explanation when the docs are still accurate
 
 ### 4) Classify each discrepancy
-Settled drift this change caused is applied (step 7). Every other discrepancy goes to the human to adjudicate, with one recommended answer derived from the intent down, under `.claude/rules/asking.md`.
+Settled technical drift, and an edit a ruling requires, is applied (step 7). Every other discrepancy goes to the human to adjudicate, with one recommended answer derived from the intent down, under `.claude/rules/asking.md`.
 
 ### 5) Propose the smallest correct fix
 When a doc update is appropriate, propose only the minimum necessary changes.
@@ -125,7 +125,7 @@ Requirements:
 Edit documentation only under `.claude/rules/doc-edits.md`. If the human declines an edit, ask why and adjust. If approval is missing or ambiguous for an edit that needs one, stop after presenting the findings.
 
 ### 7) Apply only what was approved
-Change only the approved edits, or under a pre-approval only the edits this pass found: no opportunistic cleanup, no adjacent rewriting, no unrelated docs in the same pass. When a file is done, re-read the modified text for layout, formatting, and numbered-heading damage, then show every applied edit as the documentation-edit rule requires.
+Change only the settled, ruled or approved edits this pass found: no opportunistic cleanup, no adjacent rewriting, no unrelated docs in the same pass. When a file is done, re-read the modified text for layout, formatting, and numbered-heading damage, then show every applied edit as the documentation-edit rule requires.
 
 ## Guardrails
 Do not:

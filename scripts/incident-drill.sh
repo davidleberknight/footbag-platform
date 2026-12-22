@@ -22,7 +22,8 @@
 #      been told a drill is starting, so a rehearsal is never taken for the
 #      real thing, then asks for APPLY.
 #   3. Stops the web container on the staging host (nginx stays up and answers
-#      502), the failure the drill induces.
+#      502), the failure the drill induces. While a restore, a deploy or a
+#      rebuild holds the host it ends here, stopping and starting nothing.
 #   4. Reads the edge until /health/ready returns a 5xx, and waits for
 #      footbag-staging-site-unavailable to reach ALARM: the first signal.
 #   5. Classifies the severity from what the edge answered: the acknowledgment,
@@ -135,6 +136,8 @@ REMOTE_HALF="${SCRIPT_DIR}/internal/incident-drill-stop-remote.sh"
 REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
 [[ -r "$REMOTE_HALF" ]] || cr_die "missing remote half: $REMOTE_HALF"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
+[[ -r "$LOCK_LIB" ]] || cr_die "missing host lock library: $LOCK_LIB"
 
 now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -282,15 +285,22 @@ cr_cleanup recover_on_exit
 send_stop() {
   {
     printf '%s\n' "$SUDO_PASS"
-    cat "$REMOTE_REPORT_LIB" "$REMOTE_HALF"
+    cat "$REMOTE_REPORT_LIB" "$LOCK_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'
 }
 
 echo "== Stopping the web container on ${ALIAS}"
 STOPPED=1
 errors_before=${#CR_ERRORS[@]}
-if ! cr_run_marked "stop the web container on ${ALIAS}" -- send_stop \
-   || (( ${#CR_ERRORS[@]} > errors_before )); then
+stop_status=0
+cr_run_marked "stop the web container on ${ALIAS}" -- send_stop || stop_status=$?
+if (( stop_status == 4 )); then
+  # The half's refusal: another operation holds the host and may have the app
+  # down on purpose, so the restart this run registered is not its to send.
+  STOPPED=0
+  cr_unproved "the drill: the failure was not induced"
+  cr_die "another operation holds ${ALIAS}, so the drill did not run: nothing was stopped and nothing was started"
+elif (( stop_status != 0 || ${#CR_ERRORS[@]} > errors_before )); then
   cr_unproved "the drill: the failure was not induced"
   cr_finish
 fi

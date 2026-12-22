@@ -18,7 +18,7 @@ Every choice below follows from one of these.
 
 | When | What, in this project |
 |---|---|
-| Every session | Root `CLAUDE.md` (process and non-negotiables); `.claude/rules/asking.md` (how Claude asks you questions and runs an approved plan; the one rule with no `paths:`); the description of each skill Claude may invoke; the top of the machine-local memory index |
+| Every session | Root `CLAUDE.md` (process and non-negotiables); `.claude/rules/asking.md` (what needs your approval, how Claude asks you questions and runs an approved plan; the one rule with no `paths:`); the description of each skill Claude may invoke; the top of the machine-local memory index |
 | When a matching file is opened | A nested `CLAUDE.md` (`src/db/`, `tests/`, `freestyle/`, `legacy_data/`); the path-scoped rule for that kind of file (section 3) |
 | When a task calls for it | A skill's full text; the canonical documents in `docs/`; a memory entry |
 
@@ -36,7 +36,7 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 | Process and non-negotiables | root `CLAUDE.md` | Needed every session; kept short |
 | The authority order, read order and skill order | root `CLAUDE.md`, only | One home; every other file links to it |
 | Conventions for one layer (controllers, services, views, database, adapters, tests, comments, operator scripts, script secrets, closing reports, Terraform) | `.claude/rules/<layer>.md`, scoped by `paths:` | Loads only when that kind of file is touched |
-| Approving documentation and harness edits | `.claude/rules/doc-edits.md`, scoped to markdown, `.claude/` and `.github/` | Loads before any doc edit, because Claude reads a file before editing it |
+| How a documentation or harness edit is asked for and shown | `.claude/rules/doc-edits.md`, scoped to markdown, `.claude/` and `.github/` | Loads before any doc edit, because Claude reads a file before editing it |
 | Documentation rules (canonical versus status, no history) | `.claude/rules/doc-governance.md` | Scoped to the documents |
 | Changing the harness itself | `.claude/rules/claude-harness-governance.md` and the `update-config` skill | Loads when a harness file or this guide is opened |
 | Repeatable procedures | `.claude/skills/<name>/SKILL.md`, with long reference material in plain files beside it | The body loads only when the skill runs |
@@ -61,6 +61,7 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 
 - **What wins when sources disagree** is the authority order in root `CLAUDE.md`: a human decision in the task, then the IFPA governing documents, then clear design intent, then the code, which shows what was built but never what was intended.
 - **User intent first, then design intent.** For a page or feature, `user-intent` works out who is acting and what they are trying to do before reading the story, and reports a stale or thin story to the maintainer. Its findings are evidence, never an authority. `design-intent` then routes the question to the passage that governs and tests that passage against the project's principles.
+- **What needs your approval** is one list, in `.claude/rules/asking.md`. Your ruling approves every edit that follows directly from it, so Claude makes and shows you, without asking: technical wording such as a button, label or error; the document, rule and skill edits a ruling requires; corrections of settled technical facts; and work a story, decision or ruling already approves. It always asks first about new functionality, new technology, website prose, any other message to users, a change of intent or of a decision, and any edit to an IFPA governing document, `.github/`, a hook, settings or permissions.
 - **Questions to you** follow `.claude/rules/asking.md`: settle what the sources can settle, then ask one question at a time, in plain words, with one recommendation, ending on a `Your call:` line you can answer from a phone.
 - **Tracker versus documents.** Canonical documents hold timeless design; the private tracker holds status and known deviations. A card is a lead, never intent: a hook reminds Claude to check every card's claims against the documents and the code.
 
@@ -68,8 +69,8 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 
 **Three outcomes, chosen by policy.** Every guarded action is allowed, asked or denied:
 
-- **Allow** what is provably read-only. Reading files, history, the database through a read-only open, the tracker and the web never prompts.
-- **Ask** when an action writes, deletes or reaches something real: AWS, a host, the database, a file outside the scratchpad, visitor-facing wording, the full test gate. That is your decision.
+- **Allow** what is provably read-only. Reading files, history, the database through a read-only open, the tracker, the web and a fixed list of AWS reads (`.claude/bin/aws-read.sh`) never prompts.
+- **Ask** when an action writes, deletes or reaches something real: AWS beyond those reads, a host, the database, a file outside the scratchpad, visitor-facing wording, the full test gate. That is your decision.
 - **Deny, naming the rewrite,** when Claude could do the same thing another way. Examples are a leading `cd`, a shell loop, process substitution, an inline program that writes a file, or a redirect into the working tree. The denial goes back to Claude as feedback, so you are never asked about work Claude can simply reshape.
 
 Deny beats ask, and ask beats allow, at every layer. A static permission rule is used wherever one can express the guard, because subagents always inherit it. Hooks cover what a static rule cannot see, such as a mutating flag in the middle of a command. Security hooks fail closed: one that cannot run blocks the call.
@@ -79,12 +80,12 @@ Deny beats ask, and ask beats allow, at every layer. A static permission rule is
 | Family | Hooks | Decision | What it protects |
 |---|---|---|---|
 | Repository and GitHub writes | `block-git-mutations.sh`, `guard-dangerous-git.sh` | deny | Commits, pushes and history are the maintainer's; issue edits on the two private repositories are the one sanctioned write |
-| Reach into real systems | `guard-aws-reach.sh`, `guard-prod-ops.sh`, `guard-db-destructive.sh`, `guard-rm.sh` | ask | AWS (including calls hidden inside scripts), production hosts and services, the database, deletions |
+| Reach into real systems | `guard-aws-reach.sh`, `guard-prod-ops.sh`, `guard-db-destructive.sh`, `guard-rm.sh` | ask | AWS (including calls hidden inside scripts, but not the fixed list of reads in `.claude/bin/aws-read.sh`), production hosts and services, the database, deletions |
 | Secrets | `block-secrets.sh`, `guard-secret-reads.sh` | deny | Secret-bearing files, read or written |
 | Shapes the product cannot analyse | `guard-leading-cd.sh`, `guard-shell-loop.sh`, `guard-process-substitution.sh`, `guard-interpreter-writes.sh`, `guard-find-exec.sh`, `guard-readonly-bash.sh` | deny, with the rewrite | Turns a would-be prompt into feedback Claude acts on |
 | Tests | `guard-full-suite-vitest.sh`, `guard-foreground-tests.sh` | deny, with the rewrite | The full gate is the maintainer's; test runs go in the background |
 | Explained prompts | `guard-maintainer-gate.sh` | deny once | Makes Claude say what a gated command does before the prompt appears |
-| Wording, memory, paths | `guard-ui-wording.sh`, `guard-memory-write.sh`, `guard-companion-paths.sh` | ask or deny | Visitor-facing copy only with your approval; memory only with an audit and your yes; companion repositories only through their links |
+| Wording, memory, paths | `guard-ui-wording.sh`, `guard-memory-write.sh`, `guard-companion-paths.sh` | ask or deny | Visitor-facing copy only with your approval, except a short button or field label or an error message, which is announced; memory only with an audit and your yes; companion repositories only through their links |
 | Read-only approval | `allow-readonly-bash.sh` | allow | Parses the whole command and approves only if every part is provably read-only; otherwise stays silent and the normal prompt decides. Safe even as the only hook that fires |
 | End of turn | `guard-question-quality.sh`, `guard-handed-commands.sh`, `require-doc-sync.sh`, `guard-background-work.sh` | block the stop | Questions stand alone and show their sources; no state-changing command is handed to you to type; code changes get one doc sync reminder each; no background work is orphaned, and the closing status is honest |
 | Session and reading | `strip-local-allows.sh`, `track-doc-sync.sh`, `remind-card-verification.sh` | none | A "don't ask again" click lasts one session; doc-sync tracking; the card-verification reminder |
@@ -101,11 +102,11 @@ Deny beats ask, and ask beats allow, at every layer. A static permission rule is
 | `.claude/settings.local.json` | this machine, this repository | you, by hand or by a "don't ask again" click | Machine-local values such as the private tracker's slug, and extra deny rules. A click's saved allow or ask lasts one session: `strip-local-allows.sh` removes it at the next start, and Claude is denied edits to this file |
 | `~/.claude/settings.json` | this machine, every project | you | Rules naming an absolute path on this machine, such as the session scratchpad |
 
-The allow list holds read-only heads and a short, reviewed list of development conveniences. The full test gate, deploys, AWS, Terraform, package installs and destructive commands sit in ask or deny. The exact lists are in `.claude/settings.json`.
+The allow list holds read-only heads and a short, reviewed list of development conveniences. The full test gate, deploys, every bare `aws` command, Terraform, package installs and destructive commands sit in ask or deny. The exact lists are in `.claude/settings.json`.
 
 ## 7. Changing the harness
 
-- Start with the `update-config` skill. `.claude/rules/claude-harness-governance.md` loads with it and holds the discipline: plan mode first, literal before and after text approved by the maintainer, a permission rule before a hook wherever one can express the guard, a fixture test for every hook, and this guide synced in the same change.
+- Start with the `update-config` skill. `.claude/rules/claude-harness-governance.md` loads with it and holds the discipline: plan mode first, literal before and after text, approved first for a hook, settings or permission change, a permission rule before a hook wherever one can express the guard, a fixture test for every hook, and this guide synced in the same change.
 - `bash scripts/ci/assert_claude_harness.sh` checks the harness for consistency (valid settings, wired hooks, resolving references, rule sizes, the ask-list floor and more; its header lists every check). It runs in CI as the `harness` job. `bash scripts/ci/test_hooks.sh` is the hook fixture suite.
 - `/doctor prompt-audit` reports stale or conflicting instruction text. `/skill-doctor` and `/context` show what each skill and file costs in context.
 - The `bug-hunt` skill's discrepancy lane tests the guards adversarially, and the `extended-doc-sync` audit finds where this guide has drifted from the configuration.

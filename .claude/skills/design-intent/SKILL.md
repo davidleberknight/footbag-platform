@@ -32,7 +32,8 @@ nothing contradicts it, or when the purpose leaves only one reasonable reading.
    that differ are a bug to report, not a precedent to choose from.
 6. Act or ask. If that settles it, act and name the passage that did; if not, climb the ladder.
    A disagreement between code, a comment, a document and the intent goes to the maintainer with
-   the answer this procedure recommends. IFPA documents are never presumed stale and never edited
+   the answer this procedure recommends, unless the asking rule's "What needs approval" lets it
+   be corrected and shown. IFPA documents are never presumed stale and never edited
    here: a conflict with one goes to the maintainer for IFPA to decide. On any other document a
    maintainer ruling wins, and the document it contradicts is corrected.
 

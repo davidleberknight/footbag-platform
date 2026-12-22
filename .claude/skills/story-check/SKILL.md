@@ -38,23 +38,29 @@ found and the next saving to try.
 
 **Small sessions, and agents for the work.** A topic takes three sessions:
 text check and answers; hunt, walk and their answers; new tests. Each starts
-fresh from `C/next.md` and ends by updating it and giving the maintainer the
-next prompt. The main session assigns, judges and talks to the maintainer,
-from an agent's report and the lines it cites, never by reading the whole
-file it wrote.
-Agents read code, drive pages, write fixes and run tests, and return a short
+fresh from `C/next.md` and ends by updating it, then by the "Ending a session"
+paragraph of `footbag_private_repo/issue_review.md`. The main session
+assigns, judges and talks to the maintainer, from an agent's report and the
+lines it cites, never by reading the whole file it wrote. Agents read code, drive pages, write fixes and run tests, and return a short
 result; those that touch the same file work in turn. If the session is
 compacted, finish the item in hand and hand over.
 
 **Every bug is fixed, in the cheapest place.** One that takes a few lines is
-fixed on the spot, with its test. The rest go to `BUGS.md` with their
-evidence, to be fixed in groups that share code. Before filing, check the
+fixed in the session that found it, with its test. The rest go to `BUGS.md`
+with their evidence, to be fixed in groups that share code. Before filing, check the
 design and the rulings for whether it is intended. No plan is needed where
 the right behaviour is clear: fix it and show it. Ask first when a fix
-touches the database structure, money, sign-in, private data, a rule, a
-design decision, page wording, or the live site or its hosting. While
-fixing, run only the fix's own tests; run what `scripts/test-targets.sh`
-prints once, after the last fix and the last answer that could change code.
+touches the database structure, money, sign-in, private data, or the live
+site or its hosting, and for whatever `.claude/rules/asking.md`, "What needs
+approval", says to ask first.
+
+One Opus agent makes every fix that needs no answer, with its tests, before
+the sitting; another makes the rest after the last answer. A recommended fix
+is only a suggestion: its test reproduces the failure itself. While fixing,
+run only the fix's own tests. After the last fix, once each and in this
+order: the breaker, where step 7 of `write-tests` calls for one; the walk of
+the changed pages; stop the dev site, whose port the browser and page-style
+tests use; what `scripts/test-targets.sh` prints.
 
 **Keep no history.** When a topic finishes, delete `C`: its rulings are in
 `L`, its outcomes in the stories and the tests.
@@ -101,9 +107,8 @@ and `after` for words that change, `ask` where the intent is uncertain, and
 | 4. Page walk (Claude) | 3 | `BUGS.md`, fixes |
 | 5. New tests (Claude) | 4 | `BUGS.md`, fixes, tests |
 
-Stages of different topics run side by side. One session at a time drives
-the dev site, one edits the stories, one writes `BUGS.md`, and one runs a
-full set of affected tests.
+Stages of different topics run side by side, by the "Side by side" paragraph
+of `footbag_private_repo/issue_review.md`.
 
 1. **Text check.** Run `--trace` to locate the stories. A Sonnet agent reads
    them whole, with the design passages they rest on, following
@@ -112,15 +117,16 @@ full set of affected tests.
    reader's reasoning, and try to disprove each one. Merge what survives into
    `C/findings.json`.
 2. **Answers.** Read only `next.md` and `findings.json`. Show the
-   corrections whose intent is clear as one before-and-after list for one
-   yes. Then ask each uncertain intent, one per message, quoting both
+   corrections whose intent is clear as one before-and-after list, asking
+   only for those the asking rule says to ask first. Then ask each uncertain intent, one per message, quoting both
    passages and proposing no redesign. Before asking, check every fact the
-   question rests on against the local data. Save each answer and apply its
-   story edit before the next question. After each answer, drop the questions
-   it settles.
+   question rests on against the local data. Save each answer in
+   `C/rulings.json` before the next question, and drop the questions it
+   settles. After the last, one Opus agent makes every story edit.
 3. **Bug hunt.** Run `--trace` again, then follow
-   `.claude/skills/bug-hunt/SKILL.md`, only over code nobody has read. The
-   stories' success criteria, as ruled, are the expected outcomes. Where the
+   `.claude/skills/bug-hunt/SKILL.md`, only over code nobody has read. Take
+   the stories `--stories` prints for this stage; any left over get another
+   session 2. The stories' success criteria, as ruled, are the expected outcomes. Where the
    site and a story disagree and the intent is uncertain, hold the question
    for the sitting after the walk; ask sooner about a catastrophic or high
    bug, or where waiting would cost more tokens than the maintainer's
@@ -129,7 +135,9 @@ full set of affected tests.
    story serves (visitor, member, event organizer and so on), from where they
    would really start to the goal they came for. Start the dev site and load
    the data yourself, in the background, before the walk: `./run_dev.sh`, or
-   `./run_dev.sh --all-data` for a story that reads migrated data. Stop it
+   `./run_dev.sh --all-data` for a story that reads migrated data. If
+   `/dev/personas` lists nobody, run
+   `./scripts/manage-test-personas.sh --seed-test-personas`. Stop the site
    once the logs are checked. For every success criterion ask two things: does the
    screen show it, and did it really happen (what was saved, mailed, logged
    and shown to others)? Judge the flow, each heading, label, button and
@@ -143,7 +151,7 @@ full set of affected tests.
      Opus then judges the record as that person.
    - A page that breaks a criterion is a bug, handled as in stage 3. A page or
      criterion that may not serve the person's goal is a question about
-     intent. Page wording changes only on the maintainer's yes.
+     intent. Page wording follows the asking rule's "What needs approval".
    - A page several stories share is recorded once. After a fix, walk only
      what it changed.
 5. **New tests.** By `write-tests`: brand new tests of the stories' flow and
@@ -157,3 +165,9 @@ full set of affected tests.
    failing when the bug is a heavier one: file it in `BUGS.md`, marked `BLOCKS
    THE PUSH` with its failing test, and the next step is to triage bugs.
    Record `tests` only when every journey has its test.
+
+**The last run,** after the last topic: `--stories --unreached <file>` lists
+the code nobody has read. Add one session's worth of those files to the last
+topic's `owns` with `--set-topics`, run `--trace` over all its stories, then
+do stage 3 without the two class packs, judging each file by the design
+passages that govern it. Repeat until the list is empty.

@@ -314,9 +314,9 @@ describe('the operator-facing rehearsal: the cycle', () => {
     const sent = read(commands).trim().split('\n');
     expect(sent).toEqual([
       'sudo -k -S -p "" timeout 360 bash',
-      // 540 s for the restart and its readiness wait, and 360 s for a lock a
+      // 960 s for the restart and its readiness wait, and 360 s for a lock a
       // cut-off stop can still hold.
-      'sudo -k -S -p "" timeout 900 bash',
+      'sudo -k -S -p "" timeout 1320 bash',
     ]);
   });
 

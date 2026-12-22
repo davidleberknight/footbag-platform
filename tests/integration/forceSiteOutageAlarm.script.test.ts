@@ -248,6 +248,16 @@ describe.skipIf(!HAS_PTY_DRIVER)('the outage and its recovery', () => {
     expect(restarts()).toHaveLength(1);
   });
 
+  it('sends no restart when the host refused the stop because another operation holds it', () => {
+    // Defect caught: production's app started under a restore or a deploy that
+    // has it stopped, so members write into a database about to be replaced.
+    const r = force(['APPLY'], { STOP_RC: '4' });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/another operation holds footbag-production.*nothing was stopped/);
+    expect(stops()).toContain('host_db_lock() {');
+    expect(restarts()).toEqual([]);
+  });
+
   it('tries the restart again on the way out when the first one fails', () => {
     // Defect caught: one failed restart ending the run with production down.
     const r = force(['APPLY'], { RESTART_RCS: '1,0' });

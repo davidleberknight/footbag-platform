@@ -1976,7 +1976,7 @@ Semantics:
 
 - Tokens are single-use: on successful consumption, the token record is marked consumed (timestamp) and cannot be reused. A POST consumes a token, with one exception: opening the email-verification link consumes its token (Every GET Is Read-only). A password-reset link opens the form, and the form's POST consumes the token; a link that is unknown, expired or already used opens a refusal with the way to request a new one instead of the form.
 
-- Multiple outstanding tokens are allowed, but consumption invalidates only the consumed token; rate limiting prevents spam.
+- Multiple outstanding tokens are allowed; rate limiting prevents spam. Consuming an email verification token invalidates only that token. Completing a password reset or a password change also invalidates every other unused password reset token of that member.
 
 - Rate limiting: Password reset requests limited to five per email per hour, applied regardless of whether email exists in system to prevent enumeration attacks. Verify-email resend is rate-limited per email address.
 
@@ -3083,7 +3083,7 @@ Authorization runs as a chain of middleware functions after `authMiddleware` (§
 
 Defense in depth: every state-changing service method re-asserts the same authorization predicate against the DB row. A request that bypassed the middleware (a test-seam misuse, a future middleware regression) is still rejected at the service layer with the same outcome.
 
-The `/login?returnTo=...` redirect from the authentication gate (`requireAuth`, and the unauthenticated branch of `requireMember`) is the one site that emits 302 by design. It is exempted from the explicit-303 rule below because it is a framework-level auth gate rather than a per-route response, and because the redirect applies uniformly to every method; the post-login flow returns the user to the originally-requested page (for a GET, the URL itself; for a form post, the form's page) via the `returnTo` parameter, validated through `isSafePath`. A page valid only for the single payment it shows (a payment's confirmation and cancellation pages, and the checkout page) is never a return target: its reference may have been dropped on the way, or belong to the member who signed out, so sign-in lands on the member's own page instead.
+The `/login?returnTo=...` redirect from the authentication gate (`requireAuth`, and the unauthenticated branch of `requireMember`) is the one site that emits 302 by design. It is exempted from the explicit-303 rule below because it is a framework-level auth gate rather than a per-route response, and because the redirect applies uniformly to every method; the post-login flow returns the user to the originally-requested page (for a GET, the URL itself; for a form post, the form's page) via the `returnTo` parameter, validated through `isSafePath`. A page valid only for the single payment it shows (a payment's confirmation and cancellation pages, and the checkout page) is never a return target: its reference may have been dropped on the way, or belong to the member who signed out, so sign-in lands on the member's own page instead. Nor is the page a member logs out from, when it needs a login: they land on the home page.
 
 HTTP Response Convention:
 

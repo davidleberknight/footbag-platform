@@ -29,7 +29,7 @@ hunt skill's "Anti-patterns: what not to flag" section.
    safety copy skipped on a heuristic; outcomes proved, not invocations; no day or page
    boundary missed; deletes only after the new copy proves itself; nothing lost on interrupt;
    no retention window anyone can silently shorten. The lens is part of the unit's one hunt,
-   never a separate pass, and never repeated for a unit already hunted at its current text.
+   never a separate pass.
 2. When probes are allowed, probe every candidate: a throwaway test, request or script run in
    the scratch directory, as your task's Probes line allows, never staging, production or any
    real AWS account or host, seeding its own

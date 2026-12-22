@@ -1809,6 +1809,31 @@ describe('bootstrap-host.sh --replace-instance', () => {
     expect(lightsailCalls().some((c) => c.includes('create-instance-snapshot'))).toBe(true);
   });
 
+  it('counts a backup as current up to fifteen minutes old, in the status and before a live replacement', () => {
+    // Defect caught: a healthy host whose newest backup is a few minutes behind
+    // its timer reported as pending, or its replacement refused as though the
+    // backups had stopped; and one past the age the backup alarm fires at let
+    // through. The ages sit a minute either side of the limit.
+    writeHost(finishedHost('production'));
+    writeFileSync(join(state, 'marker'), 'true\n');
+    writeFileSync(join(state, 'backup-age'), '840');
+    const current = runTty(['--target', 'production', '--replace-instance'], 'APPLY\\n');
+    expect(current.status, current.out).toBe(0);
+    expect(current.out).not.toMatch(/older than 15 minutes/);
+    writeFileSync(join(state, 'backup-age'), '960');
+    const refused = runTty(['--target', 'production', '--replace-instance'], 'APPLY\\n');
+    expect(refused.status).toBe(1);
+    expect(closingReport(refused.out)).toMatch(/newest database backup .* older than 15 minutes/);
+
+    writeHost(finishedHost('staging'));
+    writeFileSync(join(state, 'backup-age'), '840');
+    expect(rowFor(run(['--target', 'staging', '--status']).stdout, 'Backup timer').line).toMatch(/DONE/);
+    writeFileSync(join(state, 'backup-age'), '960');
+    const late = rowFor(run(['--target', 'staging', '--status']).stdout, 'Backup timer').line;
+    expect(late).toMatch(/PENDING/);
+    expect(late).toMatch(/older than 15 minutes/);
+  });
+
   it('on a live production refuses while the newest backup is older than one interval', () => {
     // Defect caught: a live host is replaced while its backups have stopped,
     // and the members' writes since the last backup go with it.
@@ -1817,7 +1842,7 @@ describe('bootstrap-host.sh --replace-instance', () => {
     writeFileSync(join(state, 'backup-age'), '3600');
     const r = runTty(['--target', 'production', '--replace-instance'], 'APPLY\\n');
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/older than one backup interval/);
+    expect(r.out).toMatch(/older than 15 minutes/);
     expect(lightsailCalls().some((c) => c.includes('create-instance-snapshot'))).toBe(false);
   });
 
@@ -2782,7 +2807,7 @@ describe('bootstrap-host.sh --replace-instance: problems the old code swallowed'
     const r = runTty(['--target', 'production', '--replace-instance'], 'APPLY\\n');
     expect(r.status).toBe(1);
     expect(closingReport(r.out)).toContain('stand-in-not-a-time');
-    expect(r.out).not.toMatch(/older than one backup interval/);
+    expect(r.out).not.toMatch(/older than 15 minutes/);
     expect(readFileSync(join(state, 'calls.log'), 'utf-8')).not.toMatch(/create-instance-snapshot/);
   });
 });
@@ -2901,6 +2926,17 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
       const r = runHalf(ACCOUNT_HALF, PASSWORD);
       expect(r.status, r.out).toBe(0);
       expect(readFileSync(dest, 'utf-8')).toBe('ssh-ed25519 AAAAadmin admin\nssh-ed25519 AAAAstub operator\n');
+    });
+
+    it('copies the last key of a source file that ends without a newline', () => {
+      // Defect caught: the last administrator in the file is silently left out,
+      // and with only one key there the new account admits nobody.
+      accountTools(true, 'footbag P 01/01/2026 0 99999 7 -1');
+      writeFileSync(join(work, 'ec2/.ssh/authorized_keys'), 'ssh-ed25519 AAAAstub operator\nssh-ed25519 AAAAlast last');
+      const r = runHalf(ACCOUNT_HALF, PASSWORD);
+      expect(r.status, r.out).toBe(0);
+      expect(readFileSync(join(work, 'footbag-home/.ssh/authorized_keys'), 'utf-8'))
+        .toBe('ssh-ed25519 AAAAstub operator\nssh-ed25519 AAAAlast last\n');
     });
   });
 
@@ -3352,7 +3388,7 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
       tool('systemctl', ['[[ "$1 $2" == "start footbag-backup.service" && -e "$LOG.backup-fails" ]] && exit 1', 'exit 0']);
       const ok = runHalf(QUIESCE_HALF, 'MODE=stop\n');
       expect(ok.status, ok.out).toBe(0);
-      const order = logged().split('\n').filter(Boolean);
+      const order = logged().split('\n').filter((l) => /^systemctl (start|stop) /.test(l));
       expect(order).toEqual(['systemctl stop footbag', 'systemctl start footbag-backup.service']);
       expect(ok.out).toMatch(/^---FOOTBAG-QUIESCED---$/m);
 
@@ -3363,6 +3399,29 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
       // The caller lists the failure in its own report only if it is marked.
       expect(failed.out).toMatch(/^---FOOTBAG-PROBLEM--- ERROR /m);
       expect(ok.out).not.toMatch(/---FOOTBAG-PROBLEM---/);
+    });
+
+    it.each([
+      ['finishes', 0, 'echo activating; exit 0'],
+      ['fails', 1, 'echo activating; exit 0'],
+      ['cannot be ruled out', 0, 'exit 1'],
+    ] as const)('takes a fresh backup after the stop when one already running %s', (_, ends, shown) => {
+      // Defect caught: starting a unit whose run is under way only waits for
+      // that run, which copied the database before the site stopped, so it is
+      // taken as the last backup and the writes after its copy are lost. A
+      // state that cannot be read is no proof that none was running.
+      tool('systemctl', [
+        `[[ "$1" == show ]] && { [[ -e "$LOG.joined" ]] && { echo inactive; exit 0; }; ${shown}; }`,
+        `[[ "$1 $2" == "start footbag-backup.service" && ! -e "$LOG.joined" ]] && { touch "$LOG.joined"; exit ${ends}; }`,
+        '[[ "$1 $2" == "start footbag-backup.service" ]] && echo "fresh backup" >> "$LOG"',
+        'exit 0',
+      ]);
+      const r = runHalf(QUIESCE_HALF, 'MODE=stop\n');
+      expect(r.status, r.out).toBe(0);
+      const order = logged().split('\n').filter((l) => /^systemctl (start|stop) |^fresh/.test(l));
+      expect(order).toEqual(['systemctl stop footbag', 'systemctl start footbag-backup.service', 'systemctl start footbag-backup.service', 'fresh backup']);
+      expect(r.out).toMatch(/^---FOOTBAG-QUIESCED---$/m);
+      expect(r.out).not.toMatch(/---FOOTBAG-PROBLEM--- ERROR/);
     });
   });
 

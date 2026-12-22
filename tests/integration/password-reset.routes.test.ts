@@ -7,7 +7,7 @@ import request from '../fixtures/supertestWithOrigin';
 import { hashTestPassword } from '../fixtures/hashTestPassword';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, createTestSessionJwt, insertSystemConfig, insertOutboxEmail } from '../fixtures/factories';
+import { insertMember, createTestSessionJwt, insertSystemConfig, insertOutboxEmail, insertAccountToken } from '../fixtures/factories';
 import { rowPin, snapshotIds, oneRowAddedSince, theOnlyRow } from '../fixtures/rowPinning';
 
 const { dbPath } = setTestEnv('3070');
@@ -646,6 +646,66 @@ describe('POST /password/reset/:token', () => {
     }
   });
 
+  // Defect caught: a restricted member is mailed a link that can never work, so
+  // they are told it expired and never reach the notice of their restriction.
+  it('a restricted member resets the password as anyone does, and the restriction shows at login', async () => {
+    const app = createApp();
+    const db = new BetterSqlite3(dbPath);
+    db.prepare("UPDATE members SET restricted_at='2026-01-01T00:00:00.000Z' WHERE id=?").run(MEMBER_ID);
+    db.close();
+    try {
+      const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
+      const mailBefore = countOutboxFor(MEMBER_EMAIL);
+      const reset = () => request(app).post(`/password/reset/${token}`).type('form').send({
+        newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
+      });
+      expectSentToLogin(await reset(), 'the reset');
+      expectSentToLogin(await reset(), 'the same reset submitted twice');
+      // The one confirmation that the password changed.
+      expect(countOutboxFor(MEMBER_EMAIL)).toBe(mailBefore + 1);
+
+      // 403 is the answer to the right password on a restricted account; the
+      // old password gets the ordinary refusal, which says nothing about it.
+      const login = (password: string) => request(app).post('/login').type('form').send({ email: MEMBER_EMAIL, password });
+      const withNew = await login(NEW_PASSWORD);
+      expect(withNew.status).toBe(403);
+      expect(withNew.text).toMatch(/account is restricted.*email IFPA sent/i);
+      expect(withNew.get('Set-Cookie')?.some((c) => c.startsWith('__Host-footbag_session=')) ?? false).toBe(false);
+      const withOld = await login(ORIGINAL_PASSWORD);
+      expect(withOld.status).toBe(200);
+      expect(withOld.text).toContain('Invalid email or password. Please try again.');
+      expect(withOld.text).not.toMatch(/restricted/i);
+    } finally {
+      const restore = new BetterSqlite3(dbPath);
+      restore.prepare('UPDATE members SET restricted_at=NULL WHERE id=?').run(MEMBER_ID);
+      restore.close();
+    }
+  });
+
+  // Defect caught: someone who deleted their account gets back into it through a
+  // reset link that was already in their mailbox.
+  it('a link issued before the account was deleted changes nothing', async () => {
+    const app = createApp();
+    const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
+    const db = new BetterSqlite3(dbPath);
+    db.prepare("UPDATE members SET deleted_at='2026-01-01T00:00:00.000Z' WHERE id=?").run(MEMBER_ID);
+    db.close();
+    try {
+      const res = await request(app).post(`/password/reset/${token}`).type('form').send({
+        newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
+      });
+      expect(res.status).toBe(422);
+      const ro = new BetterSqlite3(dbPath, { readonly: true });
+      const row = ro.prepare('SELECT password_version FROM members WHERE id=?').get(MEMBER_ID);
+      ro.close();
+      expect(row).toEqual({ password_version: 1 });
+    } finally {
+      const restore = new BetterSqlite3(dbPath);
+      restore.prepare('UPDATE members SET deleted_at=NULL WHERE id=?').run(MEMBER_ID);
+      restore.close();
+    }
+  });
+
   it('mismatched passwords → 422', async () => {
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
@@ -1110,6 +1170,161 @@ describe('POST /password/reset/:token — confirmation-email enqueue failure', (
     expect(forgot.status).toBe(200);
     expect(alarmLines()).toBe(2);
     expect(auditAbout()).toEqual([]);
+  });
+
+  // Defect caught: an administrator switches the confirmation email off, and
+  // from then on passwords are reset with neither the member nor an operator told.
+  it('a switched-off confirmation email leaves the operator alert, and the reset still lands', async () => {
+    expectLoggedError('audit: auth.password_reset_notification_failed');
+    const app = createApp();
+    const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
+    const failures = rowPin(
+      'audit_entries',
+      `entity_id = ? AND action_type = 'auth.password_reset_notification_failed'`,
+      [MEMBER_ID],
+    );
+    const setTemplate = (enabled: 0 | 1): void => {
+      const db = new BetterSqlite3(dbPath);
+      db.prepare(`UPDATE email_templates SET is_enabled = ? WHERE template_key = 'password_reset_confirm'`).run(enabled);
+      db.close();
+    };
+    const snapDb = new BetterSqlite3(dbPath, { readonly: true });
+    const before = snapshotIds(snapDb, failures);
+    snapDb.close();
+
+    setTemplate(0);
+    try {
+      expectSentToLogin(await request(app).post(`/password/reset/${token}`).type('form')
+        .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD }));
+    } finally {
+      setTemplate(1);
+    }
+
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const alert = oneRowAddedSince<{ actor_type: string }>(db, failures, before);
+    db.close();
+    expect(alert.actor_type).toBe('system');
+  });
+});
+
+describe('POST /password/forgot while another process holds the database', () => {
+  // Defect caught: a registered address answers with an error page while an
+  // unknown one gets the usual page, so the reply says who has an account.
+  it('answers a registered and an unknown address alike, and the operator is alerted', async () => {
+    expectLoggedError('alarm: auth.password_reset_notification_failed');
+    const app = createApp();
+    const { db: appDb } = await import('../../src/db/db');
+    const { logger } = await import('../../src/config/logger');
+    const configuredWait = appDb.pragma('busy_timeout', { simple: true }) as number;
+    const holder = new BetterSqlite3(dbPath);
+    // Every write is refused at once instead of after the usual wait.
+    appDb.pragma('busy_timeout = 0');
+    holder.exec('BEGIN IMMEDIATE');
+    try {
+      const ask = (email: string) => request(app).post('/password/forgot').type('form').send({ email });
+      const unknown = await ask('nobody-holds-this@example.com');
+      const registered = await ask(MEMBER_EMAIL);
+      expect(unknown.status).toBe(200);
+      expect(registered.status).toBe(200);
+      const page = (html: string, email: string): string => html.replaceAll(email, 'ADDRESS');
+      expect(page(registered.text, MEMBER_EMAIL)).toBe(page(unknown.text, 'nobody-holds-this@example.com'));
+      const alarms = vi.mocked(logger.error).mock.calls
+        .filter((args) => String(args[0]) === 'alarm: auth.password_reset_notification_failed');
+      expect(alarms).toHaveLength(1);
+    } finally {
+      holder.exec('ROLLBACK');
+      holder.close();
+      appDb.pragma(`busy_timeout = ${configuredWait}`);
+    }
+    expect(countResetTokensFor(MEMBER_ID)).toBe(0);
+
+    // The database is free again, so trying again mails the link.
+    expect((await request(app).post('/password/forgot').type('form').send({ email: MEMBER_EMAIL })).status).toBe(200);
+    expect(countOutboxFor(MEMBER_EMAIL)).toBe(1);
+  });
+});
+
+describe("a completed reset or change cancels the member's other reset links", () => {
+  const NEIGHBOUR_EMAIL = 'pwlinks-neighbour@example.com';
+
+  async function seedMember(id: string, email: string): Promise<void> {
+    const hash = await hashTestPassword(ORIGINAL_PASSWORD);
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, { id, slug: id.replace(/-/g, '_'), login_email: email, display_name: 'Pw Links', password_hash: hash });
+    db.close();
+  }
+
+  function passwordVersionOf(id: string): number {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const row = db.prepare('SELECT password_version FROM members WHERE id = ?').get(id) as { password_version: number };
+    db.close();
+    return row.password_version;
+  }
+
+  // Defect caught: a member who sets a new password because someone reads their
+  // mail stays open to it, since an earlier or later link in that mailbox still
+  // sets a password; or the cancelling reaches another member's link, or a
+  // token of another kind.
+  it('whichever link was used, or none, and leaves everything else alone', async () => {
+    const app = createApp();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await seedMember('pwlinks-neighbour', NEIGHBOUR_EMAIL);
+    const neighbourLink = await issueAndExtractResetToken(app, NEIGHBOUR_EMAIL);
+
+    const post = (token: string, password: string) => request(app)
+      .post(`/password/reset/${token}`).type('form')
+      .send({ newPassword: password, confirmPassword: password });
+
+    for (const used of ['older', 'newer', 'change'] as const) {
+      const id = `pwlinks-${used}`;
+      const email = `${id}@example.com`;
+      await seedMember(id, email);
+      const older = await issueAndExtractResetToken(app, email);
+      stepPastRepeatWindow();
+      const newer = await issueAndExtractResetToken(app, email);
+      expect(newer, used).not.toBe(older);
+      const db = new BetterSqlite3(dbPath);
+      const verifyToken = insertAccountToken(db, id, { token_type: 'email_verify' });
+      const tokenRow = () => db.prepare('SELECT used_at, expires_at, version FROM account_tokens WHERE id = ?').get(verifyToken);
+      const verifyBefore = tokenRow();
+
+      const done = used === 'change'
+        ? await request(app).post(`/members/${id.replace(/-/g, '_')}/edit/password`)
+          .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: id, passwordVersion: 1 })}`)
+          .type('form')
+          .send({ oldPassword: ORIGINAL_PASSWORD, newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD })
+        : await post(used === 'older' ? older : newer, NEW_PASSWORD);
+      expect(done.status, used).toBe(303);
+      expect(passwordVersionOf(id), used).toBe(2);
+
+      const others = used === 'older' ? [newer] : used === 'newer' ? [older] : [older, newer];
+      for (const link of others) {
+        expect((await request(app).get(`/password/reset/${link}`)).status, used).toBe(400);
+        expect((await post(link, 'Attacker!Pass3')).status, used).toBe(422);
+        // The cancelled link set no password, so it reports no success either.
+        expect((await post(link, NEW_PASSWORD)).status, used).toBe(422);
+      }
+      expect(passwordVersionOf(id), used).toBe(2);
+
+      expect(tokenRow(), used).toEqual(verifyBefore);
+      db.close();
+      expect((await request(app).get(`/password/reset/${neighbourLink}`)).status, used).toBe(200);
+    }
+  });
+
+  // Defect caught: anyone who tries a wrong current password on an open browser
+  // kills the reset link the member is about to use.
+  it('a refused change cancels nothing', async () => {
+    const app = createApp();
+    const id = 'pwlinks-refused';
+    await seedMember(id, `${id}@example.com`);
+    const link = await issueAndExtractResetToken(app, `${id}@example.com`);
+    const refused = await request(app).post('/members/pwlinks_refused/edit/password')
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: id, passwordVersion: 1 })}`)
+      .type('form')
+      .send({ oldPassword: 'Wrong!Pass9', newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
+    expect(refused.status).toBe(422);
+    expect((await request(app).get(`/password/reset/${link}`)).status).toBe(200);
   });
 });
 

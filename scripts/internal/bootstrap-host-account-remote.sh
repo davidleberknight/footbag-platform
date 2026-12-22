@@ -139,7 +139,9 @@ if [[ -s "$dest" ]] && [[ -n "$(tail -c 1 "$dest")" ]]; then
   printf '\n' >> "$dest"
 fi
 added=0
-while IFS= read -r line; do
+# The second test keeps a last key whose line has no newline, which read
+# returns as a failure with the line still in hand.
+while IFS= read -r line || [[ -n "$line" ]]; do
   [[ "$line" =~ ^(ssh-|ecdsa-) ]] || continue
   if ! grep -qxF -- "$line" "$dest"; then
     printf '%s\n' "$line" >> "$dest"

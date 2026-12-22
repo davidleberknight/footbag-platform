@@ -285,7 +285,7 @@ describe('the operator-facing restart', () => {
     expect(readFileSync(sessions, 'utf8')).toContain('systemctl restart footbag');
   });
 
-  it('sends the shared readiness wait ahead of the body, and bounds the session at twice its wait', () => {
+  it('sends the shared readiness wait ahead of the body, and bounds the session past every limit inside it', () => {
     // Defect caught: the body sent without the library that defines its wait,
     // so on the host the wait is a missing command and every restart reports
     // failure; or a session with no bound of its own, which a host that stops
@@ -303,7 +303,20 @@ describe('the operator-facing restart', () => {
       encoding: 'utf8', env: { PATH: process.env.PATH ?? '' }, ...SPAWN_GUARD,
     }).stdout.trim();
     const restartCommand = readFileSync(`${sessions}.commands`, 'utf8').split('\n').find((c) => c.includes('sudo')) ?? '';
-    expect(restartCommand).toBe(`sudo -k -S -p "" timeout ${2 * Number(bound)} bash`);
+    // Defect caught: a restart that is slow but within every limit of its own
+    // cut off by the session's, and reported as a failed restart. The unit may
+    // take its whole stop and start limits before the readiness wait begins.
+    const unit = readFileSync(join(process.cwd(), 'ops/systemd/footbag.service'), 'utf8');
+    const limit = (key: string) => Number(new RegExp(`^${key}=(\\d+)s?$`, 'm').exec(unit)?.[1]);
+    const session = Number(/timeout (\d+) bash$/.exec(restartCommand)?.[1]);
+    const needed = limit('TimeoutStopSec') + limit('TimeoutStartSec') + Number(bound);
+    expect(needed).toBeGreaterThan(0);
+    expect(session).toBeGreaterThanOrEqual(needed);
+    // Every other script that sends the same body gives it the same bound.
+    for (const [file, sent] of [
+      ['scripts/step-amazon-linux.sh', `timeout ${session} bash'`],
+      ['scripts/rehearse-origin-failure.sh', `timeout $((${session} + LOCK_WAIT_SECS)) bash`],
+    ]) expect(readFileSync(join(process.cwd(), file), 'utf8'), file).toContain(sent);
   });
 
   it('sends nothing from a checkout missing the lock library', () => {

@@ -508,6 +508,22 @@ describe('install-known-hosts.sh — the read-only report', () => {
     expect(r.stderr).toContain('rebuilt or replaced');
     expect(mints()).toHaveLength(1);
   });
+
+  it.each([
+    ['the instance cannot be described', () => writeFileSync(join(workDir, 'get-instance-fails'), '')],
+    ['the address cannot be read', () => writeTfStubFailing()],
+    ['the AWS identity cannot be settled', () => writeFileSync(identityStub, '#!/usr/bin/env bash\necho "Unable to locate credentials" >&2\nexit 255\n')],
+  ])('exits 3, apart from a stale pin, when %s', (_label, take) => {
+    // Defect caught: a pin nobody could judge reported with the same status as
+    // a stale one, so the host's status page sends the operator to rebuild a
+    // good pin, which mints a certificate and fires the break-glass alarm.
+    run(['--target', 'staging']);
+    take();
+    const r = run(['--target', 'staging', '--check']);
+    expect(r.status, r.stderr).toBe(3);
+    expect(r.stderr).not.toMatch(/not proven current/i);
+    expect(mints()).toHaveLength(1);
+  });
 });
 
 describe('install-known-hosts.sh — the closing report', () => {

@@ -110,9 +110,10 @@ LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
 # The stop session runs under `timeout 360`: the unit's own stop limit is 300 s,
 # covering the take-down and the final backup, so the unit's kill lands before
-# the session's. The start session runs under 540 s, twice the readiness wait's
-# bound, as scripts/restart-host.sh sends it, and beside that the time it may
-# wait for the lock: by default 360 s, the longest a cut-off stop can hold it.
+# the session's. The start session runs under 960 s, past the unit's stop and
+# start limits and the readiness wait together, as scripts/restart-host.sh sends
+# it, and beside that the time it may wait for the lock: by default 360 s, the
+# longest a cut-off stop can hold it.
 
 TARGET=""
 
@@ -266,7 +267,7 @@ send_start() {
     # can still be running on the host and holding the lock.
     printf 'LOCK_WAIT_SECS=%q\n' "$LOCK_WAIT_SECS"
     cat "$REPORT_LIB" "$LOCK_LIB" "$READINESS_LIB" "$START_HALF"
-  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" "sudo -k -S -p \"\" timeout $((540 + LOCK_WAIT_SECS)) bash"
+  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" "sudo -k -S -p \"\" timeout $((960 + LOCK_WAIT_SECS)) bash"
 }
 
 # Sent once, whether by the normal path or on the way out, and counted as sent

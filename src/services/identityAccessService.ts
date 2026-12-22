@@ -147,6 +147,8 @@
  *     with Retry-After from retryAfterSeconds.
  *   - Tokens stored as SHA-256 hashes only; plaintext never persisted.
  *   - JWT payload embeds password_version; bumping it invalidates all outstanding JWTs.
+ *   - A completed reset or password change cancels the account's other unused reset
+ *     links, in the same transaction as the new password.
  *   - Deceased members cannot log in regardless of credentials.
  *   - A restricted account cannot log in. The refusal names the restriction only
  *     after the password verifies, so it reveals nothing to someone without it;
@@ -406,6 +408,8 @@ export interface LoginContent {
   /** Arrived from a completed password reset, which signs nobody in: the page
    *  says the password was reset and the person logs in with the new one. */
   passwordReset?: boolean;
+  /** The address typed on a refused login, kept so only the password is retyped. */
+  email?: string;
   error?: string;
   fieldErrors?: FormFieldErrors;
   turnstileSiteKey?: string | null;
@@ -1304,6 +1308,7 @@ async function registerMember(
         normalizedEmail,
         null,  // email_verified_at — NULL until verify link consumed
         hash,
+        CURRENT_PASSWORD_HASH_VERSION,
         now,   // password_changed_at
         trimmedFamilyName || null,          // family_name
         trimmedGivenNames || null,          // given_names
@@ -3169,11 +3174,12 @@ async function changePassword(
     retryAfterSeconds,
   );
 
+  // This form also holds the current password, so the refusal names the new one.
   if (!newPassword || newPassword.length < MIN_PASSWORD_LENGTH) {
-    throw new ValidationError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+    throw new ValidationError(`New password does not meet requirements: it must be at least ${MIN_PASSWORD_LENGTH} characters.`);
   }
   if (newPassword.length > MAX_PASSWORD_LENGTH) {
-    throw new ValidationError(`Password must be at most ${MAX_PASSWORD_LENGTH} characters.`);
+    throw new ValidationError(`New password does not meet requirements: it must be at most ${MAX_PASSWORD_LENGTH} characters.`);
   }
   if (newPassword !== confirmPassword) {
     throw new ValidationError('Passwords do not match.');
@@ -3268,6 +3274,7 @@ async function changePassword(
   const committed = transaction(() => {
     const update = auth.updateMemberPassword.run(
       newHash,
+      CURRENT_PASSWORD_HASH_VERSION,
       now,
       now,
       memberId,
@@ -3277,6 +3284,9 @@ async function changePassword(
     // password change for this member won the race and the token signed above
     // is already stale. Change nothing and let the member retry.
     if (update.changes !== 1) return false;
+
+    // A reset link still waiting in the mailbox would undo this change.
+    accountTokenService.cancelUnusedInTx(memberId, 'password_reset');
 
     appendAuditEntry({
       actionType: 'auth.password_change',
@@ -3376,23 +3386,25 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
     return { responseSent: true };
   }
   const ttlHours = resetLinkHours();
-  const { rawToken, tokenRowId } = accountTokenService.issueToken({
-    memberId: row.id,
-    tokenType: 'password_reset',
-    ttlHours,
-  });
   const baseUrl = config.publicBaseUrl.replace(/\/+$/, '');
-  const resetUrl = `${baseUrl}/password/reset/${rawToken}`;
   // Anti-enumeration contract: the exists-vs-not-exists branches of this
-  // method must produce identical responses to the caller. If the outbox
-  // enqueue fails (SQLite BUSY, schema mismatch, adapter outage), letting the
-  // exception propagate would make the exists branch return 500 while the
-  // not-exists branch still returns 200 — leaking account existence to any
-  // observer of HTTP status codes. Catch the failure here, write a
-  // high-priority audit row so operators can correlate the resulting orphan
-  // token in account_tokens with the email-pipeline degradation, and still
-  // return responseSent so the caller renders the uniform sent page.
+  // method must produce identical responses to the caller. If issuing the token
+  // or the outbox enqueue fails (SQLite BUSY, schema mismatch, adapter outage),
+  // letting the exception propagate would make the exists branch return 500
+  // while the not-exists branch still returns 200 — leaking account existence
+  // to any observer of HTTP status codes. Catch the failure here, alert the
+  // operator, naming the token when one was issued so its orphan row can be
+  // matched to the failure, and still return responseSent so the caller renders
+  // the uniform sent page.
+  let tokenRowId: string | null = null;
   try {
+    const issued = accountTokenService.issueToken({
+      memberId: row.id,
+      tokenType: 'password_reset',
+      ttlHours,
+    });
+    tokenRowId = issued.tokenRowId;
+    const resetUrl = `${baseUrl}/password/reset/${issued.rawToken}`;
     emailService.send({
       template: 'password_reset_request',
       params: { resetUrl, ttlHours },
@@ -3404,18 +3416,48 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
   } catch (err) {
     // Swallow (do not re-throw) to preserve the anti-enumeration contract:
     // the exists/not-exists branches must return identical UX to the caller.
-    // An unfinished account gets the operator alarm and no audit row.
-    (isMember(row.id) ? recordOperationalError : logOperationalError)({
-      actionType: 'auth.password_reset_notification_failed',
-      entityType: 'member',
-      entityId: row.id,
-      reasonText:
-        'Password-reset token issued but notification-email enqueue failed; anti-enumeration response preserved.',
+    alertResetMailFailure({
+      memberId: row.id,
+      reasonText: tokenRowId
+        ? 'Password-reset token issued but notification-email enqueue failed; anti-enumeration response preserved.'
+        : 'Password-reset token could not be issued, so no email was sent; anti-enumeration response preserved.',
       cause: err,
       metadata: { tokenRowId },
     });
   }
   return { responseSent: true };
+}
+
+/**
+ * Tells the operator that a password-reset email was not sent. Never throws,
+ * because both callers must still give their ordinary answer. A member's
+ * failure gets the audit row and the alarm; an unfinished account's gets the
+ * alarm alone, and so does a member's when the row itself cannot be written,
+ * as when whatever stopped the email is a locked database.
+ */
+function alertResetMailFailure(failure: {
+  memberId: string;
+  reasonText: string;
+  cause: unknown;
+  metadata?: Record<string, unknown>;
+}): void {
+  const params = {
+    actionType: 'auth.password_reset_notification_failed',
+    entityType: 'member',
+    entityId: failure.memberId,
+    reasonText: failure.reasonText,
+    cause: failure.cause,
+    metadata: failure.metadata,
+  };
+  try {
+    if (isMember(failure.memberId)) {
+      recordOperationalError(params);
+      return;
+    }
+  } catch {
+    // The alarm below still reports the original failure.
+  }
+  logOperationalError(params);
 }
 
 /** The reset link's lifetime: the one setting both the link's expiry and every
@@ -3528,8 +3570,8 @@ async function completePasswordReset(
       throw new ResetLinkRefusedError();
     }
 
-    const member = auth.findMemberForSessionAfterVerify.get(consumed.memberId) as
-      | { id: string; login_email: string | null; password_version: number }
+    const member = auth.findAccountToReset.get(consumed.memberId) as
+      | { login_email: string | null; password_version: number }
       | undefined;
     if (!member) {
       throw new ResetLinkRefusedError();
@@ -3543,6 +3585,7 @@ async function completePasswordReset(
     // password in place and the single-use link burned.
     const reset = auth.updateMemberPassword.run(
       newHash,
+      CURRENT_PASSWORD_HASH_VERSION,
       now,
       now,
       consumed.memberId,
@@ -3553,6 +3596,9 @@ async function completePasswordReset(
         'password reset matched no row: password_version moved inside the transaction',
       );
     }
+
+    // Any other link still waiting in the mailbox would undo this reset.
+    accountTokenService.cancelUnusedInTx(consumed.memberId, 'password_reset');
 
     // The reset link was emailed to the account's address, so spending it
     // proves the address as the verification link would: a registrant who
@@ -3582,9 +3628,11 @@ async function completePasswordReset(
   // the failure is NOT re-thrown — the reset token is single-use and already
   // consumed, so the caller must still complete the success path (the
   // redirect to the login page); the audit row carries the operator signal.
+  // A switched-off template does not throw: the send returns without sending,
+  // and the operator is told of that too.
   if (member.login_email) {
     try {
-      emailService.send({
+      const sent = emailService.send({
         template: 'password_reset_confirm',
         params: {},
         recipientEmail: member.login_email,
@@ -3594,11 +3642,17 @@ async function completePasswordReset(
         idempotencyKey: `pwresetconfirm:${consumed.tokenRowId}`,
         strict: true,
       });
+      if (sent.status === 'suppressed') {
+        alertResetMailFailure({
+          memberId: consumed.memberId,
+          reasonText:
+            'Password reset but its confirmation email is suppressed, so the member was not told.',
+          cause: 'password_reset_confirm template disabled',
+        });
+      }
     } catch (err) {
-      (isMember(consumed.memberId) ? recordOperationalError : logOperationalError)({
-        actionType: 'auth.password_reset_notification_failed',
-        entityType: 'member',
-        entityId: consumed.memberId,
+      alertResetMailFailure({
+        memberId: consumed.memberId,
         reasonText:
           'Password reset committed but confirmation-email enqueue failed.',
         cause: err,

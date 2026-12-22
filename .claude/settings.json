@@ -49,6 +49,7 @@
       "Bash(bash scripts/ci/assert_conventions.sh)",
       "Bash(bash scripts/ci/check_ci_parity.sh)",
       "Bash(bash scripts/test-targets.sh*)",
+      "Bash(bash .claude/bin/aws-read.sh:*)",
       "Bash(npm run test:e2e -- tests/e2e/*.spec.ts*)",
       "Bash(bash scripts/e2e/reclaim-e2e-ports.sh)",
       "Bash(gh issue edit -R \"$FOOTBAG_PRIVATE_REPO\":*)",
@@ -96,6 +97,7 @@
       "mcp__playwright__browser_close"
     ],
     "ask": [
+      "Edit(./.claude/bin/**)",
       "Bash(gh issue create:*)",
       "Bash(aws:*)",
       "Bash(terraform:*)",

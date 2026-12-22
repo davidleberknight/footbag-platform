@@ -193,6 +193,25 @@ describe('the operator-facing marker script', () => {
     expect(res.stdout).toContain('env file reversed, database reversed');
   });
 
+  it.each([
+    ['complete', 'reversed', /disagree .*destructive rebuild deploy refuses/],
+    ['reversed', 'complete', /disagree .*destructive rebuild deploy refuses/],
+    ['reversed', 'no-database', /env file's marker \(reversed\) decides alone: the destructive rebuild deploy is ALLOWED/],
+    ['reversed', 'unreadable', /env file's marker \(reversed\) decides alone: the destructive rebuild deploy is ALLOWED/],
+    ['complete', 'unreadable', /env file's marker \(complete\) decides alone: the destructive rebuild deploy refuses/],
+    ['unreadable', 'complete', /env file's marker .* could not be read.*cannot be told/],
+    ['unreadable', 'unreadable', /env file's marker .* could not be read.*cannot be told/],
+  ])('says what the rebuild deploy would do with env %s and database %s', (env_, db, said) => {
+    // Defect caught: a host whose live database could be replaced reported as
+    // protected, or two markers nobody could read reported as proved to agree.
+    const { env } = standInHost({ reply: `MARKER_ENV=${env_}\\nMARKER_DB=${db}\\n` });
+    const res = runOperator(['--target', 'staging', '--status'], env);
+    expect(res.status, res.stderr).toBe(0);
+    const closing = res.stderr.slice(res.stderr.indexOf('==== Closing report'));
+    expect(closing).toMatch(said);
+    expect(closing).not.toMatch(/both cutover markers/);
+  });
+
   it('refuses a move nobody confirmed at a terminal, sending no move', () => {
     // Defect caught: the destructive-deploy protection moved by a script or an
     // agent session with no person at a terminal.

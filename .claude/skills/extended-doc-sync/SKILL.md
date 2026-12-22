@@ -93,8 +93,7 @@ mechanical findings and the cards, so each question is asked from a small contex
   session, the page cited), is settled whatever its severity, and so is each mechanical
   finding. A settled finding is never asked, not even to ratify: it is applied, shown to the
   maintainer as literal BEFORE/AFTER, and recorded as a ruling naming the settling passage.
-  One that touches an IFPA document, wording members or visitors read, the harness,
-  `.github`, or a change of meaning or design is asked like an unsettled one. Every question
+  One the asking rule's "What needs approval" says to ask first is asked. Every question
   is its own message, one at a time, never a list. A tier B S3 finding is recorded and left for after
   launch, not asked.
 - Then each finding neither settles, S1 first, one at a time,

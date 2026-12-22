@@ -5,7 +5,8 @@
 # server and client code, email subjects and bodies) asks the human once, the prompt
 # saying that a human must approve this change to visible UI copy and naming the file,
 # each changed line before and after, and the new text. It passes silently when the
-# human already approved that text.
+# human already approved that text, and passes a short button or field label, or an
+# error's own literal, with an announcement.
 #
 # Wording is judged in whole units: a text node or visible attribute in a template, a
 # prose string literal in code. Only a unit the file did not already hold is new
@@ -177,7 +178,7 @@ const UI = '\\bui\\s+(copy|text|words?|wording|edits?)\\b';
 const grant = new RegExp('\\b(all|technical|approve[ds]?)\\b[^\\n.]{0,40}' + UI + '|' + UI + '[^\\n]{0,60}\\btechnical\\b', 'i');
 const withdraw = new RegExp('\\b(stop|revoke|withdraw|cancel)\\b[^\\n]{0,40}' + UI
   + '|\\b(no|not|don\'?t|do not|never)\\s+(to\\s+)?(approve|all)\\b[^\\n]{0,40}' + UI, 'i');
-let preApproved = false;
+let preApproved = null; // null: never granted or withdrawn
 for (const m of msgs) {
   if (m.plan) continue;
   if (withdraw.test(m.raw)) preApproved = false;
@@ -190,6 +191,19 @@ const more = (n) => (n > 6 ? ' (and ' + (n - 6) + ' more)' : '');
 if (preApproved) {
   process.stdout.write(JSON.stringify({ systemMessage: 'UI copy changed in ' + rel
     + ' under your pre-approval of UI wording. New text: '
+    + todo.slice(0, 6).map((u) => cap(u.raw)).join('; ') + more(todo.length) }) + '\n');
+  process.exit(0);
+}
+
+// Technical wording: every new unit is a short button or field label, or the literal an
+// error is built with, and appears nowhere else in the edited text. An explicit
+// withdrawal ("stop approving UI wording") puts it back to asking.
+const bare = (s) => kind === 'hbs' ? s.replace(/<(button|label)\b[^>]*>[\s\S]*?<\/\1>/gi, '\u0000')
+  : s.replace(/(\bnew [A-Za-z]*Error\(\s*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`)/g, '$1');
+const copy = new Set(afterParts.flatMap((p) => [...units(bare(p)).keys()]));
+if (preApproved !== false && todo.every((u) => !copy.has(u.k) && (kind === 'code' || u.words <= 8))) {
+  process.stdout.write(JSON.stringify({ systemMessage: 'Technical wording changed in ' + rel
+    + ' (a button, a field label or an error message), which needs no approval when it follows from a ruling. New text: '
     + todo.slice(0, 6).map((u) => cap(u.raw)).join('; ') + more(todo.length) }) + '\n');
   process.exit(0);
 }

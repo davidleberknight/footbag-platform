@@ -21,7 +21,8 @@
 # crr_finish ends the run, non-zero when any was an error.
 #
 # Two modes:
-#   stop    stop footbag.service, then run footbag-backup.service once. A
+#   stop    stop footbag.service, let a backup already running finish, then run
+#           footbag-backup.service once, so its copy is taken after the stop. A
 #           oneshot unit's start returns when its run has finished, and fails
 #           when the run failed, so its status is the backup's.
 #   resume  start footbag.service again, for a replacement that stopped before
@@ -41,6 +42,15 @@ case "${MODE:-}" in
     echo "== Stopping footbag.service, so nothing more is written"
     crr_run --errors "$SYSTEMCTL_ERRORS" --warnings "$SYSTEMCTL_WARNINGS" "stop footbag.service" -- \
       systemctl stop footbag || crr_finish
+    # Starting a unit whose run is under way only waits for that run, which may
+    # have copied the database before the stop. So a run in progress is let
+    # finish first, however it ends, and the one after it is the last backup.
+    if ! backup_state="$(systemctl show --property=ActiveState --value footbag-backup.service)" \
+       || [[ "$backup_state" == "activating" ]]; then
+      echo "== Letting the backup already running finish"
+      systemctl start footbag-backup.service \
+        || crr_warn "the backup already running when the site stopped did not finish cleanly; the one taken after it is the last backup"
+    fi
     echo "== Running one backup to completion"
     if ! crr_run --errors "$SYSTEMCTL_ERRORS" --warnings "$SYSTEMCTL_WARNINGS" "the last backup" -- \
         systemctl start footbag-backup.service; then

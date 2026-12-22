@@ -466,7 +466,8 @@ while IFS= read -r seg; do
   # Normalize leading read-only wrappers so the wrapped command is what gets vetted:
   #   timeout/nice/stdbuf/nohup/time -> strip the wrapper (and its own options) and
   #     vet the command it runs (`timeout 30 grep ...` is vetted on `grep`);
-  #   command -v/-V/-p X             -> a read-only lookup, so the segment is accepted;
+  #   command -v/-V X                -> a read-only lookup, so the segment is accepted;
+  #   command -p X                   -> runs X, so it is never accepted here;
   #   command CMD ...                -> runs CMD, so strip `command` and vet CMD.
   # Any wrapper option shape not parsed here leaves a non-command head that simply
   # fails the read-only check below -> a prompt, never an unsafe allow.
@@ -490,8 +491,9 @@ while IFS= read -r seg; do
       nohup|time) shift ;;
       command)
         case "${2:-}" in
-          -v|-V|-p) accept_segment=1; break ;;
-          *)        shift ;;
+          -v|-V) accept_segment=1; break ;;
+          -*)    exit 0 ;;
+          *)     shift ;;
         esac ;;
       *) break ;;
     esac

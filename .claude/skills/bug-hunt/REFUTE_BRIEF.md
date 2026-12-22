@@ -10,7 +10,8 @@ candidate claims. One with no probe is judged by its counterfactual: every consu
 control-flow path, middleware order and the absence path, not only the obvious caller.
 
 - `real`: the defect exists and has the claimed effect.
-- `not-real`: the code defeats it, the probe tests something else, or the effect is cosmetic.
+- `not-real`: the code defeats it, the probe tests something else, or it has no effect at all.
+  A small effect is still real.
 - `unverified`: you cannot settle it from the repository.
 
 Give each verdict with one verbatim quote, a line of code or of probe output, that decides it.

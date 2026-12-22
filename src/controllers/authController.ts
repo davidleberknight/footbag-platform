@@ -44,6 +44,7 @@ function buildLoginViewModel(opts: {
   passwordReset?: boolean;
   error?: string;
   fieldErrors?: Record<string, string>;
+  email?: string;
 }): PageViewModel<LoginContent> {
   return {
     seo: { title: 'Login', noindex: true },
@@ -54,6 +55,7 @@ function buildLoginViewModel(opts: {
       passwordReset: opts.passwordReset,
       error: opts.error,
       fieldErrors: opts.fieldErrors,
+      email: opts.email,
       turnstileSiteKey: config.turnstileSiteKey,
       captchaStubbed: config.captchaAdapter === 'stub',
     },
@@ -62,13 +64,30 @@ function buildLoginViewModel(opts: {
 
 function getLogin(req: Request, res: Response): void {
   if (req.isAuthenticated) {
-    res.redirect(303, `/members/${req.user!.slug}`);
+    // Someone who logged in from another tab still gets the page the link
+    // names, as logging in here would have given them; a registrant goes on
+    // with sign-up.
+    if (!req.isMember) {
+      res.redirect(303, nextPendingWizardHref(req.user!.userId));
+      return;
+    }
+    res.redirect(303, isLoginReturnTarget(req.query.returnTo)
+      ? req.query.returnTo
+      : `/members/${req.user!.slug}`);
+    return;
+  }
+  // Logging out returns to the page it was pressed on, and a page that needs a
+  // login sends the visitor here with its address. That page belonged to the
+  // session just ended, so whoever logs in next is not taken to it: they go to
+  // the home page, which shows the logged-out notice still waiting unread.
+  if (req.query.returnTo !== undefined && readFlash(req)?.kind === FLASH_KIND.LOGOUT) {
+    res.redirect(303, '/');
     return;
   }
   const returnTo = isLoginReturnTarget(req.query.returnTo) ? req.query.returnTo : undefined;
   res.render('auth/login', buildLoginViewModel({
     returnTo,
-    authReason: returnTo ? 'The content you are trying to reach requires an IFPA Member account.' : undefined,
+    authReason: returnTo ? 'Log in to continue.' : undefined,
     passwordReset: takeFlash(req, res, FLASH_KIND.PASSWORD_RESET) !== null,
   }));
 }
@@ -83,11 +102,13 @@ const loginForm = z.object({
 async function postLogin(req: Request, res: Response, next: NextFunction): Promise<void> {
   const parsed = parseFormBody(loginForm, req.body);
   const returnTo = parsed.ok ? parsed.data.returnTo : parsed.submitted.returnTo;
+  const typedEmail = parsed.ok ? parsed.data.email : parsed.submitted.email;
 
   const renderError = (msg: string, status = 200, fieldErrors?: Record<string, string>) => {
     res.status(status).render('auth/login', buildLoginViewModel({
       error: msg,
       fieldErrors,
+      email: typedEmail,
       returnTo: isLoginReturnTarget(returnTo) ? returnTo : undefined,
     }));
   };
@@ -112,7 +133,19 @@ async function postLogin(req: Request, res: Response, next: NextFunction): Promi
       const role = member.is_admin ? 'admin' : 'member';
       const memberSlug = member.slug ?? member.id;
       const isMember = memberOnboardingService.isOnboardingComplete(member.id);
-      const cookieValue = await createSessionJwt(member.id, role, member.password_version, isMember);
+      let cookieValue: string;
+      try {
+        cookieValue = await createSessionJwt(member.id, role, member.password_version, isMember);
+      } catch (jwtErr) {
+        // The signer is down: a passing outage, answered as one, and named for
+        // the operator because it stops every login.
+        logger.error('login: session issue failed', {
+          memberId: member.id,
+          error: jwtErr instanceof Error ? jwtErr.message : String(jwtErr),
+        });
+        renderServiceUnavailable(res);
+        return;
+      }
       issueSessionCookie(res, cookieValue, req, { archiveAccess: isMember });
       // The banner on the page we redirect to is the member's confirmation that
       // the sign-in worked, the counterpart of the one logout already shows.

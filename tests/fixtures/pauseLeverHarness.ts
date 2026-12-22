@@ -26,6 +26,7 @@ import { SPAWN_GUARD } from './spawnGuard';
 import { hostIdentityAnswer } from './hostIdentityStub';
 import { requireToolInCI } from './toolAvailability';
 import { insertSystemConfig } from './factories';
+import { LOCK_HOLDER, whileHostLockHeld } from './hostLock';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCHEMA = path.join(REPO_ROOT, 'database', 'schema.sql');
@@ -52,6 +53,8 @@ export interface LeverHarness {
   effective(): string;
   /** The case's host database, for a suite that seeds state the script then reads. */
   hostDbPath(): string;
+  /** The stand-in host's database operation lock. */
+  lockFile(): string;
   /** A fresh database for the next case. */
   reset(): void;
   dispose(): void;
@@ -139,6 +142,9 @@ export function pauseLeverHarness(scratch: string, script: string, configKey: st
     },
     hostDbPath() {
       return dbFile;
+    },
+    lockFile() {
+      return path.join(scratch, 'db-operation.lock');
     },
     reset() {
       fs.copyFileSync(template, dbFile);
@@ -287,6 +293,53 @@ export function describePauseLever(spec: PauseLeverSpec, makeScratch: (label: st
       expect(res.stderr).toContain('NOTE: using a stand-in for the ssh client');
       // A run against a stand-in database says so, or it reads as a real write.
       expect(res.stderr).toContain('NOTE: using a stand-in database file (FOOTBAG_HOST_DB_FILE)');
+    });
+
+    it('still pauses while a restore or a deploy holds the host, and warns the pause may be lost', async () => {
+      // Defect caught: the emergency stop refused because something else is
+      // running; or written, without a word, into a database that operation is
+      // about to replace, so sending or charging starts again unnoticed.
+      await whileHostLockHeld(h.lockFile(), () => {
+        const res = h.run(['--target', 'staging', '--pause', '--reason', 'stop', '--yes']);
+        expect(res.status, res.stderr).toBe(0);
+        expect(h.effective()).toBe('1');
+        expect(res.stdout).toContain(spec.pausedLine);
+        expect(res.stderr).toContain(`WARNING: ${LOCK_HOLDER} is running on this host`);
+        expect(res.stderr).toContain('--status');
+
+        // Already paused is no safer: the row is in the same database.
+        const again = h.run(['--target', 'staging', '--pause', '--reason', 'stop', '--yes']);
+        expect(again.status, again.stderr).toBe(0);
+        expect(again.stderr).toContain(`WARNING: ${LOCK_HOLDER} is running on this host`);
+      });
+      const free = h.run(['--target', 'staging', '--resume', '--reason', 'fixed', '--yes']);
+      expect(free.status, free.stderr).toBe(0);
+      expect(free.stderr).not.toContain('WARNING');
+    });
+
+    it('holds the host while it writes, so no restore can start under the write', () => {
+      // Defect caught: a lock tried and let go before the row is written, so a
+      // restore starting in between replaces the database with no warning.
+      const bin = path.join(path.dirname(h.lockFile()), 'bin');
+      const probe = path.join(bin, 'sqlite3');
+      const seen = path.join(path.dirname(h.lockFile()), 'lock-seen');
+      const real = spawnSync('bash', ['-c', 'command -v sqlite3'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout.trim();
+      fs.writeFileSync(probe, [
+        '#!/usr/bin/env bash',
+        // Given its SQL as an argument it reads no stdin, which is the stream
+        // still carrying the rest of the body.
+        `(( $# >= 2 )) && exec ${real} "$@"`,
+        'input="$(cat)"',
+        `[[ "$input" == *"INSERT INTO system_config"* ]] && { flock -n ${JSON.stringify(h.lockFile())} true && echo free > ${JSON.stringify(seen)} || echo held > ${JSON.stringify(seen)}; }`,
+        `exec ${real} "$@" <<<"$input"`,
+      ].join('\n'), { mode: 0o755 });
+      try {
+        const res = h.run(['--target', 'staging', '--pause', '--reason', 'stop', '--yes']);
+        expect(res.status, res.stderr).toBe(0);
+        expect(fs.readFileSync(seen, 'utf8').trim()).toBe('held');
+      } finally {
+        fs.rmSync(probe);
+      }
     });
 
     it('resumes with --yes, and reports the switch clear', () => {

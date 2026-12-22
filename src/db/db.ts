@@ -5027,12 +5027,12 @@ export const registration = {
     INSERT INTO members (
       id, slug,
       login_email, login_email_normalized, email_verified_at,
-      password_hash, password_changed_at,
+      password_hash, password_hash_version, password_changed_at,
       family_name, given_names, real_name, display_name, display_name_normalized,
       gender, bylaws_agreed_at,
       searchable,
       created_at, created_by, updated_at, updated_by, version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'registration', ?, 'registration', 1)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'registration', ?, 'registration', 1)
   `); },
 
   get setAdminFlagOnRegister() { return db.prepare(`
@@ -5094,6 +5094,16 @@ export const auth = {
     WHERE id = ?
       AND is_deceased = 0
       AND restricted_at IS NULL
+  `); },
+
+  // The account a reset link sets a new password on. A restricted account is
+  // included: the reset opens no session, and the restriction is shown to the
+  // person when they log in.
+  get findAccountToReset() { return db.prepare(`
+    SELECT login_email, password_version
+    FROM members_active
+    WHERE id = ?
+      AND is_deceased = 0
   `); },
 
   // A member's id by login address, for naming the member in a login lockout
@@ -5232,6 +5242,7 @@ export const auth = {
     UPDATE members
     SET
       password_hash         = ?,
+      password_hash_version = ?,
       password_version      = password_version + 1,
       password_changed_at   = ?,
       updated_at            = ?,
@@ -5413,6 +5424,18 @@ export const accountTokens = {
         updated_by = 'system',
         version    = version + 1
     WHERE id = ? AND used_at IS NULL AND expires_at > ?
+  `); },
+
+  // Ends a member's live, unused tokens of one type. The expiry moves and
+  // used_at stays empty, because a spent token may report its first outcome
+  // again and these had none.
+  get expireUnusedForMember() { return db.prepare(`
+    UPDATE account_tokens
+    SET expires_at = ?,
+        updated_at = ?,
+        updated_by = 'system',
+        version    = version + 1
+    WHERE member_id = ? AND token_type = ? AND used_at IS NULL AND expires_at > ?
   `); },
 };
 
@@ -15090,9 +15113,11 @@ export const symbolicGrammar = {
 
 let helperTransactionOpen = false;
 
+// SQLite ends the transaction itself on some failures, a full disk among them.
+// Rolling back again would throw, and that error would hide the real one.
 function rollbackHelperTransaction(): void {
   try {
-    db.exec('ROLLBACK');
+    if (db.inTransaction) db.exec('ROLLBACK');
   } finally {
     helperTransactionOpen = false;
   }
@@ -15189,8 +15214,11 @@ export function savepoint<T>(work: () => T): T {
     db.exec(`RELEASE ${name}`);
     return result;
   } catch (error) {
-    db.exec(`ROLLBACK TO ${name}`);
-    db.exec(`RELEASE ${name}`);
+    // The savepoint is already gone when SQLite ended the whole transaction.
+    if (db.inTransaction) {
+      db.exec(`ROLLBACK TO ${name}`);
+      db.exec(`RELEASE ${name}`);
+    }
     throw error;
   }
 }

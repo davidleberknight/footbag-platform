@@ -179,6 +179,9 @@ deny() {
 
 WHY="it is on the ask list, so it will stop at a permission prompt that cannot explain itself"
 SAY="Say in your message the exact command, what it changes, and why now, write the Bash description as that why, then reissue it on its own; it will prompt."
+if [ "$hit" = 'Bash(aws:*)' ]; then
+  SAY="For a read, use bash .claude/bin/aws-read.sh <service> <operation> [options] instead: it runs the reads on its list without a prompt, and can be piped. For any other call: $SAY"
+fi
 
 if [ "$parts" -gt 1 ]; then
   : > "$MARK"

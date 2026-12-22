@@ -75,10 +75,10 @@ const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, the
   const all = found.flatMap((f, i) => (f ? f.candidates.map((c) => ({ ...c, id: `${i}:${c.id}` })) : []))
   const notReached = found.flatMap((f) => (f ? f.units.filter((u) => u.status === 'not-reached').map((u) => u.file) : []))
   const questions = found.flatMap((f) => (f ? f.questions : []))
-  // A Low is not worth a refuter's tokens; it is kept with the Leads, marked unverified.
-  const refutable = (c) => c.confidence >= CONFIDENCE && c.severity !== 'Low'
+  // Every severity is refuted, because every verified bug is fixed.
+  const refutable = (c) => c.confidence >= CONFIDENCE
   const confident = all.filter(refutable)
-  const leads = all.filter((c) => !refutable(c)).map((c) => ({ ...c, verdict: c.severity === 'Low' ? 'low-unverified' : 'below-confidence' }))
+  const leads = all.filter((c) => !refutable(c)).map((c) => ({ ...c, verdict: 'below-confidence' }))
 
   phase('Refute')
   const pools = []

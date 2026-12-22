@@ -5,7 +5,8 @@
 # Asks before anything that reaches AWS. Claude never touches AWS infrastructure
 # on its own judgement, so this hook prompts for every invocation rather than
 # classifying reads as safe: an approval is per-command and is never cached into
-# an allow rule.
+# an allow rule. The one exception is .claude/bin/aws-read.sh, which runs only
+# the reads on its own fixed list and refuses everything else.
 #
 # The reason this exists as a hook rather than a permission rule: a permission
 # rule matches the literal command prefix, and a wrapper script's name reveals
@@ -51,7 +52,7 @@ CMD_START='(^|[;&|`({]|&&|\|\|)[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*
 # with its options and assignments, `sudo`, `command`, `exec`, `nohup`, `time`
 # and `xargs` with their flags. `env -i aws ...` is an aws call, and without
 # these the guard read it as an argument and stayed silent.
-WRAPPERS='((env([[:space:]]+(-[A-Za-z-]*([[:space:]]+[A-Za-z_][A-Za-z0-9_]*)?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*))*|sudo([[:space:]]+-[A-Za-z]+)*|command|exec([[:space:]]+-[A-Za-z]+)*|nohup|time|xargs([[:space:]]+-[A-Za-z0-9]+)*)[[:space:]]+)*'
+WRAPPERS='((env([[:space:]]+(-[A-Za-z-]*([[:space:]]+[A-Za-z_][A-Za-z0-9_]*)?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*))*|sudo([[:space:]]+-[A-Za-z]+)*|command([[:space:]]+(-p|--))*|builtin|exec([[:space:]]+-[A-Za-z]+)*|nohup|time|xargs([[:space:]]+-[A-Za-z0-9]+)*)[[:space:]]+)*'
 
 # A search over a body or command reads a here-string, never a pipe: `grep -q`
 # exits at its first match, the writer then dies of SIGPIPE, and pipefail turns
@@ -429,6 +430,11 @@ command_candidates() {
       env)
         case "$t" in -*) return 2 ;; esac
         state="head" ;;
+      # `command grep p x.sh` reads the script; `command bash x.sh` runs it. The
+      # word after `command` and its flags is judged as any other command head.
+      cmd)
+        case "$t" in -*) continue ;; esac
+        state="head" ;;
     esac
     case "$state" in
       head)
@@ -440,7 +446,8 @@ command_candidates() {
           # Runners whose own options come first and whose arguments then run
           # (`timeout 5 bash x.sh`, `nice -n 5 x.sh`, `flock f bash x.sh`):
           # any script path among those arguments counts.
-          command|builtin|time|timeout|nice|setsid|ionice|stdbuf|flock|parallel|watch|chrt|taskset|busybox|unbuffer|strace|ltrace|valgrind)
+          command|builtin) state="cmd" ;;
+          time|timeout|nice|setsid|ionice|stdbuf|flock|parallel|watch|chrt|taskset|busybox|unbuffer|strace|ltrace|valgrind)
             state="args" ;;
           bash|sh|zsh|dash|ksh|source|.) state="interp" ;;
           *.sh) printf '%s\n' "$t"; state="done" ;;
@@ -496,6 +503,15 @@ while IFS= read -r candidate; do
     *.sh) ;;
     *) continue ;;
   esac
+  # The listed-reads script passes only as this checkout's own copy: after a
+  # directory change the same text can name a different file.
+  if [ "$rel" = .claude/bin/aws-read.sh ]; then
+    if [ "$rel" -ef "${CLAUDE_PROJECT_DIR:-.}/.claude/bin/aws-read.sh" ] \
+      && ! grep -Eq '(^|[^A-Za-z0-9_./-])(cd|pushd|popd)([^A-Za-z0-9_-]|$)' <<<"$COMMAND"; then
+      continue
+    fi
+    ask "This runs .claude/bin/aws-read.sh after a directory change or from another checkout, so it may not be the reviewed script. Approve only if you want this file to reach AWS now."
+  fi
   if scan_script "$rel" 1; then
     ask "Script '$rel' reaches AWS (its body, or a script or npm script it invokes, calls the aws CLI or Terraform against the account or remote state). Claude runs no AWS operation without explicit per-invocation approval; a script's name does not show what it touches, so approve only if you want this to run now."
   fi

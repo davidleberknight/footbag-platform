@@ -23,10 +23,12 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { isoFromNow } from '../fixtures/clock';
+import { LOCK_HOLDER, whileHostLockHeld } from '../fixtures/hostLock';
 
 const REPO = process.cwd();
 const REMOTE_HALF = join(REPO, 'scripts/internal/reclaim-host-disk-remote.sh');
 const REPORT_LIB = join(REPO, 'scripts/lib/closing-report-remote.sh');
+const LOCK_LIB = join(REPO, 'scripts/lib/host-db-lock-remote.sh');
 const PRUNE_LIB = join(REPO, 'scripts/internal/prune-db-copies.sh');
 const SCRIPT = join(REPO, 'scripts/reclaim-host-disk.sh');
 
@@ -72,13 +74,17 @@ afterEach(() => removeScratch(work));
 
 const calls = () => (existsSync(callLog) ? readFileSync(callLog, 'utf8').split('\n').filter(Boolean) : []);
 
+/** The stand-in host's database operation lock, inside the case's own directory. */
+const lockFile = () => join(work, 'db-operation.lock');
+
 function runRemote(env: NodeJS.ProcessEnv) {
   const res = spawnSync('bash', [], {
-    input: [REPORT_LIB, PRUNE_LIB, REMOTE_HALF].map((f) => readFileSync(f, 'utf8')).join('\n'),
+    input: [REPORT_LIB, LOCK_LIB, PRUNE_LIB, REMOTE_HALF].map((f) => readFileSync(f, 'utf8')).join('\n'),
     encoding: 'utf8',
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH ?? ''}`,
+      HOST_DB_LOCK_FILE: lockFile(),
       DB_DIR: dbDir,
       DATA_DIR: work,
       PRUNE_NOW_EPOCH: NOW_EPOCH,
@@ -137,6 +143,22 @@ describe('the root-side body', () => {
     expect(res.out).toMatch(/---FOOTBAG-PROBLEM--- ERROR dangling images: exit 1: Error response from daemon: stand-in refusal/);
     expect(calls()).toContain('docker builder prune -af');
     expect(existsSync(join(dbDir, OLD))).toBe(false);
+  });
+
+  it('removes nothing while a restore or a deploy holds the host, and still reports', async () => {
+    // Defect caught: the set-aside copy a running restore would fall back to,
+    // or the images a running deploy just loaded, deleted from under it.
+    await whileHostLockHeld(lockFile(), () => {
+      const res = runRemote({ APPLY: '1' });
+      expect(res.status).toBe(1);
+      expect(res.out).toContain(`another database operation is running on this host (${LOCK_HOLDER})`);
+      expect(calls().filter((c) => /prune|vacuum/.test(c))).toEqual([]);
+      expect(existsSync(join(dbDir, OLD))).toBe(true);
+
+      const report = runRemote({ APPLY: '0' });
+      expect(report.status, report.out).toBe(0);
+      expect(report.out).toMatch(/report only: nothing was removed/);
+    });
   });
 
   it('refuses an APPLY that is neither 0 nor 1, before touching anything', () => {
@@ -241,6 +263,7 @@ describe('the operator half', () => {
     expect(report.stream![1]).toBe('APPLY=0');
     const sent = report.stream!.join('\n');
     expect(sent).toContain('prune_db_copies() {');
+    expect(sent).toContain('host_db_lock() {');
     expect(sent).toContain('Root-side body of scripts/reclaim-host-disk.sh');
     expect(report.out).toMatch(/nothing removed on staging/);
 

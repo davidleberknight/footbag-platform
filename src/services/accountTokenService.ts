@@ -8,6 +8,8 @@
  *     `consumeIfUnusedInTx` variant composed inside a caller transaction so
  *     a rolled-back caller write un-consumes the token
  *   - Non-consuming lookup (`peekToken`) for pre-flight rendering
+ *   - Cancelling a member's unused tokens of one type (`cancelUnusedInTx`),
+ *     composed inside the caller transaction that makes them obsolete
  *
  * Does not own:
  *   - Token delivery (callers enqueue the email carrying the raw token)
@@ -239,10 +241,21 @@ export function hasFreshQueuedToken(
   ) !== undefined;
 }
 
+/**
+ * Cancel every unused token of one type the member still holds, for use inside
+ * the caller's transaction so the cancelling commits or rolls back with the
+ * change that made the tokens obsolete. A cancelled token reads as expired.
+ */
+export function cancelUnusedInTx(memberId: string, tokenType: AccountTokenType): void {
+  const nowIso = new Date().toISOString();
+  accountTokens.expireUnusedForMember.run(nowIso, nowIso, memberId, tokenType, nowIso);
+}
+
 export const accountTokenService = {
   issueToken,
   consumeToken,
   consumeIfUnusedInTx,
+  cancelUnusedInTx,
   peekToken,
   findSpentToken,
   hasFreshQueuedToken,

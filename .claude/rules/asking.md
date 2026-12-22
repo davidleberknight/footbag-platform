@@ -1,7 +1,8 @@
 # Asking rule
 
-Single home for putting questions to the human and for running an approved plan. Approving
-documentation edits is `.claude/rules/doc-edits.md`. Skills link here, never restate.
+Single home for what needs approval, for putting questions to the human and for running an
+approved plan. How a document edit is asked for and shown is `.claude/rules/doc-edits.md`.
+Skills link here, never restate.
 
 ## What is worth asking
 
@@ -12,6 +13,30 @@ asks how to implement what the intent already fixes. When the governing passage 
 or has no success criterion, and the sources cannot settle it, go back to first principles and ask
 in those terms: what is this person trying to do and why, or why is the system shaped this way,
 with a recommended answer.
+
+## What needs approval
+
+A human ruling approves every edit that follows directly from it.
+
+**No ask.** Make the change and show it as literal BEFORE/AFTER, naming what settles it:
+
+- Technical wording (a button, label, error or notice saying what a control does or what
+  happened) that follows directly from a ruling, a recorded decision or an approved fix.
+- A document, rule, skill or comment edit that a ruling requires, or that corrects a technical
+  fact the sources settle.
+- Building what a story, a design decision or a ruling already approves.
+
+**Ask first,** however certain the answer looks:
+
+- New functionality or a new technology (a library, tool or outside service), even where it
+  would serve a finding or an approved fix.
+- Website prose, and any message to users, email included, that is not both technical and
+  directly required.
+- A document edit that sets or changes intent or a decision nobody has ruled on.
+- The literal text of any edit to an IFPA governing document, `.github/`, a hook, settings or
+  permissions.
+
+The live site, money, sign-in, private data and git keep their own rules. If unsure, ask.
 
 ## Resolve before asking
 
@@ -49,8 +74,8 @@ ratifies text you drafted is not primary grounding: trace any new surface (route
 flag) to a user story, a governance document, or an explicit human decision, and never build
 feature-scale work inside a fix or remediation batch.
 
-Bright line: never reverse a design decision without asking. A disagreement between code, a code
-comment, a document and the intent that is not own-change settled drift (`doc-edits.md`) always
+Bright line: never reverse a design decision without a ruling. A disagreement between code, a code
+comment, a document and the intent that "What needs approval" does not let Claude correct always
 goes to the human, never settled silently, with one recommended answer derived from the intent
 down: the functional requirements and the architecture that supports them first; then the design
 decisions, probably right but possibly stale; then the code, never the default winner. Read-only
@@ -86,7 +111,7 @@ scrolling back or decoding a label. Before any message containing "?":
 5. Explain before any approval prompt. Before a command that an ask rule or an ask-returning hook
    gates, say in the message what it runs and why, write the Bash description as that why, and
    run it as its own call with no trailing plumbing. Before editing user-facing text in any medium
-   (a page, an email, anything a visitor or member reads), show the literal BEFORE/AFTER in the
+   that "What needs approval" puts to the human, show the literal BEFORE/AFTER in the
    message or in a plan the human approves, and ask for a yes; the session pre-approval of UI
    wording may stand in for that yes, and Claude still shows each change.
 6. Propose any surgical edit as literal BEFORE/AFTER text with enough context to locate it, and
@@ -120,6 +145,6 @@ Re-gate only for a real reason:
 - A new material decision the plan did not anticipate, or a finding that contradicts the plan's premise or makes the work materially larger or different than approved.
 - Finished UI work: have the human review the new or changed UI visually, giving them `./run_dev.sh` to start it (or starting it if they ask); discuss significant visual changes before building them.
 - Destructive, irreversible, or outward-facing actions (deleting data, overwriting, retiring resources, sending mail, deploying), behind one consolidated approval per batch, never many prompts. Exception: when a plan or runbook names its own per-step approval points (an arming table's approver column, a phase marked "each its own approval"), those override the batch default; ask at each named point, and never treat one go for a sequence as consent to every irreversible step inside it.
-- Editing canonical docs, `.claude` or `.github` (under `.claude/rules/doc-edits.md`, so own-change settled drift and an edit a pre-approval in force covers need no re-gate), or user-facing wording the approved plan did not show literally and no session pre-approval covers.
+- Anything "What needs approval" says to ask first, unless the approved plan showed it literally or a pre-approval in force covers it.
 - A design, redesign, or remediation task starts with diagnosis: establish the current state and get the problem set ratified before proposing fixes. Plan approval is not blanket consent to mutate canonical docs.
 - On a review or audit punch-list, apply the best fix and show the diff without asking per item; pause only for a genuine design choice, a destructive or outward-facing action, a scope change, or anything touching AWS or production.

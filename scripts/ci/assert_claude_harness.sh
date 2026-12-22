@@ -3,8 +3,9 @@
 # settings.json) is production configuration, so CI verifies it stays internally
 # consistent the same way it verifies code. A dangling skill reference, an unwired
 # or non-executable hook, invalid settings JSON, a reference to a deleted doc, an
-# explicit-only skill that can still auto-fire, an oversized skill body, or a
-# broadly-allowed sqlite3 all ship silently otherwise.
+# explicit-only skill that can still auto-fire, an oversized skill body, a
+# broadly-allowed sqlite3, or an AWS command allowed beyond the listed-reads
+# script all ship silently otherwise.
 #
 # This is the must-have subset. Each check runs independently and the script
 # aggregates failures so one run reports every problem, then exits non-zero if any
@@ -105,6 +106,13 @@ harness_md() {
     find .claude -name '*.md'
   } | sort -u
 }
+
+# --- The listed AWS reads: the only allowed AWS entry, and its file asks before an edit ---
+if [ "$(jq -c '[.permissions.allow[] | select(test("aws"; "i") or test("[.]claude/bin"))]' "$SETTINGS")" != '["Bash(bash .claude/bin/aws-read.sh:*)"]' ] \
+  || ! jq -e '.permissions.ask | (index("Bash(aws:*)") != null) and (index("Edit(./.claude/bin/**)") != null)' "$SETTINGS" >/dev/null; then
+  echo "[harness] FAIL: settings.json must allow exactly .claude/bin/aws-read.sh for AWS, and ask for every bare aws command and every edit under .claude/bin" >&2
+  fail=1
+fi
 
 # --- Check 1: settings.json is valid JSON ---
 if jq empty "$SETTINGS" >/dev/null 2>&1; then
@@ -259,7 +267,7 @@ while IFS= read -r ref; do
   [ -n "$ref" ] || continue
   [ -e "$ref" ] || missing_refs="${missing_refs}  ${ref}"$'\n'
 done < <(harness_md | xargs grep -rhoE \
-  '\.claude/(rules|skills|hooks|agents)/[A-Za-z0-9_/.-]+\.(md|sh)' \
+  '\.claude/(rules|skills|hooks|agents|bin)/[A-Za-z0-9_/.-]+\.(md|sh)' \
   2>/dev/null | sort -u)
 if [ -n "$missing_refs" ]; then
   echo "[harness] FAIL: harness file(s) reference a path that does not exist:" >&2

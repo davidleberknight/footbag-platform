@@ -1531,15 +1531,22 @@ fi
 
 echo "== Reinstalling systemd service units..."
 cp "$LIVE_DIR/ops/systemd/footbag.service" /etc/systemd/system/
-# The backup unit and its timer ship in the same release tree and carry their
-# own sandboxing, so they are reinstalled here too. Previously only the main
-# unit was refreshed, which left a changed backup unit sitting unapplied on the
-# host until someone remembered to copy it by hand.
+# The backup and restore-test units and their timers ship in the same release
+# tree and carry their own sandboxing, so they are reinstalled here too: a
+# changed one would otherwise sit unapplied on the host until someone remembered
+# to copy it by hand. Copying the restore test enables nothing; its install
+# script does that.
 if [[ -f "$LIVE_DIR/ops/systemd/footbag-backup.service" ]]; then
   cp "$LIVE_DIR/ops/systemd/footbag-backup.service" /etc/systemd/system/
 fi
 if [[ -f "$LIVE_DIR/ops/systemd/footbag-backup.timer" ]]; then
   cp "$LIVE_DIR/ops/systemd/footbag-backup.timer" /etc/systemd/system/
+fi
+if [[ -f "$LIVE_DIR/ops/systemd/footbag-restore-test.service" ]]; then
+  cp "$LIVE_DIR/ops/systemd/footbag-restore-test.service" /etc/systemd/system/
+fi
+if [[ -f "$LIVE_DIR/ops/systemd/footbag-restore-test.timer" ]]; then
+  cp "$LIVE_DIR/ops/systemd/footbag-restore-test.timer" /etc/systemd/system/
 fi
 cp "$LIVE_DIR/ops/systemd/footbag-container-monitor.service" /etc/systemd/system/
 cp "$LIVE_DIR/ops/systemd/footbag-container-monitor.timer" /etc/systemd/system/

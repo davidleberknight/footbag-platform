@@ -4,7 +4,8 @@
 # "defer" means the hook stays silent (exit 0, no decision) and the normal
 # permission flow decides. Aggregates failures and exits non-zero if any fixture
 # mismatches. Covers the Bash-command guards (command-style events), the Edit/Write
-# secret-file guard (file_path-style events), and the Stop-hook question gate.
+# secret-file guard (file_path-style events), the Stop-hook question gate, and what
+# the listed AWS reads script accepts and refuses.
 set -uo pipefail
 # Reaches no AWS, and is cut off from it before anything runs: the fixtures name
 # the aws CLI as data in every case they feed the AWS-reach guard, and this is
@@ -408,6 +409,21 @@ expect_wording "$(uw_edit src/services/clubService.ts "'Join this club'" "'Becom
 expect_wording "$(uw_edit src/services/clubService.ts "'Join this club'" "'Become a member'")" "$(uw_claude "User has approved your plan. $uw_pl")" ask
 # A plan never grants or ends the pre-approval of UI wording, even when it quotes the phrase.
 expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_plan_call p1 'approve all technical UI wording')"$'\n'"$(uw_plan_result p1 'approve all technical UI wording')" ask
+# Technical wording passes unasked and is announced: a short button or field label, and the
+# literal an error is built with. The same words as page copy, a long label, an edit that
+# also adds page copy, and any of these after a withdrawal still ask.
+expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" "" defer
+expect_wording "$(uw_edit "$V" '<p>Closed now</p>' '<label for="c">Club country</label>')" "" defer
+expect_wording "$(uw_edit src/services/clubService.ts 'return {' "if (!n) throw new ValidationError('Enter the club name.'); return {")" "" defer
+expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button><p>Find a club</p>')" "" ask
+expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button><p>We love new players.</p>')" "" ask
+expect_wording "$(uw_edit "$V" '<p>Closed now</p>' '<label>I agree that my name and photo may be shown to every visitor</label>')" "" ask
+expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" "$(uw_human 'stop approving UI wording')" ask
+uw_out="$(jq -cn --argjson i "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" '{tool_input:$i,transcript_path:"",session_id:"s1"}' | ".claude/hooks/$H")"
+case "$(printf '%s' "$uw_out" | jq -r '.systemMessage')" in
+  *'New text: "Find a club"'*) : ;;
+  *) echo "[hooks] FAIL ($H): technical wording passed without being announced" >&2; fail=1 ;;
+esac
 # Out of scope: tests and docs defer.
 expect_file "$H" "$uw_dir/tests/x.test.ts" defer
 # Fails to ask, never to deny or to an error exit.
@@ -936,6 +952,91 @@ expect "$H" 'bash scripts/ci/test_hooks.sh' defer
 expect "$H" 'bash scripts/deploy-to-aws.sh' ask
 expect "$H" 'bash scripts/rotate-operator-key.sh' ask
 
+# `command` in front of a reader still only reads; in front of anything that runs
+# a script it still asks.
+expect "$H" "command grep -n 'footbag.db' scripts/test-smoke.sh | head" defer
+expect "$H" 'command cat scripts/test-smoke.sh' defer
+expect "$H" 'command bash scripts/test-smoke.sh' ask
+expect "$H" 'command -p bash scripts/test-smoke.sh' ask
+expect "$H" 'command scripts/test-smoke.sh' ask
+expect "$H" 'command env A=1 bash scripts/test-smoke.sh' ask
+expect "$H" "command eval 'bash scripts/test-smoke.sh'" ask
+expect "$H" 'command cat scripts/test-smoke.sh | bash' ask
+
+expect "$H" 'builtin command bash scripts/test-smoke.sh' ask
+expect "$H" 'command -p aws s3 ls' ask
+expect "$H" 'builtin command aws s3 ls' ask
+
+# The listed-reads script passes; anything reaching AWS beside it still asks, and
+# so does the same name reached from another directory.
+expect "$H" 'true && cd /tmp && bash .claude/bin/aws-read.sh kms list-aliases' ask
+expect "$H" 'bash .claude/bin/aws-read.sh cloudwatch describe-alarms' defer
+expect "$H" 'bash .claude/bin/aws-read.sh kms list-aliases | jq .' defer
+expect "$H" 'bash .claude/bin/aws-read.sh kms list-aliases; aws s3 rm s3://x' ask
+expect "$H" 'bash .claude/bin/aws-read.sh kms list-aliases && bash scripts/test-smoke.sh' ask
+expect "$H" 'bash .claude/bin/aws-read.sh kms list-aliases --query "$(aws s3 ls)"' ask
+
+# expect_read <run|refuse> <args...>: whether the listed-reads script accepts a
+# call. A fake aws stands first on PATH, so an accepted call reaches nothing.
+READ_STUB="$(mktemp -d)"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo "RAN profile=$AWS_PROFILE tz=$TZ endpoint=${AWS_ENDPOINT_URL_S3-none} $*"' > "$READ_STUB/aws"
+chmod +x "$READ_STUB/aws"
+expect_read() {
+  local want="$1" out got=neither
+  shift
+  out="$(env AWS_ENDPOINT_URL_S3=http://x PATH="$READ_STUB:$PATH" \
+    bash .claude/bin/aws-read.sh "$@" 2>&1)" || true
+  case "$out" in
+    "RAN profile=$AWS_PROFILE tz=UTC endpoint=none $*") got=run ;;
+    'aws-read: refused'*) got=refuse ;;
+  esac
+  if [ "$got" != "$want" ]; then
+    echo "[hooks] FAIL (aws-read.sh): want $want, got $got: $*" >&2
+    fail=1
+  fi
+}
+expect_read run cloudwatch describe-alarms --query "MetricAlarms[?StateValue=='ALARM'] | [0]"
+expect_read run s3api list-objects-v2 --bucket footbag-staging-snapshots --prefix routine/
+expect_read run sqs get-queue-attributes --queue-url https://sqs.us-east-1.amazonaws.com/1/q
+expect_read run logs describe-metric-filters --filter-name-prefix x
+# Every listed operation is named as a read.
+if grep -oE "'[a-z0-9]+ [a-z0-9-]+'" .claude/bin/aws-read.sh \
+  | grep -vE "^'[a-z0-9]+ (get|list|describe|head|simulate)-"; then
+  echo "[hooks] FAIL (aws-read.sh): the operations above are not reads" >&2
+  fail=1
+fi
+# Changes, secrets, credentials, member data and log content.
+expect_read refuse cloudfront get-distribution-config --distribution-id x
+expect_read refuse cloudfront list-distributions
+expect_read refuse cloudfront get-invalidation --distribution-id x
+expect_read refuse s3api head-object --bucket footbag-staging-media --key x
+expect_read refuse sqs get-queue-attributes --queue-url https://sqs.us-east-1.example.com/1/q
+expect_read refuse s3 rm s3://x
+expect_read refuse iam create-user --user-name x
+expect_read refuse ssm get-parameter --name x
+expect_read refuse secretsmanager get-secret-value --secret-id x
+expect_read refuse kms decrypt
+expect_read refuse sts assume-role
+expect_read refuse lightsail get-instance-access-details --instance-name x
+expect_read refuse lambda get-function --function-name x
+expect_read refuse cloudfront get-distribution --id x
+expect_read refuse s3api get-object --bucket footbag-staging-snapshots --key x out
+expect_read refuse s3api list-objects-v2 --bucket footbag-staging-media
+expect_read refuse s3api list-objects-v2 --bucket footbag-staging-snapshots --bucket=footbag-staging-media
+expect_read refuse logs filter-log-events --log-group-name x
+expect_read refuse sqs receive-message --queue-url https://sqs.us-east-1.amazonaws.com/1/q
+expect_read refuse sns list-subscriptions
+# Options that redirect the call, load its input, change identity or read a file.
+expect_read refuse --endpoint-url http://x sts get-caller-identity
+expect_read refuse iam list-roles --endpoint-url=x
+expect_read refuse iam list-roles --endpoint x
+expect_read refuse iam list-roles --cli-input-json '{}'
+expect_read refuse iam list-roles --profile other
+expect_read refuse iam list-roles --debug
+expect_read refuse iam get-role --role-name file:///etc/hostname
+rm -rf "$READ_STUB"
+
 H=guard-readonly-bash.sh
 
 # Writes hidden behind read-only command heads are denied with the rewrite named, never
@@ -1326,6 +1427,10 @@ expect "$H" 'echo "rm -rf /tmp/x"' defer
 expect "$H" 'grep -rn rm src/' defer
 
 H=allow-readonly-bash.sh
+# `command -p X` runs X; only the lookup flags read.
+expect "$H" 'command -p rm -rf docs' defer
+expect "$H" 'command -p aws s3 ls' defer
+expect "$H" 'command -v node' allow
 
 # Plain read-only commands, pipelines, and loops auto-approve.
 expect "$H" 'grep -rn "foo" src/' allow
@@ -2026,6 +2131,9 @@ gate_tmp="$(mktemp -d)"
 expect_gate s1 'npm run test:persona-crawl' deny 'Say in your message the exact command, what it changes, and why now'
 expect_gate s1 'npm run test:persona-crawl' defer
 expect_gate s2 'npm run test:persona-crawl' deny
+# A bare aws command is pointed at the listed-reads script; the script is not gated.
+expect_gate s2 'aws kms list-aliases' deny '.claude/bin/aws-read.sh'
+expect_gate s2 'bash .claude/bin/aws-read.sh kms list-aliases' defer
 # Every Bash ask rule is gated, and each distinct command is explained once: a second
 # command matching the same rule is denied again, its own reissue falls through.
 expect_gate s8 'mv a.txt b.txt' deny 'PERMISSION GATE'
