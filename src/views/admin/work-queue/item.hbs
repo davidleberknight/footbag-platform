@@ -11,9 +11,17 @@
   <dl class="club-detail-meta">
     {{#each content.facts}}
       <dt>{{label}}</dt>
-      <dd>{{value}}</dd>
+      <dd{{#if keepsLines}} class="broadcast-body"{{/if}}>{{value}}</dd>
     {{/each}}
   </dl>
+
+  {{! A closed item: what it was and whom it concerned, and nothing to act on. }}
+  {{#with content.closed}}
+  <section>
+    {{#if what}}<p>{{what}}</p>{{/if}}
+    {{> work-queue-subject}}
+  </section>
+  {{/with}}
 
   {{#with content.item}}
   <div class="work-queue-item">
@@ -23,21 +31,7 @@
       <p>{{@root.content.brief.why}}</p>
       <p>{{@root.content.brief.todo}}</p>
     {{/if}}
-    {{#if entityDisplayName}}
-      <p class="card-meta">
-        Concerns {{#if entityHref}}<a href="{{entityHref}}">{{entityDisplayName}}</a>{{else}}{{entityDisplayName}}{{/if}}
-        {{#if memberRecordHref}}
-          &middot; <a href="{{memberRecordHref}}">Member Record</a>
-        {{/if}}
-      </p>
-    {{/if}}
-    {{#if entityReference}}
-      {{#if entityReference.href}}
-        <p class="card-meta">{{entityReference.label}} <a href="{{entityReference.href}}">{{entityReference.text}}</a></p>
-      {{else}}
-        <p class="card-meta">{{entityReference.label}} {{entityReference.text}}</p>
-      {{/if}}
-    {{/if}}
+    {{> work-queue-subject}}
   </section>
 
   <section>

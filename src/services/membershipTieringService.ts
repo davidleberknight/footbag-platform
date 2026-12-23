@@ -13,6 +13,8 @@
  *     daily sweep that finds administrators who can no longer serve (story
  *     SYS_Detect_Admin_Loss)
  *   - `getTierStatus(memberId)` -- the sole authoritative membership-tier read path
+ *   - `paymentGrantedTier(paymentId)` -- whether one payment granted a tier,
+ *     read from the ledger row linked to it
  *   - `tierBadgeShort(tierStatus)` -- the one home for the row-level tier badge
  *     label, so the club roster, member search and media uploader credit cannot
  *     drift apart on what a tier is called in a list
@@ -404,6 +406,15 @@ function requireAdminRoleReason(reason: string): string {
  */
 export function getTierStatus(memberId: string): TierStatus {
   return getCurrent(memberId);
+}
+
+/**
+ * Whether this payment granted a membership tier, read from the ledger row the
+ * grant linked to it. The member's tier today cannot answer: it may have come
+ * from somewhere else, and a later purchase or change moves it.
+ */
+export function paymentGrantedTier(paymentId: string): boolean {
+  return memberTier.findGrantForPayment.get(paymentId) !== undefined;
 }
 
 /**

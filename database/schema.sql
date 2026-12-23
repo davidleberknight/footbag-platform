@@ -2642,6 +2642,9 @@ CREATE TABLE members (
   personal_data_purged_at   TEXT,
 
   first_competition_year INTEGER,
+  -- The year the member gave, set aside when a claimed competition record's
+  -- older year replaced it, so undoing the claim can put it back.
+  claim_replaced_first_competition_year INTEGER,
   show_competitive_results INTEGER NOT NULL DEFAULT 1 CHECK (show_competitive_results IN (0,1)),
   -- Defaults on, matching its sibling above: the stories say entering a first
   -- competition year is what makes "Competing since" appear, and clearing the

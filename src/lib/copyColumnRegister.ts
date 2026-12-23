@@ -418,8 +418,9 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
       'hof_inducted_year', 'is_bap', 'bap_inducted_year', 'is_deceased', 'deceased_at',
       'restricted_at', 'restricted_by', 'restriction_reason', 'restricted_until',
       'deletion_requested_at', 'deletion_grace_expires_at', 'personal_data_purged_at',
-      'first_competition_year', 'show_competitive_results', 'show_first_competition_year',
-      'show_gender', 'legacy_member_id', 'legacy_user_id', 'legacy_email', 'ifpa_join_date',
+      'first_competition_year', 'claim_replaced_first_competition_year',
+      'show_competitive_results', 'show_first_competition_year', 'show_gender',
+ 'legacy_member_id', 'legacy_user_id', 'legacy_email', 'ifpa_join_date',
       'birth_date', 'street_address', 'postal_code', 'legacy_is_admin', 'historical_person_id',
       'bylaws_agreed_at'],
     drop: {

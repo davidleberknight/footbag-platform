@@ -6,15 +6,18 @@
  * and nothing else, so a repeat pass is a no-op and the first pass after an
  * outage catches every job up; one failing job never stops the rest; each job's
  * run rows are pruned past its own retention while its last success is always
- * kept; and the heartbeat line names the overdue jobs, the signal the missed-run
- * alarm reads.
+ * kept; the heartbeat line names the overdue jobs, the signal the missed-run
+ * alarm reads; and no job ever starts a charge, because the payment provider
+ * alone bills a yearly gift.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
-import { insertMember, insertSystemConfig, insertSystemJobRun } from '../fixtures/factories';
+import {
+  insertMember, insertPayment, insertRecurringDonationSubscription, insertSystemConfig, insertSystemJobRun,
+} from '../fixtures/factories';
 import { REPO_ROOT } from '../fixtures/sourceTree';
 import { expectLoggedError } from '../setup-env';
 import { cadenceMs } from '../../src/lib/jobSchedule';
@@ -334,5 +337,80 @@ describe('the heartbeat', () => {
     expect(registry.listOverdueJobs(NOW, pastLongestLimit))
       .toEqual(registry.JOBS.map((job) => job.name));
     expect(registry.listOverdueJobs(NOW, NOW)).toEqual([]);
+  });
+});
+
+// Everything a job may ask of the payment provider: reads, and requests that
+// only ever end something. A request not named here could take money.
+const ASKS_THAT_TAKE_NO_MONEY = [
+  'loadedCredentialMode', 'resolveCredentialMode', 'openCheckoutUrl',
+  'listPaymentIntents', 'listSubscriptions', 'retrieveSubscription', 'listInvoices', 'listRefunds',
+  'closeCheckoutSession', 'cancelSubscriptionNow', 'cancelSubscriptionAtPeriodEnd', 'deleteCustomer',
+];
+
+describe('what the scheduled jobs ask of the payment provider', () => {
+  // Defect caught: a scheduled job opens a checkout, starts a subscription,
+  // takes a charge or books a payment, so a member is charged by the platform's
+  // clock on top of the provider's own yearly billing.
+  it('no job starts a charge or books a payment, whatever gifts and checkouts are on file', async () => {
+    const payments = await import('../../src/adapters/paymentAdapter');
+    const { paymentService } = await import('../../src/services/paymentService');
+    const giver = 'jr_giver';
+    withDb((db) => {
+      insertMember(db, { id: giver, slug: giver, login_email: 'jr-giver@example.com' });
+      const paidUp = insertRecurringDonationSubscription(db, {
+        member_id: giver, status: 'active', started_at: daysBefore(400), created_at: daysBefore(400),
+      });
+      insertPayment(db, {
+        member_id: giver, payment_type: 'donation', amount_cents: 2500, created_at: daysBefore(400),
+        recurring_subscription_id: paidUp, stripe_invoice_id: 'in_jr_first_year',
+      });
+      insertRecurringDonationSubscription(db, {
+        member_id: giver, status: 'past_due', started_at: daysBefore(380), created_at: daysBefore(380), failure_count: 1,
+      });
+      insertPayment(db, {
+        member_id: giver, payment_type: 'donation', status: 'pending', created_at: daysBefore(2),
+        stripe_checkout_session_id: 'cs_jr_unpaid',
+      });
+    });
+    const paymentIds = () => withDb((db) => (db.prepare('SELECT id FROM payments').all() as { id: string }[]).map((r) => r.id));
+
+    // Every request reaching the provider, by name, whatever it is called.
+    const asked: string[] = [];
+    const provider = payments.createStubPaymentAdapter();
+    payments.setPaymentAdapterForTests(new Proxy(provider, {
+      get(target, name, receiver) {
+        const member = Reflect.get(target, name, receiver) as unknown;
+        if (typeof member !== 'function') return member;
+        return (...args: unknown[]) => {
+          asked.push(String(name));
+          return Reflect.apply(member, target, args) as unknown;
+        };
+      },
+    }));
+    try {
+      const before = paymentIds();
+      expect(before).toHaveLength(2);
+      const declared = registry.JOBS.map((job) => job.name).sort();
+      // The day after the unpaid checkout, and days across the year that follows,
+      // on which both gifts pass another anniversary.
+      for (const day of [0, 1, 45, 200, 370]) {
+        withDb((db) => db.prepare('DELETE FROM system_job_runs').run());
+        const { ran } = await registry.runDueJobs({ now: new Date(NOW.getTime() + day * DAY), reapExpiredMediaJobs: noReap });
+        expect([...ran].sort(), `every job runs on day ${day}`).toEqual(declared);
+      }
+      expect(asked, 'the jobs reach the provider that is watched').toContain('listSubscriptions');
+      expect([...new Set(asked)].filter((name) => !ASKS_THAT_TAKE_NO_MONEY.includes(name))).toEqual([]);
+      expect(paymentIds().filter((id) => !before.includes(id)), 'no payment appears').toEqual([]);
+
+      // Control: a gift opened by the member themselves is seen on both counts.
+      asked.length = 0;
+      await paymentService.startDonation(giver, 2500, null, false, null);
+      await paymentService.startDonation(giver, 2500, null, true, null);
+      expect(asked).toEqual(expect.arrayContaining(['createCheckoutSession', 'createSubscriptionCheckoutSession']));
+      expect(paymentIds().filter((id) => !before.includes(id))).toHaveLength(1);
+    } finally {
+      payments.resetPaymentAdapterForTests();
+    }
   });
 });

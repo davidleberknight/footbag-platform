@@ -821,7 +821,8 @@ Append-only ledger recording that an Active Player expiry notice was sent to a m
 
 #### Competition history
 
-- `first_competition_year` (`INTEGER`, nullable): the member's first competition year. Editable on profile edit and wizard personal-details task. Pre-populated from `historical_persons.first_year` when a held claim is applied at onboarding completion, via COALESCE (member value wins if already set).
+- `first_competition_year` (`INTEGER`, nullable): the member's first competition year. Editable on profile edit and wizard personal-details task. When a claim is applied, set to the earliest year the claimed competition record shows if it is blank or later than that year.
+- `claim_replaced_first_competition_year` (`INTEGER`, nullable): the year the member gave, set aside when a claimed record's older year replaced it. Undoing the claim puts it back; it is cleared when the member's year is next changed, when the record link clears, and on PII purge.
 - `show_first_competition_year` (`INTEGER`, default 1): toggle controlling whether "Competing since {year}" appears on the member's public profile (`M_Edit_Profile`). The toggle is not the only hide mechanism: clearing `first_competition_year` hides the line whatever the toggle says, and the profile read applies no fallback to a linked historical person's `first_year`, so a value the member cleared is not put back by the record they are linked to.
 - `show_competitive_results` (`INTEGER`, default 1): controls whether competition results appear on the member's public profile. Own-profile view always shows results to the owner regardless of toggle state.
 - `show_gender` (`INTEGER`, default 0): opt-in toggle controlling whether the member's `gender` is shown to authenticated members on the member profile, in member search, and on club rosters. Default 0 keeps gender owner-and-admin only; only explicit member action sets it to 1. Only `'male'` / `'female'` render when set.

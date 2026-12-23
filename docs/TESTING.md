@@ -230,7 +230,8 @@ Some rules hold across every surface that touches a member state or a field, and
 | No mail reaches a deceased, soft-deleted or purged member | `docs/DESIGN_DECISIONS.md` "Outbox Pattern for Emails"; `A_Mark_Member_Deceased` | `tests/integration/member-state.mail.sweep.test.ts` |
 | Contact fields are hidden by default and shown only to signed-in members on the member's opt-in | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | sentinel-PII sweep (to build) |
 | Birth date is owner and admin only | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | sentinel-PII sweep (to build) |
-| No member sees another member's payment records | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | sweep to build |
+| No member sees another member's payment records | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | `tests/integration/route-wiring.crawl.test.ts` |
+| Membership tier and Active Player badges are shown to signed-in members and never to a visitor | `M_View_Tier_Status` | `tests/integration/membership-badges.sweep.test.ts` |
 | A historical person is never contactable and confers no member capability | `docs/DESIGN_DECISIONS.md` "Member, Legacy Member, and Historical Person Entity Types"; `docs/DATA_GOVERNANCE.md` "Legacy archive and imported historical identities" | sweep to build |
 | A deceased member cannot authenticate | `A_Mark_Member_Deceased` | `tests/integration/member-state.authentication.sweep.test.ts` |
 | A soft-deleted, deceased or opted-out member, or a registrant still onboarding, is absent from search, rosters and listings | `docs/DESIGN_DECISIONS.md` "Soft Deletes"; `M_Search_Members`; `A_View_Official_Roster_Reports`; `M_Complete_Onboarding_Wizard` | `tests/integration/member-state.listings.sweep.test.ts` |

@@ -250,7 +250,8 @@ describe('curated historical data outranks the legacy dump across separate claim
 
   // The re-assert moves a column only when it still holds exactly what the
   // dump wrote. Anything the member has since entered themselves outranks both
-  // imports and must survive untouched.
+  // imports and must survive untouched, a first competition year included unless
+  // the record shows an older one.
   it('leaves a value the member entered themselves alone', () => {
     const { memberId, hpId } = seedSeparateClaims({
       legacyCountry: 'Japan', legacyFirstYear: 1988,
@@ -258,13 +259,13 @@ describe('curated historical data outranks the legacy dump across separate claim
     });
     const db = new BetterSqlite3(dbPath);
     db.prepare('UPDATE members SET country = ?, first_competition_year = ? WHERE id = ?')
-      .run('Germany', 1999, memberId);
+      .run('Germany', 1980, memberId);
     db.close();
 
     svc.claimHistoricalPerson(memberId, hpId);
     const row = memberRow(memberId);
     expect(row.country).toBe('Germany');
-    expect(row.first_competition_year).toBe(1999);
+    expect(row.first_competition_year).toBe(1980);
   });
 
   it('leaves the column alone when the curated record says nothing', () => {

@@ -24,7 +24,7 @@ A human ruling approves every edit that follows directly from it.
   happened) that follows directly from a ruling, a recorded decision or an approved fix.
 - A document, rule, skill or comment edit that a ruling requires, or that corrects a technical
   fact the sources settle.
-- Building what a story, a design decision or a ruling already approves.
+- Building, under an approved plan, what a story, a design decision or a ruling already approves.
 
 **Ask first,** however certain the answer looks:
 

@@ -1,0 +1,17 @@
+{{! Who or what a work-queue item concerns, drawn the same on an open and a
+    closed item's page. }}
+{{#if entityDisplayName}}
+  <p class="card-meta">
+    Concerns {{#if entityHref}}<a href="{{entityHref}}">{{entityDisplayName}}</a>{{else}}{{entityDisplayName}}{{/if}}
+    {{#if memberRecordHref}}
+      &middot; <a href="{{memberRecordHref}}">Member Record</a>
+    {{/if}}
+  </p>
+{{/if}}
+{{#if entityReference}}
+  {{#if entityReference.href}}
+    <p class="card-meta">{{entityReference.label}} <a href="{{entityReference.href}}">{{entityReference.text}}</a></p>
+  {{else}}
+    <p class="card-meta">{{entityReference.label}} {{entityReference.text}}</p>
+  {{/if}}
+{{/if}}

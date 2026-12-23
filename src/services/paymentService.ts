@@ -133,7 +133,9 @@
  *     confirms after the account ended is recorded and then ended the same way,
  *     with the system as the actor, by receiveWebhook once the confirmation has
  *     committed; if the provider cannot end it, the delivery is still
- *     acknowledged and an administrator gets one work item to end it by hand.
+ *     acknowledged and an administrator gets one work item to end it by hand,
+ *     whose text says that and names the provider's subscription, never the
+ *     giver or the amount.
  *   - Recurring donations mirror Stripe, never lead it. Stripe owns the annual
  *     billing cycle, the dunning schedule, and every retry; the local
  *     subscription row moves only in response to a webhook. A cancellation of a
@@ -222,9 +224,11 @@
  *   - A purchase grant that changes nothing is reported, not swallowed. When an
  *     admin tier change lands between checkout and webhook the downgrade guard
  *     keeps the higher tier, but the member has been charged for nothing, and
- *     nothing else notices: the payment reads succeeded, the receipt announces
- *     a membership, and reconciliation compares clean. The over-charge is
- *     raised as a work item like every other money event needing a human.
+ *     nothing else notices: the payment reads succeeded and reconciliation
+ *     compares clean. The over-charge is raised as a work item like every other
+ *     money event needing a human. The confirmation page and the receipt
+ *     announce a tier only where the ledger shows this payment granted one, and
+ *     otherwise confirm the money alone.
  *   - Out-of-order delivery is expected, not exceptional. Every payment status
  *     change records the provider event's own creation time in
  *     last_stripe_event_created, and an event older than the one already applied
@@ -434,6 +438,7 @@ import { hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitServi
 import {
   applyPurchaseGrantInTx,
   getTierStatus,
+  paymentGrantedTier,
   type MemberTier,
 } from './membershipTieringService';
 import {
@@ -930,6 +935,14 @@ function paymentAmountDisplay(payment: PaymentRow): string {
   });
 }
 
+/** The tier this payment granted, or null where it granted none: the member
+ *  already held that tier or a higher one, or nothing has settled. */
+function tierGrantedBy(payment: PaymentRow): 'tier1' | 'tier2' | null {
+  return payment.purchased_tier_status !== null && paymentGrantedTier(payment.id)
+    ? payment.purchased_tier_status
+    : null;
+}
+
 function membershipSuccessMessage(
   tier: 'tier1' | 'tier2' | null,
 ): { message: string; benefits: string } {
@@ -1410,15 +1423,17 @@ async function endGiftOfEndedAccount(stripeSubscriptionId: string | null): Promi
     logger.warn('recurring donation confirmed after its account ended could not be cancelled', {
       memberId: sub.member_id, subscriptionId: sub.id, ...describeError(err),
     });
+    const action = `gift must be ended by hand in Stripe ${CANCEL_CAUSE_TEXT[reason]}; `
+      + 'the platform could not end it';
     transaction(() => paymentReconciliationService.raiseIssue({
       issueType: 'subscription_status_mismatch',
       paymentId: null,
       stripePaymentIntentId: null,
       stripeSubscriptionId,
       stripeInvoiceId: null,
+      workItemText: `This ${action}. Stripe subscription ${stripeSubscriptionId}.`,
       details: {
-        reason: `this gift must be ended by hand in Stripe ${CANCEL_CAUSE_TEXT[reason]}; `
-          + 'the platform could not end it',
+        reason: `this ${action}`,
         local_status: sub.status,
         amount_cents: sub.amount_cents,
         currency: sub.currency,
@@ -1881,8 +1896,7 @@ function handlePaymentIntentSucceeded(event: StripeWebhookEvent): WebhookOutcome
       // between starting the checkout and this webhook. The downgrade guard is
       // right to keep their higher tier, but the over-charge is real money that
       // nothing else in the system would ever notice: the payment reads
-      // succeeded, the receipt announces a membership, and reconciliation
-      // compares clean against the provider. Raised on the same work-queue path
+      // succeeded and reconciliation compares clean against the provider. Raised on the same work-queue path
       // as every other money event needing a human.
       if (grant.status === 'noop') {
         workQueueService.enqueue({
@@ -2744,10 +2758,9 @@ function enqueueReceiptEmail(payment: PaymentRow, outcome: 'succeeded' | 'failed
           isMembership: payment.payment_type === 'membership',
           isDonation: payment.payment_type === 'donation',
           isEventRegistration: payment.payment_type === 'event_registration',
-          purchasedTier:
-            payment.purchased_tier_status === 'tier1' || payment.purchased_tier_status === 'tier2'
-              ? payment.purchased_tier_status
-              : null,
+          // The receipt says a tier is active, so it names one only where this
+          // payment granted it; otherwise it receipts the money alone.
+          purchasedTier: tierGrantedBy(payment),
           referenceId: payment.id,
         },
         recipientEmail,
@@ -4099,7 +4112,7 @@ function getPaymentSuccessPage(
     };
   }
   const { message, benefits } = payment.payment_type === 'membership'
-    ? membershipSuccessMessage(payment.purchased_tier_status)
+    ? membershipSuccessMessage(tierGrantedBy(payment))
     : payment.payment_type === 'event_registration'
       ? { message: 'Payment received.', benefits: registrationEffect(payment.id) }
       : { message: 'Payment received.', benefits: '' };

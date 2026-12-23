@@ -1975,6 +1975,7 @@ export const memberService = {
         whatsappVisible,
         searchable,
         location.firstCompetitionYear,
+        location.firstCompetitionYear,
         showResults,
         showYear,
         showGender,
@@ -2253,7 +2254,7 @@ export const memberService = {
     const now = new Date().toISOString();
     account.updateMemberPersonalDetails.run(
       location.city, location.region, location.country, birthDate, genderValue,
-      firstCompetitionYear, showFirstCompetitionYear,
+      firstCompetitionYear, firstCompetitionYear, showFirstCompetitionYear,
       now, memberId,
     );
     if (hasShowCompetitiveResults) {

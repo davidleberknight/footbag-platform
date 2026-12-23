@@ -2199,7 +2199,8 @@ export function insertSesEvent(db: BetterSqlite3.Database, o: SesEventOverrides 
  *
  * `hidden` keeps every opt-in field switched off and also holds the fields that
  * have no opt-in at all (birth date, declared former surname and old email, a
- * donation dedication, an administrator's message). `shown` is a Hall of Fame
+ * donation dedication, the references and amounts of a one-time and a yearly
+ * gift, an administrator's message). `shown` is a Hall of Fame
  * honoree, so it has a public profile, with every contact field opted in to
  * members and a biography and city, which stay members-only even on an
  * honoree's profile. The values are fake and appear nowhere else in any
@@ -2223,6 +2224,9 @@ export interface PrivateFieldCanaries {
     oldEmail: string;
     donationNote: string;
     adminMessageBody: string;
+    /** The one-time gift that carries the dedication, and a running yearly gift. */
+    payment: { reference: string; amountCents: number; intentId: string; checkoutSessionId: string };
+    yearlyGift: { reference: string; amountCents: number; subscriptionId: string };
   };
   shown: PrivateFieldCanarySubject;
 }
@@ -2248,6 +2252,11 @@ export function seedPrivateFieldCanaries(
     oldEmail: `${p}-old-email@example.test`,
     donationNote: `Zqx${p} donation dedication`,
     adminMessageBody: `Zqx${p} administrator message body`,
+    payment: {
+      reference: `pay_zqx${p}gift`, amountCents: 731937,
+      intentId: `pi_zqx${p}gift`, checkoutSessionId: `cs_zqx${p}gift`,
+    },
+    yearlyGift: { reference: `rds_zqx${p}yearly`, amountCents: 684953, subscriptionId: `sub_zqx${p}yearly` },
   };
   const shown = subject('shown', '2');
 
@@ -2272,8 +2281,13 @@ export function seedPrivateFieldCanaries(
   insertMemberDeclaredAnchor(db, { member_id: hidden.id, anchor_type: 'former_surname', anchor_value: hidden.formerSurname });
   insertMemberDeclaredAnchor(db, { member_id: hidden.id, anchor_type: 'old_email', anchor_value: hidden.oldEmail });
   insertPayment(db, {
-    member_id: hidden.id, payment_type: 'donation', status: 'succeeded',
-    amount_cents: 2500, donation_note: hidden.donationNote,
+    id: hidden.payment.reference, member_id: hidden.id, payment_type: 'donation', status: 'succeeded',
+    amount_cents: hidden.payment.amountCents, donation_note: hidden.donationNote,
+    stripe_payment_intent_id: hidden.payment.intentId, stripe_checkout_session_id: hidden.payment.checkoutSessionId,
+  });
+  insertRecurringDonationSubscription(db, {
+    id: hidden.yearlyGift.reference, member_id: hidden.id, amount_cents: hidden.yearlyGift.amountCents,
+    stripe_subscription_id: hidden.yearlyGift.subscriptionId,
   });
   const item = insertWorkQueueItem(db, { entity_id: hidden.id, entity_type: 'member' });
   insertMemberMessage(db, {

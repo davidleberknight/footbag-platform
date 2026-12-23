@@ -357,7 +357,8 @@ describe('GET /media/browse — tiles link to the standalone viewer', () => {
     const res = await request(createApp()).get('/media/browse?tag=wrapset');
     expect(res.status).toBe(200);
     expect(res.text).toContain(`href="/media/item/${ITEM_C}?tag&#x3D;wrapset"`);
-    const gridSlice = res.text.slice(res.text.indexOf('gallery-grid'));
+    const gridSlice = res.text.slice(res.text.indexOf('gallery-grid'), res.text.indexOf('</main>'));
+    expect(gridSlice).toContain('/media/item/');
     expect(gridSlice).not.toContain('target="_blank"');
     expect(gridSlice).not.toContain('-display.jpg');
   });

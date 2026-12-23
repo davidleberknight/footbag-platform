@@ -21,6 +21,8 @@
  * reasoned exemption, every sitemap entry is live and indexable, distinct
  * pages carry distinct titles, and every private value does render for its own
  * audience (otherwise the leak check would pass on a value nobody renders).
+ * Before them, one member's payment records are asked for at every address that
+ * could name them, by a visitor and by another member.
  *
  * POST form targets are probed with an empty body: any response except 404 and
  * 5xx proves the route is wired. A POST that redirects has its Location
@@ -32,7 +34,7 @@ import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { cleanupTestDb, importApp } from '../fixtures/testDb';
-import { createTestSessionJwt } from '../fixtures/factories';
+import { createTestSessionJwt, type PrivateFieldCanaries } from '../fixtures/factories';
 import { loadServedRoutes, type ServedRoute } from '../fixtures/routeTable';
 import {
   crawl,
@@ -56,7 +58,7 @@ import {
   type Finding,
 } from '../fixtures/crawl/oracles';
 import { errorPageChecks, pageChecks } from '../fixtures/crawl/pageChecks';
-import { canariesFor } from '../fixtures/crawl/canaries';
+import { canariesFor, paymentCanariesFor } from '../fixtures/crawl/canaries';
 import { ROUTE_STORIES, STORIES_WITHOUT_ROUTE } from '../fixtures/crawl/routeStories';
 import {
   applyFindingExemptions,
@@ -82,6 +84,7 @@ const env = prepareCrawlEnv('3171');
 const SELF_ORIGIN = 'http://localhost:3171';
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
+let canarySeed: PrivateFieldCanaries;
 let canaries: Canary[] = [];
 let canaryOwnerId = '';
 let served: ServedRoute[] = [];
@@ -105,6 +108,7 @@ const CRAWL_TIMEOUT_MS = 600_000;
 
 beforeAll(async () => {
   const fixture = await seedCrawlFixture(env);
+  canarySeed = fixture.canaries;
   canaries = canariesFor(fixture.canaries);
   canaryOwnerId = fixture.canaries.hidden.id;
   createApp = await importApp();
@@ -221,6 +225,61 @@ function crawls(): Promise<CrawlSet> {
 function allFindings(set: CrawlSet): Finding[] {
   return [...set.byPersona.values()].flatMap((r) => r.findings);
 }
+
+// Runs before the crawls, whose owner walk presses the button that ends the
+// yearly gift.
+describe('another member\'s payment records, asked for by address', () => {
+  // Defect caught: a page checks that somebody is signed in and not whose
+  // payment it is, so anyone holding or guessing an address reads another
+  // member's gift. The crawls follow links, and nothing links a stranger there.
+  it('no address naming a payment, a gift or its owner shows it to a visitor or another member', async () => {
+    const { payment, yearlyGift, slug } = canarySeed.hidden;
+    // What stands in for each kind of parameter; every other one is given the
+    // payment's own reference, so a route added later is asked for it too.
+    const named: Record<string, string> = {
+      memberKey: slug, stripeSubscriptionId: yearlyGift.subscriptionId, sessionId: payment.checkoutSessionId,
+    };
+    const byPath = served
+      .filter((r) => r.method === 'GET' && r.path.includes('/:') && r.router !== 'dev' && r.router !== 'ipc')
+      .map((r) => r.path.replace(/:(\w+)(?:\([^)]*\))?\??/g, (_m, param: string) => named[param] ?? payment.reference))
+      .filter((p) => !shouldSkip(p));
+    const byQuery = ['/payments/success', '/payments/cancel'].flatMap((p) => [
+      `${p}?session_id=${payment.checkoutSessionId}`, `${p}?ref=${yearlyGift.reference}`,
+    ]);
+    const addresses = [...new Set([...byPath, ...byQuery])];
+    const history = `/members/${slug}/payments`;
+    const cancel = `/members/${slug}/recurring-donations/${yearlyGift.subscriptionId}/cancel`;
+    const record = `/admin/payments/${payment.reference}`;
+    expect(addresses).toEqual(expect.arrayContaining([history, cancel, record]));
+
+    // A page may repeat the address it was asked for, so a value already in the
+    // address is not evidence that the page gave it away.
+    const shownAt = async (url: string, cookie: string | null): Promise<string[]> => {
+      const req = request(createApp()).get(url).redirects(0);
+      const res = await (cookie ? req.set('Cookie', cookie) : req);
+      return paymentCanariesFor(canarySeed)
+        .filter((c) => c.forms.some((f) => !url.includes(f) && (res.text ?? '').includes(f)))
+        .map((c) => c.field);
+    };
+    const leaks: string[] = [];
+    for (const url of addresses) {
+      for (const field of await shownAt(url, null)) leaks.push(`${url} shows a visitor the ${field}`);
+      for (const field of await shownAt(url, jwtPersona('member', CRAWL_MEMBER_ID).cookie)) leaks.push(`${url} shows another member the ${field}`);
+    }
+    expect(leaks).toEqual([]);
+
+    // Controls: the same addresses give the same facts to the two allowed readers.
+    const owner = jwtPersona('canary-owner', canaryOwnerId).cookie;
+    expect(await shownAt(history, owner)).toEqual([
+      'donation dedication', 'payment reference', 'payment amount', 'yearly gift reference', 'yearly gift amount',
+    ]);
+    expect(await shownAt(cancel, owner)).toContain('yearly gift amount');
+    expect(await shownAt(byQuery[0], owner)).toContain('payment amount');
+    expect(await shownAt(byQuery[1], owner)).toContain('yearly gift amount');
+    expect(await shownAt(record, jwtPersona('admin', CRAWL_ADMIN_ID, true).cookie))
+      .toEqual(['donation dedication', 'payment reference', 'payment amount']);
+  });
+});
 
 describe('route wiring crawl', () => {
   it('every rendered page, link, form and asset passes the page oracles for every crawled persona', async () => {

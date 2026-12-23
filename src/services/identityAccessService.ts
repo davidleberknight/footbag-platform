@@ -113,7 +113,11 @@
  *     order plus fill-if-empty; across transactions it is not, so a curated
  *     record claimed after a legacy account re-asserts its values over exactly
  *     what the dump wrote (equality-matched, so nothing the member entered
- *     moves). Imported location is normalised through the shared member
+ *     moves). One thing outranks the member's answer: a claimed competition
+ *     record showing an older first competition year replaces the later year
+ *     they gave, which is set aside on the member row, never in the ledger. The
+ *     member may change it afterwards; a revert that unlinks the record puts the
+ *     set-aside year back unless they have. Imported location is normalised through the shared member
  *     location rules and filled as one place, only when the member gave none of
  *     it. Those rules NEVER throw here: a value that will not normalise
  *     is dropped and the member supplies it, because refusing would roll back
@@ -199,7 +203,8 @@
  *     footbag.org dump. Both merge statements are fill-if-empty, so the
  *     ladder is carried by write order on both claim paths: the historical
  *     merge always executes before the legacy transfer. Honors OR together
- *     (MAX) and are order-independent.
+ *     (MAX) and are order-independent. The one exception is a first competition
+ *     year a claimed competition record shows to be too late.
  *   - Auto-link revert is idempotent: a second revert returns
  *     `already_reverted` without state change.
  *   - No member is given a permanent public profile address that carries
@@ -251,8 +256,9 @@
  *   - A claim records on its audit row the names of the member fields its fill-if-empty
  *     merge filled (never their values). An administrator's dispute revert clears those
  *     fields and no others, and only where they still hold the old record's value, so a
- *     value the member entered survives; the person stays a member and no onboarding
- *     step is reopened.
+ *     value the member entered survives, and puts back a first competition year the claim
+ *     replaced (replaced_fields on the row names it); the person stays a member and no
+ *     onboarding step is reopened.
  *
  * Persistence:
  *   members, members_active, legacy_members, historical_persons (read for
@@ -2367,9 +2373,11 @@ function claimLegacyAccountInTxInner(
   // curated historical record beats the legacy dump. Both merge statements are
   // fill-if-empty, so the ladder is enforced by write order: the curated
   // historical fields land BEFORE the legacy transfer, and a column the member
-  // already filled is never touched by either. Both merges are recorded, so a
-  // revert can clear what either filled.
+  // already filled is never touched by either. The one exception is a first
+  // competition year the record shows to be too late. Both merges are recorded,
+  // so a revert can clear what either filled.
   const place = importedPlaceFor(requestingMemberId, hp?.country ?? null, row);
+  let yearReplaced = false;
   const filledFields = recordingFilledFields(requestingMemberId, () => {
     if (hp) {
       // The link write is WHERE historical_person_id IS NULL; a 0-row result means
@@ -2389,6 +2397,7 @@ function claimLegacyAccountInTxInner(
         now,
         requestingMemberId,
       );
+      yearReplaced = takeOlderRecordYear(requestingMemberId, earliestCompetitionYear(hp), now);
     }
 
     legacyClaim.transferLegacyFields.run(
@@ -2453,6 +2462,7 @@ function claimLegacyAccountInTxInner(
       evidence_strength:  evidenceStrength,
       dob_comparison:     dobComparison,
       filled_fields:      filledFields,
+      ...(yearReplaced ? { replaced_fields: ['first_competition_year'] } : {}),
       ...(evidence ? { evidence } : {}),
     },
   });
@@ -2482,6 +2492,15 @@ function importedPlaceFor(
     : nothing;
   const curated = normalizeImportedLocation({ city: null, region: null, country: recordCountry }).country;
   return !curated || curated === old.country ? old : { ...nothing, country: curated };
+}
+
+// Replace the year the member gave when the record they claimed shows an older
+// one, and say whether it did. Only the competition record can do this: its
+// results are published evidence, where an old account's year is one more thing
+// somebody typed.
+function takeOlderRecordYear(memberId: string, recordYear: number | null, now: string): boolean {
+  if (recordYear === null) return false;
+  return legacyClaim.takeOlderRecordYear.run(recordYear, now, memberId, recordYear).changes > 0;
 }
 
 // Run a claim's fill-if-empty merge and return the names of the member fields
@@ -3021,12 +3040,14 @@ function claimHistoricalPersonInTxInner(
   // order: the curated historical fields (country / HoF / BAP /
   // hof_inducted_year / first_competition_year) land BEFORE the transitive
   // legacy transfer. Write order settles nothing ACROSS transactions, which is
-  // what the re-assert below is for. Every merge here is recorded, so a revert
-  // can clear what any of them filled.
+  // what the re-assert below is for. The one thing that outranks the member's
+  // answer is a first competition year the record shows to be too late. Every
+  // merge here is recorded, so a revert can clear what any of them filled.
   const curatedCountry =
     normalizeImportedLocation({ city: null, region: null, country: hp.country }).country;
   const curatedFirstYear = earliestCompetitionYear(hp);
   const place = importedPlaceFor(requestingMemberId, hp.country, transitiveLegacyRow);
+  let yearReplaced = false;
   const filledFields = recordingFilledFields(requestingMemberId, () => {
     legacyClaim.mergeHistoricalPersonFields.run(
       place.country,
@@ -3067,6 +3088,10 @@ function claimHistoricalPersonInTxInner(
         );
       }
     }
+
+    // After the re-assert, so a year the old account filled has already moved
+    // to the record's and is never set aside as if the member had given it.
+    yearReplaced = takeOlderRecordYear(requestingMemberId, curatedFirstYear, now);
 
     if (transitiveLegacyRow) {
       legacyClaim.transferLegacyFields.run(
@@ -3132,6 +3157,7 @@ function claimHistoricalPersonInTxInner(
       evidence_strength:      evidenceStrength,
       dob_comparison:         dobComparison,
       filled_fields:          filledFields,
+      ...(yearReplaced ? { replaced_fields: ['first_competition_year'] } : {}),
       ...(evidence ? { evidence } : {}),
     },
   });
@@ -3820,6 +3846,11 @@ function revertAutoLinkInTx(
     // cleared even when it equals the old record's. The member stays a member:
     // nothing here reopens onboarding.
     const clearedRecordId = clearedHp ? member.historical_person_id : null;
+    // A year the claim replaced goes back first: unlinking the record below
+    // drops the set-aside year.
+    if (clearedRecordId) {
+      legacyMembers.restoreReplacedYear.run(now, actor.actorMemberId, memberId);
+    }
     const filled = fieldsTheClaimsFilled(memberId, legacyMemberId, clearedRecordId);
     if (filled.size > 0) {
       const legacyRow = legacyMemberId
@@ -4152,6 +4183,7 @@ export interface DisputeRevertPreview {
   removesBap: boolean;
   clearsRecordDeceasedMark: boolean;
   clearedFields: string[];
+  restoresFirstCompetitionYear: boolean;
   reason: string;
 }
 
@@ -4227,6 +4259,8 @@ function previewClaimDisputeRevert(
     removesBap: was['is_bap'] === 1 && now['is_bap'] === 0,
     clearsRecordDeceasedMark: diff.before.recordDeceased === 1 && diff.after.recordDeceased === 0,
     clearedFields: Object.keys(REVERT_FIELD_LABELS).filter(emptied).map((k) => REVERT_FIELD_LABELS[k]!),
+    restoresFirstCompetitionYear: typeof was['claim_replaced_first_competition_year'] === 'number'
+      && now['first_competition_year'] === was['claim_replaced_first_competition_year'],
     reason: resolved.trimmed,
   };
 }

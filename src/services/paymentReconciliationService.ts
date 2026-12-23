@@ -91,7 +91,8 @@
  *     same filters the windowed read applies.
  *   - Every raised issue also enters the admin work queue in the `payments`
  *     category, so a discrepancy reaches the dashboard rather than waiting for
- *     someone to open the reconciliation page.
+ *     someone to open the reconciliation page. The item names the kind of
+ *     discrepancy, or what must be done where the caller says so.
  *   - Resolving an issue closes its open work-queue twin in the same
  *     transaction as the issue update and the audit row. The reconciliation
  *     page is the resolution surface for a discrepancy; the queue card is only a
@@ -151,6 +152,9 @@
  *     their account stands. Text someone else wrote (a donor comment, a
  *     resolution note) is folded onto one line, so it cannot pass for a line of
  *     the report.
+ *   - All Payments opens on the month to date and marks those dates as its own.
+ *     A lookup by reference or member ignores a date still carrying its mark
+ *     and keeps any date the administrator chose, so it reaches the whole record.
  *   - The All Payments totals apply the page's filters as well as its period,
  *     and count by the one definition every money figure uses: succeeded and
  *     refunded live rows, refunds netted, disputes not.
@@ -379,6 +383,10 @@ interface IssueDraft {
    *  no provider identifier of its own. Part of the issue's identity, so two
    *  stranded checkouts are two issues rather than one. */
   subscriptionRecordId?: string | null;
+  /** What the queue item says instead of naming the kind of discrepancy, where
+   *  the caller already knows what an administrator must do. It never carries a
+   *  person's name or an amount: those belong to the issue and its details. */
+  workItemText?: string;
   details: Record<string, unknown>;
 }
 
@@ -569,7 +577,8 @@ function raiseIssueRow(draft: IssueDraft, now: Date): RaiseOutcome {
     taskType: 'reconciliation_discrepancy',
     entityType: 'reconciliation_issue',
     entityId: id,
-    reasonText: `Payment reconciliation found a discrepancy: ${draft.issueType}.`,
+    reasonText: draft.workItemText
+      ?? `Payment reconciliation found a discrepancy: ${draft.issueType}.`,
     detailText: null,
   });
 
@@ -1156,6 +1165,8 @@ export const paymentReconciliationService = {
           reference: q.reference ?? '',
           createdFrom: q.createdFrom ?? '',
           createdTo: q.createdTo ?? '',
+          filledFrom: q.filledFrom ?? '',
+          filledTo: q.filledTo ?? '',
           eventId: q.eventId ?? '',
           sort: activeSort,
         },
@@ -1479,6 +1490,10 @@ export interface AdminPaymentQuery {
   reference?: string;
   createdFrom?: string;
   createdTo?: string;
+  /** The dates the page itself filled in when it was drawn. A submitted date
+   *  still equal to its own was not chosen by the reader. */
+  filledFrom?: string;
+  filledTo?: string;
   eventId?: string;
   /** One of the whitelisted keys in `db.ts`; anything else falls back to the
    *  default rather than reaching the statement. */
@@ -2201,10 +2216,28 @@ function parseDetails(json: string): Record<string, unknown> {
 // today, so its rows and totals are current takings and the latest payment is
 // always in it; the dates are filled into the form so the reader sees the
 // window. A lookup by reference or member keeps its whole span.
+//
+// The filled-in dates come back with whatever the reader does next, so the page
+// also sends which dates it filled in, and a date still equal to its mark was
+// not chosen. A lookup drops such a date and a browse is given the window
+// afresh. Comparing with the mark rather than with today's window is what still
+// holds when the page was opened before midnight. A changed date is the
+// reader's own and is always kept.
 function withMonthToDate(q: AdminPaymentQuery, nowMs: number): AdminPaymentQuery {
-  if (q.createdFrom || q.createdTo || q.reference || q.memberId) return q;
+  const unchosenFrom = q.createdFrom && q.createdFrom === q.filledFrom ? q.createdFrom : undefined;
+  const unchosenTo = q.createdTo && q.createdTo === q.filledTo ? q.createdTo : undefined;
+  const chosenFrom = unchosenFrom ? undefined : q.createdFrom;
+  const chosenTo = unchosenTo ? undefined : q.createdTo;
+  if (q.reference || q.memberId) {
+    return { ...q, createdFrom: chosenFrom, createdTo: chosenTo, filledFrom: undefined, filledTo: undefined };
+  }
+  const halfCleared = (unchosenFrom && !q.createdTo) || (unchosenTo && !q.createdFrom);
+  if (chosenFrom || chosenTo || halfCleared) {
+    return { ...q, filledFrom: unchosenFrom, filledTo: unchosenTo };
+  }
   const today = new Date(nowMs).toISOString().slice(0, 10);
-  return { ...q, createdFrom: `${today.slice(0, 8)}01`, createdTo: today };
+  const monthStart = `${today.slice(0, 8)}01`;
+  return { ...q, createdFrom: monthStart, createdTo: today, filledFrom: monthStart, filledTo: today };
 }
 
 // A payment's created_at is a full timestamp, so an admin's `to=YYYY-MM-DD` must
@@ -2256,6 +2289,10 @@ function paymentsHrefFor(q: AdminPaymentQuery, page: number): string {
   const p = paymentFilterParams(q);
   if (q.sort && q.sort !== ADMIN_PAYMENT_DEFAULT_SORT) p.set('sort', q.sort);
   if (page > 1) p.set('page', String(page));
+  // Which dates the page filled in goes with every link, so sorting or paging a
+  // browse does not turn them into dates the reader chose.
+  if (q.filledFrom) p.set('filled_from', q.filledFrom);
+  if (q.filledTo) p.set('filled_to', q.filledTo);
   const qs = p.toString();
   return qs ? `/admin/payments?${qs}` : '/admin/payments';
 }
@@ -2296,12 +2333,9 @@ function paymentSortHeaders(q: AdminPaymentQuery, activeSort: string): AdminPaym
     const nextSort = isActive
       ? `${key}_${ascending ? 'desc' : 'asc'}`
       : `${key}_${key === 'date' ? 'desc' : 'asc'}`;
-    const p = paymentFilterParams(q);
-    if (nextSort !== ADMIN_PAYMENT_DEFAULT_SORT) p.set('sort', nextSort);
-    const qs = p.toString();
     return {
       label,
-      href: qs ? `/admin/payments?${qs}` : '/admin/payments',
+      href: paymentsHrefFor({ ...q, sort: nextSort }, 1),
       isActive,
       // The direction marker states which way the column is ordered, so it is
       // content rather than decoration and is paired with aria-sort for a

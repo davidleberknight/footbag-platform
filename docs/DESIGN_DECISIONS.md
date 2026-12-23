@@ -1464,14 +1464,15 @@ Decision:
 Rationale:
 
 - Members deserve agency over the profile presentation of their competitive history without erasing the historical record: the toggle hides the profile section, never the underlying published results.
+- The competition data is incomplete, so a record that starts later than the member's year proves nothing; an older published result in a record the member confirmed as theirs does.
 
 Requirements:
 
-- `first_competition_year` is filled when a held claim is applied at onboarding completion, from `historical_persons.first_year` via COALESCE, so the member's own value always wins.
+- When a claim is applied, a blank `first_competition_year` is filled from the earliest year the claimed competition record shows. A year the member gave stands unless the record shows an older one: then the record's year replaces it, the member's year is set aside, and undoing the claim puts it back. A year from an old footbag.org account only fills a blank.
 
 Trade-offs:
 
-- A self-asserted `first_competition_year` may disagree with the historical record; the profile displays the member's value.
+- The member can change the year after a claim, so it may disagree with the historical record; the profile displays the member's value.
 
 Impact:
 

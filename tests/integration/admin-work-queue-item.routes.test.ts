@@ -7,7 +7,8 @@
  * action returns to the list in the state the administrator was working in; a
  * non-closing one returns to the page it was taken on. A refusal re-renders the
  * item's page at 422 still carrying that state. Both confirm pages cancel back
- * to the item. A closed or unknown id is not found.
+ * to the item. A closed item is shown read-only: what it was, how it was closed
+ * and by whom, with nothing to act on. An unknown id is not found.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
@@ -165,16 +166,17 @@ describe('GET /admin/work-queue/:id', () => {
     expect(hrefsOf(res.text)).toContain('/admin/work-queue?kind=housekeeping&topic=finance&page=2');
   });
 
-  // Defect caught: a closed item's page still renders its actions, inviting a
-  // second decision on a settled matter; or an unknown id renders an empty page.
-  it('is not found for a closed item and for an unknown id, while the open item renders', async () => {
-    const open = seedReconciliation('ri-open');
+  // Defect caught: an id naming no item renders an empty page, open or closed.
+  it('is not found for an unknown id, while an open and a closed item render', async () => {
+    expect((await itemPage(seedReconciliation('ri-open'))).status).toBe(200);
     const closed = withDb((db) => insertWorkQueueItem(db, {
       task_type: 'reconciliation_discrepancy', entity_type: 'reconciliation_issue', entity_id: 'ri-closed',
       status: 'resolved', resolved_at: '2026-01-03T00:00:00.000Z', resolved_by_member_id: ADMIN,
     }));
-    expect((await itemPage(open)).status).toBe(200);
-    expect((await itemPage(closed)).status).toBe(404);
+    const res = await itemPage(closed);
+    expect(res.status).toBe(200);
+    expect(formActionsOf(res.text), 'a settled matter invites no second decision').toEqual([]);
+    expect(hrefsOf(res.text)).not.toContain('/admin/payments/reconciliation');
     expect((await itemPage('wq-no-such-item')).status).toBe(404);
   });
 
@@ -205,9 +207,109 @@ describe('GET /admin/work-queue/:id', () => {
   });
 });
 
+describe('a closed item', () => {
+  const UTC_TIME = expect.stringMatching(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$/) as string;
+
+  /** The label-and-value pairs the page opens with. */
+  const factsOf = (html: string): Record<string, string> => Object.fromEntries(
+    [...html.matchAll(/<dt>([^<]*)<\/dt>\s*<dd[^>]*>([\s\S]*?)<\/dd>/g)].map((m) => [m[1], m[2].trim()]),
+  );
+
+  // Defect caught: nobody can read back how a request was settled, or its page
+  // still offers a decision, or it repeats the member's own message.
+  it('shows how a request was resolved, with nothing to act on and without the message', async () => {
+    const words = 'My private reason for asking.';
+    const id = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_contact_request', entity_type: 'member', entity_id: REQUESTER, created_by: REQUESTER,
+      reason_text: `Other: ${words}`, detail_text: words,
+    }));
+    expect((await itemPage(id)).text, 'the open item shows the message').toContain(words);
+    const note = 'Asked the club & its leader.\nThey will write back.';
+    const closing = await post(`/admin/work-queue/${id}/resolve`, { decision_label: 'out_of_scope', resolution_note: note });
+    expect(closing.status).toBe(303);
+
+    // The ask link in an old address must not open a composer on it either.
+    const res = await itemPage(id, '?kind=waiting&ask=1');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(escapeText(WORK_QUEUE_TASK_TYPES.member_contact_request.brief.what));
+    expect(hrefsOf(res.text)).toContain('/members/wqi_requester');
+    const facts = factsOf(res.text);
+    expect(facts).toMatchObject({
+      Status: 'Resolved', 'Closed By': 'Item Admin', 'Closed At': UTC_TIME, Decision: 'Out of scope',
+    });
+    expect(facts.Reason.replace(/\s+/g, ' ')).toBe('Asked the club &amp; its leader. They will write back.');
+    expect(res.text).not.toContain(words);
+    expect(formActionsOf(res.text)).toEqual([]);
+    expect(hrefsOf(res.text)).toContain('/admin/work-queue?kind=waiting');
+  });
+
+  // Defect caught: a dismissed review is missing from the record, or its page
+  // claims a decision nobody made.
+  it('shows a dismissed item with the note that closed it and no decision', async () => {
+    const id = seedLossAlert();
+    expect((await post(`/admin/work-queue/${id}/dismiss`, { note: 'Recruiting started.' })).status).toBe(303);
+    const res = await itemPage(id);
+    expect(res.status).toBe(200);
+    expect(factsOf(res.text)).toEqual({
+      Status: 'Dismissed', 'Closed By': 'Item Admin', 'Closed At': UTC_TIME, Reason: 'Recruiting started.',
+    });
+    expect(formActionsOf(res.text)).toEqual([]);
+  });
+
+  // Defect caught: an item no administrator settled names nobody, or blames one.
+  it('names the platform where no administrator closed the item', async () => {
+    const id = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'announcement_review', entity_type: 'member_announcement', entity_id: 'ann-gone',
+      status: 'dismissed', resolved_at: '2026-01-04T14:05:06.000Z',
+      reason_text: 'Closed: the member withdrew the announcement.',
+    }));
+    const res = await itemPage(id);
+    expect(res.status).toBe(200);
+    expect(factsOf(res.text)).toEqual({
+      Status: 'Dismissed', 'Closed By': 'The platform', 'Closed At': '2026-01-04 14:05:06 UTC',
+      Reason: 'Closed: the member withdrew the announcement.',
+    });
+  });
+
+  // Defect caught: a member reads how an administrator settled someone's matter.
+  it('is refused to a signed-out visitor and to a member who is not an administrator', async () => {
+    const id = seedLossAlert();
+    expect((await post(`/admin/work-queue/${id}/dismiss`, { note: 'Recruiting started.' })).status).toBe(303);
+    const anon = await request(createApp()).get(`/admin/work-queue/${id}`);
+    expect(anon.status).toBe(302);
+    expect(anon.headers.location).toMatch(/^\/login/);
+    const member = await request(createApp()).get(`/admin/work-queue/${id}`).set('Cookie', cookieFor(MEMBER, 'member'));
+    expect(member.status).toBe(403);
+    expect(member.text).not.toContain('Recruiting started.');
+  });
+
+  // Defect caught: now that its page opens, a closed item can be decided again.
+  it('refuses every action on a closed item and leaves it as it was closed', async () => {
+    const id = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_link_help_request', entity_type: 'member', entity_id: REQUESTER, created_by: REQUESTER,
+      status: 'resolved', resolved_at: '2026-01-03T00:00:00.000Z', resolved_by_member_id: ADMIN,
+      reason_text: 'Rejected: no match.',
+    }));
+    const row = () => withDb((db) => db.prepare('SELECT * FROM work_queue_items WHERE id = ?').get(id));
+    const before = row();
+    for (const [action, body] of [
+      ['link-help/approve', { target_legacy_member_id: '', target_historical_person_id: '', reason: '', pick: 'search:account', pick_q: 'Old' }],
+      ['link-help/reject', { reason: 'Again.' }],
+      ['park', { note: 'Waiting.' }],
+      ['resolve', { decision_label: 'denied', resolution_note: 'Again.' }],
+      ['dismiss', { note: 'Again.' }],
+    ] as const) {
+      const res = await post(`/admin/work-queue/${id}/${action}`, body);
+      expect(res.status, action).toBe(404);
+      expect(res.text, action).not.toContain('class="work-queue-item"');
+    }
+    expect(row()).toEqual(before);
+  });
+});
+
 describe('where an action returns the administrator', () => {
-  // Defect caught: closing an item returns to its own page, which is now not
-  // found, or to an unfiltered list.
+  // Defect caught: closing an item returns to its own page, which has nothing
+  // left to do, or to an unfiltered list.
   it('returns from a closing action to the list in the state it carried', async () => {
     const id = seedLossAlert();
     const page = await itemPage(id, '?kind=team_alert');

@@ -13,6 +13,8 @@
  *   they are treated as owner and administrators only.
  * - Donation dedication: never published; the donor's own history and the
  *   administrative payment views only.
+ * - Payment records (the reference, the provider's reference and the amount of a
+ *   one-time and of a yearly gift): the same two readers, on the same pages.
  * - An administrator's direct message: the recipient and administrators only.
  *
  * "Members" means onboarded members: a registrant still in the wizard is signed
@@ -30,6 +32,31 @@ function phoneForms(v: string): string[] {
 
 const BIRTH_DATE_FORMS = ['1931-02-03', 'February 3, 1931', '3 February 1931', 'Feb 3, 1931'];
 
+/** An amount in dollars, with and without the thousands comma. Bare cents are
+ *  left out: six digits in a row can turn up by chance inside a random id. */
+function amountForms(cents: number): string[] {
+  const dollars = (cents / 100).toFixed(2);
+  return [dollars, dollars.replace(/^(\d+)(\d{3}\.)/, '$1,$2')];
+}
+
+/** What a member's payment records hold, each for the member and administrators only. */
+export function paymentCanariesFor(seed: PrivateFieldCanaries): Canary[] {
+  const { id: subjectMemberId, donationNote, payment, yearlyGift } = seed.hidden;
+  return [
+    { field: 'donation dedication', subjectMemberId, forms: [donationNote], audience: PRIVATE },
+    {
+      field: 'payment reference', subjectMemberId, audience: PRIVATE,
+      forms: [payment.reference, payment.intentId, payment.checkoutSessionId],
+    },
+    { field: 'payment amount', subjectMemberId, forms: amountForms(payment.amountCents), audience: PRIVATE },
+    {
+      field: 'yearly gift reference', subjectMemberId, audience: PRIVATE,
+      forms: [yearlyGift.reference, yearlyGift.subscriptionId],
+    },
+    { field: 'yearly gift amount', subjectMemberId, forms: amountForms(yearlyGift.amountCents), audience: PRIVATE },
+  ];
+}
+
 export function canariesFor(seed: PrivateFieldCanaries): Canary[] {
   const h = seed.hidden;
   const s = seed.shown;
@@ -42,7 +69,7 @@ export function canariesFor(seed: PrivateFieldCanaries): Canary[] {
     { field: 'city', subjectMemberId: h.id, forms: [h.city], audience: MEMBERS },
     { field: 'declared former surname', subjectMemberId: h.id, forms: [h.formerSurname], audience: PRIVATE },
     { field: 'declared old email', subjectMemberId: h.id, forms: [h.oldEmail], audience: PRIVATE },
-    { field: 'donation dedication', subjectMemberId: h.id, forms: [h.donationNote], audience: PRIVATE },
+    ...paymentCanariesFor(seed),
     { field: 'administrator message', subjectMemberId: h.id, forms: [h.adminMessageBody], audience: PRIVATE },
     { field: 'login email (opted in)', subjectMemberId: s.id, forms: [s.loginEmail], audience: MEMBERS },
     { field: 'phone (opted in)', subjectMemberId: s.id, forms: phoneForms(s.phone), audience: MEMBERS },

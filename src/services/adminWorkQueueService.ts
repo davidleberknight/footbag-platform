@@ -53,9 +53,14 @@
  *       type: the type's declared what, why and what to do, who or what it
  *       concerns, the evidence, who holds it, then the actions its type
  *       declares. A parked item shows why it is parked and the control to take
- *       it back instead of its actions. Null for a closed or unknown id. A
- *       subject who is a prospective member is shown by id, never named or
- *       linked
+ *       it back instead of its actions. A subject who is a prospective member
+ *       is shown by id, never named or linked
+ *     - the same address once the item is closed, read-only: what the task was
+ *       and whom it concerned, its status, who closed it (the platform where no
+ *       administrator did), when in UTC, the decision and the reason. No action
+ *       is offered and no member-written message is read. Null for an unknown
+ *       id, and the open-item read stays null for a closed one, so an action on
+ *       a closed item is refused as work no longer open
  *     - the parked page (GET /admin/work-queue/parked), not narrowed
  *     - the Area Owners page (GET /admin/work-queue-areas). Any administrator
  *       may set any area's owner; each changed area appends an audit row with
@@ -881,6 +886,22 @@ export interface WorkQueueListContent extends WorkQueueOutcomeContent {
 export interface WorkQueueFact {
   label: string;
   value: string;
+  /** Set for text a person typed, which keeps its line breaks. */
+  keepsLines?: boolean;
+}
+
+/** A closed item's page: what it was and how it ended, with nothing to act on. */
+export interface ClosedWorkQueueItemContent extends WorkQueueOutcomeContent {
+  closed: {
+    /** What the task was; null only for a type since withdrawn. */
+    what: string | null;
+    entityDisplayName: string | null;
+    entityHref: string | null;
+    memberRecordHref: string | null;
+    entityReference: WorkQueueViewItem['entityReference'];
+  };
+  /** Status, who closed it, when, the decision and the reason. */
+  facts: WorkQueueFact[];
 }
 
 /** One item's page: what, why and what to do, then the evidence and the actions. */
@@ -1623,6 +1644,48 @@ function areaLabelFor(taskType: string): string {
   return topic === null ? 'Shared' : WORK_QUEUE_TOPICS[topic].label;
 }
 
+// The member entity is identified by its name link, not a raw id; every other
+// entity shows a labelled reference so the admin can cross-reference in Stripe.
+// A member who may not be named here (a registrant still onboarding) is shown
+// by id with no link, so the page still says who the item concerns.
+// An event is named by its title and linked to its administrator record,
+// which opens whatever the event's state (its public page does not while it
+// awaits sanction); an event since deleted falls back to its id, unlinked.
+function entityReferenceFor(raw: ContactRequestRow): WorkQueueViewItem['entityReference'] {
+  if (raw.entityType === 'member') {
+    return raw.entityDisplayName === null ? { label: 'Member', text: raw.entityId, href: null } : null;
+  }
+  const eventTitle = raw.entityType === 'event' ? eventService.eventTitle(raw.entityId) : null;
+  return {
+    label: ENTITY_REFERENCE_LABELS[raw.entityType] ?? raw.entityType,
+    text:  eventTitle ?? raw.entityId,
+    // A payment is the platform's own record and has a page; a Stripe id
+    // belongs to the provider's dashboard and gets no link from here.
+    // A member's post opens on the admin news page that hides or deletes it.
+    href:  raw.entityType === 'payment'
+      ? `/admin/payments/${raw.entityId}`
+      : raw.entityType === 'news_item'
+        ? `/admin/news/${encodeURIComponent(raw.entityId)}`
+        : eventTitle !== null ? `/admin/events/${encodeURIComponent(raw.entityId)}` : null,
+  };
+}
+
+/** The subject's own admin record, offered only where they may be named. */
+function memberRecordHrefFor(raw: ContactRequestRow): string | null {
+  return raw.subjectMemberId && raw.subjectIsNameable ? `/admin/members/${raw.subjectMemberId}` : null;
+}
+
+/** A stored decision in the words its type offers it in. One recorded by a
+ *  workflow of its own has no such list and is shown as its stored word. */
+function decisionLabelFor(taskType: string, decision: string): string {
+  for (const action of workQueueDescriptorFor(taskType)?.actions ?? []) {
+    const offered = action.kind === 'decide' ? action.decisions.find((d) => d.value === decision) : undefined;
+    if (offered) return offered.label;
+  }
+  const words = decision.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function shapeWorkQueueItem(
   raw: ContactRequestRow,
   viewingAdminId: string,
@@ -1650,29 +1713,6 @@ function shapeWorkQueueItem(
 
   const evidence = shapeEvidence(raw);
 
-  // The member entity is identified by its name link, not a raw id; every other
-  // entity shows a labelled reference so the admin can cross-reference in Stripe.
-  // A member who may not be named here (a registrant still onboarding) is shown
-  // by id with no link, so the page still says who the item concerns.
-  // An event is named by its title and linked to its administrator record,
-  // which opens whatever the event's state (its public page does not while it
-  // awaits sanction); an event since deleted falls back to its id, unlinked.
-  const eventTitle = raw.entityType === 'event' ? eventService.eventTitle(raw.entityId) : null;
-  const entityReference = raw.entityType === 'member'
-    ? (raw.entityDisplayName === null ? { label: 'Member', text: raw.entityId, href: null } : null)
-    : {
-      label: ENTITY_REFERENCE_LABELS[raw.entityType] ?? raw.entityType,
-      text:  eventTitle ?? raw.entityId,
-      // A payment is the platform's own record and has a page; a Stripe id
-      // belongs to the provider's dashboard and gets no link from here.
-      // A member's post opens on the admin news page that hides or deletes it.
-      href:  raw.entityType === 'payment'
-        ? `/admin/payments/${raw.entityId}`
-        : raw.entityType === 'news_item'
-          ? `/admin/news/${encodeURIComponent(raw.entityId)}`
-          : eventTitle !== null ? `/admin/events/${encodeURIComponent(raw.entityId)}` : null,
-    };
-
   return {
     id: raw.id,
     kind: raw.kind,
@@ -1685,8 +1725,8 @@ function shapeWorkQueueItem(
     entityId: raw.entityId,
     entityHref: raw.entityHref,
     entityDisplayName: raw.entityDisplayName,
-    memberRecordHref: raw.subjectMemberId && raw.subjectIsNameable ? `/admin/members/${raw.subjectMemberId}` : null,
-    entityReference,
+    memberRecordHref: memberRecordHrefFor(raw),
+    entityReference: entityReferenceFor(raw),
     evidence,
     actions: shapeActions(raw.id, raw.taskType, evidence.linkHelp, linkPick,
       evidence.announcement?.version ?? null),
@@ -2259,6 +2299,9 @@ export const adminWorkQueueService = {
     if (preview.clearedFields.length > 0) {
       removes.push(`These details the claim filled in: ${preview.clearedFields.join(', ')}`);
     }
+    if (preview.restoresFirstCompetitionYear) {
+      removes.push('Their first competition year, which goes back to the one they entered');
+    }
     const title = 'Confirm: Revert a Disputed Claim';
     return {
       seo:  { title, noindex: true },
@@ -2550,8 +2593,8 @@ export const adminWorkQueueService = {
   /**
    * One open item's page, parked or not: what the task is, why it matters and
    * what to do, who or what it concerns, the evidence, who is holding it, then
-   * the actions. Null for an unknown or closed id, which the controller answers
-   * with not-found. `ask` opens the question composer already drafted;
+   * the actions. Null for an unknown or closed id: a closed one has its own
+   * read-only page and nothing here to act on. `ask` opens the question composer already drafted;
    * `linkPick` is the link-help approve form posted back by one of its pickers.
    */
   getWorkQueueItemPage(
@@ -2627,6 +2670,73 @@ export const adminWorkQueueService = {
         state: formStateOf(state),
       },
     };
+  },
+
+  /**
+   * One closed item, resolved or dismissed, read-only at the address it had
+   * while open, so any administrator can see how a matter was settled. Null for
+   * an unknown or an open id. It never reads the member's own message.
+   */
+  getClosedWorkQueueItemPage(
+    queueItemId: string,
+    opts: { state?: WorkQueueListQuery } & WorkQueueOutcomeOptions = {},
+  ): PageViewModel<ClosedWorkQueueItemContent> | null {
+    return runSqliteRead('admin closed work queue item page', () => {
+      const found = workQueue.findClosedForAdminById.get(queueItemId) as {
+        id: string; opened_at: string; task_type: string; entity_type: string; entity_id: string;
+        reason_text: string | null; status: 'resolved' | 'dismissed'; resolved_at: string | null;
+        decision_label: string | null; resolved_by_member_id: string | null; resolved_by_name: string | null;
+      } | undefined;
+      if (!found) return null;
+      const raw = toAdminRow({
+        ...found, detail_text: null, claimed_by_member_id: null, claimed_by_name: null, claimed_at: null,
+      });
+      const descriptor = workQueueDescriptorFor(raw.taskType);
+      const title = toTitleCase(descriptor?.label ?? raw.taskType);
+      const facts: WorkQueueFact[] = [
+        { label: 'Status', value: found.status === 'resolved' ? 'Resolved' : 'Dismissed' },
+        {
+          label: 'Closed By',
+          value: found.resolved_by_member_id === null
+            ? 'The platform'
+            : found.resolved_by_name ?? 'Another administrator',
+        },
+      ];
+      if (found.resolved_at) {
+        facts.push({ label: 'Closed At', value: `${found.resolved_at.slice(0, 19).replace('T', ' ')} UTC` });
+      }
+      if (found.decision_label) {
+        facts.push({ label: 'Decision', value: decisionLabelFor(raw.taskType, found.decision_label) });
+      }
+      // A decided results exception keeps its request's id here rather than a
+      // reason, and an id tells a reader nothing.
+      if (raw.reasonText && raw.taskType !== RESULTS_EXCEPTION_TASK_TYPE) {
+        facts.push({ label: 'Reason', value: raw.reasonText, keepsLines: true });
+      }
+      return {
+        seo: { title, noindex: true, canonicalPath: `${LIST_PATH}/${encodeURIComponent(queueItemId)}` },
+        page: {
+          sectionKey: 'admin', pageKey: 'admin_work_queue_item', title,
+          instructions: {
+            what: 'One closed work-queue item: what it was, who closed it, when, and the decision and reason on record.',
+          },
+        },
+        navigation: {
+          contextLinks: [{ label: 'Back to Admin Work Queue', href: listHref(parseListState(opts.state ?? {})) }],
+        },
+        content: {
+          ...shapeOutcomes(opts),
+          closed: {
+            what: descriptor?.brief.what ?? null,
+            entityDisplayName: raw.entityDisplayName,
+            entityHref: raw.entityHref,
+            memberRecordHref: memberRecordHrefFor(raw),
+            entityReference: entityReferenceFor(raw),
+          },
+          facts,
+        },
+      };
+    });
   },
 
   /**

@@ -117,7 +117,7 @@ function listState(form: ListForm): WorkQueueListQuery {
 
 /**
  * The list again, at not-found, saying the item is gone: the action's item is
- * no longer open, so its own page has nothing to show.
+ * no longer open, so its own page has nothing left to act on.
  */
 function renderGone(req: Request, res: Response, form: ListForm, message: string): void {
   res.status(404).render('admin/work-queue/index', adminWorkQueueService.getAdminWorkQueuePage({
@@ -279,17 +279,16 @@ export const adminWorkQueueController = {
 
   /** GET /admin/work-queue/:id
    *
-   * One open item's page. `?ask=1` is the deep link the story specifies: a
-   * matter that needs the member's own answer opens its composer already
-   * drafted. */
+   * One item's page: the open item with its actions, or a closed one read-only.
+   * `?ask=1` is the deep link the story specifies: a matter that needs the
+   * member's own answer opens its composer already drafted. */
   item(req: Request, res: Response, next: NextFunction): void {
     try {
-      const vm = adminWorkQueueService.getWorkQueueItemPage(req.params['id'] ?? '', req.user!.userId, {
-        state: queryState(req),
-        ask: req.query['ask'] === '1',
-        ...readQueueFlash(req, res),
-      });
-      if (!vm) throw new NotFoundError('Open work-queue item not found');
+      const id = req.params['id'] ?? '';
+      const opts = { state: queryState(req), ...readQueueFlash(req, res) };
+      const vm = adminWorkQueueService.getWorkQueueItemPage(id, req.user!.userId, { ...opts, ask: req.query['ask'] === '1' })
+        ?? adminWorkQueueService.getClosedWorkQueueItemPage(id, opts);
+      if (!vm) throw new NotFoundError('Work-queue item not found');
       res.render('admin/work-queue/item', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'admin work queue controller');

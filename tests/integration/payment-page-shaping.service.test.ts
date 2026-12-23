@@ -13,6 +13,7 @@ import type BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
 import {
   insertMember,
+  insertMemberTierGrant,
   insertPayment,
   insertRecurringDonationSubscription,
 } from '../fixtures/factories';
@@ -29,6 +30,23 @@ let db: BetterSqlite3.Database;
 beforeAll(async () => {
   db = createTestDb(dbPath);
   pay = await import('../../src/services/paymentService');
+  // A member who bought Tier 1 and later Tier 2, each payment with the grant it
+  // made; the last payment came after them and granted nothing.
+  insertMember(db, { id: 'm_shape', slug: 'shape_owner' });
+  for (const [id, tier, created_at, granted] of [
+    ['pay_test_1', 'tier1', '2025-01-01T00:00:00.000Z', true],
+    ['pay_test_2', 'tier2', '2025-02-01T00:00:00.000Z', true],
+    ['pay_test_none', 'tier1', '2025-03-01T00:00:00.000Z', false],
+  ] as const) {
+    insertPayment(db, {
+      id, member_id: 'm_shape', payment_type: 'membership', status: 'succeeded', purchased_tier_status: tier, created_at,
+    });
+    if (granted) {
+      insertMemberTierGrant(db, {
+        member_id: 'm_shape', new_tier_status: tier, reason_code: `purchase.${tier}`, related_payment_id: id, created_at,
+      });
+    }
+  }
 });
 
 afterAll(() => {
@@ -90,7 +108,7 @@ describe('paymentService.getPaymentSuccessPage', () => {
 
   it('renders tier-2 organizer copy for a tier2 purchase', () => {
     const vm = pay.paymentService.getPaymentSuccessPage(
-      membershipRow({ status: 'succeeded', amount_cents: 5000, purchased_tier_status: 'tier2' }),
+      membershipRow({ id: 'pay_test_2', status: 'succeeded', amount_cents: 5000, purchased_tier_status: 'tier2' }),
       '/members/tu',
     );
     expect(vm.content.message).toBe('Tier 2 IFPA Organizer Member activated!');
@@ -98,6 +116,19 @@ describe('paymentService.getPaymentSuccessPage', () => {
       'You can now access organizer features, including applying for event sanctioning, vouching for Active Players, sending community announcements to announce@footbag.org, and accessing organizer-only areas of footbag.org.',
     );
     expect(vm.content.amountDisplay).toBe('$50.00 USD');
+  });
+
+  // Defect caught: a member charged for a tier they already held is told the
+  // payment activated it, or a first payment stops saying what it bought once a
+  // later one raises the tier.
+  it('announces a tier on the payment that granted it and on no other', () => {
+    const none = pay.paymentService.getPaymentSuccessPage(
+      membershipRow({ id: 'pay_test_none', status: 'succeeded' }), '/members/won',
+    );
+    expect(none.content).toMatchObject({ message: 'Payment received.', benefits: '', paymentId: 'pay_test_none' });
+    // The member holds Tier 2 by now; their first payment still bought Tier 1.
+    const first = pay.paymentService.getPaymentSuccessPage(membershipRow({ status: 'succeeded' }), '/members/won');
+    expect(first.content.message).toBe('Tier 1 IFPA Member activated!');
   });
 
   // Defect caught: a member whose payment was canceled, declined or refunded

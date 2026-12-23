@@ -213,7 +213,7 @@ describe('direct HP claim: surname match succeeds', () => {
     expect(member.first_competition_year).toBe(1998);
   });
 
-  it('member-set first_competition_year wins over HP first_year (COALESCE)', async () => {
+  it('a record older than the year the member gave replaces it once onboarding completes', async () => {
     const stamp = Date.now();
     const memberId = insertMemberReady(db, {
       slug: `hp_year_win_${stamp}`,
@@ -230,7 +230,7 @@ describe('direct HP claim: surname match succeeds', () => {
     await claimThroughOnboarding(memberId, personId);
 
     const member = getMember(memberId)!;
-    expect(member.first_competition_year).toBe(2010);
+    expect(member.first_competition_year).toBe(1995);
   });
 });
 

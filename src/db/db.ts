@@ -4901,6 +4901,11 @@ export const account = {
       phone_visible              = ?,
       whatsapp_visible           = ?,
       searchable                 = ?,
+      -- The set-aside year belongs to the year the claim wrote, so a save that
+      -- changes the year drops it. The new year is passed twice.
+      claim_replaced_first_competition_year = CASE
+        WHEN first_competition_year IS ? THEN claim_replaced_first_competition_year
+        ELSE NULL END,
       first_competition_year     = ?,
       show_competitive_results   = ?,
       show_first_competition_year = ?,
@@ -4938,6 +4943,9 @@ export const account = {
       country                     = ?,
       birth_date                  = ?,
       gender                      = ?,
+      claim_replaced_first_competition_year = CASE
+        WHEN first_competition_year IS ? THEN claim_replaced_first_competition_year
+        ELSE NULL END,
       first_competition_year      = ?,
       show_first_competition_year = ?,
       updated_at                  = ?,
@@ -8704,6 +8712,22 @@ export const legacyClaim = {
     WHERE id = ?
   `); },
 
+  // The competition data is incomplete, so a record that starts later than the
+  // year the member gave proves nothing, but an older published result does: the
+  // record's year replaces theirs, which is set aside for an undo to put back.
+  // A blank year is not this statement's concern; the merge above fills it.
+  // Params: (recordYear, now, memberId, recordYear).
+  get takeOlderRecordYear() { return db.prepare(`
+    UPDATE members
+    SET
+      claim_replaced_first_competition_year = first_competition_year,
+      first_competition_year                = ?,
+      updated_at                            = ?,
+      updated_by                            = 'claim_merge',
+      version                               = version + 1
+    WHERE id = ? AND first_competition_year > ?
+  `); },
+
   // Re-assert the curated historical record's values over values the legacy
   // dump left on the member row in an EARLIER transaction.
   //
@@ -8984,10 +9008,28 @@ export const legacyMembers = {
     UPDATE members
     SET
       historical_person_id = NULL,
+      claim_replaced_first_competition_year = NULL,
       updated_at           = ?,
       updated_by           = ?,
       version              = version + 1
     WHERE id = ?
+  `); },
+
+  // Put back the year the member gave when the record whose older year replaced
+  // it is unlinked. A save that changes the year drops the set-aside one, so one
+  // still held means the member has not changed it. The record's year is not
+  // compared: results added since the claim can have moved it.
+  // Params: (now, updatedBy, memberId).
+  get restoreReplacedYear() { return db.prepare(`
+    UPDATE members
+    SET
+      first_competition_year                = claim_replaced_first_competition_year,
+      claim_replaced_first_competition_year = NULL,
+      updated_at                            = ?,
+      updated_by                            = ?,
+      version                               = version + 1
+    WHERE id = ?
+      AND claim_replaced_first_competition_year IS NOT NULL
   `); },
 
   // The member fields a claim's merge may fill, read before and after the
@@ -9005,7 +9047,7 @@ export const legacyMembers = {
   get findRevertSnapshot() { return db.prepare(`
     SELECT legacy_member_id, historical_person_id, legacy_user_id, legacy_email, bio, birth_date,
            street_address, postal_code, city, region, country, ifpa_join_date, first_competition_year,
-           is_hof, is_bap
+           claim_replaced_first_competition_year, is_hof, is_bap
       FROM members WHERE id = ?
   `); },
 
@@ -9524,6 +9566,7 @@ export const memberPurge = {
       legacy_user_id          = NULL,
       legacy_email            = NULL,
       ifpa_join_date          = NULL,
+      claim_replaced_first_competition_year = NULL,
       -- The archival links stay for an honoree: they carry the historical
       -- competing name and the competition results their record publishes, and
       -- severing them would hand an honoree's old-site identity back to the
@@ -9708,6 +9751,14 @@ export const memberTier = {
     FROM member_tier_grants
     WHERE member_id = ?
     ORDER BY created_at DESC, id DESC
+    LIMIT 1
+  `); },
+
+  // The grant one payment made, if it made one. A payment for a tier the member
+  // already held leaves no row here, and a later purchase links to its own.
+  get findGrantForPayment() { return db.prepare(`
+    SELECT id FROM member_tier_grants
+    WHERE related_payment_id = ?
     LIMIT 1
   `); },
 
@@ -10948,8 +10999,8 @@ export const workQueue = {
   `); },
 
   // One open item for its admin page, parked or not, with the claiming and the
-  // parking administrator's names. A closed item is not returned: its page is
-  // gone once the work is done.
+  // parking administrator's names. A closed item is not returned, so no action
+  // reads one as work still to do.
   get findOpenForAdminById() { return db.prepare(`
     SELECT wq.id, wq.created_at, wq.opened_at, wq.task_type,
            wq.entity_type, wq.entity_id, wq.reason_text, wq.detail_text,
@@ -10959,6 +11010,19 @@ export const workQueue = {
     LEFT JOIN members AS cm ON cm.id = wq.claimed_by_member_id
     LEFT JOIN members AS pm ON pm.id = wq.parked_by_member_id
     WHERE wq.id = ? AND wq.status = 'open'
+  `); },
+
+  // One closed item for its read-only admin page, with the name of whoever
+  // closed it; no resolver means the platform closed it. The member's own
+  // message is left out here, so nothing downstream can show it.
+  get findClosedForAdminById() { return db.prepare(`
+    SELECT wq.id, wq.opened_at, wq.task_type,
+           wq.entity_type, wq.entity_id, wq.reason_text,
+           wq.status, wq.resolved_at, wq.decision_label,
+           wq.resolved_by_member_id, rm.display_name AS resolved_by_name
+    FROM work_queue_items AS wq
+    LEFT JOIN members AS rm ON rm.id = wq.resolved_by_member_id
+    WHERE wq.id = ? AND wq.status IN ('resolved', 'dismissed')
   `); },
 
   // Park an open, unparked item. Parking twice is a no-op rather than a second
@@ -13697,7 +13761,8 @@ export const memberExport = {
       login_email, email_verified_at, email_status, bylaws_agreed_at,
       phone, whatsapp, email_visibility, phone_visible, whatsapp_visible,
       searchable, gender, show_gender, birth_date,
-      first_competition_year, show_first_competition_year, show_competitive_results,
+      first_competition_year, claim_replaced_first_competition_year,
+      show_first_competition_year, show_competitive_results,
       ifpa_join_date, is_hof, hof_inducted_year, is_bap, bap_inducted_year,
       is_board, is_admin, legacy_member_id, historical_person_id,
       created_at, last_login_at

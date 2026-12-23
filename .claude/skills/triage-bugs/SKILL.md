@@ -104,7 +104,7 @@ at the next. Then take the next, until the list is empty or the human stops.
    carry the outcome out without pausing. A fix made in this session follows this step too: it is
    `fixed` once it is in the code with its tests, not once it is deployed. If the fix changes after
    the comment is posted, re-verify the comment and propose the corrected text the same way:
-   - **fixed:** load the matching skill and rules, make the fix with the regression test the
+   - **fixed:** load the matching skill and rules, have the plan approved, make the fix with the regression test the
      testing rule requires, run the targeted verification, then label, comment and close. The fix
      stays in the working tree for the human to commit.
    - **carded:** file the tracker card per `tracker-ops` "Drafting" and "Mutations" (its body carries the reproduction and

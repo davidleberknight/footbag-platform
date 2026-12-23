@@ -21,6 +21,7 @@ import {
   insertMember, insertPayment, insertEvent, insertRegistration, insertTag,
   createTestSessionJwt,
 } from '../fixtures/factories';
+import { Browser, decode, formsOn, type Page } from '../fixtures/formBrowser';
 
 const ADMIN = 'adminpay-admin';
 const MEMBER = 'adminpay-member';
@@ -819,6 +820,102 @@ describe('All Payments sorting', () => {
     expect(res.text).toContain('value="2026-07-01"');
     expect(res.text).toContain('value="2026-07-20"');
     expect(res.text).not.toContain('the whole record');
+  });
+});
+
+describe('looking up a payment from a page that filled in this month', () => {
+  /** A year-old payment and this month's by one member, and a stranger's. */
+  function seedYears(thisMonthByOthers = 0): void {
+    const db = openDb();
+    try {
+      const gift = (id: string, member_id: string, created_at: string) => insertPayment(db, {
+        id, member_id, created_at, payment_type: 'donation', status: 'succeeded', amount_cents: 1500,
+      });
+      gift('pay-old', MEMBER, '2025-06-10T12:00:00.000Z');
+      gift('pay-now', MEMBER, IN_WINDOW);
+      gift('pay-other', ADMIN, '2025-06-11T12:00:00.000Z');
+      for (let i = 0; i < thisMonthByOthers; i += 1) gift(`pay-many-${i}`, ADMIN, IN_WINDOW);
+    } finally {
+      db.close();
+    }
+  }
+
+  const office = () => new Browser(createApp()).signedInAs({ id: ADMIN }, 'admin');
+  const searchOn = (page: Page) => formsOn(page.html).find((f) => f.fields.some((x) => x.name === 'reference'))!;
+  const datesOn = (page: Page) => ['from', 'to'].map((name) => searchOn(page).fields.find((f) => f.name === name)!.value);
+  const paymentsOn = (page: Page) =>
+    [...page.html.matchAll(/href="\/admin\/payments\/(pay-[\w-]+)" class="btn/g)].map((m) => m[1]).sort();
+  const linkOn = (page: Page, holding: string) =>
+    [...page.html.matchAll(/href="(\/admin\/payments\?[^"]*)"/g)].map((m) => decode(m[1])).find((h) => h.includes(holding))!;
+
+  /** Applies the page's search with these answers, every other field as rendered. */
+  function search(browser: Browser, page: Page, answers: Record<string, string>): Promise<Page> {
+    const sent = searchOn(page).fields.filter((f) => f.on).map((f) => [f.name, answers[f.name] ?? f.value]);
+    return browser.visit(`/admin/payments?${new URLSearchParams(sent)}`);
+  }
+
+  // Defect caught: an administrator looking up a member or a reference is shown
+  // this month's payments only, and concludes the older one does not exist.
+  it('searches the whole record for a member or a reference, also after sorting and after midnight', async () => {
+    seedYears();
+    const browser = office();
+    const first = await browser.visit('/admin/payments');
+    expect(paymentsOn(first), 'a plain browse is this month').toEqual(['pay-now']);
+    expect(datesOn(first)).toEqual(['2026-07-01', '2026-07-20']);
+
+    const byMember = await search(browser, first, { member: 'Member Pay' });
+    expect(paymentsOn(byMember)).toEqual(['pay-now', 'pay-old']);
+    expect(datesOn(byMember), 'the form no longer claims a window').toEqual(['', '']);
+    expect(paymentsOn(await search(browser, first, { reference: 'pay-old' }))).toEqual(['pay-old']);
+    expect(paymentsOn(await browser.visit(linkOn(byMember, 'sort=amount_asc'))), 'sorting a lookup keeps its span')
+      .toEqual(['pay-now', 'pay-old']);
+
+    // A column heading keeps the filled-in window without making it a choice.
+    const sorted = await browser.visit(linkOn(first, 'sort=amount_asc'));
+    expect(datesOn(sorted)).toEqual(['2026-07-01', '2026-07-20']);
+    expect(paymentsOn(await search(browser, sorted, { reference: 'pay-old' }))).toEqual(['pay-old']);
+
+    // A page opened just before midnight at the month's end and searched after it.
+    vi.setSystemTime(new Date('2026-07-31T23:50:00.000Z'));
+    const evening = office();
+    const late = await evening.visit('/admin/payments');
+    expect(datesOn(late)).toEqual(['2026-07-01', '2026-07-31']);
+    vi.setSystemTime(new Date('2026-08-01T00:05:00.000Z'));
+    expect(paymentsOn(await search(evening, late, { reference: 'pay-old' }))).toEqual(['pay-old']);
+    expect(datesOn(await search(evening, late, {})), 'a browse moves on with the calendar').toEqual(['2026-08-01', '2026-08-01']);
+  });
+
+  // Defect caught: the page links lose what says the dates were filled in, so a
+  // lookup from the second page of a browse misses every older payment.
+  it('searches the whole record from the second page of a browse', async () => {
+    seedYears(50);
+    const browser = office();
+    const second = await browser.visit(linkOn(await browser.visit('/admin/payments'), 'page=2'));
+    expect(paymentsOn(second)).toHaveLength(1);
+    expect(datesOn(second)).toEqual(['2026-07-01', '2026-07-20']);
+    expect(paymentsOn(await search(browser, second, { reference: 'pay-old' }))).toEqual(['pay-old']);
+  });
+
+  // Defect caught: a date the administrator chose is thrown away with the ones
+  // the page filled in, so the answer ignores what they asked for.
+  it('keeps a date the administrator chose, whichever of the two it is', async () => {
+    seedYears();
+    const browser = office();
+    const first = await browser.visit('/admin/payments');
+    const since = await search(browser, first, { member: 'Member Pay', from: '2026-01-01' });
+    expect([paymentsOn(since), datesOn(since)]).toEqual([['pay-now'], ['2026-01-01', '']]);
+    const until = await search(browser, first, { member: 'Member Pay', to: '2025-12-31' });
+    expect([paymentsOn(until), datesOn(until)]).toEqual([['pay-old'], ['', '2025-12-31']]);
+
+    // A browse from an earlier date still ends today. A member looked up next
+    // keeps that earlier date and drops only the end the page filled in.
+    const browse = await search(browser, first, { from: '2025-06-11' });
+    expect([paymentsOn(browse), datesOn(browse)]).toEqual([['pay-now', 'pay-other'], ['2025-06-11', '2026-07-20']]);
+    const then = await search(browser, browse, { member: 'Member Pay' });
+    expect([paymentsOn(then), datesOn(then)]).toEqual([['pay-now'], ['2025-06-11', '']]);
+
+    const linked = await browser.visit('/admin/payments?member=Member+Pay&from=2026-07-01&to=2026-07-20');
+    expect(paymentsOn(linked), 'dates nobody marked as filled in are a choice').toEqual(['pay-now']);
   });
 });
 

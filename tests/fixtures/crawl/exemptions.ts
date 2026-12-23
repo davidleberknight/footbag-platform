@@ -254,7 +254,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
   ...group('fixture-gap',
     'The crawl fixture seeds no row or state that renders a link or form to this route (no '
     + 'avatar, restricted account, deceased record, work-queue item of this kind, payment report, flagged media, curator '
-    + 'media, notation candidate, net team, past event, recurring donation, '
+    + 'media, notation candidate, net team, past event, '
     + 'organizer task, archive configuration, claimable record, second club for the persona, '
     + 'club the cleanup rules would demote, club quiet for two years, admin club or event search '
     + 'result, bounced address, event or club cover photo, or standing report that a club is no '
@@ -298,8 +298,6 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
       'GET /archive', 'POST /clubs/make-primary', 'POST /clubs/:key/reactivate',
       'GET /events/year/:year',
       'GET /history/:personId/claim', 'POST /members/:memberKey/vouch',
-      'GET /members/:memberKey/recurring-donations/:stripeSubscriptionId/cancel',
-      'POST /members/:memberKey/recurring-donations/:stripeSubscriptionId/cancel',
       'POST /register/wizard/legacy_claim/claim', 'POST /register/wizard/legacy_claim/claim-with-surname',
       'POST /register/wizard/legacy_claim/birth-date',
       'POST /register/wizard/club_affiliations/submit', 'POST /register/wizard/club_affiliations/none',

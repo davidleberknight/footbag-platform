@@ -67,6 +67,10 @@
       {{!-- Carries the chosen column order through a filter submit, so applying a
             filter does not silently reset the table to newest-first. --}}
       <input type="hidden" name="sort" value="{{content.activeSort}}">
+      {{!-- Which dates the page filled in itself, so a member or reference typed
+            next is looked up across every date rather than in that window. --}}
+      {{#if content.filters.filledFrom}}<input type="hidden" name="filled_from" value="{{content.filters.filledFrom}}">{{/if}}
+      {{#if content.filters.filledTo}}<input type="hidden" name="filled_to" value="{{content.filters.filledTo}}">{{/if}}
 
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">Apply Filters</button>

@@ -29,7 +29,10 @@ hunting the riskiest code.
 every agent the rulings already made, and what `BUGS.md` says is worth
 recording. Each writes its result to the topic's folder at once and returns
 only counts and the path. A story is checked again only when its text
-changes; code is hunted once, and a fix never makes it due again. Before
+changes. When a bug fix changes it, the session that made the fix checks the
+changed lines, walks and tests what they say, and records again the steps the
+story had, so it never becomes a session of its own.
+Code is hunted once, and a fix never makes it due again. Before
 starting a stage, say its size: the lines to read, the agents, and what the
 same stage cost last time. At the session's end, run the script's `--cost`,
 which counts the whole session, give that figure to the last step recorded
@@ -48,8 +51,8 @@ compacted, finish the item in hand and hand over.
 **Every bug is fixed, in the cheapest place.** One that takes a few lines is
 fixed in the session that found it, with its test. The rest go to `BUGS.md`
 with their evidence, to be fixed in groups that share code. Before filing, check the
-design and the rulings for whether it is intended. No plan is needed where
-the right behaviour is clear: fix it and show it. Where a fix touches the
+design and the rulings for whether it is intended. Fixes and new tests go
+in a plan first (root `CLAUDE.md`), grouped into one. Where a fix touches the
 database structure, money, sign-in, private data, or the live site or its
 hosting, ask first unless a ruling, a story or a design decision already says
 what must happen; then fix it, show it and name what settles it. Ask first too
