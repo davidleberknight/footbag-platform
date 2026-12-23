@@ -6,7 +6,7 @@
 # on its own judgement, so this hook prompts for every invocation rather than
 # classifying reads as safe: an approval is per-command and is never cached into
 # an allow rule. The one exception is .claude/bin/aws-read.sh, which runs only
-# the reads on its own fixed list and refuses everything else.
+# the reads it accepts and refuses everything else.
 #
 # The reason this exists as a hook rather than a permission rule: a permission
 # rule matches the literal command prefix, and a wrapper script's name reveals
@@ -505,7 +505,8 @@ while IFS= read -r candidate; do
   esac
   # The listed-reads script passes only as this checkout's own copy: after a
   # directory change the same text can name a different file.
-  if [ "$rel" = .claude/bin/aws-read.sh ]; then
+  if [ "$rel" = .claude/bin/aws-read.sh ] \
+    || [ "$rel" = "${CLAUDE_PROJECT_DIR:-.}/.claude/bin/aws-read.sh" ]; then
     if [ "$rel" -ef "${CLAUDE_PROJECT_DIR:-.}/.claude/bin/aws-read.sh" ] \
       && ! grep -Eq '(^|[^A-Za-z0-9_./-])(cd|pushd|popd)([^A-Za-z0-9_-]|$)' <<<"$COMMAND"; then
       continue

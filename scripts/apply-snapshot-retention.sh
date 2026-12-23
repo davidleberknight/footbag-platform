@@ -576,8 +576,9 @@ if (( SNAPSHOT_REPLICATION )); then
     else
       printf '%s\n' "$DR_LIFECYCLE" | sed 's/^/  /'
       echo ""
-      echo "  Every expiring rule here should read the same window as the lock. A longer"
-      echo "  one is a copy the lock stops protecting before the lifecycle removes it."
+      echo "  The routine/, hourly/ and daily/ rules should read the same window as the lock."
+      echo "  A longer one is a copy the lock stops protecting before the lifecycle removes"
+      echo "  it. Only pre-flip/, the copy taken at launch, is longer: 365 days."
     fi
     echo ""
   fi

@@ -33,6 +33,8 @@ export interface SportSectionGame {
 export interface SportSectionProseSegment {
   text: string;
   href?: string;
+  /** The link leaves the site, so it renders through the externalLink helper. */
+  external?: boolean;
 }
 
 export interface SportSectionExplainer {

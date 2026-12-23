@@ -88,10 +88,11 @@ describe('seeding the finance persona after the worker has run', () => {
       totals: { categoryLabel: string; currency: string; count: number; grossDisplay: string; netDisplay: string }[];
       carriedForward: { id: string; resolutionNotes: string | null }[];
     };
-    // Only the finance seed pays in euros or pays an event fee; its seven days hold
-    // Ben's 30.00 and Eli's 15.00 donations, and four Worlds fees with 20.00 returned.
+    // The seven days hold the finance seed's donations of 25.00, 30.00, 15.00 and
+    // 75.00 (returned), the donation personas' 50.00 and 15.00, and four Worlds
+    // fees with 20.00 returned. A donation charged in euros counts at its dollar price.
     expect(report.totals).toContainEqual(expect.objectContaining(
-      { categoryLabel: 'Donation', currency: 'EUR', count: 2, grossDisplay: '45.00 EUR', netDisplay: '45.00 EUR' }));
+      { categoryLabel: 'Donation', currency: 'USD', count: 6, grossDisplay: '210.00 USD', netDisplay: '135.00 USD' }));
     expect(report.totals).toContainEqual(expect.objectContaining(
       { categoryLabel: 'Event registration', currency: 'USD', count: 4, grossDisplay: '195.00 USD', netDisplay: '175.00 USD' }));
     expect(report.carriedForward.map((c) => c.id), 'the explained rehearsal charge is carried forward')
@@ -116,7 +117,7 @@ describe('seeding the finance persona after the worker has run', () => {
     await operationsPlatformService.runEmailWorker();
     const sent = getStubSesAdapterForTests()!.sentMessages.filter((m) => m.to === TREASURER);
     const withSeededMoney = sent.filter((m) =>
-      m.bodyText.includes('Donation in EUR: 2 payments, 45.00 EUR received, 0.00 EUR returned, 45.00 EUR net.'));
+      m.bodyText.includes('Donation in USD: 6 payments, 210.00 USD received, 75.00 USD returned, 135.00 USD net.'));
     expect(withSeededMoney, 'the delivered digest carries the seeded totals').toHaveLength(1);
   });
 });

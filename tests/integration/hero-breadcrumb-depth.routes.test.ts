@@ -15,11 +15,12 @@ const { dbPath } = setTestEnv('3999');
 let createApp: Awaited<ReturnType<typeof importApp>>;
 const page = cachedGet(() => createApp());
 
-// Every page one level below its section's landing page, with that landing.
+// Every page that carries no trail, with the page one level up from it: its
+// section's landing, or the page that leads to it.
 const ONE_LEVEL: ReadonlyArray<{ path: string; landing: string }> = [
   { path: '/freestyle/records', landing: '/freestyle' },
   { path: '/freestyle/competition', landing: '/freestyle' },
-  { path: '/freestyle/partnerships', landing: '/freestyle' },
+  { path: '/freestyle/partnerships', landing: '/freestyle/competition' },
   { path: '/freestyle/history', landing: '/freestyle' },
   { path: '/freestyle/tricks', landing: '/freestyle' },
   { path: '/freestyle/add-analysis', landing: '/freestyle' },

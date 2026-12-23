@@ -286,7 +286,7 @@ if (( CONTAINERS )); then
   if (( FAILED )); then
     echo "Missing:${FAILED_NAMES}. The deploy installs the monitor and re-applies the" >&2
     echo "agent's StatsD input. The monitor's own journal on the host says why:" >&2
-    echo "  journalctl -u footbag-container-monitor.service -n 20" >&2
+    echo "  bash scripts/host-diagnostics.sh --target ${TARGET} journal footbag-container-monitor.service 20" >&2
     cr_error "no recent datapoints in ${NAMESPACE} for:${FAILED_NAMES}"
   fi
   echo "Do not arm the container alarms until this passes." >&2

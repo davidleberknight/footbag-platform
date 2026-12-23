@@ -734,7 +734,10 @@ describe('game section pages (X-Square, Golf, Sideline)', () => {
       expect(res.text, path).not.toContain('docs.google.com');
       expect(res.text, path).not.toContain('youtube.com/watch');
       expect(res.text, path).not.toContain('footbag.org/rules');
-      expect(res.text, path).not.toContain('target="_blank"');
+      // The site header and footer link the community forum; the page itself links nowhere off the site.
+      const main = res.text.split('<main')[1]?.split('</main>')[0] ?? '';
+      expect(main, path).toContain('<h1');
+      expect(main, path).not.toContain('target="_blank"');
     }
   });
 });

@@ -1,7 +1,7 @@
 {
   "templateKey": "donation_subscription_started",
   "subjectTemplate": "Your recurring donation to IFPA is set up",
-  "bodyTemplate": "Thank you for supporting IFPA with a recurring annual donation.\n\nAmount:   {amountDisplay} each year\nStarted:  {startedDate}\n{notePhrase}\n\nIf you chose another currency at checkout, each year's charge is converted from this amount at the rate on that day.\n\nYou can review or cancel this donation at any time from your payment history page.\n\nReference: {referenceId}",
+  "bodyTemplate": "Thank you for supporting IFPA with a recurring annual donation.\n\nAmount:   {amountDisplay} each year\nStarted:  {startedDate}\n\nIf you chose another currency at checkout, each year's charge is converted from this amount at the rate on that day.\n\nYou can review or cancel this donation at any time from your payment history page.\n\nReference: {referenceId}",
   "piiClassification": "confidential",
   "isEnabled": true
 }

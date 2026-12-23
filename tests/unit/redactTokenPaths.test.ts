@@ -100,6 +100,25 @@ describe('redactTokenPaths', () => {
         .toBe('/members?q=[redacted]#hash');
     });
 
+    // Defect caught: the member an administrator looked up in the audit log, or
+    // the address looked up in the email log, written to the error log.
+    it('redacts the audit log member and the email log recipient, and nothing named like them', () => {
+      expect(redactTokenPaths('/admin/audit-log?member=Jane+Smith&page=2'))
+        .toBe('/admin/audit-log?member=[redacted]&page=2');
+      expect(redactTokenPaths('/admin/email-log?status=failed&recipient=jane%40example.org'))
+        .toBe('/admin/email-log?status=failed&recipient=[redacted]');
+      expect(redactTokenPaths('/x?members=1&recipients=2')).toBe('/x?members=1&recipients=2');
+    });
+
+    // Defect caught: a search made while signed out, whose address the sign-in
+    // page carries percent-encoded, written to the error log from there.
+    it('redacts a search inside the return address of the sign-in page', () => {
+      expect(redactTokenPaths('/login?returnTo=%2Fmembers%3Fq%3DJane%26page%3D2&x=1'))
+        .toBe('/login?returnTo=%2Fmembers%3Fq%3D[redacted]&x=1');
+      expect(redactTokenPaths('/login?returnTo=%2Fadmin%2Femail-log%3Fpage%3D2%26recipient%3DJane'))
+        .toBe('/login?returnTo=%2Fadmin%2Femail-log%3Fpage%3D2%26recipient%3D[redacted]');
+    });
+
     it('redacts the SNS feedback webhook secret key parameter', () => {
       expect(redactTokenPaths('/email/unsubscribe?key=super-secret-value'))
         .toBe('/email/unsubscribe?key=[redacted]');

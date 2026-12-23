@@ -35,6 +35,7 @@ import {
 import { VideoTranscodingError } from './adapters/videoTranscodingAdapter';
 import { Semaphore } from './lib/semaphore';
 import { TRANSCODE_ADMISSION_REFUSAL } from './lib/hostMemory';
+import { UNRECOGNIZED_VIDEO_FORMAT } from './lib/videoProcessing';
 import {
   getMediaJobService,
   MEDIA_JOB_LAST_ERROR_MAX_LENGTH,
@@ -45,6 +46,7 @@ import { getImageProcessingAdapter } from './adapters/imageProcessingAdapter';
 import { getVideoTranscodingAdapter } from './adapters/videoTranscodingAdapter';
 import { getSesAdapter, getStubSesAdapterForTests } from './adapters/sesAdapter';
 import { createCuratorMediaService } from './services/curatorMediaService';
+import { UploadedFileRefusedError } from './services/serviceErrors';
 import type { MediaJobRow } from './db/db';
 
 export type DispatchJobEventState = 'claimed' | 'retrying' | 'succeeded' | 'failed';
@@ -146,6 +148,21 @@ function busyRefusalMessage(err: unknown): string | null {
     );
   }
   return 'the media worker stayed busy through every retry; wait a few minutes and re-upload';
+}
+
+/**
+ * Whether an uploaded file itself was refused: a poster that is no usable image,
+ * or a video the media worker proved unreadable (422) or found in no format it
+ * accepts. The uploader is told and can replace it, so nobody else must act. The
+ * media worker's other refusals are ours: a 400 is otherwise a malformed call,
+ * and a 413 means its size limit is below the one the upload was already
+ * accepted under.
+ */
+function isUploadedFileFault(err: unknown): boolean {
+  if (err instanceof UploadedFileRefusedError) return true;
+  return err instanceof VideoTranscodingError
+    && (err.status === 422
+      || (err.status === 400 && err.message.includes(UNRECOGNIZED_VIDEO_FORMAT)));
 }
 
 function defaultFinalize(): FinalizeImpl {
@@ -271,7 +288,11 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
               0,
               MEDIA_JOB_LAST_ERROR_MAX_LENGTH,
             );
-          logger.error('transcodeWorker: finalize failed', { jobId: attempt.id, error: message });
+          if (isUploadedFileFault(err)) {
+            logger.info('transcodeWorker: uploaded file refused', { jobId: attempt.id, error: message });
+          } else {
+            logger.error('transcodeWorker: finalize failed', { jobId: attempt.id, error: message });
+          }
           let terminal = false;
           try {
             const r = mediaJobs.markFailed(attempt.id, message, maxRetries);

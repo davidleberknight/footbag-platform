@@ -24,6 +24,14 @@ resource "aws_cloudwatch_log_group" "nginx" {
 # rate limit would otherwise land in the log store whole, usable by any reader
 # while unexpired. The token is a base64url string of 43 characters; the
 # pattern takes 20 or more so a shortened one is still caught.
+#
+# The value of a search that can name a person ("q", the audit log's "member",
+# the email log's "recipient") is masked for the same reason: what somebody
+# searched for is never logged. The first half of each pattern takes the plain
+# form, the second the percent-encoded one inside the sign-in page's returnTo address. A
+# custom pattern may hold no "&" or "%", so \W stands for them and the value
+# runs to the next space or quote. One starting with "[" is left alone, so the
+# access log's own [redacted] keeps its place in the line.
 resource "aws_cloudwatch_log_data_protection_policy" "nginx" {
   log_group_name = aws_cloudwatch_log_group.nginx.name
   policy_document = jsonencode({
@@ -32,17 +40,20 @@ resource "aws_cloudwatch_log_data_protection_policy" "nginx" {
     Configuration = {
       CustomDataIdentifier = [
         { Name = "AccountLinkToken", Regex = "/(verify|password/reset)/[A-Za-z0-9_-]{20,}" },
+        { Name = "SearchedName", Regex = "\\Wq=[^ \\[\"][^ \"]*|\\W[0-9A-Fa-f]{2,}q\\W[25]*3[Dd][^ \\[\"][^ \"]*" },
+        { Name = "SearchedMember", Regex = "\\Wmember=[^ \\[\"][^ \"]*|\\W[0-9A-Fa-f]{2,}member\\W[25]*3[Dd][^ \\[\"][^ \"]*" },
+        { Name = "SearchedRecipient", Regex = "\\Wrecipient=[^ \\[\"][^ \"]*|\\W[0-9A-Fa-f]{2,}recipient\\W[25]*3[Dd][^ \\[\"][^ \"]*" },
       ]
     }
     Statement = [
       {
         Sid            = "audit"
-        DataIdentifier = ["AccountLinkToken"]
+        DataIdentifier = ["AccountLinkToken", "SearchedName", "SearchedMember", "SearchedRecipient"]
         Operation      = { Audit = { FindingsDestination = {} } }
       },
       {
         Sid            = "redact"
-        DataIdentifier = ["AccountLinkToken"]
+        DataIdentifier = ["AccountLinkToken", "SearchedName", "SearchedMember", "SearchedRecipient"]
         Operation      = { Deidentify = { MaskConfig = {} } }
       },
     ]
@@ -87,7 +98,7 @@ resource "aws_cloudwatch_metric_alarm" "app_errors" {
   # good and acknowledging it does not end it.
   ok_actions         = [aws_sns_topic.alarms.arn]
   treat_missing_data = "notBreaching"
-  alarm_description  = "One or more logger.error() calls observed in the app log within the last minute."
+  alarm_description  = "The site recorded an error in the last minute. For the system administrator: one or more logger.error() calls in the app log; the line names the cause."
 }
 
 # ── Alarms ────────────────────────────────────────────────────────────────────
@@ -216,7 +227,7 @@ resource "aws_cloudwatch_metric_alarm" "db_restore_test_age" {
   statistic           = "Maximum"
   threshold           = 192 # eight days
   treat_missing_data  = "breaching"
-  alarm_description   = "No weekly restore test of the newest DR backup has passed in eight days; journalctl -u footbag-restore-test.service on the host says why."
+  alarm_description   = "The weekly test that a backup can be restored has not passed for eight days. The site is working, but the backups are unproven. For the system administrator: the test restores the newest DR backup; bash scripts/host-diagnostics.sh --target production journal footbag-restore-test.service 20 says why."
   alarm_actions       = local.warning_alarm_actions
   ok_actions          = local.warning_alarm_actions
 }
@@ -865,9 +876,10 @@ resource "aws_cloudwatch_metric_alarm" "jobs_missed_run" {
 # logs at error.
 # The failure this exists for is a signing secret rotated on one side only,
 # which makes every delivery fail while staying invisible until the provider
-# disables the endpoint days later. An occasional single failure is normal; a
-# sustained run is not. Check the reason field on the logged lines to tell a
-# secret mismatch apart from a burst of unsigned junk from the open internet.
+# disables the endpoint days later. An occasional failure is normal, and one
+# recurring signup can log three when its events arrive out of order; a
+# sustained run is not. A request with no signature logs reason=signature too,
+# so check the provider's own delivery list to confirm a secret mismatch.
 #
 # Not count-gated, unlike the CWAgent and CloudFront alarms above: the metric
 # filter reads the application log group, which always exists. Its default_value
@@ -896,14 +908,14 @@ resource "aws_cloudwatch_metric_alarm" "webhook_delivery_failures" {
   evaluation_periods  = 1
   metric_name         = "WebhookDeliveryFailures"
   namespace           = "Footbag/${var.environment}"
-  # Five minutes rather than fifteen: a shorter period detects a secret mismatch
-  # sooner and stops a stale data point from holding the alarm state once the
-  # metric stops moving.
-  period             = 300
+  # A day rather than minutes: payments are few and the provider spaces its
+  # retries over hours, so only a long window collects the failures of a single
+  # payment. The alarm therefore clears up to a day after the last failures.
+  period             = 86400
   statistic          = "Sum"
-  threshold          = 5
+  threshold          = 3
   treat_missing_data = "notBreaching"
-  alarm_description  = "More than 5 payment webhook deliveries failed in 5 minutes; check the reason field (signature = secret mismatch, recoverable = processing, error = unexpected failure)"
+  alarm_description  = "More than three payment notices from Stripe could not be processed in 24 hours. Some payments may not show on the site yet. For the system administrator: check the reason field on the failed webhook deliveries (signature = secret mismatch or an unsigned request, recoverable = processing, error = unexpected failure)"
   alarm_actions      = [aws_sns_topic.alarms.arn]
   ok_actions         = [aws_sns_topic.alarms.arn]
 }
@@ -938,7 +950,7 @@ resource "aws_cloudwatch_metric_alarm" "captcha_unavailable" {
   statistic           = "Sum"
   threshold           = 1
   treat_missing_data  = "notBreaching"
-  alarm_description   = "Human verification could not answer in the last 5 minutes, so the sign-in forms are refusing visitors; check the cause field on captcha.unavailable"
+  alarm_description   = "The check that a visitor is a person is not answering, so the sign-in forms are refusing visitors. For the system administrator: check the cause field on captcha.unavailable in the app log."
   alarm_actions       = [aws_sns_topic.alarms.arn]
   ok_actions          = [aws_sns_topic.alarms.arn]
 }

@@ -184,7 +184,7 @@ Story: The system closes registration on an event once its registration deadline
 
 Success Criteria:
 
-- The job checks every event with status `reg_open` whose registration cutoff has passed: the registration deadline, or the start date when none is set, as the day after which online registration is refused (`M_Register_For_Event`).
+- The job checks every event with status `reg_open` whose registration cutoff has passed: the registration deadline, or the start date when none is set, as the day after which online registration is refused (`M_Register_For_Event`). The cutoff day ends at midnight in the event's time zone, or at UTC midnight when it has none.
 - For each such event, the job sets the status to `closed`, the same transition an organizer's `EO_Close_Registration` makes.
 - No member or organizer notification is sent; the event pages show the closed status.
 - A repeat run changes nothing: an event already `closed`, `completed` or `canceled` is not touched.
@@ -241,7 +241,7 @@ Success Criteria:
 - Payment Record Cleanup (7-year compliance window, anonymize). This period satisfies financial compliance requirements while enabling GDPR data deletion. Enforced here: payment rows past the window keep the financial record and have their identifying fields cleared.
 - Vote Ballot Preservation (7-year hold). Not a deletion schedule and not enforced by this job: the window states how long ballots must be held, and destroying IFPA vote records is a governance decision rather than an operator one.
 - Audit Log Retention (7-year minimum, delete). Not enforced by this job: SYS_Purge_Audit_Entries deletes audit rows past their retention.
-- Outbound Copy Cleanup (admin-configurable retention, default 90 days, parameter key: `outbox_retention_days`): an `outbox_emails` row is one message to one recipient, carrying that recipient's address and the rendered body. A delivered row is deleted once `outbox_retention_days` have passed since `sent_at`, the period being set by what the copy is for: bounce and complaint correlation and support questions about a specific delivery, both of which go stale within weeks. A dead-lettered row is deleted once the same period has passed since its last delivery attempt, because a failure no operator reviewed within a full retention window will not be reviewed later, and the recipient's address should not outlive the review. Rows still pending or retrying belong to the send worker, and a row parked for manual review is an unresolved question about whether a real person received the message; neither is removed by age.
+- Outbound Copy Cleanup (admin-configurable retention, default 90 days, parameter key: `outbox_retention_days`): an `outbox_emails` row is one message to one recipient, carrying that recipient's address and the rendered body. A delivered row is deleted once `outbox_retention_days` have passed since `sent_at`, the period being set by what the copy is for: bounce and complaint correlation and support questions about a specific delivery, both of which go stale within weeks. A dead-lettered row is deleted once the same period has passed since its last delivery attempt, because a failure no operator reviewed within a full retention window will not be reviewed later, and the recipient's address should not outlive the review. Rows still pending or retrying belong to the send worker and are not removed by age. A row parked for manual review is an unresolved question about whether a real person received the message: it is never removed while unreviewed, and is deleted once the same period has passed since an administrator reviewed it.
 - Broadcast Archive Preservation (indefinite): the per-send archive row for a mailing-list, event-participant, or announce send is retained indefinitely, holding the subject, body, sender, timestamp, and recipient count of what the platform broadcast in IFPA's name. The row names no recipient, so erasure has nothing in it to reach; the sender's member id is cleared when that member is erased, preserving the record while severing the person.
 - Clubs are NEVER hard deleted (historical record preservation); instead they are archived.
 - Events with result rows are never hard-deleted once official event-result rows exist for that event (historical record preservation).
@@ -706,7 +706,7 @@ Success Criteria:
 - On payment_intent.succeeded: local payment record transitions to `completed`. Tier upgrade or event registration confirmation applied as appropriate. Receipt email enqueued to member. When the buyer paid in another currency, the amount and currency charged are recorded on the payment. Audit-logged with payment_intent_id, amount, currency, any amount and currency charged, and timestamp. The settled amount and currency on the event are compared with the local record: a disagreement does not stop the settlement or the grant, since the money moved and nothing is ever revoked automatically, but it raises the same amount-mismatch reconciliation issue and administrator work item the nightly pass would, at once rather than the next night, carrying both amounts.
 - On payment_intent.payment_failed: the attempt is recorded on the payment's transition ledger and the record stays `pending`, so a later attempt in the same checkout session can still settle it. Failure notification email enqueued to member. Audit-logged.
 - On checkout.session.expired: local payment record transitions to `canceled`, settling a checkout the buyer abandoned. Audit-logged.
-- On charge.refunded: local payment record transitions to `refunded`. Audit-logged with Stripe charge ID, refund amount, currency, and timestamp. No automatic tier or registration changes are applied by the platform; any required access changes are handled manually by admins via A_Override_Member_Data using "payment issue resolution" as the reason.
+- On charge.refunded: once the whole charge has been returned, in one refund or several, local payment record transitions to `refunded`; a partial refund leaves the status as it is. Either way audit-logged with Stripe charge ID, refund amount, currency, and timestamp. No automatic tier or registration changes are applied by the platform; any required access changes are handled manually by admins via A_Override_Member_Data using "payment issue resolution" as the reason.
 - On refund.failed, or refund.updated carrying a failed or canceled status: the payment record does not move, since refunded is its end state. The failure is audit-logged with refund id, charge id, amount, currency and failure reason, shown on the payment's money history, and raised as an administrator work item, because the money is still in the account and must be returned another way at the provider. Idempotent per event id.
 - On every card-dispute stage (charge.dispute.created, charge.dispute.updated, charge.dispute.closed, charge.dispute.funds_withdrawn, charge.dispute.funds_reinstated) and on payout.failed: the payment record does not move, since disputes are decided and payouts repaired at the provider. Each writes an audit entry carrying the identifiers needed to find the case at the provider, and every stage other than an evidence update raises an administrator work item. Idempotent per event id.
 - All one-time payment webhook processing is idempotent via the stripe_events table (keyed on Stripe event_id), consistent with the global Payment Processing Guarantees.
@@ -720,7 +720,7 @@ Operation:
 - Run record: the processed-event record, keyed on the event id.
 - Failure alarm: the webhook delivery failure alarm.
 - Missed-run alarm: none; the nightly reconciliation catches a settlement whose event never arrived.
-- Audit trail: every event is audit-logged with payment_intent_id, member_id, event type, old status, new status, and timestamp.
+- Audit trail: every event, except one that finds nothing to do, is audit-logged with timestamp, payment_intent_id where there is one, and member_id; a card dispute or a rejected payout carries the provider's identifiers instead of a member_id. The payment's own transition ledger records the event type and the old and new status.
 - Retention: not applicable.
 
 ### SYS_Process_Recurring_Donations
@@ -732,6 +732,7 @@ Story: The system handles Stripe Subscription webhook events for recurring donat
 Success Criteria:
 
 - The platform runs no scheduled job to initiate recurring donation charges. Stripe owns the annual billing cycle and all retry logic based on the Stripe Billing dunning configuration set by a System Administrator in the Stripe Dashboard.
+- On customer.subscription.created for a member whose account has ended: the system records the gift, then ends it at the provider, at once for a deleted account and at the close of the paid year for a deceased member (at once if the latest charge failed). If the provider cannot be reached, an administrator gets a work item to end it by hand.
 - On invoice.paid or invoice.payment_succeeded for a donation subscription (the provider raises both for one settlement, and only invoice.paid reports an invoice marked paid out of band; the first to arrive books the charge and the second books nothing): the system creates a new local payment record (linked to the existing donation subscription record via stripeSubscriptionId), enqueues a receipt email to the member, and audit-logs the event with subscription_id, invoice_id, amount, and timestamp. An invoice that collected nothing is acknowledged and books no payment, writes no audit entry and sends no receipt, because no money moved.
 - On invoice_payment.paid for an invoice whose payment record is booked: the system records the payment intent that settled it on that record, once, so a later refund of the charge is attributed to it; an intent already recorded is never replaced. Arriving before the invoice's record is booked, it is refused as recoverable so the provider redelivers it.
 - On invoice.payment_failed for a donation subscription: the system updates the local subscription status to past_due and enqueues a failure notification email to the member. A failure that arrives after a later status is still counted, mailed and raised, without moving the status; one a later successful charge has overtaken is dropped. No retry logic is implemented in the platform; Stripe's configured dunning schedule governs further retry attempts.
@@ -748,7 +749,7 @@ Operation:
 - Run record: the processed-event record, keyed on the event id.
 - Failure alarm: the webhook delivery failure alarm.
 - Missed-run alarm: none; the nightly reconciliation catches an invoice whose event never arrived.
-- Audit trail: all subscription lifecycle events are audit-logged with subscription_id, invoice_id (where applicable), member_id, event type, old status, new status, and timestamp.
+- Audit trail: every subscription lifecycle event that changes something is audit-logged with subscription_id, invoice_id (where applicable), member_id, and timestamp; the gift's own transition ledger records the event type and the old and new status.
 - Retention: not applicable.
 
 ## Host and Infrastructure Jobs
@@ -811,17 +812,17 @@ Operation:
 
 Access: This is infrastructure, not an application process. No platform code runs it.
 
-Story: Every media object, and every database snapshot the retention tiers promote, is copied to a second region as it is written, so that losing the primary region does not lose the platform's data.
+Story: Every media object, and every database snapshot, is copied to a second region as it is written, so that losing the primary region does not lose the platform's data.
 
 Success Criteria:
 
 - Replication is continuous and native to the object store, not a scheduled job: each object is copied to its disaster-recovery bucket as it is written, delete markers included.
-- The database disaster-recovery bucket is protected with Object Lock and lifecycle rules that enforce retention, with the lock window and the lifecycle window set to the same period, so an object expires at the moment it first becomes deletable. The media disaster-recovery bucket carries no lock, so a member's erasure reaches its copy too.
-- Retention is set in Terraform beside each bucket: 90 days for the database disaster-recovery copies.
-- The cutover snapshot is written under a prefix the routine retention rule does not cover, so the one copy whose purpose is to outlive everything else is not aged out by routine retention.
+- The hourly and daily database snapshots go to a disaster-recovery bucket protected with Object Lock and lifecycle rules that enforce retention, with the lock window and the lifecycle window set to the same period, so an object expires at the moment it first becomes deletable. The five-minute snapshots go to a second bucket that carries no lock. The media disaster-recovery bucket carries no lock, so a member's erasure reaches its copy too.
+- Retention is set in Terraform beside each bucket: 90 days for the hourly and daily database copies, two days for the five-minute ones.
+- The cutover snapshot is written under a prefix of its own with its own rule, so routine retention does not age it out: it is removed one year after launch. A rehearsal's snapshot on staging is removed after thirty days.
 - The staleness of the disaster-recovery copy is itself watched, because that figure is the recovery point actually on offer during an incident. The object store does not retry a failed replication, so every replication alarm names work an operator must do.
 - Alarms reach an administrator under A_Acknowledge_Alarm rather than as a card on A_View_System_Health, which is built only from what the platform records itself and excludes infrastructure by design.
-- Recovery objectives: the cross-region recovery point is up to an hour, being the interval between promoted snapshots rather than replication lag, and it is accepted deliberately as the price of not replicating the fine-grained stream; the recovery-region copy guarantees the data survives a regional outage, and the platform returns when the primary region does. Primary recovery uses the frequent snapshot mechanism (see SYS_Continuous_Database_Backup).
+- Recovery objectives: losing the whole region costs at most the five-minute backup window plus replication lag, which is bounded at 15 minutes and watched by an alarm; the recovery-region copy guarantees the data survives a regional outage, and the platform returns when the primary region does. Primary recovery uses the frequent snapshot mechanism (see SYS_Continuous_Database_Backup).
 - Replication proves copies were made and nothing more. That the copies restore is established by periodically restoring from them, including at least once from the disaster-recovery bucket rather than the primary. That the set of copies is complete is established by comparing the two buckets, because a replication rule never covers objects written before it existed and no alarm fires for an object replication was never asked to copy.
 
 Operation:
@@ -843,7 +844,7 @@ Story: The object store ages out stored objects by the lifecycle rules set on ea
 
 Success Criteria:
 
-- Each bucket's lifecycle rules set how long its objects and their superseded versions are kept: the backup generations as Backup and Recovery sets them, with superseded snapshot versions a week for the five-minute and hourly generations and 90 days for the daily one, and abandoned multipart uploads seven days; the database disaster-recovery copies 90 days; superseded media versions 30 days and abandoned pending uploads one day; superseded archive versions 30 days; distribution access logs 90 days; and the audit trail's objects as its bucket sets them.
+- Each bucket's lifecycle rules set how long its objects and their superseded versions are kept: the backup generations as Backup and Recovery sets them, with superseded snapshot versions a week for the five-minute and hourly generations and 90 days for the daily one, and abandoned multipart uploads seven days; the hourly and daily database disaster-recovery copies 90 days, a superseded one a day more, and the five-minute ones two days; the cutover snapshot one year, and a rehearsal's on staging thirty days; superseded media versions 30 days and abandoned pending uploads about two days; superseded archive versions a year; distribution access logs 90 days; superseded Terraform state versions 90 days, always keeping the newest twenty; and the audit trail's objects as its bucket sets them.
 - Application log groups expire by their own retention, set in Terraform per environment.
 - The rules are set in Terraform beside the bucket they govern.
 

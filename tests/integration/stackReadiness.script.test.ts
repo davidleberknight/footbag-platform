@@ -308,10 +308,29 @@ describe('the all-data rebuild stops a stack that never came up', () => {
     expect(r.status).toBe(1);
     expect(r.stdout).not.toContain('PAST_THE_WAIT');
     expect(r.stderr).toContain('the stack did not become ready: container worker is exited.');
-    expect(r.stderr).toContain('container worker is exited; its log is in docker logs on the host');
-    const stop = r.calls.search(/docker compose --env-file \/srv\/footbag\/env -f \/srv\/footbag\/releases\/r1\/docker\/docker-compose\.yml -f \/srv\/footbag\/releases\/r1\/docker\/docker-compose\.prod\.yml stop --timeout 30/);
+    expect(r.stderr).toMatch(/container worker is exited; its log: /);
+    const stop =r.calls.search(/docker compose --env-file \/srv\/footbag\/env -f \/srv\/footbag\/releases\/r1\/docker\/docker-compose\.yml -f \/srv\/footbag\/releases\/r1\/docker\/docker-compose\.prod\.yml stop --timeout 30/);
     expect(stop).toBeGreaterThan(r.calls.indexOf('diagnostics'));
     expect(r.calls.indexOf('diagnostics')).toBeGreaterThan(-1);
+  });
+
+  it('prints the log of every service that keeps one, the image processor included', () => {
+    // Defect caught: a rebuild that failed because the image processor would
+    // not start prints three healthy services' logs and not the one that says
+    // why. Or one of them prints a live password-reset link into the terminal.
+    const half = readFileSync(join(ROOT, 'scripts/internal/deploy-rebuild-remote.sh'), 'utf8');
+    const start = half.indexOf('dump_diagnostics() {');
+    const body = half.slice(start, half.indexOf('\n}\n', start) + 3);
+    const masking = readFileSync(join(ROOT, 'scripts/lib/log-redaction-remote.sh'), 'utf8');
+    const res = spawnSync('bash', ['-c', [masking, 'compose_cmd() { echo "compose $* GET /password/reset/notARealResetTokenValue HTTP/1.1"; }', 'systemctl() { :; }; journalctl() { :; }', 'FOOTBAG_ENV=staging', body, 'dump_diagnostics'].join('\n')], {
+      encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    const compose = readFileSync(join(ROOT, 'docker/docker-compose.prod.yml'), 'utf8');
+    const services = [...compose.slice(compose.indexOf('\nservices:')).matchAll(/^ {2}([a-z]+):$/gm)].map((m) => m[1]);
+    expect(services).toContain('image');
+    for (const s of services) expect(res.stdout, res.stderr).toContain(`compose logs ${s} --tail=100`);
+    expect(res.stdout + res.stderr).toContain('/password/reset/[redacted]');
+    expect(res.stdout + res.stderr).not.toContain('notARealResetTokenValue');
   });
 
   it('goes on, stopping nothing, once the stack is ready', () => {
@@ -372,9 +391,12 @@ describe('stack_stop_failed: a stack that did not come up is stopped, not left r
     // Defect caught: a failed start left to Docker's restart policy, which
     // restarts the failing container without limit on a small host; or a stop
     // that removes the containers and their logs the operator needs.
-    const r = stop({ ps: ['web running healthy\nworker exited \nnginx running unhealthy\n'] });
-    expect(r.stderr).toContain('container worker is exited; its log is in docker logs on the host');
-    expect(r.stderr).toContain('container nginx is running (unhealthy); its log is in docker logs on the host');
+    const r = stop({ ps: ['web running healthy\nworker exited \nnginx running unhealthy\nimage exited \n'] }, { FOOTBAG_ENV: 'staging' });
+    // Each names a read that works now and one that works once the container is
+    // gone, since the service takes its containers down after a failed start.
+    expect(r.stderr).toMatch(/container worker is exited; its log: bash scripts\/host-diagnostics\.sh --target staging worker-logs, .*bash scripts\/search-logs\.sh --target staging --service worker$/m);
+    expect(r.stderr).toMatch(/container nginx is running \(unhealthy\); its log: bash scripts\/host-diagnostics\.sh --target staging nginx-logs, .*--service nginx$/m);
+    expect(r.stderr).toMatch(/container image is exited; its log: bash scripts\/host-diagnostics\.sh --target staging image-logs, .*--service image$/m);
     expect(r.stderr).not.toContain('container web is');
     // The listing includes stopped containers, or the exited one could not be named.
     expect(r.calls).toMatch(/docker compose --env-file \/srv\/footbag\/env -f a\.yml -f b\.yml ps --all --format/);
@@ -473,7 +495,7 @@ describe('a container the crash-loop breaker holds down on its own', () => {
     const res = spawnSync('bash', ['-c', script], {
       env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...markerEnv() }, encoding: 'utf8', ...SPAWN_GUARD,
     });
-    expect(res.stderr).toContain('container web is exited; its log is in docker logs on the host');
+    expect(res.stderr).toMatch(/container web is exited; its log: /);
     expect(res.stderr).not.toContain('container worker is');
   });
 

@@ -209,15 +209,31 @@ export function createLocalMediaStorageAdapter(opts: {
 }
 
 /**
- * The edge-cache paths that clear one stored key. The `/media-store/*` cache
- * key includes the query string and every emitted URL carries a `?v=` token,
- * so a trailing wildcard is the only way to reach every cached variant. The
- * cache behaviour's viewer-request function strips the `/media-store/` prefix,
- * so the stripped form is cleared as well.
+ * The edge-cache paths that clear every stored key starting with `prefix`; a
+ * whole key is its own prefix. The `/media-store/*` cache key includes the
+ * query string and every emitted URL carries a `?v=` token, so a trailing
+ * wildcard is the only way to reach every cached variant. The cache behaviour's
+ * viewer-request function strips the `/media-store/` prefix, so the stripped
+ * form is cleared as well.
  */
-function edgePathsForKey(key: string): string[] {
-  const encoded = encodeURI(key);
+function edgePathsForPrefix(prefix: string): string[] {
+  const encoded = encodeURI(prefix);
   return [`/media-store/${encoded}*`, `/${encoded}*`];
+}
+
+/**
+ * The edge-cache paths that clear all of these keys. The CDN limits how many
+ * wildcard paths may be in progress at once, so keys under one folder share
+ * one pair of paths however many there are: one item's files share that item's
+ * id, and a whole account's files share the member's folder. Keys with no
+ * folder in common get a pair each, since a shared path would clear the site.
+ */
+function edgePathsForKeys(keys: readonly string[]): string[] {
+  let shared = keys[0];
+  for (const key of keys) {
+    while (!key.startsWith(shared)) shared = shared.slice(0, -1);
+  }
+  return shared.includes('/') ? edgePathsForPrefix(shared) : keys.flatMap(edgePathsForPrefix);
 }
 
 export function createS3MediaStorageAdapter(opts: {
@@ -283,7 +299,7 @@ export function createS3MediaStorageAdapter(opts: {
       for (const key of keys) {
         await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
       }
-      const items = keys.flatMap(edgePathsForKey);
+      const items = edgePathsForKeys(keys);
       await cloudFront.send(
         new CreateInvalidationCommand({
           DistributionId: distributionId,

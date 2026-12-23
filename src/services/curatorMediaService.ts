@@ -291,7 +291,9 @@ import { writeAll, writeFileOrRefuse, writeFileThenCommit } from './curatedSaveF
 import { validateExternalUrl } from '../lib/externalUrlValidator';
 import { cleanUserText, INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import { isSeededTestPersonaMemberId } from '../lib/personaGuards';
-import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
+import {
+  ConflictError, ForbiddenError, NotFoundError, RateLimitedError, UploadedFileRefusedError, ValidationError,
+} from './serviceErrors';
 import { hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
 import { readIntConfig } from './configReader';
 import { getMediaJobService, isAbandonedUpload, type MediaJobState } from './mediaJobService';
@@ -2181,7 +2183,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         throw new ValidationError(POSTER_TOO_LARGE_MESSAGE);
       }
       if (!detectImageType(posterBuffer)) {
-        throw new ValidationError('Poster must be a JPEG or PNG image.');
+        throw new UploadedFileRefusedError('Poster must be a JPEG or PNG image.');
       }
 
       const systemMemberId = resolveSystemMemberIdOrThrow();

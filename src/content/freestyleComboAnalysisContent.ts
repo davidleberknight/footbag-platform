@@ -32,8 +32,6 @@ export interface ComboAnalysisWorkedExample {
   totalLine:   string;
   /** One short prose paragraph: what's happening. */
   whatHappens: string;
-  /** Why-it-works bullet points. */
-  whyItWorks:  readonly string[];
 }
 
 export interface ComboAnalysisCrossLink {
@@ -87,7 +85,6 @@ const WORKED_EXAMPLES: readonly ComboAnalysisWorkedExample[] = [
     diagram:     'blurry whirl  →  whirl\n   5 ADD          3 ADD',
     totalLine:   'Total: 8 ADD across two tricks, averaging 4 ADD per trick',
     whatHappens: 'Blurry Whirl (5 ADD) is followed by Whirl (3 ADD). Both are in the Whirl family.',
-    whyItWorks:  [],
   },
   {
     anchorId:    'example-walking-ladder',
@@ -95,7 +92,6 @@ const WORKED_EXAMPLES: readonly ComboAnalysisWorkedExample[] = [
     diagram:     'smear  →  dimwalk  →  ripwalk\n3 ADD      4 ADD      4 ADD',
     totalLine:   'Total: 11 ADD across three tricks, averaging approximately 3.7 ADD per trick',
     whatHappens: 'Smear (3 ADD) is followed by Dimwalk (4 ADD) and Ripwalk (4 ADD). Each trick contains two consecutive dexterities.',
-    whyItWorks:  [],
   },
   {
     anchorId:    'example-cross-family-launch',
@@ -103,7 +99,6 @@ const WORKED_EXAMPLES: readonly ComboAnalysisWorkedExample[] = [
     diagram:     'butterfly   →   blurry whirl\n  3 ADD            5 ADD',
     totalLine:   'Total: 8 ADD across two tricks, averaging 4 ADD per trick',
     whatHappens: 'Butterfly (3 ADD) is followed by Blurry Whirl (5 ADD). They are in different families, Butterfly and Whirl.',
-    whyItWorks:  [],
   },
   {
     anchorId:    'example-difficulty-stacking',
@@ -111,7 +106,6 @@ const WORKED_EXAMPLES: readonly ComboAnalysisWorkedExample[] = [
     diagram:     'food processor  →  mobius\n   6 ADD             5 ADD',
     totalLine:   'Total: 11 ADD across two tricks, averaging 5.5 ADD per trick',
     whatHappens: 'Food Processor (Blurry Blender, 6 ADD) is followed directly by Mobius (5 ADD), with no lower-ADD trick between them.',
-    whyItWorks:  [],
   },
   {
     anchorId:    'example-breadth-via-length',
@@ -119,7 +113,6 @@ const WORKED_EXAMPLES: readonly ComboAnalysisWorkedExample[] = [
     diagram:     'butterfly → whirl → osis → dimwalk → osis → butterfly → swirl\n    3        3       3        4       3        3         3',
     totalLine:   'Total: 22 ADD across seven tricks, averaging approximately 3.1 ADD per trick',
     whatHappens: 'Every trick is 3 or 4 ADD, so the total comes from the length of the chain rather than from any one trick. The chain moves through the Butterfly, Whirl, Osis and Swirl families.',
-    whyItWorks:  [],
   },
 ];
 

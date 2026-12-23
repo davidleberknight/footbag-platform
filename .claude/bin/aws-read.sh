@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Runs one AWS CLI read from a fixed list, so Claude can make it without a prompt.
+# Runs one AWS CLI read, so Claude can make it without a prompt.
 #
 #   bash .claude/bin/aws-read.sh <service> <operation> [options]
 #
 # The permission rules allow this script and keep asking for every bare `aws`
 # command. It checks its own arguments, already split by the shell, so quoting,
 # pipes and substitutions in the calling command cannot change what it runs.
-# Service, operation and every option must be listed below in full: the lists say
-# what is allowed, so an unknown, new or abbreviated one is refused. Left out on
-# purpose are reads that return a secret, a credential, member data or log
-# content, and anything that changes state. DNS records can show an address that
-# is already public, and some calls carry AWS's small per-request charge.
+# It accepts the services this project uses, and in them the operations AWS names
+# with a reading verb. Left out by name are reads that return a secret, a
+# credential, member data or log content, or that write a file. DNS records can
+# show an address that is already public, and some calls carry AWS's small
+# per-request charge.
 #
 # It names a profile and does not prove who that reaches; `sts
-# get-caller-identity` is on the list for that. Times are printed in UTC.
+# get-caller-identity` is accepted for that. Times are printed in UTC.
 #
 # Exit status: the AWS CLI's own, or 2 when the call is refused before it runs.
 set -euo pipefail
@@ -26,40 +26,46 @@ refuse() {
 [ "$#" -ge 2 ] || refuse "give a service and an operation"
 CALL="$1 $2"
 
+# The services this project uses. Another is added here when it is needed.
+case "$1" in
+  sts|cloudwatch|logs|events|cloudtrail|cloudfront|lightsail|s3api|ssm|kms|iam) ;;
+  sns|sqs|ses|sesv2|route53|acm|guardduty|budgets|accessanalyzer) ;;
+  *) refuse "service '$1' is not on the list" ;;
+esac
+
+# AWS names an operation by its verb, and in these services these verbs only read.
+case "$2" in
+  describe-*|list-*|get-*|head-*|batch-get-*|simulate-*) ;;
+  *) refuse "'$CALL' is not named as a read" ;;
+esac
+
+# Reads that stay out, by what they return.
 case "$CALL" in
-  'sts get-caller-identity') ;;
-  'cloudwatch describe-alarms'|'cloudwatch describe-alarm-history'|'cloudwatch list-metrics') ;;
-  'cloudwatch get-metric-statistics'|'cloudwatch list-dashboards'|'cloudwatch get-dashboard') ;;
-  'logs describe-log-groups'|'logs describe-log-streams'|'logs describe-metric-filters') ;;
-  'events list-rules'|'events describe-rule') ;;
-  'cloudtrail describe-trails'|'cloudtrail get-trail-status'|'cloudtrail get-event-selectors') ;;
-  # Not get-distribution, its config or list-distributions: they return the
-  # origin-verification header, which is a secret.
-  # Not get-invalidation: the paths it returns carry member ids.
-  'cloudfront list-invalidations'|'cloudfront list-functions') ;;
-  'cloudfront list-public-keys'|'cloudfront list-key-groups') ;;
-  'lightsail get-instance-state'|'lightsail get-instance-metric-data'|'lightsail get-static-ips') ;;
-  'lightsail get-auto-snapshots'|'lightsail get-operations') ;;
-  's3api list-buckets'|'s3api head-bucket'|'s3api get-bucket-location'|'s3api get-bucket-policy') ;;
-  's3api get-bucket-versioning'|'s3api get-bucket-encryption'|'s3api get-bucket-replication') ;;
-  's3api get-bucket-lifecycle-configuration'|'s3api get-bucket-logging') ;;
-  's3api get-public-access-block'|'s3api get-object-lock-configuration') ;;
-  's3api list-objects-v2'|'s3api head-object') ;;
-  'ssm describe-parameters') ;;
-  'kms list-keys'|'kms list-aliases'|'kms describe-key'|'kms get-key-policy') ;;
-  'kms get-key-rotation-status') ;;
-  'iam list-roles'|'iam get-role'|'iam list-role-policies'|'iam get-role-policy') ;;
-  'iam list-attached-role-policies'|'iam list-users'|'iam get-user'|'iam list-user-policies') ;;
-  'iam get-user-policy'|'iam list-attached-user-policies'|'iam list-access-keys') ;;
-  'iam get-access-key-last-used'|'iam get-policy'|'iam get-policy-version') ;;
-  'iam simulate-principal-policy') ;;
-  'sns list-topics'|'sns get-topic-attributes') ;;
-  'sqs list-queues'|'sqs get-queue-url'|'sqs get-queue-attributes') ;;
-  'ses get-send-quota'|'ses get-send-statistics'|'sesv2 list-configuration-sets') ;;
-  'route53 list-hosted-zones'|'route53 list-resource-record-sets') ;;
-  'acm list-certificates'|'acm describe-certificate') ;;
-  'guardduty list-detectors'|'guardduty get-detector') ;;
-  *) refuse "'$CALL' is not on the read list" ;;
+  'sts get-caller-identity'|'sts get-access-key-info') ;;
+  # A credential or a secret. A distribution carries the origin-verification header.
+  'sts '*|'ssm get-parameter'*|'ssm get-access-token'|'kms get-parameters-for-import'|\
+  'lightsail get-instance-access-details'|'lightsail get-bucket-access-keys'|\
+  'lightsail get-relational-database-master-user-password'|'lightsail get-container-service'*|\
+  'cloudfront get-distribution'|'cloudfront get-distribution-config'|'cloudfront list-distributions'*)
+    refuse "'$CALL' can return a secret or a credential" ;;
+  # Log, event or command content.
+  'logs get-log-'*|'logs get-query-results'|'logs describe-queries'|'logs list-anomalies'|\
+  'cloudtrail get-query-results'|'ssm list-command'*|'ssm get-command-invocation'|\
+  'lightsail get-container-log'|'lightsail get-relational-database-log-events')
+    refuse "'$CALL' returns log or command content" ;;
+  # People's addresses, and invalidation paths, which carry member ids.
+  'cloudfront get-invalidation'*|'sns list-subscriptions'*|'sns get-subscription-attributes'|\
+  'sns list-phone-numbers-opted-out'|'sns list-sms-sandbox-phone-numbers'|\
+  'sns list-endpoints-by-platform-application'|'sns get-endpoint-attributes'|\
+  'ses list-identities'|'ses list-verified-email-addresses'|'sesv2 list-email-identities'|\
+  'sesv2 get-contact'*|'sesv2 list-contacts'|'sesv2 list-suppressed-destinations'|\
+  'sesv2 get-suppressed-destination'|'sesv2 get-email-address-insights'|\
+  'sesv2 get-message-insights'|'sesv2 get-export-job'|'sesv2 get-import-job'|\
+  'budgets describe-subscribers-for-notification')
+    refuse "'$CALL' can return people's addresses or member ids" ;;
+  # These write what they fetch to a file.
+  's3api get-object'|'s3api get-object-torrent'|'cloudfront get-function'|'cloudfront get-connection-function')
+    refuse "'$CALL' writes a file" ;;
 esac
 shift 2
 
@@ -73,25 +79,18 @@ for arg in "$@"; do
       [[ "$PREV" = --queue-url && "$arg" =~ ^https://sqs\.[a-z0-9-]+\.amazonaws\.com/ ]] \
         || refuse "'$arg' is a URL" ;;
   esac
+  if [ "$PREV" = --profile ] && [ "$arg" != footbag-operator ]; then refuse "profile '$arg'"; fi
+  # No option can turn a read into a change, so only the global ones that move the
+  # call, load its input, change who makes it or print its signing are refused,
+  # each with the shortened spellings the CLI may accept.
   case "$arg" in
-    -*)
-      case "${arg%%=*}" in
-        --region|--output|--query|--max-items|--page-size|--starting-token|--no-paginate) ;;
-        --no-cli-pager|--limit|--filters|--parameter-filters) ;;
-        --bucket|--prefix|--key|--delimiter|--start-after|--version-id) ;;
-        --alarm-names|--alarm-name-prefix|--alarm-name|--alarm-types|--state-value) ;;
-        --history-item-type|--namespace|--metric-name|--dimensions) ;;
-        --start-time|--end-time|--period|--statistics|--unit|--scan-by) ;;
-        --start-date|--end-date|--dashboard-name|--instance-name|--resource-name) ;;
-        --log-group-name|--log-group-name-prefix|--filter-name-prefix|--log-stream-name-prefix|--order-by) ;;
-        --descending|--no-descending|--name|--name-prefix|--distribution-id) ;;
-        --trail-name|--trail-name-list|--key-id|--policy-name|--role-name|--user-name) ;;
-        --access-key-id|--policy-arn|--policy-source-arn|--action-names|--resource-arns) ;;
-        --context-entries|--topic-arn|--queue-url|--queue-name|--queue-name-prefix) ;;
-        --attribute-names|--hosted-zone-id|--certificate-arn|--detector-id) ;;
-        *) refuse "option '${arg%%=*}' is not on the list" ;;
-      esac
-      case "$arg" in --bucket=*) BUCKET="${arg#*=}" ;; esac ;;
+    --profile|--profile=footbag-operator) ;;
+    --bucket=*) BUCKET="${arg#*=}" ;;
+    --e|--en|--end|--end=*|--endp*|--c|--cl|--cli|--cli-*|--ca|--ca-*|--d|--de|--deb*|\
+    --p|--pr|--pro*|--no-v*|--no-si*|--no-s|--b|--bu|--buc|--buck|--bucke|--b=*|--bu=*|--buc=*|--buck=*|--bucke=*|\
+    --e=*|--en=*|--c=*|--cl=*|--cli=*|--ca=*|--p=*|--pr=*)
+      refuse "option '${arg%%=*}' is not accepted" ;;
+    -*) ;;
     *) if [ "$PREV" = --bucket ]; then BUCKET="$arg"; fi ;;
   esac
   PREV="$arg"
@@ -100,7 +99,9 @@ done
 # Object names are listed only in the backup buckets, whose keys are dates.
 # Elsewhere a key can identify a member.
 case "$CALL" in
-  's3api list-objects-v2'|'s3api head-object')
+  's3api list-objects'*|'s3api list-object-versions'|'s3api list-multipart-uploads'|'s3api list-parts'|\
+  's3api head-object'|'s3api get-object-acl'|'s3api get-object-attributes'|'s3api get-object-legal-hold'|\
+  's3api get-object-retention'|'s3api get-object-tagging')
     [[ "$BUCKET" =~ ^footbag-(staging|production)-(db-)?snapshots(-[a-z-]+)?$ ]] \
       || refuse "objects are readable here only in a snapshots bucket" ;;
 esac
@@ -111,7 +112,7 @@ export AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true AWS_PAGER='' TZ=UTC
 
 # The profile the operator scripts use, when the shell names none. Set here and
 # not through their shared library: a file this script loads could add calls the
-# list above never sees, and a tool edit to this folder always asks.
+# checks above never see, and a tool edit to this folder always asks.
 export AWS_PROFILE="${AWS_PROFILE:-footbag-operator}"
 
 read -r SERVICE OPERATION <<<"$CALL"

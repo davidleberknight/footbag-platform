@@ -1272,6 +1272,25 @@ describe('POST /process/video-from-storage', () => {
       expect(parsed.stderrTail).toBe(longTail);
     });
 
+    // Defect caught: one broken upload wakes the operator, or a fault in the
+    // platform's own encoder settings is passed off as the uploader's and wakes
+    // nobody.
+    it('answers 422 without an error entry for an unreadable file, and 500 with one for our own fault', async () => {
+      for (const [inputUnreadable, status, level] of [[true, 422, 'info'], [false, 500, 'error']] as const) {
+        stderrSpy.mockClear();
+        const res = await postFailingTranscode(
+          new FfmpegExecutionError({
+            kind: 'exit', exitCode: 183, signal: null, stderrTail: 'encoder said no', inputUnreadable,
+          }),
+        );
+        expect(res.status).toBe(status);
+        // The uploader is told the same thing either way.
+        expect(res.body.error).toBe('ffmpeg exited with code 183: encoder said no');
+        const lines = stderrSpy.mock.calls.map((c) => JSON.parse(String(c[0])) as { level: string; msg: string });
+        expect(lines.map((l) => [l.level, l.msg])).toEqual([[level, 'ffmpeg run failed']]);
+      }
+    });
+
     it('refuses a malformed memory-limit value at construction', () => {
       process.env.IMAGE_MEMORY_LIMIT = 'lots';
       expect(() => createImageWorkerApp({ internalSecret: TEST_SECRET })).toThrow(

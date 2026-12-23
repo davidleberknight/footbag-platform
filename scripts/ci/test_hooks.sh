@@ -720,6 +720,8 @@ expect "$H" 'npm run test:smoke' ask
 # checks become noise the operator learns to click through.
 expect "$H" 'terraform -chdir=terraform/staging fmt -check' defer
 expect "$H" 'terraform -chdir=terraform/staging validate' defer
+# The offline check runs init as well, cut off from AWS as its first command.
+expect "$H" 'bash scripts/ci/check_terraform_offline.sh' defer
 
 # A wrapper word in front still runs aws or terraform.
 expect "$H" 'env -i aws s3 ls' ask
@@ -975,6 +977,9 @@ expect "$H" 'bash .claude/bin/aws-read.sh kms list-aliases | jq .' defer
 expect "$H" 'bash .claude/bin/aws-read.sh kms list-aliases; aws s3 rm s3://x' ask
 expect "$H" 'bash .claude/bin/aws-read.sh kms list-aliases && bash scripts/test-smoke.sh' ask
 expect "$H" 'bash .claude/bin/aws-read.sh kms list-aliases --query "$(aws s3 ls)"' ask
+expect "$H" "bash $CLAUDE_PROJECT_DIR/.claude/bin/aws-read.sh kms list-aliases" defer
+expect "$H" "bash $CLAUDE_PROJECT_DIR/.claude/bin/aws-read.sh kms list-aliases; bash scripts/test-smoke.sh" ask
+expect "$H" "cd /tmp && bash $CLAUDE_PROJECT_DIR/.claude/bin/aws-read.sh kms list-aliases" ask
 
 # expect_read <run|refuse> <args...>: whether the listed-reads script accepts a
 # call. A fake aws stands first on PATH, so an accepted call reaches nothing.
@@ -1000,12 +1005,10 @@ expect_read run cloudwatch describe-alarms --query "MetricAlarms[?StateValue=='A
 expect_read run s3api list-objects-v2 --bucket footbag-staging-snapshots --prefix routine/
 expect_read run sqs get-queue-attributes --queue-url https://sqs.us-east-1.amazonaws.com/1/q
 expect_read run logs describe-metric-filters --filter-name-prefix x
-# Every listed operation is named as a read.
-if grep -oE "'[a-z0-9]+ [a-z0-9-]+'" .claude/bin/aws-read.sh \
-  | grep -vE "^'[a-z0-9]+ (get|list|describe|head|simulate)-"; then
-  echo "[hooks] FAIL (aws-read.sh): the operations above are not reads" >&2
-  fail=1
-fi
+expect_read run logs describe-configuration-templates --service cloudfront --profile footbag-operator
+expect_read run logs describe-query-definitions
+expect_read run lightsail get-instance-snapshots
+expect_read run s3api list-object-versions --bucket footbag-production-db-snapshots-dr
 # Changes, secrets, credentials, member data and log content.
 expect_read refuse cloudfront get-distribution-config --distribution-id x
 expect_read refuse cloudfront list-distributions
@@ -1027,12 +1030,25 @@ expect_read refuse s3api list-objects-v2 --bucket footbag-staging-snapshots --bu
 expect_read refuse logs filter-log-events --log-group-name x
 expect_read refuse sqs receive-message --queue-url https://sqs.us-east-1.amazonaws.com/1/q
 expect_read refuse sns list-subscriptions
+expect_read refuse logs delete-log-group --log-group-name x
+expect_read refuse logs start-query
+expect_read refuse iam generate-credential-report
+expect_read refuse kms generate-data-key --key-id x
+expect_read refuse sts get-session-token
+expect_read refuse ssm get-parameters-by-path --path /
+expect_read refuse cloudtrail lookup-events
+expect_read refuse sesv2 list-suppressed-destinations
+expect_read refuse cloudfront get-function --name x out
+expect_read refuse s3api list-object-versions --bucket footbag-production-media
+expect_read refuse s3api list-objects-v2 --bucket footbag-staging-snapshots --bucke footbag-staging-media
 # Options that redirect the call, load its input, change identity or read a file.
 expect_read refuse --endpoint-url http://x sts get-caller-identity
 expect_read refuse iam list-roles --endpoint-url=x
 expect_read refuse iam list-roles --endpoint x
 expect_read refuse iam list-roles --cli-input-json '{}'
 expect_read refuse iam list-roles --profile other
+expect_read refuse iam list-roles --prof other
+expect_read refuse iam list-roles --cli-input-yaml x
 expect_read refuse iam list-roles --debug
 expect_read refuse iam get-role --role-name file:///etc/hostname
 rm -rf "$READ_STUB"

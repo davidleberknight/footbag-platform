@@ -61,12 +61,6 @@ interface PartnerNoticeParams {
   memberName: string; entrantName: string; divisionName: string; eventTitle: string; eventDates: string;
 }
 
-// Stored template text is logic-less, so a donation note that may be absent
-// resolves to a complete sentence here rather than to an empty gap in the body.
-function donationNotePhrase(note: string | null): string {
-  return note ? `Your note: ${note}` : 'You did not include a note.';
-}
-
 // ── Variant registry ────────────────────────────────────────────────────────
 // One entry per distinct message: the unit of stored wording. Carries the
 // canonical PII-classification default (the DB row's column is the
@@ -82,23 +76,20 @@ function v(classification: EmailPiiClass, mergeFields: readonly string[]): Varia
   return { classification, mergeFields };
 }
 
+// No donation mail carries the donor's note, the gift acknowledgement included:
+// it is for administrators, and the donor reads it on their payment history.
 const PAYMENT_RECEIPT_FIELDS = [
   'descriptor', 'amountDisplay', 'paymentDate', 'intervalPhrase', 'referenceId',
 ] as const;
 
-// The gift acknowledgement adds the donor's own note. It is the only receipt
-// that carries it: the descriptor is a neutral label everywhere, and the note is
-// held in one column and rendered from there rather than glued into a label.
-const DONATION_RECEIPT_FIELDS = [...PAYMENT_RECEIPT_FIELDS, 'notePhrase'] as const;
-
-const RECURRING_DONATION_FIELDS = ['amountDisplay', 'notePhrase', 'referenceId'] as const;
+const RECURRING_DONATION_FIELDS = ['amountDisplay', 'referenceId'] as const;
 
 // The setup confirmation carries a date; the later lifecycle notices do not.
 // The donation story requires amount, date, interval and reference on the
 // confirmation a donor receives after setting a recurring gift up, and the
 // interval is carried by the template's own wording rather than a merge field.
 const RECURRING_DONATION_STARTED_FIELDS = [
-  'amountDisplay', 'notePhrase', 'startedDate', 'referenceId',
+  'amountDisplay', 'startedDate', 'referenceId',
 ] as const;
 
 export const TEMPLATE_VARIANTS = {
@@ -140,7 +131,7 @@ export const TEMPLATE_VARIANTS = {
   payment_receipt_succeeded_tier1: v('confidential', PAYMENT_RECEIPT_FIELDS),
   payment_receipt_succeeded_tier2: v('confidential', PAYMENT_RECEIPT_FIELDS),
   payment_receipt_succeeded:       v('confidential', PAYMENT_RECEIPT_FIELDS),
-  payment_receipt_succeeded_donation: v('confidential', DONATION_RECEIPT_FIELDS),
+  payment_receipt_succeeded_donation: v('confidential', PAYMENT_RECEIPT_FIELDS),
   payment_receipt_failed:          v('confidential', PAYMENT_RECEIPT_FIELDS),
   payment_receipt_failed_membership: v('confidential', PAYMENT_RECEIPT_FIELDS),
   payment_receipt_failed_event_registration: v('confidential', PAYMENT_RECEIPT_FIELDS),
@@ -149,8 +140,8 @@ export const TEMPLATE_VARIANTS = {
   donation_subscription_charge_failed:      v('confidential', RECURRING_DONATION_FIELDS),
   donation_subscription_canceled:           v('confidential', RECURRING_DONATION_FIELDS),
   admin_recurring_donation_ended:  v('internal',     ['referenceId', 'amountDisplay', 'endReason']),
-  // Confidential, as every other message carrying a donor's note is: it names
-  // each commented gift's donor beside their comment.
+  // Confidential, because it names each commented gift's donor beside their
+  // comment.
   reconciliation_digest:           v('confidential', ['countPhrase', 'periodPhrase', 'headlinePhrase', 'comparisonBlock', 'needsAttentionBlock', 'forTheRecordBlock', 'carriedForwardBlock', 'donationCommentsBlock', 'totalsBlock', 'reportsUrl', 'reviewUrl']),
   active_player_expiry_upcoming:   v('internal',     ['displayDate']),
   active_player_expiry_day_of:     v('internal',     ['displayDate']),
@@ -232,7 +223,6 @@ export interface ShapedEmail {
 
 interface RecurringDonationParams {
   amountDisplay: string;
-  donationNote: string | null;
   referenceId: string;
   /** Rendered only by the setup confirmation; the lifecycle notices ignore it. */
   startedDate: string;
@@ -241,7 +231,6 @@ interface RecurringDonationParams {
 function recurringDonationMerge(p: RecurringDonationParams): Record<string, string> {
   return {
     amountDisplay: p.amountDisplay,
-    notePhrase: donationNotePhrase(p.donationNote),
     referenceId: p.referenceId,
   };
 }
@@ -352,7 +341,6 @@ const SHAPERS = {
     isDonation: boolean;
     isEventRegistration?: boolean;
     purchasedTier: 'tier1' | 'tier2' | null;
-    donationNote: string | null;
     referenceId: string;
   }): ShapedEmail => {
     // Failure branches on what was being bought, for the same reason the
@@ -384,13 +372,6 @@ const SHAPERS = {
         paymentDate: p.paymentDate,
         intervalPhrase: p.intervalPhrase,
         referenceId: p.referenceId,
-        // Only the gift acknowledgement carries the donor's note. The descriptor
-        // is a neutral label on every receipt, so a settled donation is the one
-        // message where the words the donor wrote belong, and the four other
-        // receipt variants declare no such field.
-        ...(variant === 'payment_receipt_succeeded_donation'
-          ? { notePhrase: donationNotePhrase(p.donationNote) }
-          : {}),
       },
     };
   },

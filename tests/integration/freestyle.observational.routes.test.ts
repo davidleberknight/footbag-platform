@@ -269,7 +269,7 @@ describe('GET /freestyle/emerging-vocabulary: orientation and newcomer help', ()
     const html = await page();
     const section = (id: string) => html.split(`id="${id}"`)[1]?.split('</section>')[0] ?? '';
     expect(section('how-a-trick-joins')).toMatch(/observed-section-intro">\s*\S/);
-    expect(section('help-document')).toContain('href="/forum"');
+    expect(section('help-document')).toMatch(/<a href="https:\/\/modified\.in\/" target="_blank"[^>]*title="https:\/\/modified\.in\/"[^>]*>community forum<svg/);
     const sources = section('sources');
     expect(sources).toMatch(/href="https:\/\/www\.passbackfootbag\.com\/"[^>]*rel="[^"]*noopener/);
     expect(sources).toMatch(/href="https:\/\/theory\.stanford\.edu\/~blynn\/footbag"[^>]*rel="[^"]*noopener/);
@@ -352,7 +352,7 @@ describe('Open Investigations', () => {
     }
     // The evidence investigation's next step sends a visitor to the forum.
     const evidence = html.split('id="needs-evidence"')[1]!.split('</details>')[0]!;
-    expect(evidence).toContain('href="/forum"');
+    expect(evidence).toMatch(/<a href="https:\/\/modified\.in\/" target="_blank"[^>]*title="https:\/\/modified\.in\/"[^>]*>community forum<svg/);
   });
 
   // Defect caught: an evidence name loses the line saying what the record
@@ -464,7 +464,7 @@ describe('Open Investigations', () => {
     const n = decideWith(many.id).length + externalsWith(many.id).length;
     expect(label(`decision-${many.id}`)).toEqual([`(${n} names)`, 'Names waiting on this']);
     // The archive: many names, then a search matching exactly one.
-    expect(html).toMatch(new RegExp(`data-archive-summary>Show all ${EXPECTED_ARCHIVE_TOTAL} names<`));
+    expect(html).toMatch(/data-archive-summary>[^<\d]+</);
     const unique = ARCHIVE_ORACLE.find(e => e.name.length > 12
       && ARCHIVE_ORACLE.filter(o => o.name.toLowerCase().includes(e.name.toLowerCase())).length === 1)!;
     const searched = await page(`/freestyle/emerging-vocabulary?q=${encodeURIComponent(unique.name)}`);

@@ -148,6 +148,7 @@ import { randomUUID } from 'crypto';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { cleanUserText } from '../lib/textSanitizer';
+import { formatUtcTimestamp } from '../lib/utcTimestamp';
 import { REPEAT_REQUEST_SECONDS } from '../lib/repeatRequest';
 import { clubService, clubReportRecentCutoff, type ClubRecordRef } from './clubService';
 import { listPossibleDuplicatePairs, type DuplicatePair, type DuplicateSide } from './clubDuplicates';
@@ -992,7 +993,7 @@ function claimLabelFrom(
 ): string | null {
   const c = claims.get(`${itemType}:${itemId}`);
   if (!c) return null;
-  return `claimed by ${c.claimed_by_name} at ${c.claimed_at.slice(0, 16).replace('T', ' ')}`;
+  return `claimed by ${c.claimed_by_name} at ${formatUtcTimestamp(c.claimed_at)}`;
 }
 
 interface MemberReportRow {

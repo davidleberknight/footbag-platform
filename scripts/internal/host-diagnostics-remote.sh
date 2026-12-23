@@ -44,20 +44,22 @@
 
 set -euo pipefail
 
-# The reporting functions. Through scripts/host-diagnostics.sh they arrive on the
-# stream ahead of this body; run from a checkout, as the test suite does, they
-# are read from the library in that checkout.
-if ! declare -F crr_finish >/dev/null; then
-  _diag_lib="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)/../lib/closing-report-remote.sh"
+# The reporting functions and the log masking (redact_tokens). Through
+# scripts/host-diagnostics.sh they arrive on the stream ahead of this body; run
+# from a checkout, as the test suite does, they are read from the libraries in
+# that checkout.
+for _diag_need in crr_finish:closing-report-remote.sh redact_tokens:log-redaction-remote.sh; do
+  declare -F "${_diag_need%%:*}" >/dev/null && continue
+  _diag_lib="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)/../lib/${_diag_need#*:}"
   if [[ -r "$_diag_lib" ]]; then
-    # shellcheck source=../lib/closing-report-remote.sh
+    # shellcheck source=/dev/null # one of the two libraries named above
     source "$_diag_lib"
   else
     echo "ERROR: cannot read ${_diag_lib}; run this through scripts/host-diagnostics.sh. Nothing was run." >&2
     exit 1
   fi
-  unset _diag_lib
-fi
+done
+unset _diag_need _diag_lib
 
 # Every scratch file goes in one directory, removed on any exit, so an operator
 # interrupting a read leaves nothing behind on the host.
@@ -85,12 +87,6 @@ checked() {
   rm -f "$errf"
   return 0
 }
-
-# redact_tokens: the account token in a verify or password-reset path replaced
-# with [redacted], wherever the path appears (an access-log request line, an
-# error log's `request: "..."`, a referrer). Logs never carry raw tokens, and a
-# log written before the log format withheld them still holds some.
-redact_tokens() { sed -E 's#(/(verify|password/reset)/)[^/?[:space:]"]+#\1[redacted]#g'; }
 
 # line_count <value> <label>: prints the value when it is a whole number from 1
 # to 5000, the most any log read shows; otherwise marks a usage error.
@@ -186,9 +182,12 @@ cmd_status() {
 
 # Every container of the stack, exited ones included, with the exit code and
 # the engine's own error: `ps` lists only running containers, so a container
-# that failed to start, which is the one being diagnosed, would be missing.
+# that failed to start, which is the one being diagnosed, would be missing. The
+# kernel's kill for memory, the restart count and the healthcheck's verdict tell
+# a container that keeps dying from one that is only up. A container with no
+# healthcheck has no Health at all, so it is asked for only where there is one.
 cmd_containers() {
-  banner "compose containers: name, state, exit code, error"
+  banner "compose containers: name, state, health, restarts, exit code, killed for memory, error"
   local ids
   ids="$(compose ps -a -q)"
   if [[ -z "$ids" ]]; then
@@ -197,7 +196,7 @@ cmd_containers() {
   fi
   # shellcheck disable=SC2086 # one container id per word
   sudo docker inspect --format \
-    '{{.Name}}  state={{.State.Status}}  exit={{.State.ExitCode}}  error={{.State.Error}}' $ids
+    '{{.Name}}  state={{.State.Status}}  health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}  restarts={{.RestartCount}}  exit={{.State.ExitCode}}  oom-killed={{.State.OOMKilled}}  error={{.State.Error}}' $ids
 }
 
 cmd_health() {
@@ -352,17 +351,60 @@ JS
 
 # ---------------- Logs ----------------
 
+# The services a log is read for.
+LOG_SERVICES='web worker nginx image'
+
+# services_without_container <service...>: prints the ones with no container,
+# stopped or running. `docker compose logs` answers success with nothing in it
+# for a service whose container is gone, which a failed start leaves behind,
+# since the site service then takes its containers down.
+services_without_container() {
+  local have svc
+  have="$(compose ps -a --format '{{.Service}}')" || return 1
+  for svc in "$@"; do
+    grep -qxF -- "$svc" <<<"$have" || printf '%s\n' "$svc"
+  done
+}
+
+# not_proved_log <what is missing> <search-logs arguments>: an empty read is not
+# a quiet service, and the lines already shipped off the host outlive it.
+not_proved_log() {
+  echo "NOT PROVED: $1. The lines already shipped are still there; on your workstation:"
+  echo "  bash scripts/search-logs.sh --target ${HOST_ENV} $2"
+}
+
 # service_logs <label> <n> [service]: the last n lines of one service's logs, or
-# of every service's, with account tokens withheld.
+# of every service's, with account tokens withheld. Returns 3, "not proved",
+# when a service has no container or no line came back.
 service_logs() {
-  local label="$1" n
+  local label="$1" n out="${DIAG_TMP}/service.log" rc=0 gone svc answer=0
   n="$(line_count "$2" "$label")" || return 2
   banner "${label} --tail=${n}"
-  checked crr_error "${label}: docker compose logs" -- compose_logs_redacted ${3:+"$3"} --tail="$n"
+  compose_logs_redacted ${3:+"$3"} --tail="$n" > "$out" || rc=$?
+  cat "$out"
+  if (( rc != 0 )); then
+    crr_error "${label}: docker compose logs: exit ${rc}: $(grep -v '^[[:space:]]*$' "$out" | tail -n 1 || [[ $? == 1 ]])"
+    return 0
+  fi
+  # shellcheck disable=SC2086 # one service per word
+  if ! gone="$(services_without_container ${3:-$LOG_SERVICES})"; then
+    crr_error "${label}: docker compose ps failed, so whether a container is missing was not read"
+    return 0
+  fi
+  for svc in $gone; do
+    not_proved_log "there is no ${svc} container on this host, so its log went with it" "--service ${svc}"
+    answer=3
+  done
+  if [[ ! -s "$out" && -z "$gone" ]]; then
+    not_proved_log "no line came back, though the container is there" "${3:+--service $3}${3:---problems}"
+    answer=3
+  fi
+  return "$answer"
 }
 cmd_worker_logs() { service_logs "worker logs" "${1:-80}" worker; }
 cmd_web_logs()    { service_logs "web logs" "${1:-80}" web; }
 cmd_nginx_logs()  { service_logs "nginx logs" "${1:-80}" nginx; }
+cmd_image_logs()  { service_logs "image logs" "${1:-80}" image; }
 cmd_all_logs()    { service_logs "all logs" "${1:-80}"; }
 
 # The application's own lines read `{"ts":...,"level":...,"msg":...`, in that
@@ -402,7 +444,7 @@ cmd_log_problems() {
   # Each kind of warning and error the application logged in the last hours,
   # once, with its count and first and last time. Only an error line raises an
   # alarm, so a warning that keeps repeating is noticed here or nowhere.
-  local hours="$1" service log rows cov last rc unread=0
+  local hours="$1" service log rows cov last rc unread=0 lines=0 gone
   if ! [[ "$hours" =~ ^[0-9]{1,3}$ ]] || (( 10#$hours < 1 || 10#$hours > 720 )); then
     crr_error "log-problems: the hours must be a whole number from 1 to 720 (got '${hours}')"
     return 2
@@ -424,27 +466,49 @@ cmd_log_problems() {
       unread=1
       continue
     fi
+    [[ -s "$log" ]] && lines=1
     awk -v svc="$service" -v cov="$cov" "$LOG_PROBLEMS_AWK" "$log" >> "$rows"
   done
   if [[ -s "$rows" ]]; then
     printf '%-5s %6s  %-24s  %-24s  %-6s  %s\n' LEVEL COUNT FIRST LAST SOURCE MESSAGE
     LC_ALL=C sort -t $'\t' -k1,1 -k2,2nr -k5,5 -k6,6 "$rows" \
       | awk -F '\t' '{ printf "%-5s %6d  %-24s  %-24s  %-6s  %s\n", $1, $2, $3, $4, $5, $6 }'
-  elif (( unread == 0 )); then
+  elif (( unread == 0 && lines )); then
     echo "No warning or error in the lines read."
   fi
   echo
   echo "What was read (a deploy starts each log again, so it can begin inside the window):"
   cat "$cov"
+  (( unread == 0 )) || return 0
+  if ! gone="$(services_without_container web worker image)"; then
+    crr_error "log-problems: docker compose ps failed, so whether a container is missing was not read"
+    return 0
+  fi
+  if [[ -n "$gone" ]]; then
+    not_proved_log "there is no $(paste -sd, - <<<"$gone" | sed 's/,/, no /g') container on this host, so what it logged was not read" "--problems --hours ${hours}"
+    return 3
+  fi
+  if (( ! lines )); then
+    not_proved_log "no line came back from any container" "--problems --hours ${hours}"
+    return 3
+  fi
 }
 
 # The units an operator reads during an incident: the container monitor and
 # crash-loop breaker, the backup and its weekly restore test, the burst monitor,
-# and the certificate renewal. Any other unit is refused, so the read stays the one the runbook
-# names rather than whatever was typed.
-JOURNAL_UNITS='footbag-container-monitor.service footbag-backup.service footbag-backup.timer footbag-restore-test.service footbag-burst-monitor.service certbot-renew.service'
+# the certificate renewal, the container engine and the login service. Any other
+# unit is refused, so the read stays the one the runbook names rather than
+# whatever was typed.
+JOURNAL_UNITS='footbag-container-monitor.service footbag-backup.service footbag-backup.timer footbag-restore-test.service footbag-burst-monitor.service certbot-renew.service docker.service sshd.service'
 
-journal_redacted() { journalctl --no-pager --output=short-iso -u "$1" -n "$2" 2>&1 | redact_tokens; }
+# A command run through sudo is logged with its whole command line, which can
+# carry anything typed after it, so those lines are counted and never printed.
+WITHHOLD_SUDO_AWK='
+/ sudo(\[[0-9]+\])?: / || /COMMAND=/ { held++; next }
+{ print }
+END { if (held) printf "(%d sudo line%s withheld)\n", held, held == 1 ? "" : "s" }'
+
+journal_redacted() { journalctl --no-pager --output=short-iso -u "$1" -n "$2" 2>&1 | awk "$WITHHOLD_SUDO_AWK" | redact_tokens; }
 
 cmd_journal() {
   local unit="${1:-}" n
@@ -455,6 +519,30 @@ cmd_journal() {
   n="$(line_count "${2:-100}" "journal ${unit}")" || return 2
   banner "journal ${unit} (last ${n})"
   checked crr_error "journal ${unit}: journalctl" -- journal_redacted "$unit" "$n"
+}
+
+# The processes the kernel killed for memory, over every boot the journal keeps.
+# A container killed this way logs nothing itself, so its own log ends mid-work.
+# Exit 3 when the journal holds no kernel line at all, which proves nothing.
+cmd_oom_kills() {
+  local n out="${DIAG_TMP}/kernel.log" found
+  n="$(line_count "${1:-20}" "oom-kills")" || return 2
+  banner "Out-of-memory kills in the kernel's journal (last ${n} lines)"
+  if ! sudo journalctl --no-pager --output=short-iso _TRANSPORT=kernel > "$out" 2>&1; then
+    crr_error "oom-kills: journalctl failed: $(tail -n 1 "$out")"
+    return 0
+  fi
+  found="$(grep -E 'invoked oom-killer|oom-kill:|[Oo]ut of memory' "$out" | tail -n "$n" || [[ $? == 1 ]])"
+  if [[ -n "$found" ]]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  found="$(awk '/^[0-9]{4}-/ { print $1; exit }' "$out")"
+  if [[ -z "$found" ]]; then
+    echo "NOT PROVED: the journal holds no kernel line, so whether memory ran out cannot be read here."
+    return 3
+  fi
+  echo "No out-of-memory kill recorded since ${found}, the earliest kernel line kept."
 }
 
 # ---------------- Host ----------------
@@ -1472,6 +1560,36 @@ if (rows.length === 0) {
 JS
 }
 
+# Curator video uploads that failed, or that nothing is moving: a transcode
+# whose lease ran out (its worker died), or one queued for an hour. A photo is
+# processed while its upload waits, so it has no job here. The uploader is left
+# out; the error is the one the site shows on the job's own status page.
+cmd_media_jobs() {
+  banner "Failed or stuck video jobs (latest 50)"
+  checked crr_error "media-jobs" -- compose exec -T web node <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const now = new Date().toISOString();
+const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+const rows = db.prepare(`
+  SELECT id, state, retry_count, created_at, updated_at, last_attempted_at, lease_expires_at, last_error
+  FROM media_jobs
+  WHERE state = 'failed'
+     OR (state = 'processing' AND (lease_expires_at IS NULL OR lease_expires_at < @now))
+     OR (state = 'pending_transcode' AND updated_at < @hourAgo)
+  ORDER BY created_at DESC, id
+  LIMIT 50
+`).all({ now, hourAgo });
+for (const r of rows) {
+  console.log(`${r.state === 'failed' ? 'FAILED' : 'STUCK '} ${r.id} ${r.state} retries=${r.retry_count}`
+    + ` created=${r.created_at} updated=${r.updated_at} attempted=${r.last_attempted_at ?? '-'}`
+    + ` lease-until=${r.lease_expires_at ?? '-'} error=${(r.last_error ?? '-').replace(/\s+/g, ' ').slice(0, 300)}`);
+}
+if (rows.length === 0) console.log('No failed or stuck video job.');
+const open = db.prepare("SELECT COUNT(*) n FROM media_jobs WHERE state = 'pending_upload' AND expires_at < ?").get(now).n;
+if (open > 0) console.log(`${open} upload(s) were started and never finished; their time has run out.`);
+JS
+}
+
 cmd_rate_limit_status() {
   # Process-local in-memory rate-limit buckets aren't persisted to the DB
   # (rateLimitService.ts uses a Map<string, Bucket>). They reset on container
@@ -2228,7 +2346,7 @@ cmd_tls_cert() {
 }
 
 cmd_origin_probe() {
-  banner "Fetch /health via PUBLIC_BASE_URL (CloudFront → nginx → web)"
+  banner "Fetch /health/ready via PUBLIC_BASE_URL (CloudFront → nginx → web)"
   local url
   url=$(sudo awk -F= '$1=="PUBLIC_BASE_URL"{sub(/^[^=]*=/,""); print}' "$ENV_FILE" | tail -1)
   if [[ -z "$url" ]]; then
@@ -2236,8 +2354,8 @@ cmd_origin_probe() {
     return
   fi
   # --fail-with-body: a 4xx or 5xx is a failed probe, with the body still shown.
-  checked crr_error "origin-probe: GET ${url%/}/health" -- \
-    curl -sS --fail-with-body -o - -w "\n---\nhttp_code=%{http_code}\ntime_total=%{time_total}s\n" "${url%/}/health"
+  checked crr_error "origin-probe: GET ${url%/}/health/ready" -- \
+    curl -sS --fail-with-body -o - -w "\n---\nhttp_code=%{http_code}\ntime_total=%{time_total}s\n" "${url%/}/health/ready"
 }
 
 # The origin gate itself, read from the host. From outside, the firewall turns
@@ -2309,31 +2427,49 @@ cmd_nginx_test() {
   checked crr_error "nginx-test: nginx -t" -- compose exec -T nginx nginx -t
 }
 
+# dig answers success with nothing printed for a name that has no record, and
+# prints only the other name for one that points on to a name with no address, so
+# the A answer passes only when it holds an address.
 cmd_dns_check() {
   banner "DNS A record for PUBLIC_BASE_URL"
-  local url host
+  local url host out="${DIAG_TMP}/dig.out" errs="$CRR_ERRORS"
   url=$(sudo awk -F= '$1=="PUBLIC_BASE_URL"{sub(/^[^=]*=/,""); print}' "$ENV_FILE" | tail -1)
   host="${url#https://}"; host="${host#http://}"; host="${host%%/*}"
   if [[ -z "$host" ]]; then
     crr_error "dns-check: PUBLIC_BASE_URL is not set in ${ENV_FILE}, so there is no name to look up"
     return
   fi
-  checked crr_error "dns-check: dig ${host} A" -- dig +short "$host" A
-  checked crr_error "dns-check: dig ${host} AAAA" -- dig +short "$host" AAAA
+  checked crr_error "dns-check: dig ${host} A" -- dig +short "$host" A > "$out"
+  cat "$out"
+  if (( CRR_ERRORS == errs )) && ! grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' "$out"; then
+    crr_error "dns-check: ${host} has no A record that reaches an address, so no visitor on IPv4 can find the site"
+  fi
+  errs="$CRR_ERRORS"
+  checked crr_error "dns-check: dig ${host} AAAA" -- dig +short "$host" AAAA > "$out"
+  cat "$out"
+  if (( CRR_ERRORS == errs )) && ! grep -qE '^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*$' "$out"; then
+    echo "(note: no AAAA record; visitors reach ${host} over IPv4 only)"
+  fi
 }
 
 # ---------------- Rollback visibility ----------------
 
+# Only systemd's own lines are read: compose prints "Container ... Started" into
+# the same journal, which would crowd out the service's. The service is a
+# oneshot, so systemd logs its start as "Finished", never "Started", and a start
+# that failed as "Failed". The count applies after the filter.
 cmd_deploy_history() {
-  local n="${1:-20}"
-  banner "Last $n footbag.service restarts (from journalctl)"
-  local out
-  if out="$(sudo journalctl -u footbag.service --no-pager -n "$n" --output=short-iso 2>&1)"; then
-    # grep exits 1 when none of the lines is a start or a stop, which is an answer.
-    grep -E "Started|Stopped|Deactivated|Main process exited" <<<"$out" || [[ $? == 1 ]]
-  else
-    crr_error "deploy-history: journalctl failed: ${out##*$'\n'}"
+  local n out="${DIAG_TMP}/unit.log" found
+  n="$(line_count "${1:-20}" "deploy-history")" || return 2
+  banner "Last $n starts, stops and failures of footbag.service (from journalctl)"
+  if ! sudo journalctl -u footbag.service --no-pager --output=short-iso > "$out" 2>&1; then
+    crr_error "deploy-history: journalctl failed: $(tail -n 1 "$out")"
+    return 0
   fi
+  found="$(grep -E ' systemd\[[0-9]+\]: ' "$out" \
+    | grep -E 'Started|Finished|Stopped|Deactivated|Failed|process exited|repeated too quickly' \
+    | tail -n "$n" || [[ $? == 1 ]])"
+  printf '%s\n' "${found:-(the journal keeps no start, stop or failure of footbag.service)}"
 }
 
 cmd_previous_release() {
@@ -2393,15 +2529,21 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
 
   Runtime
     status                   docker compose ps
-    containers               every compose container, exited ones too, with
-                             its state, exit code and the engine's error
+    containers               every compose container, exited ones too, with its
+                             state, health, restart count, exit code, whether
+                             the kernel killed it for memory, and the engine's
+                             error
     health                   GET /health/live and /health/ready
     time                     host and container UTC
     clock                    is the host clock synchronized: timedatectl, chrony tracking and sources
     journal <unit> [n]       last n journal lines (default 100) of footbag-container-monitor.service,
                              footbag-backup.service, footbag-backup.timer,
                              footbag-restore-test.service,
-                             footbag-burst-monitor.service or certbot-renew.service
+                             footbag-burst-monitor.service, certbot-renew.service,
+                             docker.service or sshd.service; sudo lines are
+                             counted, never printed
+    oom-kills [n]            last n kernel lines (default 20) on processes killed
+                             for memory; exit 3 if no kernel line is kept
     git-sha                  the deploy record: commit and uncommitted paths
 
   DB inspection
@@ -2435,10 +2577,15 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
     worker-logs [n]          tail worker logs (default 80)
     web-logs [n]             tail web logs
     nginx-logs [n]           tail nginx logs
+    image-logs [n]           tail image worker logs
     all-logs [n]             tail all services
     log-problems [hours]     each kind of warning and error the web, worker and
                              image services logged, once, with its count and
                              first and last time (default 24 hours)
+                             Each of these reads the containers on the host now
+                             and exits 3 when a container is gone or no line
+                             came back; scripts/search-logs.sh on the
+                             workstation reads the lines shipped off the host
 
   Host
     mem                      free -h
@@ -2481,6 +2628,8 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
                              holds
     ap-expiry-health         single-purpose health gate for AP expiry worker
     stale-runs               'running' rows older than 1h (likely stale)
+    media-jobs               latest 50 failed or stuck video jobs, with times
+                             and the stored error; a photo has no job
     ap-reminders [member]    active_player_reminder_sent rows
     work-queue [task-type]   work_queue_items (optionally filtered)
 
@@ -2533,13 +2682,15 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
 
   Production readiness
     tls-cert                 TLS cert expiry for PUBLIC_BASE_URL
-    origin-probe             curl PUBLIC_BASE_URL/health
+    origin-probe             curl PUBLIC_BASE_URL/health/ready
     origin-fence             nginx closes a request without the origin header
     nginx-test               nginx -t inside nginx container
-    dns-check                dig A/AAAA for PUBLIC_BASE_URL host
+    dns-check                dig A/AAAA for PUBLIC_BASE_URL host; fails when no
+                             A record reaches an address
 
   Rollback visibility
-    deploy-history [n]       last n service restarts
+    deploy-history [n]       last n starts, stops and failures of the site
+                             service (default 20)
     previous-release         live install, deploy record, upload dirs
 
   State-change (confirm-required)
@@ -2589,6 +2740,7 @@ main() {
     time)                 cmd_time ;;
     clock)                cmd_clock ;;
     journal)              cmd_journal "${1:-}" "${2:-100}" ;;
+    oom-kills)            cmd_oom_kills "${1:-20}" ;;
     git-sha)              cmd_git_sha ;;
 
     db-counts)            cmd_db_counts ;;
@@ -2603,6 +2755,7 @@ main() {
     worker-logs)          cmd_worker_logs "${1:-80}" ;;
     web-logs)             cmd_web_logs "${1:-80}" ;;
     nginx-logs)           cmd_nginx_logs "${1:-80}" ;;
+    image-logs)           cmd_image_logs "${1:-80}" ;;
     all-logs)             cmd_all_logs "${1:-80}" ;;
     log-problems)         cmd_log_problems "${1:-24}" ;;
 
@@ -2651,6 +2804,7 @@ main() {
     tier-status)          cmd_tier_status "${1:?usage: tier-status <member-id-or-slug>}" ;;
     ap-reminders)         cmd_ap_reminders "${1:-}" ;;
     stale-runs)           cmd_stale_runs ;;
+    media-jobs)           cmd_media_jobs ;;
     rate-limit-status)    cmd_rate_limit_status ;;
     worker-status)        cmd_worker_status ;;
     image-status)         cmd_image_status ;;

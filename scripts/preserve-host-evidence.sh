@@ -151,27 +151,10 @@ if [[ -n "$DELETE_SNAP" ]]; then
   if ! confirm_from_tty "Type 'APPLY' to delete ${DELETE_SNAP}: " "APPLY"; then
     cr_die "not confirmed; nothing was deleted"
   fi
-  if ! said="$("$AWS_BIN" lightsail delete-instance-snapshot --region us-east-1 \
-      --instance-snapshot-name "$DELETE_SNAP" </dev/null 2>&1)"; then
-    cr_die "Lightsail refused to delete ${DELETE_SNAP}: ${said##*$'\n'}"
-  fi
-  # Lightsail removes a snapshot shortly after accepting the delete; it is
-  # gone only once a read says it does not exist.
-  waited_from=$SECONDS
-  while :; do
-    if ! row="$("$AWS_BIN" lightsail get-instance-snapshot --region us-east-1 \
-        --instance-snapshot-name "$DELETE_SNAP" --query 'instanceSnapshot.state' \
-        --output text </dev/null 2>&1)"; then
-      if [[ "$row" == *NotFoundException* ]]; then
-        cr_proved "snapshot ${DELETE_SNAP} is deleted: Lightsail no longer holds it"
-        cr_finish
-      fi
-      cr_die "could not read ${DELETE_SNAP} back after the delete: ${row##*$'\n'}"
-    fi
-    (( SECONDS - waited_from < DELETE_WAIT_SECS )) || break
-    sleep "${PRESERVE_HOST_EVIDENCE_POLL_SECS:-10}"
-  done
-  cr_die "${DELETE_SNAP} still reads back (${row}) $(( SECONDS - waited_from ))s after Lightsail accepted the delete"
+  host_snapshot_delete "$AWS_BIN" "$DELETE_SNAP" "$DELETE_WAIT_SECS" "${PRESERVE_HOST_EVIDENCE_POLL_SECS:-10}" \
+    || cr_die "$HS_ERROR"
+  cr_proved "snapshot ${DELETE_SNAP} is deleted: Lightsail no longer holds it"
+  cr_finish
 fi
 
 [[ -n "$OUT" ]] || { cr_error "--out is required: the directory the export is written to"; exit 2; }

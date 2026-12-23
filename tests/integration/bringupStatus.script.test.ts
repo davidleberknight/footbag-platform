@@ -158,8 +158,12 @@ describe('bringup-status.sh — fully provisioned production', () => {
     const probe = writeProbeFile([...ALL_DONE_PRODUCTION, 'CW_MONITOR_HEARTBEAT=missing']);
     const result = runScript(['--target', 'production', '--probe-file', probe]);
     expect(result.stdout).toMatch(/8\. Deployed runtime\s+PENDING\s+containers healthy, but container_monitor_heartbeat is not arriving/);
-    expect(result.stdout).toMatch(/journalctl -u footbag-container-monitor\.service/);
-    const flowing = runScript(['--target', 'production', '--probe-file', writeProbeFile([...ALL_DONE_PRODUCTION, 'CW_MONITOR_HEARTBEAT=flowing'])]);
+    // Defect caught: a hand-typed ssh, which carries no pinned host key.
+    expect(result.stdout).toContain('bash scripts/host-diagnostics.sh --target production journal footbag-container-monitor.service 20');
+    const backup = runScript(['--target', 'production', '--probe-file', writeProbeFile([...ALL_DONE_PRODUCTION, 'CW_BACKUP_METRIC=missing'])]);
+    expect(backup.stdout).toContain('bash scripts/host-diagnostics.sh --target production journal footbag-backup.service 20');
+    expect(result.stdout + backup.stdout).not.toMatch(/ssh \S+ journalctl/);
+    const flowing =runScript(['--target', 'production', '--probe-file', writeProbeFile([...ALL_DONE_PRODUCTION, 'CW_MONITOR_HEARTBEAT=flowing'])]);
     expect(flowing.stdout).toMatch(/8\. Deployed runtime\s+DONE.*container monitor heartbeat: flowing/);
   });
 
@@ -1120,7 +1124,7 @@ describe('bringup-status.sh — one row per host bootstrap step', () => {
     'CWAGENT_SUBSTATE=running', 'CWAGENT_NRESTARTS=0', 'CWAGENT_LAST_ERROR=',
     'CWAGENT_VERSION=1.300050.0b1', 'CWAGENT_KEY_ID=AKIAEXAMPLEEXAMPLE01',
     'ORIGIN_CERT_FP=', 'ORIGIN_CERT_DAYS=', 'ORIGIN_CERT_SERVED=', 'ORIGIN_CERT_TIMER=', 'ORIGIN_COPY_HOOK=no',
-    'LOG_DRIVERS=footbag-web-1:awslogs footbag-worker-1:awslogs footbag-nginx-1:awslogs', 'SERVICE_ENABLED=enabled',
+    'LOG_DRIVERS=footbag-web-1:awslogs footbag-worker-1:awslogs footbag-nginx-1:awslogs footbag-image-1:awslogs', 'SERVICE_ENABLED=enabled',
     'TIMER_ENABLED=enabled', 'RESTORE_TEST_ACTIVE=active', 'RESTORE_TEST_ENABLED=enabled', 'ZRAM_ACTIVE=yes', 'ZRAM_SUPPRESSED=no', 'SWAPFILE=yes',
     'REBOOT_NEEDED=no', 'REBOOT_NEEDED_SAID=',
     'SSHD_LISTEN=22 2222', 'DB_FILE=present', 'REPLAY_PENDING=no', 'FEED_SES_QUEUE=set', 'FEED_ALARM_QUEUE=set',

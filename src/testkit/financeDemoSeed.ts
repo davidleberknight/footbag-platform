@@ -4,7 +4,7 @@
  * The finance persona seeds, beside its own administrator account, a small
  * world of obviously fake members who have paid for everything the site sells:
  * Tier 1 and Tier 2 dues (one bought as an upgrade), one-time donations (some
- * with a donor comment, two in euros), yearly recurring donations in each
+ * with a donor comment, three charged in euros), yearly recurring donations in each
  * state the payments pages tell apart, and competitor and spectator fees for an
  * upcoming, IFPA-sanctioned test World Footbag Championships. Around them sit
  * one of each thing that goes wrong with money: a failed, an abandoned and a
@@ -126,7 +126,8 @@ interface DemoPayment {
   cents: number;
   daysAgo: number;
   status?: Status;
-  currency?: string;
+  /** What a buyer who paid in another currency was charged, beside the dollar price. */
+  charged?: { cents: number; currency: string };
   tier?: 'tier1' | 'tier2';
   note?: string;
   testMode?: boolean;
@@ -148,13 +149,14 @@ const PAYMENTS: DemoPayment[] = [
   { ref: 'm_eli', who: 'eli', kind: 'membership', cents: TIER1, daysAgo: 45, tier: 'tier1' },
   { ref: 'm_fay', who: 'fay', kind: 'membership', cents: TIER1, daysAgo: 6.5, tier: 'tier1' },
   { ref: 'm_gus', who: 'gus', kind: 'membership', cents: TIER2, daysAgo: 0.2, tier: 'tier2' },
-  // One-time donations, three carrying a donor comment, two in euros.
+  // One-time donations, three carrying a donor comment, three priced in dollars
+  // and charged in euros.
   { ref: 'd_ivy', who: 'ivy', kind: 'donation', cents: 2000, daysAgo: 100, note: 'For the junior development fund, please.' },
   { ref: 'd_jo', who: 'jo', kind: 'donation', cents: 10000, daysAgo: 22, note: 'Please put this toward travel grants for players going to Worlds.' },
   { ref: 'd_kay', who: 'kay', kind: 'donation', cents: 5000, daysAgo: 30 },
-  { ref: 'd_ada', who: 'ada', kind: 'donation', cents: 2500, daysAgo: 5, note: 'Thanks for keeping the site running.' },
-  { ref: 'd_ben', who: 'ben', kind: 'donation', cents: 3000, daysAgo: 3, currency: 'EUR' },
-  { ref: 'd_eli', who: 'eli', kind: 'donation', cents: 1500, daysAgo: 0.5, currency: 'EUR' },
+  { ref: 'd_ada', who: 'ada', kind: 'donation', cents: 2500, daysAgo: 5, note: 'Thanks for keeping the site running.', charged: { cents: 2341, currency: 'EUR' } },
+  { ref: 'd_ben', who: 'ben', kind: 'donation', cents: 3000, daysAgo: 3, charged: { cents: 2809, currency: 'EUR' } },
+  { ref: 'd_eli', who: 'eli', kind: 'donation', cents: 1500, daysAgo: 0.5, charged: { cents: 1405, currency: 'EUR' } },
   // Refunded in full, inside both nightly reports' windows.
   { ref: 'd_lou', who: 'lou', kind: 'donation', cents: 7500, daysAgo: 5, status: 'refunded' },
   // Yearly recurring donations: active and renewed, past due, canceled.
@@ -320,7 +322,8 @@ export function seedFinanceDemo(
       member_id: memberIdOf(p.who),
       payment_type: p.kind,
       amount_cents: p.cents,
-      currency: p.currency ?? 'USD',
+      currency: 'USD',
+      ...(p.charged ? { charged_amount: p.charged.cents, charged_currency: p.charged.currency } : {}),
       status,
       descriptor: p.kind === 'membership'
         ? `IFPA ${p.tier === 'tier2' ? 'Tier 2' : 'Tier 1'} Membership`

@@ -18,12 +18,14 @@
 # new images, plus the set-aside database copies past their seven days, and
 # shows free space again:
 #
-#   - the journal, down to its last seven days;
+#   - the journal, down to the size cap its own setting gives it, never by age:
+#     it holds the only record of sign-ins, sudo and backups;
 #   - dangling images, which is what each release's previous image becomes;
 #   - the build cache;
 #   - footbag.db.pre-migration.*, footbag.db.pre-restore.* and
 #     footbag.db.pre-restore-wal.* older than seven days, by the timestamp in
-#     their names, except the newest of each kind (prune-db-copies.sh).
+#     their names, the newest of each kind once older than thirty
+#     (prune-db-copies.sh).
 #
 # What it never touches: a tagged image, whatever the container state, so the
 # current release survives a stack that is down; any container; the live
@@ -62,7 +64,7 @@ echo "== Docker images, containers and build cache"
 step "docker accounting" -- docker system df
 echo "== journal"
 step "journal size" -- journalctl --disk-usage
-echo "== database copies set aside by a deploy or a restore (kept seven days)"
+echo "== database copies set aside by a deploy or a restore (kept seven days, the newest of each kind thirty)"
 shopt -s nullglob
 copies=("${DB_DIR}"/footbag.db.pre-migration.* "${DB_DIR}"/footbag.db.pre-restore.* "${DB_DIR}"/footbag.db.pre-restore-wal.*)
 shopt -u nullglob
@@ -82,7 +84,7 @@ fi
 host_db_lock "disk reclaim" || crr_finish
 
 echo "== reclaiming"
-step "journal vacuum" -- journalctl --vacuum-time=7d
+step "journal vacuum" -- journalctl --vacuum-size=1G
 step "dangling images" -- docker image prune -f
 step "build cache" -- docker builder prune -af
 # A copy kept for a reason, or one it could not delete, is already a warning

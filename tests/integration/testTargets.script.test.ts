@@ -18,7 +18,7 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 
 const SCRIPT = join(process.cwd(), 'scripts/test-targets.sh');
 const RUN_NOTE =
-  'run every VITEST and CHECK command in the background with its output in the scratchpad, and keep working until it finishes';
+  'start these together, each lane its own background call with its output in the scratchpad: the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish';
 
 function run(args: string[], script = SCRIPT, cwd = process.cwd()) {
   const res = spawnSync('bash', [script, ...args], { cwd, encoding: 'utf8', ...SPAWN_GUARD });
@@ -301,6 +301,14 @@ describe('test-targets.sh — non-test checks and limits', () => {
       'bash scripts/ci/assert_claude_harness.sh',
       'bash scripts/ci/test_hooks.sh',
     ]);
+  });
+
+  // Defect caught: a broken Terraform change is handed over with no check run,
+  // and the first to say so is the full gate or a red push.
+  it('gives a Terraform change the offline Terraform check, once for several files', () => {
+    const r = run(['terraform/staging/s3.tf', 'terraform/production/s3.tf']);
+    expect(r.checks).toEqual(['bash scripts/ci/check_terraform_offline.sh']);
+    expect(r.notes.filter((n) => n !== RUN_NOTE)).toEqual([]);
   });
 
   it('verifies a document by re-reading it', () => {

@@ -112,6 +112,14 @@ export const CRAWL_FINDING_EXEMPTIONS: readonly FindingExemption[] = [
     why: 'The persona catalog offers a login link for each persona whose login is refused, so a '
       + 'tester can see the refusal; landing on the login page is the behaviour being shown.',
   },
+  {
+    oracle: 'redirect-chain', reason: 'harness-by-design',
+    url: /^\/dev\/login\?as=[a-z0-9_]+$/,
+    problem: /^redirects more than once: to \/login, then to /,
+    via: /^\/dev\/personas$/,
+    why: 'A refused login lands on the login page, as a visitor\'s would; a tester already signed in '
+      + 'as someone else is then sent on from there to their own page, as any signed-in member is.',
+  },
 ];
 
 /** Fragment-link findings the crawl's seeded data cannot satisfy. */
@@ -174,6 +182,11 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
   ...group('probed-directly',
     'Re-seeds every persona, so the walk skips it and a dedicated case in this suite probes it.', [
       'POST /dev/personas/refresh',
+    ]),
+  ...group('compatibility-redirect',
+    'The short address of the off-site community forum, kept for anyone who types or cites it; the '
+    + 'site\'s own links go straight to the forum, so their hover text shows where they lead.', [
+      'GET /forum',
     ]),
   ...group('mailed-token',
     'Reached only from a link mailed to the member carrying a one-time token; no crawl seeds a captured message.', [

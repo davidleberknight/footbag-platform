@@ -12,7 +12,7 @@ import {
 } from '../../src/services/eventService';
 
 describe('registration window', () => {
-  const event = { status: 'reg_open', registration_status: 'open', registration_deadline: '2030-05-10', start_date: '2030-05-20' };
+  const event = { status: 'reg_open', registration_status: 'open', registration_deadline: '2030-05-10', start_date: '2030-05-20', time_zone: null };
 
   // Defect caught: the deadline is ignored for the start date, or the start
   // date is not the fallback when no deadline is set.
@@ -28,6 +28,18 @@ describe('registration window', () => {
     expect(isRegistrationOpen(event, '2030-05-11T00:00:00.000Z')).toBe(false);
     expect(isRegistrationOpen({ ...event, registration_status: 'closed' }, '2030-05-01T00:00:00.000Z')).toBe(false);
     expect(isRegistrationOpen({ ...event, status: 'closed' }, '2030-05-01T00:00:00.000Z')).toBe(false);
+  });
+
+  // Defect caught: the cutoff day ends at UTC midnight for an event that names
+  // its own zone, closing hours early in California and late in New Zealand.
+  it('ends the cutoff day at midnight where the event is', () => {
+    // In May California is 7 hours behind UTC and New Zealand 12 ahead.
+    const california = { ...event, time_zone: 'America/Los_Angeles' };
+    expect(isRegistrationOpen(california, '2030-05-11T06:59:00.000Z')).toBe(true);
+    expect(isRegistrationOpen(california, '2030-05-11T07:00:00.000Z')).toBe(false);
+    const newZealand = { ...event, time_zone: 'Pacific/Auckland' };
+    expect(isRegistrationOpen(newZealand, '2030-05-10T11:59:00.000Z')).toBe(true);
+    expect(isRegistrationOpen(newZealand, '2030-05-10T12:00:00.000Z')).toBe(false);
   });
 });
 

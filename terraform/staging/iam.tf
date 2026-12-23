@@ -356,13 +356,14 @@ resource "aws_iam_user_policy" "source_profile_assume_role" {
 
 # =============================================================================
 # Container-log publisher role (awslogs driver).
-# The prod compose overlay routes nginx/web/worker stdout to CloudWatch via the
+# The prod compose overlay routes every container's stdout to CloudWatch via the
 # awslogs driver, which authenticates with the Docker daemon's own credential
 # chain. The daemon assumes this role through a source-profile -> AssumeRole
 # chain (the footbag-<env>-logs profile in /root/.aws/config), reusing the
-# existing static-key-free pattern. Scoped to writing the three app log groups
-# only; app_runtime is intentionally NOT widened, so the daemon never inherits
-# the application's SSM/S3/KMS/SES permissions.
+# existing static-key-free pattern. Scoped to writing the two container log
+# groups (app, shared by web, worker and image, and nginx) only; app_runtime is
+# intentionally NOT widened, so the daemon never inherits the application's
+# SSM/S3/KMS/SES permissions.
 # =============================================================================
 
 resource "aws_iam_role" "logs_publisher" {

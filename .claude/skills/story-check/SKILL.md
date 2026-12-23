@@ -49,10 +49,11 @@ compacted, finish the item in hand and hand over.
 fixed in the session that found it, with its test. The rest go to `BUGS.md`
 with their evidence, to be fixed in groups that share code. Before filing, check the
 design and the rulings for whether it is intended. No plan is needed where
-the right behaviour is clear: fix it and show it. Ask first when a fix
-touches the database structure, money, sign-in, private data, or the live
-site or its hosting, and for whatever `.claude/rules/asking.md`, "What needs
-approval", says to ask first.
+the right behaviour is clear: fix it and show it. Where a fix touches the
+database structure, money, sign-in, private data, or the live site or its
+hosting, ask first unless a ruling, a story or a design decision already says
+what must happen; then fix it, show it and name what settles it. Ask first too
+for whatever `.claude/rules/asking.md`, "What needs approval", says to.
 
 One Opus agent makes every fix that needs no answer, with its tests, before
 the sitting; another makes the rest after the last answer. A recommended fix

@@ -37,6 +37,7 @@ import { PageViewModel } from '../types/page';
 import type { ActionEnding } from '../lib/actionOutcome';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import { cleanUserText } from '../lib/textSanitizer';
+import { formatUtcTimestamp } from '../lib/utcTimestamp';
 
 /** How a committed honor grant ended. The first submit and this admin's own
  *  repeat redirect silently; an honor another act left in place carries the
@@ -287,7 +288,7 @@ export const adminHonorGrantService = {
       // grant stays in the accountability list under their id.
       displayName: r.is_nameable ? r.display_name : r.member_id,
       slug: r.is_nameable ? r.slug : r.member_id,
-      occurredAt: r.occurred_at,
+      occurredAt: formatUtcTimestamp(r.occurred_at),
       dataOriginLabel: r.data_origin === 'live'
         ? null
         : r.data_origin === 'test' ? 'Test data' : 'Unknown origin',

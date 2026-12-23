@@ -205,13 +205,17 @@ export const REACH: readonly Reach[] = [
   { template: 'members/delete-account-done', viewer: 'member', url: `/members/${MEMBER}/delete`, why: 'answers the delete form, which ends the account', submit: { action: `/members/${MEMBER}/delete` }, signInPerWidth: [R.deletePhoneSlug, R.deleteDesktopSlug] },
 ];
 
+export const STRESS_EVENT_NEWS_SLUG = 'rendered_style_results';
+
 /**
  * Pages measured in addition to the one the walk found for their view, because
- * they carry the longest real content a layout has to hold. A short row fits a
- * phone in any layout, so a check over ordinary rows proves nothing about the
- * long ones. The browser check seeds these rows itself (STRESS_* below).
+ * they carry the longest real content a layout has to hold, or a block the
+ * walk's page need not have. A short row fits a phone in any layout, so a check
+ * over ordinary rows proves nothing about the long ones. The browser check
+ * seeds these rows itself (STRESS_* below).
  */
 export const STRESS: readonly Reach[] = [
+  { template: 'news/item', viewer: 'anonymous', url: `/news/${STRESS_EVENT_NEWS_SLUG}`, why: 'a link line directly under the item\'s text, which only an event or club item has' },
   { template: 'clubs/detail', viewer: 'anonymous', url: '/clubs/club_stress_longest', why: 'longest club name and website address' },
   { template: 'freestyle/trick-shell', viewer: 'anonymous', url: '/freestyle/tricks/stress_surging_ducking_paradox_symposium_whirls', why: 'longest unbreakable slug, name and notation' },
   { template: 'admin/audit-log/index', viewer: 'admin', url: '/admin/audit-log?entityType=member&entityId=member-stress-audit-metadata', why: 'longest unbreakable metadata preview' },

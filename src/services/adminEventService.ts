@@ -38,6 +38,7 @@ import { auditHistoryHref } from './auditLogService';
 import { locationPickers } from './memberService';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
+import { timeZoneOptions } from '../lib/placeTime';
 
 const LOOKUP_LIMIT = 50;
 
@@ -56,6 +57,9 @@ interface AdminEventRow {
   description: string;
   start_date: string;
   end_date: string;
+  start_time: string | null;
+  end_time: string | null;
+  time_zone: string | null;
   city: string;
   region: string | null;
   country: string;
@@ -91,6 +95,7 @@ export interface AdminEventRecordContent {
   detailsAction: string;
   values: EventFormValues;
   countryOptions: Array<{ value: string; label: string; selected: boolean }>;
+  timeZoneOptions: Array<{ value: string; label: string; selected: boolean }>;
   /** Offered once the event has opened: grant or revoke its sanction. */
   sanctionOptions: Array<{ value: string; label: string; selected: boolean }> | null;
   clearDescriptionAction: string | null;
@@ -158,6 +163,9 @@ function formOf(row: AdminEventRow): EventFormValues {
     description: row.description,
     startDate: row.start_date,
     endDate: row.end_date,
+    startTime: row.start_time ?? '',
+    endTime: row.end_time ?? '',
+    timeZone: row.time_zone ?? '',
     city: row.city,
     region: row.region ?? '',
     country: row.country,
@@ -176,6 +184,9 @@ export function detailsHiddenFields(values: EventFormValues, sanctionState: stri
     { name: 'description', value: values.description },
     { name: 'start_date', value: values.startDate },
     { name: 'end_date', value: values.endDate },
+    { name: 'start_time', value: values.startTime },
+    { name: 'end_time', value: values.endTime },
+    { name: 'time_zone', value: values.timeZone },
     { name: 'city', value: values.city },
     { name: 'region', value: values.region },
     { name: 'country', value: values.country },
@@ -290,6 +301,7 @@ export const adminEventService = {
         detailsAction: `${base}/details`,
         values,
         countryOptions: locationPickers(values.country, '').countryOptions,
+        timeZoneOptions: timeZoneOptions(values.timeZone),
         sanctionOptions: isOpen
           ? [
             { value: 'approved', label: 'Sanctioned by IFPA', selected: row.sanction_status === 'approved' },

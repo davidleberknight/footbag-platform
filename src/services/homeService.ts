@@ -3,6 +3,7 @@ import { SeoMeta } from '../types/page';
 import type { DatedItemView } from '../types/datedItem';
 import { VideoMedia } from './videoMedia';
 import { archiveLinkService } from './archiveLinkService';
+import { FORUM_URL } from '../lib/forumUrl';
 
 interface HomeHero {
   heading: string;
@@ -16,6 +17,8 @@ interface HomePrimaryLink {
   href: string;
   description: string;
   variant?: 'primary' | 'outline';
+  /** The destination is another site, so the button opens a new tab and says so. */
+  isExternal?: boolean;
 }
 
 interface HomeFeaturePanel {
@@ -138,7 +141,8 @@ export const homeService = {
         },
         {
           label: 'Forum',
-          href: '/forum',
+          href: FORUM_URL,
+          isExternal: true,
           description: 'Talk footbag with players around the world on the community forum.',
         },
         // The legacy archive is a separate members-only static site; the card

@@ -339,7 +339,7 @@ resource "aws_cloudwatch_metric_alarm" "break_glass_host_access" {
   statistic           = "Sum"
   threshold           = 0
   treat_missing_data  = "notBreaching"
-  alarm_description   = "Lightsail access details were minted for a host (staging or production): a short-lived certificate for the default account, which has passwordless sudo. Every call, allowed or denied, is listed and attributed by scripts/list-host-access-mints.sh; investigate any call it cannot attribute."
+  alarm_description   = "Someone requested, or tried to request, direct access to a server. The system administrator should confirm it was expected. For the system administrator: Lightsail access details were minted for a host (staging or production): a short-lived certificate for the default account, which has passwordless sudo. Every call, allowed or denied, is listed and attributed by scripts/list-host-access-mints.sh; investigate any call it cannot attribute."
   alarm_actions       = local.critical_alarm_actions
   ok_actions          = local.critical_alarm_actions
 }
@@ -549,7 +549,7 @@ locals {
       critical    = true
       metric      = "HostSnapshotRemoved"
       pattern     = "{ $.eventSource = \"lightsail.amazonaws.com\" && ($.eventName = \"DisableAddOn\" || $.eventName = \"DeleteAutoSnapshot\" || $.eventName = \"DeleteInstanceSnapshot\" || $.eventName = \"DeleteInstance\") }"
-      description = "A Lightsail host, one of its snapshots, or its automatic snapshots were deleted or switched off, or one of those was attempted, in either environment. The host's snapshots are a recovery path beside the database backups. Expected only when scripts/restore-host.sh retires a replaced host or discards a failed new one; match each firing to such a run."
+      description = "A server or one of its saved copies was deleted or switched off, or someone tried to. This is expected only while a server is being replaced or old saved copies are being cleaned up. For the system administrator: this covers a Lightsail host, its snapshots and its automatic snapshots, in either environment. The host's snapshots are a recovery path beside the database backups. Expected only when scripts/restore-host.sh retires a replaced host or discards a failed new one, or scripts/prune-host-snapshots.sh removes old snapshots; match each firing to such a run."
     }
     iam-write = {
       critical    = false
@@ -698,7 +698,7 @@ resource "aws_cloudwatch_metric_alarm" "host_key_off_host" {
   statistic                 = "Sum"
   threshold                 = 0
   treat_missing_data        = "notBreaching"
-  alarm_description         = "The ${each.value.user} key signed a call from an address other than its host's (${each.value.ip}); it is used from that host only. Find the call in the trail and follow the first-checks row for this alarm."
+  alarm_description         = "A server's access key was used from somewhere other than that server. It may have been copied. Tell the system administrator at once. For the system administrator: the key in this alarm's name signed a call from an address other than its host's; it is used from that host only. Find the call in the trail and follow the first-checks row for this alarm."
   alarm_actions             = local.critical_alarm_actions
   ok_actions                = local.critical_alarm_actions
   insufficient_data_actions = local.warning_alarm_actions

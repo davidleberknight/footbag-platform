@@ -24,7 +24,7 @@ Every choice below follows from one of these.
 
 Two project choices sit on top of the product's loading rules:
 
-- **Claude reads the rule itself before writing code.** A rule loads when a matching file is opened, not when one is only searched, so root `CLAUDE.md` requires Claude to read each touched path's rule before editing.
+- **Claude opens each file before editing it.** A rule loads when a matching file is opened, not when one is only searched, so root `CLAUDE.md` requires Claude to open every file it will change, and to read a rule by hand only when it has not loaded, as before creating a new file.
 - **Claude reads the governing passage before designing.** Nothing loads a design document on its own, so root `CLAUDE.md` requires Claude to load the intent skills and read the story or decision that governs, and to say which one governs, before proposing what to build.
 
 The mechanics (what counts as opening a file, what survives compaction) are on the official memory and context-window pages.
@@ -69,7 +69,7 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 
 **Three outcomes, chosen by policy.** Every guarded action is allowed, asked or denied:
 
-- **Allow** what is provably read-only. Reading files, history, the database through a read-only open, the tracker, the web and a fixed list of AWS reads (`.claude/bin/aws-read.sh`) never prompts.
+- **Allow** what is provably read-only. Reading files, history, the database through a read-only open, the tracker, the web and AWS reads through `.claude/bin/aws-read.sh` never prompts.
 - **Ask** when an action writes, deletes or reaches something real: AWS beyond those reads, a host, the database, a file outside the scratchpad, visitor-facing wording, the full test gate. That is your decision.
 - **Deny, naming the rewrite,** when Claude could do the same thing another way. Examples are a leading `cd`, a shell loop, process substitution, an inline program that writes a file, or a redirect into the working tree. The denial goes back to Claude as feedback, so you are never asked about work Claude can simply reshape.
 
@@ -80,7 +80,7 @@ Deny beats ask, and ask beats allow, at every layer. A static permission rule is
 | Family | Hooks | Decision | What it protects |
 |---|---|---|---|
 | Repository and GitHub writes | `block-git-mutations.sh`, `guard-dangerous-git.sh` | deny | Commits, pushes and history are the maintainer's; issue edits on the two private repositories are the one sanctioned write |
-| Reach into real systems | `guard-aws-reach.sh`, `guard-prod-ops.sh`, `guard-db-destructive.sh`, `guard-rm.sh` | ask | AWS (including calls hidden inside scripts, but not the fixed list of reads in `.claude/bin/aws-read.sh`), production hosts and services, the database, deletions |
+| Reach into real systems | `guard-aws-reach.sh`, `guard-prod-ops.sh`, `guard-db-destructive.sh`, `guard-rm.sh` | ask | AWS (including calls hidden inside scripts, but not the reads `.claude/bin/aws-read.sh` accepts), production hosts and services, the database, deletions |
 | Secrets | `block-secrets.sh`, `guard-secret-reads.sh` | deny | Secret-bearing files, read or written |
 | Shapes the product cannot analyse | `guard-leading-cd.sh`, `guard-shell-loop.sh`, `guard-process-substitution.sh`, `guard-interpreter-writes.sh`, `guard-find-exec.sh`, `guard-readonly-bash.sh` | deny, with the rewrite | Turns a would-be prompt into feedback Claude acts on |
 | Tests | `guard-full-suite-vitest.sh`, `guard-foreground-tests.sh` | deny, with the rewrite | The full gate is the maintainer's; test runs go in the background |
@@ -123,7 +123,27 @@ The allow list holds read-only heads and a short, reviewed list of development c
 
 The rules for touching them live here, in `.claude/rules/private-repo.md` and `legacy_data/CLAUDE.md`. No skill fails when one is absent: it says what wiring is missing in one line and carries on with the rest. Setup is in `docs/DEV_ONBOARDING.md` for developers and testers, and in the private repository's `ONBOARDING.md` (private GitHub repo) for everyone with private access.
 
-## 9. I want to...
+## 9. Subagents and parallel work
+
+A subagent buys two things: a separate context, so the main session keeps only the conclusion, and a second pair of hands. It pays for both by starting from nothing, reloading the project's instructions and returning a summary that drops detail. Three things are weighed together: elapsed time, room in the main context, and tokens.
+
+**When to use a subagent**
+
+- **Delegate a question, not a lookup.** Work that reads many files and needs only a conclusion goes to a subagent. A few known files, or text Claude will edit or quote, is read directly, by line range.
+- **Try the cheaper fix first.** Reading part of a file, or sending a test log to the scratchpad and searching it for failures, keeps the context small without a subagent.
+- **Use the narrowest agent.** `auditor` for code and documents, `researcher` for the web, both on a lighter model and cheaper to start than a general-purpose agent. Name a stronger model when the work is judgement, and keep a fork for work that needs the whole conversation.
+- **Brief it once, fully.** The goal, what is already known, where to look, what to leave alone and how short the answer should be. The main session checks the cited lines before relying on them.
+- **Use a fresh agent to check work.** One that did not write the code or the finding, and is not told the expected answer, catches more.
+
+**When to run things in parallel**
+
+- **Independent work starts together:** reads in one message, separate research questions at once, and a long test run in the background while other work goes on. Waiting is for a step that needs an earlier result.
+- **What shares state takes turns:** the development site and its ports, the local database, one browser, the build output, and any file two sessions would both edit. A schema change is finished before anyone else tests or seeds against it.
+- **Memory sets the limit on test runs.** One large test run already uses the workers the machine can hold, so two at once are slower or fail. Lint, type and convention checks can run beside one.
+- **One session at a time needs the maintainer.** Everything else beside it must be able to finish without asking.
+- **An isolated worktree suits only a self-contained change.** It starts from committed work, so it misses uncommitted edits, and Claude does not merge the result back.
+
+## 10. I want to...
 
 | I want to | Start here |
 |---|---|
@@ -136,7 +156,7 @@ The rules for touching them live here, in `.claude/rules/private-repo.md` and `l
 | See what the harness costs in context | `/context`, `/skill-doctor` |
 | Check the harness after a change | `bash scripts/ci/assert_claude_harness.sh` |
 
-## 10. Official documentation
+## 11. Official documentation
 
 All under `https://code.claude.com/docs/en/`.
 

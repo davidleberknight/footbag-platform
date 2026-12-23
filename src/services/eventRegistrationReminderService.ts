@@ -115,7 +115,7 @@ function remind(c: EventRegistrationReminderCandidateRow, nowIso: string): boole
       params: {
         eventTitle: c.event_title,
         eventDates: eventDatesPhrase(c.start_date, c.end_date),
-        registrationSummary: registrationSummary(c.registration_type, entries, c.tshirt_size),
+        registrationSummary: registrationSummary(c, c.registration_type, entries, c.tshirt_size),
       },
       recipientEmail:    c.login_email!,
       recipientMemberId: c.member_id,

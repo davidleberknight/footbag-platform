@@ -92,6 +92,20 @@ describe('GET /freestyle/by-the-numbers', () => {
     expect(res.text).not.toMatch(/view=(dex-count|movement-system|topology|component|category)/);
   });
 
+  // Defect caught: linked cards share one label, so a reader (or a screen
+  // reader listing links) cannot tell which view a card opens.
+  it('gives each linked card a label that belongs to the view it opens', async () => {
+    const res = await page('/freestyle/by-the-numbers');
+    const cards = [...res.text.matchAll(/<a class="by-numbers-card" href="([^"]+)">[\s\S]*?by-numbers-cta">([^<]+)</g)]
+      .map(m => ({ href: m[1]!, label: m[2]! }));
+    expect(cards).toHaveLength(4);
+    const labelsByView = new Map<string, Set<string>>();
+    for (const c of cards) labelsByView.set(c.href, (labelsByView.get(c.href) ?? new Set()).add(c.label));
+    // Three views, one label each, and no label shared between two views.
+    expect([...labelsByView.values()].map(s => s.size)).toEqual([1, 1, 1]);
+    expect(new Set(cards.map(c => c.label)).size).toBe(3);
+  });
+
   it('renders the dexterity card from the seeded notation, with no Browse label', async () => {
     const res = await page('/freestyle/by-the-numbers');
     const start = res.text.indexOf('<div class="by-numbers-card">');

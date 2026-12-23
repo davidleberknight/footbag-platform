@@ -233,6 +233,17 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
     expiration { days = 30 }
     noncurrent_version_expiration { noncurrent_days = 7 }
   }
+
+  # A full copy of the database taken to rehearse the launch, put here because
+  # staging has no locked bucket. It proves the restore and is then worth
+  # nothing, so it is kept thirty days; production keeps the real one a year.
+  rule {
+    id     = "expire-launch-copy-rehearsal"
+    status = "Enabled"
+    filter { prefix = "pre-flip/" }
+    expiration { days = 30 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
+  }
 }
 
 # ── Routine DR bucket (cross-region copy of the five-minute stream) ──────────
@@ -376,10 +387,12 @@ resource "aws_s3_bucket_public_access_block" "media_dr" {
 #     (a replaced avatar, a removed upload, an erasure) do not accumulate
 #     forever.
 #   - expire-pending-uploads: objects under the configured pending/ prefix are
-#     hard-deleted after 24 hours. Defense in depth for the async curator
-#     video upload flow (DD §6.8): the worker deletes pending sources on
-#     finalize-success, but if the browser PUT lands and the admin never
-#     POSTs /finalize, lifecycle still reclaims the bytes.
+#     hidden after a day and their bytes removed a day later, about two days
+#     after upload. An upload is never worth undoing, so it does not wait out
+#     the 30 days above; S3 honours the shorter of the two windows. Defense in
+#     depth for the async curator video upload flow (DD §6.8): the worker
+#     deletes pending sources on finalize-success, but if the browser PUT lands
+#     and the admin never POSTs /finalize, lifecycle still reclaims the bytes.
 
 resource "aws_s3_bucket_lifecycle_configuration" "media" {
   bucket = aws_s3_bucket.media.id
@@ -401,6 +414,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "media" {
     }
     expiration {
       days = 1
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
     }
     abort_incomplete_multipart_upload {
       days_after_initiation = 1
@@ -459,6 +475,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "media_dr" {
     }
     expiration {
       days = 1
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
     }
     abort_incomplete_multipart_upload {
       days_after_initiation = 1

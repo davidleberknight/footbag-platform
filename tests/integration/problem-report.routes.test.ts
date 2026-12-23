@@ -7,10 +7,10 @@
  * toward the member's open-request cap, recognised when sent twice, and
  * confirmed by email; its fields and the browser's description of itself stay
  * in the row's purgeable text and out of the audit ledger. An administrator
- * sees every field, opens the development tracker's bug form prefilled from the
- * report with the member taken out of it, and either records the bug report
- * filed or dismisses the report with a reason, neither of which mails the
- * member.
+ * sees every field, copies the report as bug report text with the member taken
+ * out of it, and either records the bug report filed or dismisses the report
+ * with a reason, neither of which mails the member. Nothing on the page leads
+ * to the bug tracker.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
@@ -20,8 +20,6 @@ import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/
 import { insertMember, insertWorkQueueItem, createTestSessionJwt } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4813');
-// The development tracker's new-issue address, the same in every environment.
-const BUG_FORM_BASE = 'https://github.com/davidleberknight/footbag-dev-tester/issues/new';
 
 const MEMBER_ID    = 'member_problem_reporter';
 const MEMBER_SLUG  = 'problem_reporter';
@@ -93,11 +91,10 @@ function decodeHtml(s: string): string {
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 }
 
-/** The Create Bug Report link on an item page, decoded and parsed. */
-function bugLink(html: string): { url: URL; tag: string } | null {
-  const tag = html.match(/<a [^>]*href="([^"]*)"[^>]*target="_blank"[^>]*>/);
-  if (!tag) return null;
-  return { url: new URL(decodeHtml(tag[1])), tag: tag[0] };
+/** The copy-ready bug report text on an item page. */
+function bugText(html: string): string | null {
+  const area = html.match(/<textarea id="bug_report_text"[^>]*\breadonly\b[^>]*>([\s\S]*?)<\/textarea>/);
+  return area ? decodeHtml(area[1]) : null;
 }
 
 beforeAll(async () => {
@@ -328,10 +325,9 @@ describe('the administrator side', () => {
     expect(html).toContain(`href="/members/${MEMBER_SLUG}"`);
   });
 
-  // Defect: the bug form is not prefilled from the report, does not open in a
-  // new tab, or carries the reporting member's name, email, slug or id into a
-  // tracker that only developers read.
-  it('prefills the bug form from the report without the member, in a new tab', async () => {
+  // Defect: the text to copy misses a field, or carries the reporting member's
+  // name, email, slug or id out of the site.
+  it('writes the report out as bug report text without the member', async () => {
     // The member names themselves every way the platform knows them.
     const identifying = `Reach me at ${MEMBER_EMAIL.toUpperCase()}; my id is ${MEMBER_ID}.`;
     const { html } = await fileAndOpen({
@@ -339,43 +335,47 @@ describe('the administrator side', () => {
       error_message: `${FULL_REPORT.error_message}\n${identifying}`,
       steps:         `${FULL_REPORT.steps}\nSign in as ${MEMBER_NAME}.`,
     });
-    const link = bugLink(html);
-    expect(link).not.toBeNull();
-    const { url, tag } = link!;
-    expect(`${url.origin}${url.pathname}`).toBe(BUG_FORM_BASE);
-    expect(tag).toContain('target="_blank"');
-    expect(tag).toContain('rel="noopener noreferrer"');
-    const q = url.searchParams;
-    expect(q.get('template')).toBe('bug.yml');
-    expect(q.get('title')).toMatch(/^Bug: My club page will not save\./);
-    expect(q.get('what_happened')).toContain('My club page will not save.');
-    expect(q.get('what_happened')).toContain('Error 500:');
-    expect(q.get('where')).toBe(`${BASE_URL}/members/[member]/edit`);
-    expect(q.get('what_happened')).toContain('Reach me at [member]; my id is [member].');
-    expect(q.get('steps')).toBe(`${FULL_REPORT.steps}\nSign in as [member].`);
-    expect(q.get('device')).toBe(BROWSER);
-    expect(q.has('signed_in_as')).toBe(false);
-    const whole = decodeURIComponent(url.search).toLowerCase();
-    for (const identity of [MEMBER_NAME, MEMBER_EMAIL, MEMBER_SLUG, MEMBER_ID]) {
-      expect(whole, identity).not.toContain(identity.toLowerCase());
-    }
+    expect(bugText(html)).toBe([
+      'What went wrong?',
+      'My club page will not save. [member] here, please help.',
+      '',
+      'Error message:',
+      // Submission takes markup out of what a member types.
+      'Error 500: failed',
+      'Reach me at [member]; my id is [member].',
+      '',
+      'Which page?',
+      `${BASE_URL}/members/[member]/edit`,
+      '',
+      'How can someone make it happen again?',
+      'Open my profile.',
+      'Change the city.',
+      'Press Save.',
+      'Sign in as [member].',
+      '',
+      'Browser and device',
+      BROWSER,
+    ].join('\n'));
   });
 
-  // Defect: a long report built from multi-byte text produces an address
-  // GitHub refuses as too long, so the administrator gets an error page.
-  it('keeps the bug form address short enough for GitHub, whatever the report holds', async () => {
-    // Four UTF-16 units, each encoding to nine or twelve characters in an
-    // address; every field filled to its cap.
+  // Defect: the item page sends the member's report off the site, through a
+  // link or a form that leads to the bug tracker.
+  it('carries no link or form that leads to the bug tracker', async () => {
+    const { html } = await fileAndOpen();
+    const targets = [...html.matchAll(/<(?:a|form) [^>]*(?:href|action)="([^"]*)"/g)].map((m) => decodeHtml(m[1]));
+    // The page's own forms are among them, so the absence below means something.
+    expect(targets.some((t) => t.startsWith('/admin/work-queue/'))).toBe(true);
+    expect(targets.filter((t) => /\/issues\//.test(t))).toEqual([]);
+  });
+
+  // Defect: a long report is cut short, so the administrator files half of it.
+  it('keeps a report filled to its limits whole', async () => {
     const wide = '\u{1F41B}é中';
     const { html } = await fileAndOpen({
-      summary: wide.repeat(500), page_url: `${BASE_URL}/${'p'.repeat(470)}`,
-      error_message: wide.repeat(500), steps: wide.repeat(1000),
+      ...FULL_REPORT, error_message: wide.repeat(500), steps: wide.repeat(1000),
     });
-    const { url } = bugLink(html)!;
-    expect(url.toString().length).toBeLessThan(8000);
-    expect(url.searchParams.get('steps')!.length).toBeGreaterThan(0);
-    // No character is cut in half, which would leave a lone surrogate.
-    expect(url.searchParams.get('steps')).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(bugText(html)).toContain(`Error message:\n${wide.repeat(500)}\n`);
+    expect(bugText(html)).toContain(`make it happen again?\n${wide.repeat(1000)}\n`);
   });
 
   // Defect: marking the report filed asks the administrator to choose from a

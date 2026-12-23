@@ -102,6 +102,15 @@ CREATE TABLE clubs (
   -- still returns it so it can be replaced or removed.
   external_url_quarantine_reason TEXT,
 
+  -- When and where the club kicks, as a co-leader gave it; each is NULL when not
+  -- given. kick_days lists days in week order ('mon,thu'). kick_time is the local
+  -- time of day ('18:30') in time_zone, a named zone such as 'Pacific/Auckland',
+  -- so a time never stands without its zone or without a day.
+  kick_days  TEXT,
+  kick_time  TEXT CHECK (kick_time GLOB '[0-2][0-9]:[0-5][0-9]'),
+  kick_place TEXT,
+  time_zone  TEXT,
+
   status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive','archived')),
   hashtag_tag_id TEXT NOT NULL REFERENCES tags(id),
 
@@ -110,7 +119,9 @@ CREATE TABLE clubs (
   -- non-avatar photo that still carries the club's hashtag; otherwise the club
   -- shows no cover. ON DELETE SET NULL so deleting the photo never blocks on,
   -- or deletes, the club that pointed at it.
-  cover_media_id TEXT REFERENCES media_items(id) ON DELETE SET NULL
+  cover_media_id TEXT REFERENCES media_items(id) ON DELETE SET NULL,
+
+  CHECK (kick_time IS NULL OR (time_zone IS NOT NULL AND kick_days IS NOT NULL))
 );
 
 -- clubs_open: active and inactive rows (excludes archived clubs). Shared by the
@@ -155,6 +166,13 @@ CREATE TABLE events (
   description TEXT NOT NULL DEFAULT '',
   start_date  TEXT NOT NULL,
   end_date    TEXT NOT NULL,
+  -- The time the first day starts and the last day ends, local to the event
+  -- ('09:00') in time_zone, a named zone such as 'Pacific/Auckland'. NULL when
+  -- the organizer gave none, as on every imported event; a time never stands
+  -- without its zone. The zone also decides the event's own date today.
+  start_time  TEXT CHECK (start_time GLOB '[0-2][0-9]:[0-5][0-9]'),
+  end_time    TEXT CHECK (end_time GLOB '[0-2][0-9]:[0-5][0-9]'),
+  time_zone   TEXT,
   city        TEXT NOT NULL,
   region      TEXT,
   country     TEXT NOT NULL,
@@ -233,6 +251,7 @@ CREATE TABLE events (
   cover_media_id TEXT REFERENCES media_items(id) ON DELETE SET NULL,
 
   CHECK (host_club_id IS NULL OR host_legacy_club_candidate_id IS NULL),
+  CHECK (time_zone IS NOT NULL OR (start_time IS NULL AND end_time IS NULL)),
   CHECK ((prize_money_total_cents IS NULL) = (prize_money_currency IS NULL))
 );
 
@@ -3835,7 +3854,7 @@ VALUES
 --   member_cleanup_grace_days       Grace days after soft-delete before PII purge job runs
 --   unfinished_account_cleanup_days Idle days after which an unfinished account is deleted
 --   payment_retention_days          Payment record compliance retention window
---   outbox_retention_days           Age at which a delivered or dead-lettered outbox copy is deleted
+--   outbox_retention_days           Age at which a delivered, dead-lettered or reviewed outbox copy is deleted
 --   password_reset_expiry_hours     Password reset token TTL (hours)
 --   email_verify_expiry_hours       Email verification token TTL (hours)
 --   active_player_duration_days            Active Player grant duration (IFPA-rule-derived)
@@ -3995,7 +4014,7 @@ VALUES
    '2000-01-01T00:00:00.000Z',
    'outbox_retention_days', '90',
    '2000-01-01T00:00:00.000Z',
-   'Age at which a per-recipient outbox copy is deleted: from sent_at when delivered, from the last attempt when dead-lettered (default: 90 days).',
+   'Age at which a per-recipient outbox copy is deleted: from sent_at when delivered, from the last attempt when dead-lettered, from its review when parked for manual review (default: 90 days).',
    NULL
   ),
 

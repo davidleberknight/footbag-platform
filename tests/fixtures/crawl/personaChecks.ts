@@ -92,14 +92,18 @@ const DAY_MS = 86_400_000;
 //
 // What the finance seed holds, by hand. Payments over the nightly pass's seven
 // days that are live and settled, from the seed's payment table:
-//   Donation in EUR: Ben 30.00 (3 days), Eli 15.00 (half a day): 2, 45.00 EUR.
+//   Donation in USD: Ada 25.00 and Lou 75.00 (5 days, Lou's returned in full),
+//     Ben 30.00 (3 days), Eli 15.00 (half a day), and the donation personas'
+//     50.00 one-off and 15.00 recurring gifts, made as they are seeded: 6,
+//     210.00 USD received, 75.00 returned, 135.00 net. Ada, Ben and Eli were
+//     charged in euros; every total counts the dollar price.
 //   Event registration in USD: Hal 60.00 (6 days, 20.00 returned), Ivy 60.00,
 //     Jo 60.00, Nia 15.00: 4, 195.00 USD received, 20.00 returned, 175.00 net.
 //   (Oz's 60.00 is still pending; Lou's 15.00 is exactly seven days old and
-//   falls just outside the window.) No other persona pays in euros or pays an
-//   event fee, so these two rows are the finance seed's alone.
-// Over the payments page's last day: Eli's 15.00 EUR donation and Jo's 60.00
-// USD Worlds fee; the 10.00 USD rehearsal charge is the one test-mode payment.
+//   falls just outside the window.) No other persona pays an event fee.
+// Over the payments page's last day: Eli's 15.00 and the two donation personas'
+// gifts, 3 donations of 80.00 USD, and Jo's 60.00 USD Worlds fee; the 10.00 USD
+// rehearsal charge is the one test-mode payment.
 
 const FIN = 'finance_admin';
 const OPEN_ISSUE = 'recon_persona_fin_open';
@@ -112,7 +116,7 @@ const ADA_NOTE = 'Thanks for keeping the site running.';
 const IVY_NOTE = 'For the junior development fund, please.';
 const TREASURER = 'ifpa-treasurer@footbag.org';
 const WINDOW_TOTALS = [
-  ['Donation', 'EUR', '2', '45.00 EUR', '--', '45.00 EUR'],
+  ['Donation', 'USD', '6', '210.00 USD', '75.00 USD', '135.00 USD'],
   ['Event registration', 'USD', '4', '195.00 USD', '20.00 USD', '175.00 USD'],
 ];
 const ISSUE_TYPE_CODES = ['payment_amount_mismatch', 'payment_status_mismatch', 'payment_missing_at_provider'];
@@ -187,6 +191,20 @@ export const PERSONA_CHECKS: PersonaCheck[] = [
       expect(html).toContain(JO_NOTE);
       expect(stateChangingForms(html), 'no form edits the payment').toEqual([]);
       expect(html, 'no field carries the comment').not.toMatch(/name="donation_?note"/i);
+    },
+  },
+  {
+    persona: FIN,
+    story: 'A_Reconcile_Payments',
+    criterion: 'When a one-time payment was made in another currency, the payment details show the amount charged in that currency beside the US dollar amount.',
+    defect: 'The Treasurer answering a member charged in euros sees only a dollar figure the member never saw.',
+    writes: false,
+    async run(ctx) {
+      // Ada's 25.00 USD donation was charged as 23.41 EUR; Jo paid in dollars.
+      const ada = cellText(await ctx.page(pay('d_ada')));
+      expect(ada).toContain('23.41 EUR');
+      expect(ada).toContain('25.00 USD');
+      expect(cellText(await ctx.page(pay('d_jo'))), 'a dollar payment names no other currency').not.toContain('EUR');
     },
   },
   {
@@ -274,7 +292,7 @@ export const PERSONA_CHECKS: PersonaCheck[] = [
       expect(body, 'the carried-forward item, who explained it, when, and the note')
         .toContain(`explained by ${FIN} on ${reh.resolved_at.slice(0, 10)}: "${REHEARSAL_NOTE}"`);
       for (const line of [
-        'Donation in EUR: 2 payments, 45.00 EUR received, 0.00 EUR returned, 45.00 EUR net.',
+        'Donation in USD: 6 payments, 210.00 USD received, 75.00 USD returned, 135.00 USD net.',
         'Event registration in USD: 4 payments, 195.00 USD received, 20.00 USD returned, 175.00 USD net.',
       ]) expect(body, 'the totals of the newest report').toContain(line);
       for (const code of ISSUE_TYPE_CODES) expect(body, `no issue-type code ${code}`).not.toContain(code);
@@ -388,7 +406,7 @@ export const PERSONA_CHECKS: PersonaCheck[] = [
     writes: false,
     async run(ctx) {
       const html = await ctx.page('/admin/payments/health');
-      expectRow(html, ['Donation', '1', '15.00 EUR', '--', '15.00 EUR'], "Eli's euro donation");
+      expectRow(html, ['Donation', '3', '80.00 USD', '--', '80.00 USD'], "the day's three donations, Eli's euro charge at its dollar price");
       expectRow(html, ['Event registration', '1', '60.00 USD', '--', '60.00 USD'], "Jo's Worlds fee");
       expect(tableRows(html).some((r) => r[0] === 'Membership'), 'membership fees have their row').toBe(true);
       expect(html, 'the rehearsal charge is set aside, and said so').toContain('Set aside: 1 test-mode payment.');

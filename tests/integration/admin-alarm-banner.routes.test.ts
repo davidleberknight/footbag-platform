@@ -110,6 +110,25 @@ describe('admin alarm banner', () => {
     expect(b).not.toContain('need');
   });
 
+  it('says so when the worker has never run its jobs, but not while the site is just started', async () => {
+    // Defect caught: a worker that never starts leaves no run to be late, so
+    // the console shows a clean bill of health for as long as it stays down;
+    // or every fresh deploy greets administrators with a false warning.
+    const uptime = vi.spyOn(process, 'uptime');
+    try {
+      uptime.mockReturnValue(60);
+      const fresh = await request(createApp()).get('/admin').set('Cookie', adminCookie());
+      expect(fresh.status).toBe(200);
+      expect(banner(fresh.text)).toBeNull();
+
+      uptime.mockReturnValue(3 * 60 * 60);
+      const late = await request(createApp()).get('/admin').set('Cookie', adminCookie());
+      expect(banner(late.text)).toContain('the background worker has stopped running its jobs');
+    } finally {
+      uptime.mockRestore();
+    }
+  });
+
   it('is shown to administrators on admin pages only', async () => {
     // Defect caught: alarm counts leaking to members, or the banner cluttering
     // the public site for an administrator browsing it.

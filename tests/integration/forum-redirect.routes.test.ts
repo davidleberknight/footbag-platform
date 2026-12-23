@@ -17,6 +17,21 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
+const FORUM = 'https://modified.in/';
+
+function forumLinks(html: string): string[] {
+  return html.match(new RegExp(`<a href="${FORUM}"[\\s\\S]*?</a>`, 'g')) ?? [];
+}
+
+// Every external link opens in a new tab, shows its full address on hover, and
+// carries the icon that says it leaves the site.
+function expectLeavesTheSite(link: string): void {
+  expect(link).toContain('target="_blank"');
+  expect(link).toMatch(/rel="[^"]*noopener/);
+  expect(link).toContain(`title="${FORUM}"`);
+  expect(link).toContain('external-link-icon');
+}
+
 describe('GET /forum — off-site forum link', () => {
   it('redirects an anonymous visitor to the forum', async () => {
     const res = await request(createApp()).get('/forum');
@@ -35,13 +50,19 @@ describe('GET /forum — off-site forum link', () => {
   it('is linked from the site navigation on every page', async () => {
     const res = await request(createApp()).get('/clubs');
     expect(res.status).toBe(200);
-    expect(res.text).toMatch(/<a href="\/forum">/);
+    // Once in the header and once in the footer.
+    expect(forumLinks(res.text)).toHaveLength(2);
+    for (const link of forumLinks(res.text)) expectLeavesTheSite(link);
   });
 
   // A home-page visitor scanning the section cards would never learn the forum exists.
   it('is featured as a card button on the home page', async () => {
     const res = await request(createApp()).get('/');
     expect(res.status).toBe(200);
-    expect(res.text).toMatch(/<a href="\/forum" class="btn /);
+    const card = forumLinks(res.text).find((link) => link.includes('btn '));
+    expect(card).toBeDefined();
+    expectLeavesTheSite(card!);
+    // No link hides the destination behind the site's own short address.
+    expect(res.text).not.toContain('href="/forum"');
   });
 });

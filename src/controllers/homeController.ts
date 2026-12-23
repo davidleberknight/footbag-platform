@@ -3,8 +3,8 @@ import { homeService } from '../services/homeService';
 import { handleControllerError } from '../lib/controllerErrors';
 import { archiveLinkService } from '../services/archiveLinkService';
 import { legacyRedirectTarget } from '../lib/legacyRedirects';
+import { FORUM_URL } from '../lib/forumUrl';
 
-const FORUM_URL = 'https://modified.in/';
 
 export const homeController = {
   home(_req: Request, res: Response, next: NextFunction): void {

@@ -225,6 +225,38 @@ describe('canceling an event', () => {
     expect(canceled.text).not.toContain(`href="${ev.base}"`);
   });
 
+  // Defect caught: the page of an event that takes no more changes still offers
+  // the controls for them, so its organizer fills in a form that is refused.
+  it('offers the controls that change an event only while it can change', async () => {
+    const controls = (ev: SeededEvent): string[] => [
+      `action="${ev.base}/edit"`,
+      `action="${ev.base}/divisions/${ev.singles}/remove"`,
+      `editDivision=${ev.singles}`,
+      `action="${ev.base}/manage#division-form"`,
+      `action="${ev.base}/organizers"`,
+      `action="${ev.base}/organizers/remove"`,
+      `action="${ev.base}/step-down"`,
+    ];
+    const open = seedEvent({ organizers: [olive, otto] });
+    const openPage = (await get(olive, `${open.base}/manage`)).text;
+    for (const control of controls(open)) expect(openPage).toContain(control);
+
+    const completed = seedEvent({ organizers: [olive, otto], status: 'completed' });
+    await post(olive, `${open.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' });
+    for (const ev of [open, completed]) {
+      // The address of a competition's own form is no way back to its controls.
+      for (const path of ['manage', `manage?editDivision=${ev.singles}`]) {
+        const res = await get(olive, `${ev.base}/${path}`);
+        expect(res.status).toBe(200);
+        for (const control of controls(ev)) expect(res.text).not.toContain(control);
+        expect(res.text).not.toContain('name="division_class"');
+        // The record itself still shows.
+        expect(res.text).toContain('Open Singles Footbag Net');
+        expect(res.text).toContain('Member om-otto');
+      }
+    }
+  });
+
   // Defect caught: an event canceled while awaiting its sanction decision
   // leaves the request sitting in the administrators' queue.
   it('closes the open sanction request of an event awaiting its decision', async () => {

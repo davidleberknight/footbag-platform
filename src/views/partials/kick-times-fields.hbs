@@ -1,0 +1,36 @@
+{{!-- When and where a club kicks, shared by the club creation form, the
+      co-leaders' edit form and the administrator's correction. `kick` is the
+      shaped view of the fields; `errors` holds their refusals by field. --}}
+<fieldset class="form-fieldset">
+  <legend>Kicking days (optional)</legend>
+  <div class="form-field">
+    {{#each kick.days}}
+      <label><input type="checkbox" name="{{this.name}}" value="1"{{#if this.isChecked}} checked{{/if}} /> {{this.label}}</label>
+    {{/each}}
+    {{#if errors.kick_days}}<p class="form-field-error" role="alert">{{errors.kick_days}}</p>{{/if}}
+  </div>
+</fieldset>
+
+<div class="form-field">
+  <label for="kick_time">Kicking time (optional)</label>
+  <input type="time" id="kick_time" name="kick_time" value="{{kick.time}}" />
+  <small class="form-hint">Local time where the club kicks. Put any other sessions in the description.</small>
+  {{#if errors.kick_time}}<p class="form-field-error" role="alert">{{errors.kick_time}}</p>{{/if}}
+</div>
+
+<div class="form-field">
+  <label for="time_zone">Time zone</label>
+  <select id="time_zone" name="time_zone">
+    <option value="">Select a time zone</option>
+    {{#each kick.timeZoneOptions}}
+      <option value="{{this.value}}"{{#if this.selected}} selected{{/if}}>{{this.label}}</option>
+    {{/each}}
+  </select>
+  {{#if errors.time_zone}}<p class="form-field-error" role="alert">{{errors.time_zone}}</p>{{/if}}
+</div>
+
+<div class="form-field">
+  <label for="kick_place">Kicking place (optional)</label>
+  <input type="text" id="kick_place" name="kick_place" value="{{kick.place}}" maxlength="150" />
+  {{#if errors.kick_place}}<p class="form-field-error" role="alert">{{errors.kick_place}}</p>{{/if}}
+</div>

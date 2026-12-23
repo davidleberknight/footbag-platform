@@ -457,13 +457,13 @@ describe('GET /freestyle/tricks?view=family — trick rows', () => {
   });
 
   // Defect caught: the family heading links somewhere that does not show that family.
-  it('family section heading links to that family\'s own page in the family view', async () => {
+  it('family section heading links to that family\'s own page', async () => {
     const res = await page('/freestyle/tricks?view=family');
     // Family name renders display-cased (first letter capitalised).
-    expect(res.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=butterfly">Butterfly\b/);
-    const target = await page('/freestyle/tricks?view=family&family=butterfly');
+    expect(res.text).toMatch(/<h2><a href="\/freestyle\/families\/butterfly">Butterfly\b/);
+    const target = await page('/freestyle/families/butterfly');
     expect(target.status).toBe(200);
-    expect(target.text).toContain('id="family-butterfly"');
+    expect(target.text).toMatch(/<h1>[^<]*Butterfly/);
   });
 
   it('family section renders the two-line dict-trick-row stack', async () => {

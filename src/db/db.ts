@@ -174,7 +174,7 @@ const PUBLIC_NEWS_SELECT = `
            e.start_date AS event_start_date, e.end_date AS event_end_date,
            e.city AS event_city, e.region AS event_region, e.country AS event_country,
            e.status AS event_status, e.registration_status AS event_registration_status,
-           e.registration_deadline AS event_registration_deadline,
+           e.registration_deadline AS event_registration_deadline, e.time_zone AS event_time_zone,
            hc.name AS event_host_club,${REGISTRATION_OFFER_COLUMNS_SQL},
            t.tag_normalized AS event_tag_normalized, t.tag_display AS event_tag_display,
            c.id AS club_id, ct.tag_normalized AS club_tag_normalized
@@ -204,6 +204,7 @@ export interface PublicEventSummaryRow extends RegistrationOfferRow {
   country: string;
   host_club: string | null;
   external_url: string | null;
+  time_zone: string | null;
   registration_deadline: string | null;
   status: string;
   registration_status: string;
@@ -226,6 +227,8 @@ export interface PublicCompletedEventCountRow {
 }
 
 export interface PublicEventDetailRow extends PublicEventSummaryRow {
+  start_time: string | null;
+  end_time: string | null;
   is_tshirt_size_collected: number;
   sanction_status: string;
   currency: string;
@@ -315,6 +318,14 @@ export interface PublicClubRow {
   tag_display: string;
 }
 
+/** The by-tag club read, which also carries when and where the club kicks. */
+export interface PublicClubDetailRow extends PublicClubRow {
+  kick_days: string | null;
+  kick_time: string | null;
+  kick_place: string | null;
+  time_zone: string | null;
+}
+
 export interface MemberCountRow {
   club_id: string;
   member_count: number;
@@ -326,6 +337,12 @@ export interface PublicClubMemberRow {
 }
 
 export const db: SqliteDatabase = openDatabase(DB_FILENAME);
+
+// SQLite's own LOWER and LIKE fold only A to Z, so a name opening with an
+// accented capital never matches a lowered query. This folds as the services
+// fold what a person types, and as a member's stored search name was folded.
+db.function('lower_unicode', { deterministic: true }, (text: unknown) =>
+  text === null ? null : String(text).toLowerCase());
 
 // Graceful-shutdown hook: fold the WAL back into the main file and close the
 // connection, so the database file on disk stands on its own once the container
@@ -366,6 +383,7 @@ export const publicEvents = {
       e.country,
       c.name AS host_club,
       e.external_url,
+      e.time_zone,
       e.registration_deadline,
       e.status,
       e.registration_status,
@@ -430,6 +448,7 @@ export const publicEvents = {
       e.country,
       c.name AS host_club,
       e.external_url,
+      e.time_zone,
       e.registration_deadline,
       e.status,
       e.registration_status,
@@ -472,6 +491,9 @@ export const publicEvents = {
       e.country,
       c.name AS host_club,
       e.external_url,
+      e.time_zone,
+      e.start_time,
+      e.end_time,
       e.registration_deadline,
       e.is_tshirt_size_collected,
       e.status,
@@ -577,10 +599,17 @@ export interface HistoricalPersonSearchRow {
   country: string | null;
   hof_member: number;
   bap_member: number;
+  // The live member who holds the record, all null when none a search may show does.
   linked_member_slug: string | null;
+  linked_is_hof: number | null;
+  linked_is_bap: number | null;
+  linked_is_board: number | null;
+  linked_tier_status: string | null;
+  linked_is_active_player: number | null;
 }
 
 export const publicPlayers = {
+  // Params: escaped lowered query; limit.
   get searchByName() { return db.prepare(`
     SELECT
       hp.person_id,
@@ -588,14 +617,17 @@ export const publicPlayers = {
       hp.country,
       hp.hof_member,
       hp.bap_member,
-      (SELECT m.slug
-       FROM members_searchable AS m
-       WHERE m.historical_person_id = hp.person_id
-       LIMIT 1
-      ) AS linked_member_slug
+      m.slug AS linked_member_slug,
+      m.is_hof AS linked_is_hof,
+      m.is_bap AS linked_is_bap,
+      m.is_board AS linked_is_board,
+      s.tier_status AS linked_tier_status,
+      s.is_active_player AS linked_is_active_player
     FROM historical_persons AS hp
+    LEFT JOIN members_searchable AS m ON m.historical_person_id = hp.person_id
+    LEFT JOIN member_membership_status_current AS s ON s.member_id = m.id
     WHERE hp.source_scope = 'CANONICAL'
-      AND hp.person_name LIKE '%' || ? || '%' ESCAPE '\\'
+      AND lower_unicode(hp.person_name) LIKE '%' || ? || '%' ESCAPE '\\'
       AND ${historyPageSql('hp')}
     ORDER BY hp.person_name COLLATE NOCASE
     LIMIT ?
@@ -757,6 +789,7 @@ export const clubs = {
     SELECT c.id, c.name, c.description, c.city, c.region, c.country,
            c.external_url, c.external_url_validated_at,
            c.external_url_quarantine_reason, c.status,
+           c.kick_days, c.kick_time, c.kick_place, c.time_zone,
            c.created_at, c.updated_at,
            t.tag_normalized, t.tag_display
       FROM clubs_all AS c
@@ -768,14 +801,17 @@ export const clubs = {
     INSERT INTO clubs (
       id, created_at, created_by, updated_at, updated_by, version,
       name, description, city, region, country,
+      kick_days, kick_time, kick_place, time_zone,
       hashtag_tag_id
     ) VALUES (?, ?, ?, ?, ?, 1,
               ?, ?, ?, ?, ?,
+              ?, ?, ?, ?,
               ?)
   `); },
 
   get findByNameAndCountry() { return db.prepare(`
     SELECT c.id AS club_id, c.name, c.country, c.description, c.city, c.region,
+           c.kick_days, c.kick_time, c.kick_place, c.time_zone,
            REPLACE(t.tag_normalized, '#', '') AS club_key
       FROM clubs AS c
       INNER JOIN tags AS t ON t.id = c.hashtag_tag_id
@@ -950,6 +986,10 @@ export const clubs = {
             AND c.external_url_quarantine_reason IS NULL
            THEN c.external_url ELSE NULL END AS external_url,
       c.status,
+      c.kick_days,
+      c.kick_time,
+      c.kick_place,
+      c.time_zone,
       t.tag_normalized,
       t.tag_display
     FROM clubs_open AS c
@@ -1791,7 +1831,8 @@ export const clubBootstrapLeaderSignals = {
 export const clubContent = {
   get findClubContentForEdit() { return db.prepare(`
     SELECT id, name, description, city, region, country, external_url,
-           external_url_validated_at, external_url_quarantine_reason
+           external_url_validated_at, external_url_quarantine_reason,
+           kick_days, kick_time, kick_place, time_zone
     FROM clubs WHERE id = ?
   `); },
 
@@ -1800,6 +1841,7 @@ export const clubContent = {
   // back for any field the submission left alone.
   get updateClubProfile() { return db.prepare(`
     UPDATE clubs SET name = ?, description = ?, city = ?, region = ?, country = ?,
+        kick_days = ?, kick_time = ?, kick_place = ?, time_zone = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ?
   `); },
@@ -4062,7 +4104,7 @@ export interface FreestylePartnershipRow {
 }
 
 export const freestylePartnerships = {
-  /** Top freestyle doubles partnerships by appearances.
+  /** Every freestyle doubles pair with two or more appearances, most first.
    *  Excludes aggregate standings, trick/shred/circle contests and Unknown placeholders. */
   get listTopPartnerships() { return db.prepare(`
     SELECT
@@ -4113,7 +4155,6 @@ export const freestylePartnerships = {
     GROUP BY person_id_a, person_id_b
     HAVING COUNT(*) >= 2
     ORDER BY appearance_count DESC, win_count DESC, last_year DESC
-    LIMIT 50
   `); },
 };
 
@@ -5939,13 +5980,21 @@ export const outbox = {
   // but a message nobody acted on for a whole retention window is not going to
   // be sent now, and holding its recipient address forever buys nothing. Aged
   // on last attempt, falling back to row age for a row that never recorded one.
-  // Pending and failed rows are live work the drain still owns, and a
-  // manual_review row is an unresolved question about whether a real person
-  // received a message, so neither ages out.
+  // Pending and failed rows are live work the drain still owns, so they do not
+  // age out.
   get deleteDeadLetterBefore() { return db.prepare(`
     DELETE FROM outbox_emails
     WHERE status = 'dead_letter'
       AND COALESCE(last_attempt_at, updated_at, created_at) < ?
+  `); },
+
+  // A manual_review row is an unresolved question about whether a real person
+  // received a message, so it is kept until an administrator reviews it, and
+  // ages from that review. An unreviewed row has no review time and never
+  // matches.
+  get deleteReviewedManualReviewBefore() { return db.prepare(`
+    DELETE FROM outbox_emails
+    WHERE status = 'manual_review' AND reviewed_at < ?
   `); },
 
   // The member-state facts the enqueue gate refuses on. Reads the base table,
@@ -10110,7 +10159,10 @@ export interface EventRegistrationReminderCandidateRow {
   event_title:       string;
   start_date:        string;
   end_date:          string;
-  login_email:       string | null;
+  start_time:        string | null;
+  end_time:          string | null;
+  time_zone:         string | null;
+  login_email:      string | null;
   is_deceased:       number;
 }
 
@@ -10129,6 +10181,9 @@ export const eventRegistrationReminders = {
            e.title AS event_title,
            e.start_date,
            e.end_date,
+           e.start_time,
+           e.end_time,
+           e.time_zone,
            m.login_email,
            m.is_deceased
     FROM registrations AS r
@@ -10802,10 +10857,11 @@ export const workQueue = {
   // Erasure scrubs every work-queue row about the member, whatever the task
   // type: contact requests and link-help requests (member-authored identity
   // statements) both carry member personal data, and over-scrubbing at erasure
-  // is the safe direction.
+  // is the safe direction. An administrator's reason for parking the item is
+  // about the member too, so it goes, and the item stays parked.
   get scrubTextForMember() { return db.prepare(`
     UPDATE work_queue_items
-    SET reason_text = '(removed on account erasure)', detail_text = NULL,
+    SET reason_text = '(removed on account erasure)', detail_text = NULL, park_reason = NULL,
         updated_at = ?, updated_by = 'operations_purge', version = version + 1
     WHERE entity_id = ? AND entity_type = 'member'
   `); },
@@ -11496,25 +11552,33 @@ export const memberMessages = {
 
   // The member's own outstanding questions, newest first. Body and note come
   // back with the row: this is the owner-only surface, the one place the
-  // private text is allowed to be read.
+  // private text is allowed to be read. A question waits only while the item it
+  // was asked from is open (a parked item is), so closing the item ends it
+  // whichever way the item was closed.
   get listUnansweredForMember() { return db.prepare(`
-    SELECT id, subject, body_text, expected_answer_kind, sent_at
-    FROM member_messages
-    WHERE recipient_member_id = ? AND status = 'sent'
-    ORDER BY sent_at DESC, id DESC
+    SELECT m.id, m.subject, m.body_text, m.expected_answer_kind, m.sent_at
+    FROM member_messages m
+    INNER JOIN work_queue_items w ON w.id = m.work_queue_item_id AND w.status = 'open'
+    WHERE m.recipient_member_id = ? AND m.status = 'sent'
+    ORDER BY m.sent_at DESC, m.id DESC
   `); },
 
   get countUnansweredForMember() { return db.prepare(`
-    SELECT COUNT(*) AS c FROM member_messages
-    WHERE recipient_member_id = ? AND status = 'sent'
+    SELECT COUNT(*) AS c
+    FROM member_messages m
+    INNER JOIN work_queue_items w ON w.id = m.work_queue_item_id AND w.status = 'open'
+    WHERE m.recipient_member_id = ? AND m.status = 'sent'
   `); },
 
   // Ownership is part of the lookup rather than a check afterwards, so a
-  // message id belonging to someone else simply does not resolve.
+  // message id belonging to someone else simply does not resolve. The item's
+  // state comes back with the row, so a late answer can be told why it is refused.
   get findUnansweredForMember() { return db.prepare(`
-    SELECT id, recipient_member_id, work_queue_item_id, expected_answer_kind
-    FROM member_messages
-    WHERE id = ? AND recipient_member_id = ? AND status = 'sent'
+    SELECT m.id, m.recipient_member_id, m.work_queue_item_id, m.expected_answer_kind,
+           w.status = 'open' AS is_item_open
+    FROM member_messages m
+    INNER JOIN work_queue_items w ON w.id = m.work_queue_item_id
+    WHERE m.id = ? AND m.recipient_member_id = ? AND m.status = 'sent'
   `); },
 
   // The member's own question, already answered: what a repeated answer finds,
@@ -11526,12 +11590,17 @@ export const memberMessages = {
   `); },
 
   // Guarded on the current status so two submitted answers cannot both land;
-  // the second reports zero changes and is refused.
+  // the second reports zero changes and is refused, and on the item still being
+  // open, because closing it ends the question.
   get recordAnswer() { return db.prepare(`
     UPDATE member_messages
     SET status = 'answered', outcome = ?, note_text = ?, answered_at = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ? AND status = 'sent'
+      AND EXISTS (
+        SELECT 1 FROM work_queue_items w
+        WHERE w.id = member_messages.work_queue_item_id AND w.status = 'open'
+      )
   `); },
 
   // What the administrator sees on the queue card: whether a question is
@@ -12758,7 +12827,7 @@ export const eventWrites = {
   // page does not show.
   get findByStandardTag() { return db.prepare(`
     SELECT e.id, e.title, e.description, e.start_date, e.end_date,
-           e.city, e.region, e.country, e.registration_deadline,
+           e.start_time, e.end_time, e.time_zone, e.city, e.region, e.country, e.registration_deadline,
            e.is_tshirt_size_collected, e.is_attendee_registration_open,
            e.status, e.registration_status, e.sanction_status, e.payment_enabled,
            e.currency, e.competitor_fee_cents, e.attendee_fee_cents,
@@ -12781,7 +12850,7 @@ export const eventWrites = {
   // decision, which holds the queue item's entity id rather than the key.
   get findById() { return db.prepare(`
     SELECT e.id, e.title, e.description, e.start_date, e.end_date,
-           e.city, e.region, e.country, e.registration_deadline,
+           e.start_time, e.end_time, e.time_zone, e.city, e.region, e.country, e.registration_deadline,
            e.is_tshirt_size_collected, e.is_attendee_registration_open,
            e.status, e.registration_status, e.sanction_status, e.payment_enabled,
            e.currency, e.competitor_fee_cents, e.attendee_fee_cents,
@@ -12853,17 +12922,18 @@ export const eventWrites = {
   get insertEvent() { return db.prepare(`
     INSERT INTO events (
       id, created_at, created_by, updated_at, updated_by, version,
-      title, description, start_date, end_date, city, region, country,
+      title, description, start_date, end_date, start_time, end_time, time_zone,
+      city, region, country,
       registration_deadline, is_tshirt_size_collected, is_attendee_registration_open,
       status, reg_opened_at, currency, competitor_fee_cents, attendee_fee_cents,
       hashtag_tag_id
-    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `); },
 
   get updateEventDetails() { return db.prepare(`
     UPDATE events
        SET title = ?, description = ?, start_date = ?, end_date = ?,
-           city = ?, region = ?, country = ?, registration_deadline = ?,
+           start_time = ?, end_time = ?, time_zone = ?, city = ?, region = ?, country = ?, registration_deadline = ?,
            is_tshirt_size_collected = ?, is_attendee_registration_open = ?,
            competitor_fee_cents = ?, attendee_fee_cents = ?,
            updated_at = ?, updated_by = ?, version = version + 1
@@ -12893,13 +12963,15 @@ export const eventWrites = {
 
   // The irreversible close of the registration window: the event moves on
   // from taking registrations, which the online-registration switch does not.
-  // Open events whose last registration day is before today: the deadline, or
-  // the start date when none is set. Unpaginated; ordered for a stable run record.
-  get listDueToCloseRegistration() { return db.prepare(`
-    SELECT id, registration_deadline, start_date
+  // Open events whose last registration day (the deadline, or the start date when
+  // none is set) is over somewhere in the world: a zone ahead of UTC can already
+  // be on tomorrow's date, so the caller decides each by the event's own zone.
+  // Unpaginated; ordered for a stable run record.
+  get listMaybeDueToCloseRegistration() { return db.prepare(`
+    SELECT id, registration_deadline, start_date, time_zone
       FROM events
      WHERE status = 'reg_open'
-       AND COALESCE(registration_deadline, start_date) < date(?)
+       AND COALESCE(registration_deadline, start_date) < date(?, '+1 day')
      ORDER BY id
   `); },
   get closeRegistration() { return db.prepare(`
@@ -12961,12 +13033,12 @@ export const eventWrites = {
 
   // An administrator's correction of the event's fields, its fees and its
   // sanction state together. Params: (title, description, startDate, endDate,
-  // city, region, country, deadline, tshirt, attendee, competitorFee,
+  // startTime, endTime, timeZone, city, region, country, deadline, tshirt, attendee, competitorFee,
   // attendeeFee, sanctionStatus, paymentEnabled, now, actorId, id).
   get correctEvent() { return db.prepare(`
     UPDATE events
        SET title = ?, description = ?, start_date = ?, end_date = ?,
-           city = ?, region = ?, country = ?, registration_deadline = ?,
+           start_time = ?, end_time = ?, time_zone = ?, city = ?, region = ?, country = ?, registration_deadline = ?,
            is_tshirt_size_collected = ?, is_attendee_registration_open = ?,
            competitor_fee_cents = ?, attendee_fee_cents = ?,
            sanction_status = ?, payment_enabled = ?,
@@ -13050,7 +13122,7 @@ export const eventRegistrations = {
   // that have not yet ended. Unpaginated, so no id tiebreaker is needed.
   get listUpcomingConfirmedForMember() { return db.prepare(`
     SELECT e.title, e.description, e.start_date, e.end_date, e.city, e.region, e.country,
-           c.name AS host_club, e.status, e.registration_status, e.registration_deadline,
+           c.name AS host_club, e.status, e.registration_status, e.registration_deadline, e.time_zone,
            t.tag_normalized, t.tag_display,${REGISTRATION_OFFER_COLUMNS_SQL}
     FROM registrations AS r
     INNER JOIN events AS e ON e.id = r.event_id
@@ -13074,7 +13146,8 @@ export const eventRegistrations = {
   // The registration a payment pays for, with what its confirmation email names.
   get findByPayment() { return db.prepare(`
     SELECT r.id, r.event_id, r.member_id, r.status, r.registration_type, r.tshirt_size,
-           e.title AS event_title, e.status AS event_status, e.start_date, e.end_date
+           e.title AS event_title, e.status AS event_status, e.start_date, e.end_date,
+           e.start_time, e.end_time, e.time_zone
     FROM registrations AS r
     INNER JOIN events AS e ON e.id = r.event_id
     WHERE r.payment_id = ?
@@ -13281,11 +13354,13 @@ export const eventRegistrations = {
   `); },
 
   // The event page's registrant list: confirmed registrations of live members
-  // only, as every other member listing reads.
+  // only, as every other member listing reads, each with the standing its badges show.
   get listConfirmedForEvent() { return db.prepare(`
-    SELECT r.id, r.registration_type, m.display_name, m.slug
+    SELECT r.id, r.registration_type, m.display_name, m.slug, m.is_hof, m.is_bap, m.is_board,
+           s.tier_status, s.is_active_player
     FROM registrations AS r
     INNER JOIN members_onboarded AS m ON m.id = r.member_id AND m.is_deceased = 0
+    LEFT JOIN member_membership_status_current AS s ON s.member_id = m.id
     WHERE r.event_id = ? AND r.status = 'confirmed'
     ORDER BY m.display_name COLLATE NOCASE, r.id
   `); },
@@ -13564,7 +13639,7 @@ export const eventResults = {
   // divisions have none, whether an organizer said it did not take place, and
   // whether an after-event summary went out. Params: (memberId, today).
   get listEndedForOrganizer() { return db.prepare(`
-    SELECT e.id, e.title, e.end_date, e.sanction_status, e.status, t.tag_normalized,
+    SELECT e.id, e.title, e.end_date, e.time_zone, e.sanction_status, e.status, t.tag_normalized,
            EXISTS (SELECT 1 FROM event_result_entries WHERE event_id = e.id) AS has_results,
            (SELECT COUNT(*) FROM event_disciplines AS d
             WHERE d.event_id = e.id
@@ -14028,6 +14103,14 @@ export const memberBilling = {
     FROM members_active
     WHERE id = ?
       AND is_deceased = 0
+  `); },
+
+  // Whether the donor's account has ended, and by whose act. Reads the base
+  // table, because the active view hides exactly the deleted rows it has to see.
+  get findAccountEnd() { return db.prepare(`
+    SELECT is_deceased, deleted_at, deleted_by
+    FROM members
+    WHERE id = ?
   `); },
 
   // The member an operator names by slug when linking a test-clock customer.
@@ -14887,8 +14970,8 @@ export const memberPaymentObligations = {
 
   // A recurring donation the provider could not collect on. Past due rather
   // than canceled: the provider is still retrying on its own dunning schedule,
-  // so this clears itself when it collects or gives up, and the member is told
-  // rather than asked to act.
+  // so this clears itself when it collects or gives up. A member whose card
+  // expired or changed updates it through the link in the provider's own mail.
   get pastDueRecurringDonation() { return db.prepare(`
     SELECT id, amount_cents, currency, failure_count
     FROM recurring_donation_subscriptions

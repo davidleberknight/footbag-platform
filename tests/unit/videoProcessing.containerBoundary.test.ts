@@ -126,10 +126,10 @@ describe('curator transcode library, booted as the media container boots it', ()
         '../../src/lib/videoProcessing?boundsAreArguments');
       const fromEnv = buildFfmpegArgs('in.mp4', 'out.mp4');
       expect(fromEnv[fromEnv.indexOf('-vf') + 1]).toBe(
-        `scale=-2:'min(${DEFAULT_VIDEO_MAX_HEIGHT},ih)'`,
+        `scale='if(gt(ih,${DEFAULT_VIDEO_MAX_HEIGHT}),-2,trunc(iw/2)*2)':'trunc(min(${DEFAULT_VIDEO_MAX_HEIGHT},ih)/2)*2'`,
       );
       const given = buildFfmpegArgs('in.mp4', 'out.mp4', { maxHeight: 480 });
-      expect(given[given.indexOf('-vf') + 1]).toBe("scale=-2:'min(480,ih)'");
+      expect(given[given.indexOf('-vf') + 1]).toBe("scale='if(gt(ih,480),-2,trunc(iw/2)*2)':'trunc(min(480,ih)/2)*2'");
     } finally {
       if (saved === undefined) delete process.env.VIDEO_MAX_HEIGHT;
       else process.env.VIDEO_MAX_HEIGHT = saved;

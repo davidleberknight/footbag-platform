@@ -90,6 +90,26 @@ describe('the closing pass', () => {
     expect([...result.closedEventIds].sort()).toEqual([pastDeadline, startedNoDeadline].sort());
   });
 
+  // Defect caught: a Californian event closes in the afternoon of its deadline
+  // day, or a New Zealand one stays open half a day into the next.
+  it('ends the cutoff day at midnight where the event is', () => {
+    const y = nextYear();
+    const zoned = (time_zone: string): string => withDb((db) => insertEvent(db, {
+      status: 'reg_open', start_date: `${y}-06-20`, end_date: `${y}-06-20`, registration_deadline: `${y}-06-10`, time_zone,
+    }));
+    const california = zoned('America/Los_Angeles');
+    const newZealand = zoned('Pacific/Auckland');
+    // An earlier case may leave its own event due; only these two are judged.
+    const close = (iso: string): string[] => events.eventService.closeDueRegistrations(new Date(iso)).closedEventIds
+      .filter((id) => id === california || id === newZealand);
+
+    // In June New Zealand is 12 hours ahead of UTC and California 7 behind.
+    expect(close(`${y}-06-10T11:30:00.000Z`)).toEqual([]);
+    expect(close(`${y}-06-10T12:30:00.000Z`)).toEqual([newZealand]);
+    expect(close(`${y}-06-11T06:30:00.000Z`)).toEqual([]);
+    expect(close(`${y}-06-11T07:30:00.000Z`)).toEqual([california]);
+  });
+
   // Defect caught: the job reopens, rewrites or re-audits an event that is not
   // open, so a repeat run or a finished event changes history.
   it('leaves closed, completed and canceled events alone, and a repeat run changes nothing', () => {

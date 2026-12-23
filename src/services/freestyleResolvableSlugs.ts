@@ -1,4 +1,5 @@
 import { freestyleTricks, freestyleTrickAliases, FreestyleTrickRow, FreestyleTrickAliasRow } from '../db/db';
+import { trickDisplayName } from '../lib/trickDisplayName';
 import { runSqliteRead } from './sqliteRetry';
 import { trickNameToSlug } from './freestyleRecordShaping';
 
@@ -70,4 +71,16 @@ export function buildActiveTrickAddsLookup(): (slug: string) => number | null {
     if (row.adds != null && /^\d+$/.test(String(row.adds))) adds.set(row.slug, Number(row.adds));
   }
   return (slug: string) => adds.get(slug) ?? null;
+}
+
+/**
+ * An active canonical trick's name as its own page shows it, or null when the
+ * slug is not an active trick's own (an alias included). Built fresh per call
+ * for the same reason as the resolvers above.
+ */
+export function buildActiveTrickNameLookup(): (slug: string) => string | null {
+  const names = new Map(runSqliteRead('freestyleTricks.listAll', () =>
+    (freestyleTricks.listAll.all() as FreestyleTrickRow[]).map(r => [r.slug, trickDisplayName(r.canonical_name)] as const),
+  ));
+  return (slug: string) => names.get(slug) ?? null;
 }

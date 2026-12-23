@@ -202,7 +202,8 @@ REMOTE_HALF="${SCRIPT_DIR}/internal/deploy-code-remote.sh"
 # lock that keeps one database operation at a time on the host.
 LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 # Travels ahead of the remote half on the same stream and defines the function
-# that deletes set-aside database copies once they are more than seven days old.
+# that deletes set-aside database copies once they are more than seven days old,
+# the newest of each kind once more than thirty.
 PRUNE_LIB="${SCRIPT_DIR}/internal/prune-db-copies.sh"
 # Travels the same way and declares every host value with its owner, plus the
 # sync the remote half calls to write the Terraform-published ones.
@@ -709,7 +710,7 @@ else
       printf '%s\n' "$SUDO_PASS"
       cat "$REMOTE_REPORT_LIB"
       printf '%s\n' \
-        'crr_run "journal vacuum" -- journalctl --vacuum-time=7d' \
+        'crr_run "journal vacuum" -- journalctl --vacuum-size=1G' \
         'crr_run "dangling images" -- docker image prune -f' \
         'crr_run "build cache" -- docker builder prune -af' \
         'crr_finish'

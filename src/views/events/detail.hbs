@@ -27,6 +27,12 @@
           <span class="badge {{content.event.statusCssClass}}">{{content.event.statusLabel}}</span>
           {{#if content.event.isSanctioned}}<span class="badge">IFPA-sanctioned</span>{{/if}}
         </div>
+        {{#if content.event.times}}
+        <div class="event-meta-row" id="event-times">
+          {{#if content.event.times.starts}}<span>Starts: {{content.event.times.starts}}</span>{{/if}}
+          {{#if content.event.times.ends}}<span>Ends: {{content.event.times.ends}}</span>{{/if}}
+        </div>
+        {{/if}}
 
         {{#if content.event.externalUrl}}
           {{{externalLink content.event.externalUrl label="Event Website" class="btn btn-outline event-external-link"}}}
@@ -112,7 +118,7 @@
               <ul>
                 {{#each registrants}}
                   <li>
-                    <a href="{{siteHref profileHref}}">{{name}}</a>, {{typeLabel}}{{#if entries.length}}:
+                    <a href="{{siteHref profileHref}}">{{name}}</a>{{#if tierBadge}} <span class="badge badge-tier">{{tierBadge}}</span>{{/if}}{{#if isActivePlayer}} <span class="badge badge-honor">Active Player</span>{{/if}}{{#if isHof}} <span class="badge badge-honor">HoF</span>{{/if}}{{#if isBap}} <span class="badge badge-honor">BAP</span>{{/if}}{{#if isBoard}} <span class="badge badge-honor">Board</span>{{/if}}, {{typeLabel}}{{#if entries.length}}:
                       {{#each entries}}{{#unless @first}}; {{/unless}}{{divisionName}}{{#if partnerName}} with {{#if partnerHref}}<a href="{{siteHref partnerHref}}">{{partnerName}}</a>{{else}}{{partnerName}}{{/if}}{{/if}}{{#if lookingForPartner}}<span data-looking-for-partner>, looking for a partner</span>{{/if}}{{/each}}
                     {{/if}}
                   </li>

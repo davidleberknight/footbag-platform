@@ -54,7 +54,19 @@ const M_LATE_OLDER = 'don-late-older';
 const M_WATERMARK = 'don-watermark';
 const M_FAIL_AFTER_UPDATE = 'don-fail-after-update';
 const M_FAIL_AFTER_SUCCESS = 'don-fail-after-success';
+const M_LATE_DELETED = 'don-late-deleted';
+const M_LATE_ADMIN_DELETED = 'don-late-admin-deleted';
+const M_LATE_ABANDONED = 'don-late-abandoned';
+const M_LATE_DECEASED = 'don-late-deceased';
+const M_LATE_DECEASED_OVERDUE = 'don-late-deceased-overdue';
+const M_LATE_UNREACHABLE = 'don-late-unreachable';
+const M_LATE_LIVE = 'don-late-live';
+const M_LATE_REFUSED = 'don-late-refused';
+const M_LATE_INTERRUPTED = 'don-late-interrupted';
 const ALL_MEMBERS = [
+  M_LATE_REFUSED, M_LATE_INTERRUPTED,
+  M_LATE_DELETED, M_LATE_ADMIN_DELETED, M_LATE_ABANDONED, M_LATE_DECEASED,
+  M_LATE_DECEASED_OVERDUE, M_LATE_UNREACHABLE, M_LATE_LIVE,
   M_RESTORED, M_LATE_OLDER, M_WATERMARK, M_FAIL_AFTER_UPDATE, M_FAIL_AFTER_SUCCESS,
   M_PLAIN, M_HOF, M_BAP, M_BOTH, M_OTHER,
   M_FAIL_AGAIN, M_UPDATE_AGAIN, M_SIGNUP,
@@ -112,6 +124,215 @@ async function stubAdapter() {
   mod.getPaymentAdapter();
   return mod.getStubPaymentAdapterForTests()!;
 }
+
+describe('a yearly gift confirmed after its giver is gone', () => {
+  type Cancel = { at: 'once' | 'period_end'; id: string };
+
+  /** The provider, with every cancellation it is asked for noted down. It
+   *  answers on a later turn, as a network does, so a cancellation nobody waits
+   *  for is still unanswered when the delivery is acknowledged. */
+  async function recordingProvider(refuse?: Error): Promise<Cancel[]> {
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const stub = await stubAdapter();
+    const asked: Cancel[] = [];
+    const answers = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+    mod.setPaymentAdapterForTests({
+      ...stub,
+      async cancelSubscriptionNow(id: string) {
+        await answers();
+        asked.push({ at: 'once', id });
+        if (refuse) throw refuse;
+      },
+      async cancelSubscriptionAtPeriodEnd(id: string) {
+        await answers();
+        asked.push({ at: 'period_end', id });
+        if (refuse) throw refuse;
+      },
+    });
+    return asked;
+  }
+
+  function endAccount(memberId: string, how: 'deleted' | 'deleted_by_admin' | 'deceased'): void {
+    const db = openDb();
+    try {
+      if (how === 'deceased') {
+        db.prepare('UPDATE members SET is_deceased = 1, deceased_at = ? WHERE id = ?')
+          .run('2026-01-01T00:00:00.000Z', memberId);
+      } else {
+        db.prepare('UPDATE members SET deleted_at = ?, deleted_by = ? WHERE id = ?')
+          .run('2026-01-01T00:00:00.000Z', how === 'deleted' ? memberId : M_ADMIN_ENDED_BY, memberId);
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  /** The signed confirmation the provider sends for one opened checkout. */
+  async function confirmation(
+    memberId: string,
+    reference: string,
+    status = 'active',
+  ): Promise<{ rawBody: string; signature: string; stripeSubscriptionId: string }> {
+    const { signStripeWebhook } = await import('../../src/adapters/stripeWebhook');
+    const { STUB_WEBHOOK_SECRET } = await import('../../src/adapters/paymentAdapter');
+    const stripeSubscriptionId = `sub_late_${memberId}`;
+    const rawBody = JSON.stringify({
+      id: `evt_late_${memberId}`,
+      type: 'customer.subscription.created',
+      created: Math.floor(Date.now() / 1000),
+      data: { object: {
+        id: stripeSubscriptionId,
+        customer: `cus_late_${memberId}`,
+        status,
+        metadata: { subscriptionRecordId: reference, memberId, amountCents: '2500' },
+      } },
+    });
+    return { rawBody, signature: signStripeWebhook(rawBody, STUB_WEBHOOK_SECRET), stripeSubscriptionId };
+  }
+
+  function trail(memberId: string, stripeSubscriptionId: string) {
+    const db = openDb();
+    try {
+      return {
+        gifts: db.prepare(
+          'SELECT cancel_requested_at IS NOT NULL AS ending FROM recurring_donation_subscriptions WHERE stripe_subscription_id = ?',
+        ).all(stripeSubscriptionId),
+        audits: db.prepare(
+          `SELECT actor_type, actor_member_id, reason_text, json_extract(metadata_json, '$.member_id') AS member_id
+             FROM audit_entries
+            WHERE action_type = 'payment.recurring_cancel_requested'
+              AND json_extract(metadata_json, '$.stripe_subscription_id') = ?`,
+        ).all(stripeSubscriptionId),
+        items: (db.prepare(
+          `SELECT COUNT(*) AS c FROM work_queue_items w
+             JOIN reconciliation_issues i ON i.id = w.entity_id
+            WHERE w.status = 'open' AND i.stripe_subscription_id = ?`,
+        ).get(stripeSubscriptionId) as { c: number }).c,
+        mail: (db.prepare('SELECT COUNT(*) AS c FROM outbox_emails WHERE recipient_member_id = ?')
+          .get(memberId) as { c: number }).c,
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  // Defect caught: a gift confirmed after the account is gone goes on charging
+  // the card every year with no page left to stop it from, is ended on the wrong
+  // terms, is recorded as an act of the member, or is mailed about.
+  it.each([
+    { memberId: M_LATE_DELETED, how: 'deleted', status: 'active', closedOut: false, at: 'once', reason: 'account_deleted' },
+    { memberId: M_LATE_ADMIN_DELETED, how: 'deleted_by_admin', status: 'active', closedOut: false, at: 'once', reason: 'account_deleted_by_admin' },
+    { memberId: M_LATE_ABANDONED, how: 'deleted', status: 'active', closedOut: true, at: 'once', reason: 'account_deleted' },
+    { memberId: M_LATE_DECEASED, how: 'deceased', status: 'active', closedOut: false, at: 'period_end', reason: 'member_deceased' },
+    { memberId: M_LATE_DECEASED_OVERDUE, how: 'deceased', status: 'past_due', closedOut: false, at: 'once', reason: 'member_deceased' },
+  ] as const)('ends it once and records the system as the actor: $memberId', async (c) => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const started = await paymentService.startDonation(c.memberId, 2500, null, true, '/x');
+    if (c.closedOut) {
+      stub.overrideSessionOutcome(started.sessionId, 'cancel');
+      const expired = stub.buildSignedStubWebhookEvent(started.sessionId);
+      expect(paymentService.handleWebhook(expired.rawBody, expired.signature)).toEqual({ outcome: 'processed' });
+    }
+    endAccount(c.memberId, c.how);
+    const asked = await recordingProvider();
+    const event = await confirmation(c.memberId, started.reference, c.status);
+
+    await expect(paymentService.receiveWebhook(event.rawBody, event.signature))
+      .resolves.toEqual({ outcome: 'processed' });
+    await expect(paymentService.receiveWebhook(event.rawBody, event.signature))
+      .resolves.toEqual({ outcome: 'duplicate' });
+
+    expect(asked).toEqual([{ at: c.at, id: event.stripeSubscriptionId }]);
+    expect(trail(c.memberId, event.stripeSubscriptionId)).toEqual({
+      gifts: [{ ending: 1 }],
+      audits: [{ actor_type: 'system', actor_member_id: null, reason_text: c.reason, member_id: c.memberId }],
+      items: 0,
+      mail: 0,
+    });
+  });
+
+  // Defect caught: the provider is down when the late gift is confirmed, and the
+  // gift goes on charging with nobody told, the webhook fails, or each
+  // redelivery puts another item in front of the administrators.
+  it('keeps the gift and gives an administrator one item when the provider does not answer', async () => {
+    const paymentService = await svc();
+    await stubAdapter();
+    const { PaymentProviderUnreachableError } = await import('../../src/adapters/paymentAdapter');
+    const started = await paymentService.startDonation(M_LATE_UNREACHABLE, 2500, null, true, '/x');
+    endAccount(M_LATE_UNREACHABLE, 'deleted');
+    await recordingProvider(new PaymentProviderUnreachableError());
+    const event = await confirmation(M_LATE_UNREACHABLE, started.reference);
+
+    await expect(paymentService.receiveWebhook(event.rawBody, event.signature))
+      .resolves.toEqual({ outcome: 'processed' });
+    await expect(paymentService.receiveWebhook(event.rawBody, event.signature))
+      .resolves.toEqual({ outcome: 'duplicate' });
+
+    expect(trail(M_LATE_UNREACHABLE, event.stripeSubscriptionId)).toEqual({
+      gifts: [{ ending: 0 }], audits: [], items: 1, mail: 0,
+    });
+  });
+
+  // Defect caught: the provider refuses to end the late gift rather than being
+  // out of reach, so the webhook fails and the gift goes on charging the card
+  // with nobody told.
+  it('gives an administrator one item when the provider refuses to end the gift', async () => {
+    const paymentService = await svc();
+    await stubAdapter();
+    const started = await paymentService.startDonation(M_LATE_REFUSED, 2500, null, true, '/x');
+    endAccount(M_LATE_REFUSED, 'deleted');
+    await recordingProvider(new Error('the provider refused the cancellation'));
+    const event = await confirmation(M_LATE_REFUSED, started.reference);
+
+    await expect(paymentService.receiveWebhook(event.rawBody, event.signature))
+      .resolves.toEqual({ outcome: 'processed' });
+
+    expect(trail(M_LATE_REFUSED, event.stripeSubscriptionId)).toEqual({
+      gifts: [{ ending: 0 }], audits: [], items: 1, mail: 0,
+    });
+  });
+
+  // Defect caught: the platform stops after recording the late gift and before
+  // ending it, the provider delivers the confirmation again, and the gift is
+  // passed over as already handled and charges the card every year.
+  it('ends the gift on the redelivery when the first delivery stopped after recording it', async () => {
+    const paymentService = await svc();
+    await stubAdapter();
+    const started = await paymentService.startDonation(M_LATE_INTERRUPTED, 2500, null, true, '/x');
+    endAccount(M_LATE_INTERRUPTED, 'deleted');
+    const asked = await recordingProvider();
+    const event = await confirmation(M_LATE_INTERRUPTED, started.reference);
+
+    // The recording half of a delivery, and nothing after it.
+    expect(paymentService.handleWebhook(event.rawBody, event.signature)).toEqual({ outcome: 'processed' });
+    expect(asked).toEqual([]);
+
+    await expect(paymentService.receiveWebhook(event.rawBody, event.signature))
+      .resolves.toEqual({ outcome: 'duplicate' });
+    expect(asked).toEqual([{ at: 'once', id: event.stripeSubscriptionId }]);
+    expect(trail(M_LATE_INTERRUPTED, event.stripeSubscriptionId)).toMatchObject({
+      gifts: [{ ending: 1 }], items: 0, mail: 0,
+    });
+  });
+
+  // Defect caught: ending late gifts reaches an ordinary member's gift.
+  it('leaves the gift of a member who is still here alone', async () => {
+    const paymentService = await svc();
+    await stubAdapter();
+    const started = await paymentService.startDonation(M_LATE_LIVE, 2500, null, true, '/x');
+    const asked = await recordingProvider();
+    const event = await confirmation(M_LATE_LIVE, started.reference);
+
+    await expect(paymentService.receiveWebhook(event.rawBody, event.signature))
+      .resolves.toEqual({ outcome: 'processed' });
+
+    expect(asked).toEqual([]);
+    expect(trail(M_LATE_LIVE, event.stripeSubscriptionId)).toEqual({
+      gifts: [{ ending: 0 }], audits: [], items: 0, mail: 1,
+    });
+  });
+});
 
 /** Opens a recurring checkout and drives it through the created event, leaving a
  *  live local subscription. Returns the ids later events must reference. */

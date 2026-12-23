@@ -147,6 +147,8 @@ REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
 # Travels just ahead of the remote half and defines the readiness wait it runs
 # after the restart, the one every half that starts the stack shares.
 READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
+# Travels the same way and masks the container logs a failed deploy prints.
+REDACTION_LIB="${SCRIPT_DIR}/lib/log-redaction-remote.sh"
 
 # shellcheck source=lib/ssh-known-hosts.sh
 source "${REPO_ROOT}/scripts/lib/ssh-known-hosts.sh"
@@ -309,6 +311,7 @@ fi
 [[ -r "$PROD_LIVE_GUARD" ]] || cr_die "missing production-live guard: $PROD_LIVE_GUARD"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
 [[ -r "$READINESS_LIB" ]] || cr_die "missing readiness library: $READINESS_LIB"
+[[ -r "$REDACTION_LIB" ]] || cr_die "missing log masking library: $REDACTION_LIB"
 [[ -r "$LOCK_LIB" ]] || cr_die "missing host lock library: $LOCK_LIB"
 [[ -r "$HOST_VALUES_LIB" ]] || cr_die "missing host values library: $HOST_VALUES_LIB"
 command -v docker >/dev/null || cr_die "docker required locally for image build"
@@ -666,7 +669,7 @@ else
       printf '%s\n' "$SUDO_PASS"
       cat "$REMOTE_REPORT_LIB"
       printf '%s\n' \
-        'crr_run "journal vacuum" -- journalctl --vacuum-time=7d' \
+        'crr_run "journal vacuum" -- journalctl --vacuum-size=1G' \
         'crr_run "dangling images" -- docker image prune -f' \
         'crr_run "build cache" -- docker builder prune -af' \
         'crr_finish'
@@ -771,7 +774,7 @@ send_remote_half() {
   # they exit non-zero before the remote half, so nothing live is touched. The
   # tool-version helper defines one function and runs nothing. The report
   # library goes ahead of them all, because the guards report through it.
-  cat "$REMOTE_REPORT_LIB" "$LOCK_LIB" "$CUTOVER_GUARD" "$PROD_LIVE_GUARD" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$READINESS_LIB" "$REMOTE_HALF"
+  cat "$REMOTE_REPORT_LIB" "$LOCK_LIB" "$CUTOVER_GUARD" "$PROD_LIVE_GUARD" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$REDACTION_LIB" "$READINESS_LIB" "$REMOTE_HALF"
 } | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash' | cr_keep_marked "$HALF_MARKS"
 }
 # From here the host can be changed, so the verdict can no longer say that

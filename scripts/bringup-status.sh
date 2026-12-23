@@ -715,7 +715,7 @@ if [[ "$BACKUP_TIMER" != "active" ]]; then
     || BACKUP_NEXT="$(cred_redirect)bash scripts/install-backup-timer.sh --target $TARGET"
 elif [[ "${P[CW_BACKUP_METRIC]}" != "flowing" ]]; then
   [[ "${P[CW_BACKUP_METRIC]}" == "unknown" ]] \
-    || BACKUP_NEXT="wait for two timer runs; inspect: ssh $SSH_ALIAS journalctl -u footbag-backup.service -n 20"
+    || BACKUP_NEXT="wait for two timer runs; inspect: bash scripts/host-diagnostics.sh --target $TARGET journal footbag-backup.service 20"
 elif [[ "${P[TF_BACKUP_ALARM]}" != "present" ]]; then
   [[ "${P[TF_BACKUP_ALARM]}" == "unknown" ]] \
     || BACKUP_NEXT="bash scripts/set-terraform-gate.sh --target $TARGET --gate enable_backup_alarm --state on"
@@ -804,7 +804,7 @@ else
     # Healthy containers nobody is watching: the deploy installs the monitor,
     # so a missing heartbeat means its readings are not reaching CloudWatch.
     row 8 "Deployed runtime" PENDING "containers healthy, but container_monitor_heartbeat is not arriving"
-    next_cmd "ssh $SSH_ALIAS journalctl -u footbag-container-monitor.service -n 20   (then the next deploy re-applies the agent)"
+    next_cmd "bash scripts/host-diagnostics.sh --target $TARGET journal footbag-container-monitor.service 20   (then the next deploy re-applies the agent)"
   elif [[ -z "$RUNTIME_MISSING" && "${P[CW_MONITOR_HEARTBEAT]}" != "flowing" ]]; then
     # Healthy containers whose monitor was never read (no profile, or the read
     # failed): nothing shows the monitor is watching them, so this is not done.

@@ -6,6 +6,7 @@ import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCooki
 import { handleControllerError } from '../lib/controllerErrors';
 import { z } from 'zod';
 import { parseFormBody, formText } from '../lib/parseFormBody';
+import { kickTimesFields, kickTimesFrom } from '../lib/kickTimesForm';
 
 const CONTEXT = 'admin club controller';
 
@@ -17,6 +18,7 @@ const contentForm = z.object({
   city: formText('City'),
   region: formText('Region / State'),
   country: formText('Country'),
+  ...kickTimesFields,
   external_url: formText('External URL'),
   reason: formText('Reason'),
 });
@@ -43,6 +45,7 @@ function contentInputFrom(form: z.output<typeof contentForm>): ClubContentCorrec
     region:      form.region,
     country:     form.country,
     externalUrl: form.external_url,
+    kickTimes:   kickTimesFrom(form),
   };
 }
 

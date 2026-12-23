@@ -100,6 +100,36 @@ describe('clearing the year hides it even though the linked record still has one
   });
 });
 
+describe('the year and the competition results each have their own setting', () => {
+  // Defect caught: a member who hides their results also loses the year they
+  // chose to show, or a member who hides the year still has it shown.
+  it('shows another member the year by its own setting alone', async () => {
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, { id: 'fcy-viewer', slug: 'fcy_viewer', display_name: 'Profile Viewer' });
+    for (const results of [0, 1] as const) {
+      for (const year of [0, 1] as const) {
+        insertMember(db, {
+          id: `fcy-r${results}-y${year}`, slug: `fcy_r${results}_y${year}`, display_name: 'Toggle Holder',
+          first_competition_year: 2004, show_competitive_results: results, show_first_competition_year: year,
+        });
+      }
+    }
+    db.close();
+    for (const results of [0, 1]) {
+      for (const year of [0, 1]) {
+        const res = await request(createApp())
+          .get(`/members/fcy_r${results}_y${year}`)
+          .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: 'fcy-viewer' })}`);
+        expect(res.status).toBe(200);
+        const shown = res.text.split('Competing since 2004').length - 1;
+        expect(shown, `results ${results}, year ${year}`).toBe(year);
+        expect(res.text.includes('No competitive results on record.'), `results ${results}, year ${year}`)
+          .toBe(results === 1);
+      }
+    }
+  });
+});
+
 /**
  * The stories say that setting the year is what makes the line appear, and that
  * clearing the year is how a member hides it. A member row created anywhere

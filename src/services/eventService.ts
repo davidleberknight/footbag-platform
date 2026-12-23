@@ -104,6 +104,13 @@
  *     division may keep team but never gives it to another division.
  *   - An organizer's edit of the event or a division records each changed field
  *     before and after: the event is a record its organizers all edit.
+ *   - An event may give a start time for its first day, an end time for its last day
+ *     and the time zone both are in, chosen by the organizer; a time needs the zone.
+ *     The event page and the registration emails show each time with its zone and UTC.
+ *   - "Today" for an event is the date in its own time zone, or the UTC date when it
+ *     has none: it decides when registration closes, when results and attendance can
+ *     be recorded, and when an organizer may say the event was not held. Listings,
+ *     reminders and the results deadline count days in UTC.
  *   - Public archive year derives from `events.start_date`; year archives are not paginated.
  *   - `participantHref` set via `personHref(participant_member_slug,
  *     participant_historical_person_id)`; templates render plain name when null.
@@ -358,6 +365,7 @@ import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct } from './audi
 import { hasTier1Benefits, isTier2Plus } from './tierPredicates';
 import { checkTypedSlug, stripStandardPrefix } from './typedTokenRules';
 import { slugifyForTag } from './slugify';
+import { CLOCK_TIME_MESSAGE, dateInZone, eventTimePhrases, isClockTime, isTimeZone, timeZoneOptions } from '../lib/placeTime';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import { canonicalCountryName, personLocation } from './countryUtils';
 import {
@@ -483,6 +491,8 @@ export interface PublicResultSection {
 }
 
 export interface PublicEvent extends PublicEventSummary {
+  /** The start and end lines, each null when not given; null when neither was. */
+  times: { starts: string | null; ends: string | null } | null;
   isAttendeeRegistrationOpen: boolean;
   isTshirtSizeCollected: boolean;
   sanctionStatus: string;
@@ -616,6 +626,12 @@ export interface OwnRegistrationView {
 export interface RegistrantViewModel {
   name: string;
   profileHref: string;
+  /** The tier with its IFPA name; null for Tier 0, which carries no badge. */
+  tierBadge: string | null;
+  isActivePlayer: boolean;
+  isHof: boolean;
+  isBap: boolean;
+  isBoard: boolean;
   typeLabel: string;
   entries: RegistrationEntryView[];
 }
@@ -722,8 +738,10 @@ function toPublicEventDiscipline(row: PublicEventDisciplineRow): PublicEventDisc
 }
 
 function toPublicEvent(eventRow: PublicEventDetailRow): PublicEvent {
+  const times = eventTimePhrases(eventRow);
   return {
     ...toPublicEventSummary(eventRow),
+    times: times.starts || times.ends ? times : null,
     isAttendeeRegistrationOpen: eventRow.is_attendee_registration_open === 1,
     isTshirtSizeCollected: eventRow.is_tshirt_size_collected === 1,
     sanctionStatus: eventRow.sanction_status,
@@ -936,6 +954,10 @@ export interface EventFormValues {
   description: string;
   startDate: string;
   endDate: string;
+  /** Local to the event: the first day's start and the last day's end. */
+  startTime: string;
+  endTime: string;
+  timeZone: string;
   city: string;
   region: string;
   country: string;
@@ -954,7 +976,7 @@ export interface EventFormValues {
 
 export function emptyEventForm(): EventFormValues {
   return {
-    title: '', description: '', startDate: '', endDate: '', city: '', region: '', country: '',
+    title: '', description: '', startDate: '', endDate: '', startTime: '', endTime: '', timeZone: '', city: '', region: '', country: '',
     registrationDeadline: '', tshirtSizeCollected: false, attendeeRegistrationOpen: false,
     slug: '', eventType: 'free', isWorlds: false,
     competitorFee: '', spectatorFee: '',
@@ -985,6 +1007,7 @@ export interface CreateEventContent {
   /** The sanctioned form: fees, the Worlds tick, the registration options and the steps to sanction. */
   isSanctionedForm: boolean;
   countryOptions: SelectOption[];
+  timeZoneOptions: SelectOption[];
   guidelinesHref: string;
   /** The fixed part of the hashtag, `#event_{year}_`, the year from the first day once given. */
   slugPrefix: string;
@@ -1035,11 +1058,16 @@ export interface ManageEventContent {
   publicHref: string | null;
   /** Not public now but still may be; a canceled event never will be. */
   isNotYetPublic: boolean;
+  /** False on a canceled or completed event, whose details, competitions and organizers are fixed. */
+  canChange: boolean;
+  /** The competitions section, left out where there are none and none can be added. */
+  showCompetitions: boolean;
   detailsAction: string;
   detailsMessage: string | null;
   fieldErrors: Record<string, string>;
   values: EventFormValues;
   countryOptions: SelectOption[];
+  timeZoneOptions: SelectOption[];
   showFees: boolean;
   canEditFees: boolean;
   divisions: Array<{
@@ -1502,6 +1530,9 @@ interface EventRow {
   description: string;
   start_date: string;
   end_date: string;
+  start_time: string | null;
+  end_time: string | null;
+  time_zone: string | null;
   city: string;
   region: string | null;
   country: string;
@@ -1681,8 +1712,12 @@ function isFreeEvent(event: { status: string; sanction_status: string }): boolea
 }
 
 // Completed and canceled are terminal: nothing about them changes here.
+function isTerminal(event: { status: string }): boolean {
+  return event.status === 'completed' || event.status === 'canceled';
+}
+
 function assertManageable(event: { status: string }): void {
-  if (event.status === 'completed' || event.status === 'canceled') {
+  if (isTerminal(event)) {
     throw new ValidationError(`This event is ${event.status === 'completed' ? 'completed' : 'canceled'}, so it can no longer be changed.`);
   }
 }
@@ -1693,6 +1728,9 @@ function eventRowToForm(event: EventRow): EventFormValues {
     description: event.description,
     startDate: event.start_date,
     endDate: event.end_date,
+    startTime: event.start_time ?? '',
+    endTime: event.end_time ?? '',
+    timeZone: event.time_zone ?? '',
     city: event.city,
     region: event.region ?? '',
     country: event.country,
@@ -1712,6 +1750,9 @@ interface EventDetails {
   description: string;
   startDate: string;
   endDate: string;
+  startTime: string | null;
+  endTime: string | null;
+  timeZone: string | null;
   city: string;
   region: string | null;
   country: string;
@@ -1778,13 +1819,28 @@ function readEventDetails(values: EventFormValues, isSanctioned: boolean, fieldE
     fieldErrors.registration_deadline = 'Registration has to close by the last day of the event.';
   }
 
+  const startTime = values.startTime.trim();
+  const endTime = values.endTime.trim();
+  if (startTime && !isClockTime(startTime)) fieldErrors.start_time = CLOCK_TIME_MESSAGE;
+  if (endTime && !isClockTime(endTime)) fieldErrors.end_time = CLOCK_TIME_MESSAGE;
+  else if (startTime && endTime && startDate === endDate && endTime <= startTime) {
+    fieldErrors.end_time = 'The end time must be after the start time.';
+  }
+  if (values.timeZone ? !isTimeZone(values.timeZone) : startTime !== '' || endTime !== '') {
+    fieldErrors.time_zone = 'Choose the time zone for these times.';
+  }
+
   // Taking any fee through the platform is what sanctioning is for, so a free
   // event carries none.
   const competitorFeeCents = isSanctioned ? readFee(values.competitorFee, 'competitor_fee', fieldErrors) : null;
   const attendeeFeeCents = isSanctioned ? readFee(values.spectatorFee, 'spectator_fee', fieldErrors) : null;
 
   return {
-    title, description, startDate, endDate, city,
+    title, description, startDate, endDate,
+    startTime: startTime || null,
+    endTime: endTime || null,
+    timeZone: values.timeZone || null,
+    city,
     region: region || null,
     country,
     registrationDeadline: deadline || null,
@@ -2714,7 +2770,7 @@ function paymentLabel(status: string | null, paidAtEventAt: string | null = null
 }
 
 // The payment statuses every charging event's summary lists, zero or not.
-const SUMMARY_PAYMENT_STATUSES = ['succeeded', 'pending', 'failed'];
+const SUMMARY_PAYMENT_STATUSES = ['succeeded', 'pending'];
 
 /**
  * Confirmed registrations for every day from registration opening to today,
@@ -2833,6 +2889,11 @@ function todayUtc(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+/** Today's date where an event is, or the UTC date when it names no time zone. */
+function todayAt(event: { time_zone: string | null }): string {
+  return dateInZone(new Date(), event.time_zone);
+}
+
 /**
  * What an event owes once it has ended. Every event that has ended owes its
  * results until the shared results test (resultsObligationMet) says they are
@@ -2874,12 +2935,12 @@ const EVENT_NOT_HELD_TEXT = 'This tells IFPA no results exist because the event 
  * has no such way out.
  */
 function canMarkNotHeld(
-  event: { sanction_status: string; end_date: string; status: string },
+  event: { sanction_status: string; end_date: string; time_zone: string | null; status: string },
   results: EventResultsState,
 ): boolean {
   return event.sanction_status !== 'approved'
     && (event.status === 'reg_open' || event.status === 'closed')
-    && event.end_date < todayUtc()
+    && event.end_date < todayAt(event)
     && !results.hasResults
     && !results.notHeld;
 }
@@ -2911,9 +2972,9 @@ function readResultsState(eventId: string): EventResultsState {
   };
 }
 
-/** True once an event's last day has come, from when results and attendance can be recorded. */
-function lastDayHasCome(event: { end_date: string }): boolean {
-  return event.end_date <= todayUtc();
+/** True once an event's last day has come there, from when results and attendance can be recorded. */
+function lastDayHasCome(event: { end_date: string; time_zone: string | null }): boolean {
+  return event.end_date <= todayAt(event);
 }
 
 interface AttendanceCandidateRow {
@@ -3051,6 +3112,9 @@ const CORRECTION_LABELS: Record<string, string> = Object.fromEntries([
   ['description', 'description'],
   ['start_date', 'first day'],
   ['end_date', 'last day'],
+  ['start_time', 'start time'],
+  ['end_time', 'end time'],
+  ['time_zone', 'time zone'],
   ['city', 'city'],
   ['region', 'region'],
   ['country', 'country'],
@@ -3432,6 +3496,7 @@ export class EventService {
 
     const registrants = eventRegistrations.listConfirmedForEvent.all(event.id) as Array<{
       id: string; registration_type: RegistrationType; display_name: string; slug: string;
+      is_hof: number; is_bap: number; is_board: number; tier_status: string | null; is_active_player: number | null;
     }>;
     const entriesByRegistration = new Map<string, RegistrationEntryView[]>();
     for (const row of eventRegistrations.listConfirmedSelectionsForEvent.all(event.id) as Array<
@@ -3474,6 +3539,11 @@ export class EventService {
       registrants: registrants.map((r) => ({
         name: r.display_name,
         profileHref: `/members/${encodeURIComponent(r.slug)}`,
+        tierBadge: tierBadgeShort(r.tier_status),
+        isActivePlayer: r.is_active_player === 1,
+        isHof: r.is_hof === 1,
+        isBap: r.is_bap === 1,
+        isBoard: r.is_board === 1,
         typeLabel: REGISTRATION_TYPE_LABELS[r.registration_type],
         entries: entriesByRegistration.get(r.id) ?? [],
       })),
@@ -3750,7 +3820,7 @@ export class EventService {
         params: {
           eventTitle: event.title,
           eventDates: eventDatesPhrase(event.start_date, event.end_date),
-          registrationSummary: registrationSummary(type, entries.map((e) => e.view), tshirtSize),
+          registrationSummary: registrationSummary(event, type, entries.map((e) => e.view), tshirtSize),
         },
         memberId,
         idempotencyKey: `event-registration:${registrationId}:${now}`,
@@ -4050,6 +4120,7 @@ export class EventService {
         errorTone: form?.tone ?? 'no',
         isSanctionedForm,
         countryOptions: locationPickers(values.country, '').countryOptions,
+        timeZoneOptions: timeZoneOptions(values.timeZone),
         guidelinesHref: SANCTION_GUIDELINES_PATH,
         slugPrefix: `#event_${/^\d{4}-/.test(values.startDate) ? values.startDate.slice(0, 4) : 'YYYY'}_`,
       },
@@ -4126,6 +4197,9 @@ export class EventService {
         && own.title === details.title
         && own.start_date === details.startDate
         && own.end_date === details.endDate
+        && own.start_time === details.startTime
+        && own.end_time === details.endTime
+        && own.time_zone === details.timeZone
       ) {
         return { branch: 'own_repeat', eventKey };
       }
@@ -4151,6 +4225,7 @@ export class EventService {
         eventWrites.insertEvent.run(
           eventId, now, actorMemberId, now, actorMemberId,
           details.title, details.description, details.startDate, details.endDate,
+          details.startTime, details.endTime, details.timeZone,
           details.city, details.region, details.country,
           details.registrationDeadline, details.tshirtSizeCollected ? 1 : 0,
           details.attendeeRegistrationOpen ? 1 : 0,
@@ -4230,6 +4305,7 @@ export class EventService {
     const isSole = organizers.length <= 1;
     const isDraft = event.status === 'draft';
     const isPublic = event.status === 'reg_open' || event.status === 'closed' || event.status === 'completed';
+    const canChange = !isTerminal(event);
 
     const editing = query.editDivision
       ? divisions.find((d) => d.id === query.editDivision) ?? null
@@ -4245,7 +4321,7 @@ export class EventService {
         : null;
 
     const values = opts.detailsForm?.values ?? eventRowToForm(event);
-    const organizerPicker = organizers.length < ORGANIZER_CAP
+    const organizerPicker = canChange && organizers.length < ORGANIZER_CAP
       ? buildMemberPicker({
         formId: ADD_ORGANIZER_FORM_ID,
         formAction: `${base}/organizers`,
@@ -4269,7 +4345,7 @@ export class EventService {
         sectionKey: 'events',
         pageKey: 'event_manage',
         title: `Manage ${event.title}`,
-        intro: 'Every organizer of this event can change its details, its competitions and its organizers.',
+        ...(canChange ? { intro: 'Every organizer of this event can change its details, its competitions and its organizers.' } : {}),
         ...searchRefusalMeta(organizerPicker),
       },
       navigation: { contextLinks: [{ label: 'Back to My Profile', href: `/members/${encodeURIComponent(this.slugFor(organizers, viewerMemberId))}` }] },
@@ -4281,11 +4357,14 @@ export class EventService {
         hashtag: event.tag_normalized,
         publicHref: isPublic ? base : null,
         isNotYetPublic: !isPublic && event.status !== 'canceled',
+        canChange,
+        showCompetitions: canChange || divisions.length > 0,
         detailsAction: `${base}/edit`,
         detailsMessage: opts.detailsForm?.message ?? null,
         fieldErrors: opts.detailsForm?.fieldErrors ?? {},
         values,
         countryOptions: locationPickers(values.country, '').countryOptions,
+        timeZoneOptions: timeZoneOptions(values.timeZone),
         showFees: !isFreeEvent(event),
         canEditFees: !isFreeEvent(event) && isDraft,
         divisions: divisions.map((d) => ({
@@ -4308,14 +4387,14 @@ export class EventService {
           addedOn: o.added_at.slice(0, 10),
           isSelf: o.member_id === viewerMemberId,
           // The viewer leaves by stepping down, which the sole organizer cannot.
-          canRemove: o.member_id !== viewerMemberId,
+          canRemove: canChange && o.member_id !== viewerMemberId,
           removeAction: `${base}/organizers/remove`,
         })),
         organizerCap: ORGANIZER_CAP,
         addOrganizerAction: `${base}/organizers`,
         addOrganizerFormId: ADD_ORGANIZER_FORM_ID,
         organizerPicker,
-        stepDownAction: isSole ? null : `${base}/step-down`,
+        stepDownAction: isSole || !canChange ? null : `${base}/step-down`,
         onlineRegistration: event.status === 'reg_open'
           ? event.registration_status === 'open'
             ? { statusLabel: 'Open', action: `${base}/registration-status`, setTo: 'closed', buttonLabel: 'Stop Taking Registrations' }
@@ -4499,6 +4578,9 @@ export class EventService {
     note('description', event.description, details.description);
     note('start_date', event.start_date, details.startDate);
     note('end_date', event.end_date, details.endDate);
+    note('start_time', event.start_time, details.startTime);
+    note('end_time', event.end_time, details.endTime);
+    note('time_zone', event.time_zone, details.timeZone);
     note('city', event.city, details.city);
     note('region', event.region, details.region);
     note('country', event.country, details.country);
@@ -4513,6 +4595,7 @@ export class EventService {
     transaction(() => {
       eventWrites.updateEventDetails.run(
         details.title, details.description, details.startDate, details.endDate,
+        details.startTime, details.endTime, details.timeZone,
         details.city, details.region, details.country, details.registrationDeadline,
         details.tshirtSizeCollected ? 1 : 0, details.attendeeRegistrationOpen ? 1 : 0,
         details.competitorFeeCents, details.attendeeFeeCents,
@@ -5483,15 +5566,16 @@ export class EventService {
   /**
    * The deadline job's pass: closes registration on every open event whose
    * cutoff (the deadline, or the start date when none is set) is before
-   * today, the same transition an organizer's close makes, with no mail. A
+   * today's date where the event is, or the UTC date when it names no time
+   * zone, the same transition an organizer's close makes, with no mail. A
    * repeat changes nothing, since only an event still open is touched. Each
    * transition is audited as the system's act with the cutoff it passed.
    */
   closeDueRegistrations(now: Date): CloseDueRegistrationsResult {
     const nowIso = now.toISOString();
-    const due = eventWrites.listDueToCloseRegistration.all(nowIso) as Array<{
-      id: string; registration_deadline: string | null; start_date: string;
-    }>;
+    const due = (eventWrites.listMaybeDueToCloseRegistration.all(nowIso) as Array<{
+      id: string; registration_deadline: string | null; start_date: string; time_zone: string | null;
+    }>).filter((e) => registrationCutoff(e) < dateInZone(now, e.time_zone));
     const closedEventIds: string[] = [];
     for (const event of due) {
       transaction(() => {
@@ -6072,7 +6156,7 @@ export class EventService {
           memberName: entrant.display_name,
           eventTitle: event.title,
           eventDates: eventDatesPhrase(event.start_date, event.end_date),
-          registrationSummary: registrationSummary('competitor', entries.map((e) => ({
+          registrationSummary: registrationSummary(event, 'competitor', entries.map((e) => ({
             divisionName: e.division.name, partnerName: e.partner?.display_name ?? null, partnerHref: null, isAmateur: e.amateur,
           })), null),
           byAdministrator: actor.kind === 'admin',
@@ -6170,7 +6254,7 @@ export class EventService {
           eventTitle: event.title,
           eventDates,
           whatChanged: `${whatChanged}.`,
-          registrationSummary: registrationSummary('competitor', entries.map((e) => ({
+          registrationSummary: registrationSummary(event, 'competitor', entries.map((e) => ({
             divisionName: e.division.name, partnerName: e.partner?.display_name ?? null, partnerHref: null, isAmateur: e.amateur,
           })), reg.tshirt_size),
           byAdministrator,
@@ -6193,7 +6277,7 @@ export class EventService {
             eventDates,
             whatChanged: `${left.divisionIds.map((id) => `${divisionName(id)} partner removed`).join(', ')}.`,
             registrationSummary: registrationSummary(
-              left.registration.registration_type, theirEntries.map(toEntryView), left.registration.tshirt_size,
+              event, left.registration.registration_type, theirEntries.map(toEntryView), left.registration.tshirt_size,
             ),
             byAdministrator,
             reason,
@@ -6507,9 +6591,10 @@ export class EventService {
       if (d.discipline_category && !categories.includes(d.discipline_category)) categories.push(d.discipline_category);
     }
 
-    // Paid, pending and failed always show for an event that charges, so a
-    // zero reads as none rather than as missing; any other status that
-    // occurs follows them.
+    // Paid and pending always show for an event that charges, so a zero reads
+    // as none rather than as missing; any other status that occurs follows
+    // them. A declined card is not a status of its own: the checkout stays
+    // open for another try.
     const byStatus = new Map(payments.map((p) => [p.status, p]));
     const statuses = hasFees(event)
       ? [...SUMMARY_PAYMENT_STATUSES, ...payments.map((p) => p.status).filter((s) => !SUMMARY_PAYMENT_STATUSES.includes(s))]
@@ -7156,6 +7241,9 @@ export class EventService {
     changes.note('description', event.description, details.description);
     changes.note('start_date', event.start_date, details.startDate);
     changes.note('end_date', event.end_date, details.endDate);
+    changes.note('start_time', event.start_time, details.startTime);
+    changes.note('end_time', event.end_time, details.endTime);
+    changes.note('time_zone', event.time_zone, details.timeZone);
     changes.note('city', event.city, details.city);
     changes.note('region', event.region, details.region);
     changes.note('country', event.country, details.country);
@@ -7172,6 +7260,7 @@ export class EventService {
     transaction(() => {
       eventWrites.correctEvent.run(
         details.title, details.description, details.startDate, details.endDate,
+        details.startTime, details.endTime, details.timeZone,
         details.city, details.region, details.country, details.registrationDeadline,
         details.tshirtSizeCollected ? 1 : 0, details.attendeeRegistrationOpen ? 1 : 0,
         details.competitorFeeCents, details.attendeeFeeCents,
@@ -7203,6 +7292,7 @@ export class EventService {
     transaction(() => {
       eventWrites.correctEvent.run(
         event.title, '', event.start_date, event.end_date,
+        event.start_time, event.end_time, event.time_zone,
         event.city, event.region, event.country, event.registration_deadline,
         event.is_tshirt_size_collected, event.is_attendee_registration_open,
         event.competitor_fee_cents, event.attendee_fee_cents,
@@ -7321,7 +7411,7 @@ export class EventService {
             eventTitle: event.title,
             eventDates: eventDatesPhrase(event.start_date, event.end_date),
             whatChanged: `${division.name} removed from the event.`,
-            registrationSummary: registrationSummary(reg.registration_type, remaining.map(toEntryView), reg.tshirt_size),
+            registrationSummary: registrationSummary(event, reg.registration_type, remaining.map(toEntryView), reg.tshirt_size),
             byAdministrator: true,
             reason,
           },
@@ -7440,7 +7530,8 @@ export const eventActionSource: MemberActionSource = {
   itemsFor(ctx: MemberActionContext): MemberActionItem[] {
     const today = todayUtc();
     const rows = eventResults.listEndedForOrganizer.all(ctx.memberId, today) as Array<{
-      id: string; title: string; end_date: string; sanction_status: string; status: string; tag_normalized: string;
+      id: string; title: string; end_date: string; time_zone: string | null;
+      sanction_status: string; status: string; tag_normalized: string;
       has_results: number; missing_divisions: number; excused_divisions: number; not_held: number; summary_sent: number;
     }>;
     const items: MemberActionItem[] = [];

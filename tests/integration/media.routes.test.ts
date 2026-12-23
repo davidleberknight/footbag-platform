@@ -1328,7 +1328,8 @@ describe('GET /media/:galleryId/:mediaId (item detail) + grid linking', () => {
     const res = await request(createApp()).get(`/media/${GID}`);
     expect(res.status).toBe(200);
     expect(res.text).toContain(`href="/media/${GID}/${ITEM_B}"`);
-    const gridSlice = res.text.slice(res.text.indexOf('gallery-grid'));
+    const gridSlice = res.text.slice(res.text.indexOf('gallery-grid'), res.text.indexOf('</main>'));
+    expect(gridSlice).toContain(ITEM_B);
     expect(gridSlice).not.toContain('target="_blank"');
   });
 });

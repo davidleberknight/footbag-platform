@@ -228,7 +228,7 @@
 
 **Reconciliation Job**: A scheduled nightly job that matches Stripe payment records against platform transaction records, detecting discrepancies from webhook failures or timing issues (missing webhooks, amount or status mismatches, unexpected duplicates) and recording them as reconciliation issues for admin review.
 
-**Recovery Point Objective (RPO)**: The maximum acceptable amount of data that can be lost in a failure, measured in time. Footbag.org achieves an RPO of 5-10 minutes through a host-side systemd timer that uploads a consistent SQLite database snapshot to S3 every 5 minutes. The promoted hourly and daily snapshots replicate continuously to a second region, so the recovery point for a regional loss is up to an hour.
+**Recovery Point Objective (RPO)**: The maximum acceptable amount of data that can be lost in a failure, measured in time. Footbag.org achieves an RPO of 5-10 minutes through a host-side systemd timer that uploads a consistent SQLite database snapshot to S3 every 5 minutes. Every snapshot replicates continuously to a second region, so the recovery point for a regional loss is at most the five-minute backup window plus replication lag, bounded at 15 minutes.
 
 **Recovery Time Objective (RTO)**: The maximum acceptable time to restore normal service after a failure. Footbag.org targets an RTO of approximately 5 minutes: download the latest S3 backup, run PRAGMA integrity_check to validate the snapshot, replace the local database file, re-apply the erasures the restored snapshot records as due, restart application containers, and verify health endpoints return OK.
 

@@ -17,6 +17,7 @@ export type OracleName =
   | 'dead-asset'
   | 'shown-but-refused'
   | 'open-redirect'
+  | 'redirect-chain'
   | 'template-artifact'
   | 'markup'
   | 'title-h1'

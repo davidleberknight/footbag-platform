@@ -9,6 +9,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
 import { insertMember, insertMediaItem } from '../fixtures/factories';
+import { UploadedFileRefusedError, ValidationError } from '../../src/services/serviceErrors';
 import type { MediaJobRow } from '../../src/db/db';
 
 const { dbPath } = setTestEnv('3155');
@@ -327,6 +328,39 @@ describe('POST /transcode/dispatch — retry path', () => {
     const states = events.map((e) => e.state);
     expect(states.filter((s) => s === 'retrying')).toHaveLength(1);
     expect(states[states.length - 1]).toBe('failed');
+  });
+
+  // Defect caught: a bad upload raises the operator alarm, or a malformed call
+  // or mismatched size limit of our own raises none. The retries and the
+  // uploader's message are the same for both.
+  it('logs an error only when the refusal was not about the uploaded file', async () => {
+    const refusals: Array<[Error, 'file' | 'ours']> = [
+      [new VideoTranscodingError('video worker returned 422: unreadable', 422), 'file'],
+      [new VideoTranscodingError('video worker rejected job: {"error":"unrecognized video format"}', 400), 'file'],
+      [new VideoTranscodingError('video worker rejected job: {"error":"putContentType required"}', 400), 'ours'],
+      [new VideoTranscodingError('video worker returned 413: source object exceeds videoMaxBytes', 413), 'ours'],
+      [new VideoTranscodingError('video worker returned 500: ffmpeg exited with code 8', 500), 'ours'],
+      [new UploadedFileRefusedError('Image is too small'), 'file'],
+      [new ValidationError('Job x is missing source keys; cannot finalize.'), 'ours'],
+    ];
+    const { logger } = await import('../../src/config/logger');
+    for (const [refusal, fault] of refusals) {
+      if (fault === 'ours') expectLoggedError('transcodeWorker: finalize failed');
+      const errorLog = vi.spyOn(logger, 'error');
+      errorLog.mockClear();
+      const events: CapturedEvent[] = [];
+      const w = makeWorker({ finalize: async () => { throw refusal; }, events, maxRetries: 2 });
+      const jobId = seedPendingTranscode();
+      await request(w.app).post('/transcode/dispatch').set('x-internal-secret', SECRET).send({ jobId });
+      await w.pendingForTests();
+
+      expect(errorLog.mock.calls.length, refusal.message).toBe(fault === 'file' ? 0 : 2);
+      const row = readRow(jobId);
+      expect(row?.state).toBe('failed');
+      expect(row?.retry_count).toBe(2);
+      expect(row?.last_error).toBe(refusal.message);
+      expect(events.filter((e) => e.state === 'failed').map((e) => e.errorMessage)).toEqual([refusal.message]);
+    }
   });
 });
 

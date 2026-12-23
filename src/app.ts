@@ -21,6 +21,8 @@ import { JSON_BODY_PATHS } from './lib/jsonBodyRoutes';
 // production. Production images strip dist/testkit and stub this module to
 // export null, so the import is safe everywhere.
 import { devRouter }      from './testkit/devRoutes';
+import { isExternalHref } from './lib/externalLinkMarkup';
+import { FORUM_URL } from './lib/forumUrl';
 import { redactTokenPaths } from './lib/redactTokenPaths';
 import { describeError } from './lib/logRedaction';
 import { requestContextMiddleware } from './lib/requestContext';
@@ -62,9 +64,9 @@ const NAV_SECTIONS: ReadonlyArray<{ href: string; section: string; label: string
   { href: '/hof',       section: 'hof',       label: 'HoF' },
   { href: '/bap',       section: 'bap',       label: 'BAP' },
   { href: '/media',     section: 'media',     label: 'Media' },
-  // /forum redirects off-site and never renders a page here, so it has no
-  // branch in the active-section mapping below and is never marked active.
-  { href: '/forum',     section: 'forum',     label: 'Forum' },
+  // The forum is another site, so it has no branch in the active-section
+  // mapping below and is never marked active.
+  { href: FORUM_URL,    section: 'forum',     label: 'Forum' },
 ];
 
 /**
@@ -439,6 +441,7 @@ export function createApp(): express.Express {
     res.locals.navLinks = NAV_SECTIONS.map(item => ({
       ...item,
       isActive: item.section === res.locals.currentSection,
+      isExternal: isExternalHref(item.href),
     }));
     // The legacy archive is members-only, so only a member gets its nav item,
     // with the same target as the home page's archive card. It is another

@@ -1549,11 +1549,23 @@ unset _gate _gate_names _body _calls _unisolated
 # The terraform gate additionally has to redirect its data directory: without
 # that, -backend=false silently reuses the operator's initialized S3 backend,
 # which is the specific defect, and isolation alone would turn it into a hard
-# failure rather than preventing it.
-if ! grep -q 'TF_DATA_DIR' <<< "$(sed -n '/^gate_terraform()/,/^}/p' run_all_tests.sh | sed 's/#.*//')"; then
+# failure rather than preventing it. Where the gate hands off to the offline
+# Terraform check, that script is the gate's body, and it must also be the one
+# that isolates itself, since the hand-off does not.
+_tf_gate="$(sed -n '/^gate_terraform()/,/^}/p' run_all_tests.sh | sed 's/#.*//')"
+_tf_check=scripts/ci/check_terraform_offline.sh
+if grep -qF "$_tf_check" <<< "$_tf_gate"; then
+  _tf_gate="$(sed 's/#.*//' "$_tf_check")"
+  if ! grep -qxF 'aws_isolate_self "$@"' "$_tf_check"; then
+    echo "  FAIL: ${_tf_check} must call aws_isolate_self; it runs terraform for the local runner's offline gate" >&2
+    violations=$((violations + 1))
+  fi
+fi
+if ! grep -q 'TF_DATA_DIR' <<< "$_tf_gate"; then
   echo "  FAIL: gate_terraform must init into a throwaway TF_DATA_DIR; -backend=false alone reuses the operator's initialized S3 backend" >&2
   violations=$((violations + 1))
 fi
+unset _tf_gate _tf_check
 fi
 
 # Rule: the local runner reaches staging only from its staging preflight and its

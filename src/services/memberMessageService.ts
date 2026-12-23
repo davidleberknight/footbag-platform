@@ -45,6 +45,10 @@
  *   - Answering is guarded on the current status, so a resubmitted answer never
  *     overwrites the first. The same answer submitted again reports the first
  *     outcome; one that differs in any field is refused, never reported saved.
+ *   - A question waits only while the item it was asked from is open, parked
+ *     included. Closing the item, by whatever path, ends an unanswered question:
+ *     it leaves the member's page, dashboard and banner, and a late answer is
+ *     refused and saves nothing. The row itself is left as it was asked.
  *
  * Transaction discipline:
  *   - The row write and its audit entry commit together. The email enqueue is an
@@ -383,8 +387,13 @@ export const memberMessageService = {
     }
 
     const row = memberMessages.findUnansweredForMember.get(input.messageId, input.memberId) as
-      | { id: string; expected_answer_kind: string; work_queue_item_id: string }
+      | { id: string; expected_answer_kind: string; work_queue_item_id: string; is_item_open: number }
       | undefined;
+    // Answered from a form left open while an administrator closed the matter:
+    // the question has ended, so nothing is saved and the member is told so.
+    if (row && row.is_item_open !== 1) {
+      throw new ValidationError('This question has been closed, so your answer was not saved.');
+    }
     // A question only its recipient can answer, already answered, may be that
     // member's own answer submitted again. Anyone else's question stays not
     // found.

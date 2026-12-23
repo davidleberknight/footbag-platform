@@ -42,20 +42,40 @@ http {
     # password-reset link carries its single-use token in the path, and this log
     # goes to the shared log store, where a raw token would let any reader use
     # an unexpired link. Only the token segment is replaced, so the log still
-    # shows which page was requested and with what query. The error log below
+    # shows which page was requested. The error log below
     # writes the raw request line into each request error and takes no format,
-    # so its copy of the token is masked by the log group's data protection
-    # policy as it is ingested instead.
-    map $request $loggable_request {
+    # so its copy of the token, and of a search, is masked by the log group's
+    # data protection policy as it is ingested instead.
+    map $request $token_free_request {
         "~^(?<lr_head>\S+ /(?:verify|password/reset)/)[^/?\s]+(?<lr_tail>.*)$" "${lr_head}[redacted]${lr_tail}";
         default $request;
+    }
+
+    # The value of a search that can name a person is withheld too, here and in
+    # the referring address: what somebody searched for is never logged. Every
+    # search box uses "q" except the audit log's "member" and the email log's
+    # "recipient". The marks around the name also match percent-encoded, at any
+    # depth, because the sign-in page carries the address asked for inside its
+    # own returnTo parameter. The value runs to the next bare "&", so an encoded
+    # one inside it is withheld with it. When more than one is given, everything
+    # from the first to the last goes.
+    map $token_free_request $loggable_request {
+        "~^(?<sq_head>.*?(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|%(?:25)*71|member|recipient)(?:=|%(?:25)*3[Dd]))(?:.*(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|%(?:25)*71|member|recipient)(?:=|%(?:25)*3[Dd]))?[^&]*?(?<sq_tail>(?:&.*)?(?: HTTP/[0-9.]+)?)$" "${sq_head}[redacted]${sq_tail}";
+        default $token_free_request;
+    }
+
+    # A request with no referring address is logged as "-", as nginx writes it.
+    map $http_referer $loggable_referer {
+        "" "-";
+        "~^(?<rq_head>.*?(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|%(?:25)*71|member|recipient)(?:=|%(?:25)*3[Dd]))(?:.*(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|%(?:25)*71|member|recipient)(?:=|%(?:25)*3[Dd]))?[^&]*(?<rq_tail>.*)$" "${rq_head}[redacted]${rq_tail}";
+        default $http_referer;
     }
 
     # The last field is the id nginx gives the request. Each proxied location
     # sends the same id to the app, replacing any the client sent, and the app
     # writes it on every line it logs for that request.
     log_format main '$remote_addr - $remote_user [$time_local] "$loggable_request" '
-                    '$status $body_bytes_sent "$http_referer" '
+                    '$status $body_bytes_sent "$loggable_referer" '
                     '"$http_user_agent" $request_time $upstream_response_time $request_id';
 
     access_log /var/log/nginx/access.log main;

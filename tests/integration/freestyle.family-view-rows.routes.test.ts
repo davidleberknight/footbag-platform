@@ -120,13 +120,13 @@ async function memberRow(slug: string): Promise<string> {
 describe('Family view — two-line row contract', () => {
   // Defect caught: a family's own page fails, shows the wrong family, or its
   // heading links somewhere that does not show that family.
-  it('200 + each family page renders its section, headed by a link to itself', async () => {
+  it('200 + each family page renders its section, headed by a link to the family\'s own page', async () => {
     for (const p of await familyPages()) {
       expect(p.status, `${p.family} page status`).toBe(200);
       expect(p.text, `${p.family} section missing`).toContain(`id="family-${p.family}"`);
     }
     const mirage = await getPage(familyPath('mirage'));
-    expect(mirage.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=mirage">Mirage Family<\/a><\/h2>/);
+    expect(mirage.text).toContain('<h2><a href="/freestyle/families/mirage">Mirage Family</a></h2>');
   });
 
   it('every family member renders both columns of the shared dict-trick-row', async () => {

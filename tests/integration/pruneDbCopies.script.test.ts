@@ -1,6 +1,7 @@
 /**
  * Deleting the database copies a migrating deploy or an in-place restore set
- * aside, once they are more than seven days old.
+ * aside, once they are more than seven days old, or thirty for the newest of
+ * each kind.
  *
  * Each copy is a full copy of the member database. Kept forever they fill the
  * host's disk with member data nobody will reach for again; deleted too early
@@ -100,7 +101,7 @@ describe('pruning set-aside database copies', () => {
 
   // Defect caught: a host that has not deployed or restored for a week loses
   // its last set-aside copy, the only way back left on it.
-  it('keeps the newest copy of each kind however old it is', () => {
+  it('keeps the newest copy of each kind past seven days', () => {
     const olderMigration = seed(`footbag.db.pre-migration.${stampAged(30 * DAY)}`);
     const newestMigration = seed(`footbag.db.pre-migration.${stampAged(20 * DAY)}`);
     const newestRestore = seed(`footbag.db.pre-restore.${stampAged(20 * DAY)}`);
@@ -114,6 +115,22 @@ describe('pruning set-aside database copies', () => {
     expect(existsSync(newestRestore)).toBe(true);
     expect(existsSync(olderMigration)).toBe(false);
     expect(existsSync(olderRestore)).toBe(false);
+  });
+
+  // Defect caught: a whole copy of the member database kept on the host for
+  // ever because no later one was taken; or the last way back deleted early.
+  it('deletes the newest copy of each kind once it is more than thirty days old', () => {
+    const past = ['pre-migration', 'pre-restore', 'pre-restore-wal']
+      .map((kind) => seed(`footbag.db.${kind}.${stampAged(30 * DAY + HOUR)}`));
+    const live = seed('footbag.db');
+    const res = prune();
+    expect(res.status, res.stderr).toBe(0);
+    for (const path of past) expect(existsSync(path), path).toBe(false);
+    expect(existsSync(live)).toBe(true);
+
+    const exactly = seed(`footbag.db.pre-migration.${stampAged(30 * DAY)}`);
+    expect(prune().stdout).toContain(`kept footbag.db.pre-migration.${stampAged(30 * DAY)}`);
+    expect(existsSync(exactly)).toBe(true);
   });
 
   // Defect caught: a pattern wide enough to reach the live database, its

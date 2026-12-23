@@ -128,7 +128,8 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
   clubs: {
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'name',
       'description', 'city', 'region', 'country', 'external_url', 'external_url_validated_at',
-      'external_url_quarantine_reason', 'status', 'hashtag_tag_id', 'cover_media_id'],
+      'external_url_quarantine_reason', 'kick_days', 'kick_time', 'kick_place', 'time_zone', 'status',
+      'hashtag_tag_id', 'cover_media_id'],
   },
   consecutive_kicks_records: {
     keep: ['id', 'sort_order', 'section', 'subsection', 'discipline', 'year', 'rank', 'player_1',
@@ -189,7 +190,8 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
   },
   events: {
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'title',
-      'description', 'start_date', 'end_date', 'city', 'region', 'country', 'host_club_id',
+      'description', 'start_date', 'end_date', 'start_time', 'end_time', 'time_zone', 'city',
+      'region', 'country', 'host_club_id',
       'host_legacy_club_candidate_id', 'external_url', 'external_url_validated_at', 'registration_deadline',
       'is_attendee_registration_open', 'is_tshirt_size_collected', 'status', 'registration_status',
       'reg_opened_at', 'sanction_status', 'sanction_requested_at', 'sanction_requested_by_member_id',

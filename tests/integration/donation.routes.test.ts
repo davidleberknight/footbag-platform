@@ -36,6 +36,8 @@ const NOTE_SLUG = 'don_route_note';
 const NOTE_DONOR = `member_persona_${NOTE_SLUG}`;
 const AMOUNT_SLUG = 'don_route_amount';
 const AMOUNT_DONOR = `member_persona_${AMOUNT_SLUG}`;
+const OUTAGE_SLUG = 'don_route_outage';
+const OUTAGE_DONOR = `member_persona_${OUTAGE_SLUG}`;
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 
@@ -81,6 +83,7 @@ beforeAll(async () => {
     [RL_SLUG, 'repeated gifts against the hourly attempt limit'],
     [NOTE_SLUG, 'gift whose typed note is cleaned before it is stored'],
     [AMOUNT_SLUG, 'gift of an amount typed in dollars'],
+    [OUTAGE_SLUG, 'cancellation while the provider does not answer'],
   ] as const) {
     seedPersona(db, {
       slug,
@@ -594,6 +597,52 @@ describe('POST /members/:memberKey/recurring-donations/:stripeSubscriptionId/can
     expect(history.text).not.toContain('Your recurring donation has been cancelled.');
   });
 
+  // Defect caught: a donor cancelling while the provider is down gets the
+  // site's fault page, has the attempt recorded as a cancellation that never
+  // happened, or runs out of attempts before the provider is back.
+  it('answers 503 with a retry hint when the provider does not answer, records nothing and spends no attempt', async () => {
+    const stripeSubscriptionId = await liveSubscriptionFor(OUTAGE_DONOR);
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const stub = mod.getStubPaymentAdapterForTests()!;
+    const silent = async (): Promise<never> => { throw new mod.PaymentProviderUnreachableError(); };
+    const recorded = () => {
+      const db = new BetterSqlite3(dbPath, { readonly: true });
+      const row = db.prepare(`
+        SELECT
+          (SELECT cancel_requested_at FROM recurring_donation_subscriptions WHERE stripe_subscription_id = ?) AS requestedAt,
+          (SELECT COUNT(*) FROM recurring_donation_subscription_transitions WHERE member_id = ?) AS ledger,
+          (SELECT COUNT(*) FROM audit_entries WHERE actor_member_id = ?) AS audits,
+          (SELECT COUNT(*) FROM outbox_emails WHERE recipient_member_id = ?) AS mails
+      `).get(stripeSubscriptionId, OUTAGE_DONOR, OUTAGE_DONOR, OUTAGE_DONOR);
+      db.close();
+      return row;
+    };
+    const cancel = () => request(createApp())
+      .post(`/members/${OUTAGE_SLUG}/recurring-donations/${stripeSubscriptionId}/cancel`)
+      .set('Cookie', cookie(OUTAGE_DONOR));
+    const before = recorded();
+    expect(before).toMatchObject({ requestedAt: null });
+
+    mod.setPaymentAdapterForTests({
+      ...stub, cancelSubscriptionAtPeriodEnd: silent, cancelSubscriptionNow: silent,
+    });
+    try {
+      // One more than the hourly limit of 20.
+      for (let attempt = 1; attempt <= 21; attempt += 1) {
+        const res = await cancel();
+        expect(res.status, `attempt ${attempt}`).toBe(503);
+        expect(res.headers['retry-after'], `attempt ${attempt}`).toBe('30');
+      }
+    } finally {
+      mod.setPaymentAdapterForTests(stub);
+    }
+    expect(recorded()).toEqual(before);
+
+    // The provider is back: the same donor's cancellation goes through.
+    expect((await cancel()).status).toBe(303);
+    expect(recorded()).not.toMatchObject({ requestedAt: null });
+  });
+
   it('404s a member aiming the cancel action at another member subscription', async () => {
     const stripeSubscriptionId = await liveSubscriptionFor(OTHER);
     const res = await request(createApp())
@@ -770,6 +819,100 @@ describe('the recurring donation checkout and confirmation pages', () => {
     expect(unknown.text).toContain('being set up');
     // Neither names an amount, nor leaves an empty line where one would be.
     for (const page of [foreign, unknown]) expect(page.text).not.toMatch(/Amount:|\$25\.00/);
+  });
+
+  // Defect caught: a donor reopening the thank-you address is told a gift that
+  // was cancelled, or that has ended, or whose checkout was never completed, is
+  // set up and renews each year.
+  it('says a gift renews only while it does', async () => {
+    const { paymentService } = await import('../../src/services/paymentService');
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const claimsRenewal = /is set up|renews each year|being set up/;
+    const thankYou = async (reference: string): Promise<string> => {
+      const res = await plainRequest(createApp())
+        .get(`/payments/success?session_id=unknown_session&ref=${reference}`)
+        .set('Cookie', cookie(OUTAGE_DONOR));
+      expect(res.status).toBe(200);
+      expect(res.text).toContain(reference);
+      return res.text;
+    };
+    const { sessionId, reference } = await startRecurringCheckout(OUTAGE_DONOR);
+    const stub = mod.getStubPaymentAdapterForTests()!;
+    const created = stub.buildSignedStubWebhookEvent(sessionId);
+    paymentService.handleWebhook(created.rawBody, created.signature);
+    expect(await thankYou(reference)).toMatch(/renews each year/);
+
+    await paymentService.cancelRecurringDonation(
+      OUTAGE_DONOR, stub.sessions.get(sessionId)!.stripeSubscriptionId!,
+    );
+    const ending = await thankYou(reference);
+    expect(ending).not.toMatch(claimsRenewal);
+
+    const deleted = stub.buildSignedStubSubscriptionEvent(sessionId, 'deleted');
+    paymentService.handleWebhook(deleted.rawBody, deleted.signature);
+    const ended = await thankYou(reference);
+    expect(ended).not.toMatch(claimsRenewal);
+    expect(ended).toContain('has already ended');
+    expect(ending).not.toContain('has already ended');
+
+    const abandoned = await startRecurringCheckout(OUTAGE_DONOR);
+    await request(createApp())
+      .post(`/payments/checkout/${abandoned.sessionId}/decline`)
+      .set('Cookie', cookie(OUTAGE_DONOR));
+    const never = await thankYou(abandoned.reference);
+    expect(never).not.toMatch(claimsRenewal);
+    expect(never).not.toContain('has already ended');
+    // Nor is a donor who paid nothing thanked under a completed gift's title.
+    const titleOf = (html: string): string => html.match(/<title>([^<]+)<\/title>/)![1];
+    expect(titleOf(never)).not.toBe(titleOf(ended));
+  });
+
+  // Defect caught: a donor whose yearly gift went through lands on the cancel
+  // address (the back button, a second tab), is told they were not charged, and
+  // gives a second time.
+  it('sends the donor of a completed yearly gift from the cancel address to its confirmation, and nobody else', async () => {
+    const { paymentService } = await import('../../src/services/paymentService');
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const { sessionId, reference } = await startRecurringCheckout(OUTAGE_DONOR);
+    const stub = mod.getStubPaymentAdapterForTests()!;
+    const cancelPage = (memberId: string, id: string) => plainRequest(createApp())
+      .get(`/payments/cancel?session_id=${id}&returnTo=${encodeURIComponent('/donate')}`)
+      .set('Cookie', cookie(memberId));
+
+    // Walked away from, still open: nothing was charged and the page says so.
+    expect((await cancelPage(OUTAGE_DONOR, sessionId)).status).toBe(200);
+
+    const created = stub.buildSignedStubWebhookEvent(sessionId);
+    paymentService.handleWebhook(created.rawBody, created.signature);
+    const res = await cancelPage(OUTAGE_DONOR, sessionId);
+    expect(res.status).toBe(303);
+    const confirmation = await plainRequest(createApp())
+      .get(String(res.headers.location)).set('Cookie', cookie(OUTAGE_DONOR));
+    expect(confirmation.status).toBe(200);
+    expect(confirmation.text).toContain(reference);
+    expect(confirmation.text).toContain('href="/donate"');
+
+    // Another member is told what an unknown session tells them.
+    const foreign = await cancelPage(OWNER, sessionId);
+    const unknown = await cancelPage(OWNER, 'unknown_session');
+    expect(foreign.status).toBe(200);
+    expect(unknown.status).toBe(200);
+    expect(foreign.text).not.toContain(reference);
+
+    // A gift that ran and has since ended was still charged, so the cancel page
+    // may not say otherwise.
+    const deleted = stub.buildSignedStubSubscriptionEvent(sessionId, 'deleted');
+    paymentService.handleWebhook(deleted.rawBody, deleted.signature);
+    const afterEnd = await cancelPage(OUTAGE_DONOR, sessionId);
+    expect(afterEnd.status).toBe(303);
+    expect(String(afterEnd.headers.location)).toContain(reference);
+
+    // A checkout that closed unpaid stays on the cancel page.
+    const abandoned = await startRecurringCheckout(OUTAGE_DONOR);
+    await request(createApp())
+      .post(`/payments/checkout/${abandoned.sessionId}/decline`)
+      .set('Cookie', cookie(OUTAGE_DONOR));
+    expect((await cancelPage(OUTAGE_DONOR, abandoned.sessionId)).status).toBe(200);
   });
 
   it('404s a malformed reference', async () => {

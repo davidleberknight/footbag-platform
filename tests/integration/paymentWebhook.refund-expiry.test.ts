@@ -22,12 +22,13 @@ const M_REDELIVERED = 'rx-redelivered';
 const M_ROLLBACK = 'rx-rollback';
 const M_AUDIT_FIELDS = 'rx-audit-fields';
 const M_UNATTRIBUTED_TWICE = 'rx-unattributed-twice';
+const M_EXPIRE_INTENT = 'rx-expire-intent';
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
-  for (const [i, id] of [M_REFUND, M_REFUND_IDEMPOTENT, M_EXPIRE, M_EXPIRE_IDEMPOTENT, M_EXPIRE_UNKNOWN, M_PARTIAL, M_FULL, M_STALE, M_AMBIGUOUS, M_NO_INTENT, M_REFUND_PENDING, M_REDELIVERED, M_ROLLBACK, M_AUDIT_FIELDS, M_UNATTRIBUTED_TWICE].entries()) {
+  for (const [i, id] of [M_REFUND, M_REFUND_IDEMPOTENT, M_EXPIRE, M_EXPIRE_IDEMPOTENT, M_EXPIRE_UNKNOWN, M_PARTIAL, M_FULL, M_STALE, M_AMBIGUOUS, M_NO_INTENT, M_REFUND_PENDING, M_REDELIVERED, M_ROLLBACK, M_AUDIT_FIELDS, M_UNATTRIBUTED_TWICE, M_EXPIRE_INTENT].entries()) {
     insertMember(db, { id, slug: `rx_${i}`, display_name: `Rx ${i}`, login_email: `rx${i}@example.com` });
   }
   db.close();
@@ -512,6 +513,56 @@ describe('checkout.session.expired webhook handler', () => {
     } finally {
       db.close();
     }
+  });
+
+  // Defect caught: an administrator reading why a checkout closed has no
+  // provider reference to find it by, though the payment holds one.
+  it('records the payment intent the payment holds, whoever closed the checkout', async () => {
+    const { paymentService } = await import('../../src/services/paymentService');
+    const intentOnRecord = (paymentId: string) => {
+      const db = openDb();
+      try {
+        return {
+          held: (db.prepare('SELECT stripe_payment_intent_id AS id FROM payments WHERE id = ?')
+            .get(paymentId) as { id: string | null }).id,
+          entries: (db.prepare(
+            "SELECT metadata_json FROM audit_entries WHERE action_type = 'payment.canceled' AND entity_id = ?",
+          ).all(paymentId) as Array<{ metadata_json: string }>)
+            .map((e) => (JSON.parse(e.metadata_json) as Record<string, unknown>).stripe_payment_intent_id),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    const expire = async (sessionId: string, eventId: string) => {
+      const evt = await signedEvent({
+        id: eventId, type: 'checkout.session.expired', created: nowSeconds(),
+        data: { object: { id: sessionId } },
+      });
+      expect(paymentService.handleWebhook(evt.rawBody, evt.signature)).toEqual({ outcome: 'processed' });
+    };
+
+    // The platform closes the first checkout itself when another tier is
+    // chosen; the provider expires the second.
+    const released = await startPendingPayment(M_EXPIRE_INTENT);
+    const other = await paymentService.startMembershipPurchase(M_EXPIRE_INTENT, 'tier2', '/members/x');
+    await expire(other.sessionId, 'evt_expire_intent');
+    for (const paymentId of [released.paymentId, other.paymentId]) {
+      const { held, entries } = intentOnRecord(paymentId);
+      expect(held).toMatch(/^pi_/);
+      expect(entries).toEqual([held]);
+    }
+
+    // The provider may not mint an intent until the buyer pays.
+    const bare = await startPendingPayment(M_EXPIRE_INTENT);
+    const db = openDb();
+    try {
+      db.prepare('UPDATE payments SET stripe_payment_intent_id = NULL WHERE id = ?').run(bare.paymentId);
+    } finally {
+      db.close();
+    }
+    await expire(bare.sessionId, 'evt_expire_no_intent');
+    expect(intentOnRecord(bare.paymentId)).toEqual({ held: null, entries: [undefined] });
   });
 
   it('is idempotent: re-delivering the expiry event is a no-op once canceled', async () => {

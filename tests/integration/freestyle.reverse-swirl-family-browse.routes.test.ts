@@ -88,7 +88,8 @@ describe('the By Family browse', () => {
       // still lists under it by its own name.
       expect(html).not.toMatch(/Rev swirl family/i);
     }
-    expect(await familyView('rev_swirl')).toContain('Reverse Swirl Family</a>');
+    // A minor lineage has no page of its own, so its heading is plain text.
+    expect(await familyView('rev_swirl')).toContain('<h2>Reverse Swirl Family</h2>');
   });
 
   // Defect caught: the lineage's page counts other than its live membership.

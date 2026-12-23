@@ -36,8 +36,9 @@
 #                       held there across a reboot or a deploy by a marker beside
 #                       the database, until --resume-erasure-replay finishes it.
 #                       After the service reports ready, set-aside database
-#                       copies older than seven days are deleted. Requires a
-#                       typed confirmation.
+#                       copies older than seven days are deleted, the newest of
+#                       each kind once older than thirty. Requires a typed
+#                       confirmation.
 #
 #   --target <env> --onto-empty
 #                       The same in-place restore, onto a host that has no
@@ -395,7 +396,8 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REMOTE_HALF="${SCRIPT_DIR}/internal/restore-db-remote.sh"
 # Travels ahead of the remote half on the same stream and defines the function
-# that deletes set-aside database copies once they are more than seven days old.
+# that deletes set-aside database copies once they are more than seven days old,
+# the newest of each kind once more than thirty.
 PRUNE_LIB="${SCRIPT_DIR}/internal/prune-db-copies.sh"
 # Travels first on the same stream and defines how the remote half marks the
 # problems it meets, which this run then lists in its own closing report.
@@ -958,7 +960,7 @@ source "${SCRIPT_DIR}/lib/backup-key.sh"
 echo "  taken:           $(backup_key_age_line "$SNAPSHOT_KEY" "$(date -u +%s)")"
 echo "  SES adapter:     ${SES_ADAPTER_ON_HOST:-unset}"
 echo "  payment adapter: ${PAYMENT_ADAPTER_ON_HOST:-unset}"
-echo "The database in place is copied aside on the host first and kept for seven days."
+echo "The database in place is copied aside on the host first and kept for at least seven days."
 echo ""
 
 CONFIRM_WORD="APPLY"

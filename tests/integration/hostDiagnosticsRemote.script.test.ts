@@ -29,13 +29,13 @@ import BetterSqlite3 from 'better-sqlite3';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createTestDb } from '../fixtures/testDb';
 import {
-  insertAuditEntry, insertDiscipline, insertEvent, insertFreestyleTrick, insertHistoricalPerson, insertLegacyMember, insertMediaSource,
+  insertAuditEntry, insertDiscipline, insertEvent, insertFreestyleTrick, insertHistoricalPerson, insertLegacyMember, insertMediaJob, insertMediaSource,
   insertMember, insertMemberTierGrant, insertOnboardingTask, insertPayment, insertPaymentStatusTransition,
   insertReconciliationIssue, insertRecurringDonationSubscription, insertRecurringDonationTransition,
   insertRegistration, insertSchemaMigration, insertSesEvent, insertStripeWebhookFailure, insertSystemAlarmEvent,
   insertResultEntry, insertResultParticipant, insertResultsUpload, insertSystemConfig, insertSystemJobRun, insertWorkQueueItem, setOnboardingHeldAnswer, insertOutboxEmail, insertVideoMediaItem,
 } from '../fixtures/factories';
-import { isoDaysAgo, isoHoursAgo } from '../fixtures/clock';
+import { isoDaysAgo, isoDaysFromNow, isoHoursAgo } from '../fixtures/clock';
 import { WORK_QUEUE_TOPIC_KEYS } from '../../src/services/workQueueTaskTypes';
 import { createLogger } from '../../src/config/logger';
 
@@ -2223,8 +2223,17 @@ describe('run outside the stream, the diagnostics read their reporting functions
   });
 
   it('runs when the library sits where the checkout keeps it', () => {
-    const r = runCopy(['scripts/internal/host-diagnostics-remote.sh', 'scripts/lib/closing-report-remote.sh']);
+    const r = runCopy(['scripts/internal/host-diagnostics-remote.sh', 'scripts/lib/closing-report-remote.sh', 'scripts/lib/log-redaction-remote.sh']);
     expect(r.status, r.stderr).toBe(0);
+  });
+
+  it('refuses when the masking library is not there', () => {
+    // Defect caught: a log read run with no masking function, which fails part
+    // way with a shell error or prints a member's sign-in link whole.
+    const r = runCopy(['scripts/internal/host-diagnostics-remote.sh', 'scripts/lib/closing-report-remote.sh']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('lib/log-redaction-remote.sh');
+    expect(r.stderr).toContain('Nothing was run');
   });
 });
 
@@ -2265,7 +2274,10 @@ describe('the incident reads: logs, journal, clock and disk', () => {
     `203.0.113.5 - - [08/Dec/2026:10:00:00 +0000] "GET /verify/${TOKEN} HTTP/1.1" 502 157 "-" "Mozilla/5.0"`,
     `2026/12/08 10:00:00 [error] 29#29: *7 connect() failed (111: Connection refused) while connecting to upstream, client: 203.0.113.5, server: _, request: "GET /password/reset/${TOKEN}?x=1 HTTP/1.1", upstream: "http://172.18.0.3:3000/password/reset/${TOKEN}?x=1"`,
   ];
-  const printLogs = `printf '%s\\n' ${LOG_LINES.map((l) => `'${l}'`).join(' ')}`;
+  /** Answers the script's question of which services have a container. */
+  const holding = (...services: string[]) => `case "$*" in *" ps -a --format "*) printf '%s\\n' ${services.join(' ')}; exit 0 ;; esac`;
+  const ALL_UP = holding('web', 'worker', 'nginx', 'image');
+  const printLogs = `${ALL_UP}\nprintf '%s\\n' ${LOG_LINES.map((l) => `'${l}'`).join(' ')}`;
 
   it('withholds the account token from every log read, in the access and the error log forms', () => {
     // Defect caught: a verify or password-reset link's token, written to the
@@ -2278,6 +2290,23 @@ describe('the incident reads: logs, journal, clock and disk', () => {
       expect(r.stdout + r.stderr, `${sub} printed the token`).not.toContain(TOKEN);
       expect(r.stdout, `${sub} lost the line it was redacting`).toContain('"GET /verify/[redacted] HTTP/1.1" 502');
       expect(r.stdout).toContain('request: "GET /password/reset/[redacted]?x=1 HTTP/1.1"');
+    }
+  });
+
+  it('withholds what a member searched for from every log read, and keeps the rest of the line', () => {
+    // Defect caught: a name one member searched for, which nginx's error log
+    // writes raw, printed to the operator's terminal from the search itself or
+    // from the return address of the sign-in page.
+    const errorLine = 'connect() failed, request: "GET /members?q=Fixture&page=2 HTTP/1.1", '
+      + 'upstream: "http://172.18.0.3:3000/login?returnTo=%2Fmembers%3Fq%3DFixture&x=1", '
+      + 'referrer: "https://www.example.org/faq?query=kept&%71=Fixture"';
+    for (const sub of ['nginx-logs', 'all-logs']) {
+      const r = runWith(sub, [], { docker: `${ALL_UP}\nprintf '%s\\n' '${errorLine}'` });
+      expect(r.status, `${sub}: ${r.stderr}`).toBe(0);
+      expect(r.stdout + r.stderr, `${sub} printed the search`).not.toContain('Fixture');
+      expect(r.stdout).toContain('request: "GET /members?q=[redacted]&page=2 HTTP/1.1", '
+        + 'upstream: "http://172.18.0.3:3000/login?returnTo=%2Fmembers%3Fq%3D[redacted]&x=1", '
+        + 'referrer: "https://www.example.org/faq?query=kept&%71=[redacted]"');
     }
   });
 
@@ -2332,7 +2361,7 @@ describe('the incident reads: logs, journal, clock and disk', () => {
       writeFileSync(file, lines.length > 0 ? `${lines.join('\n')}\n` : '', 'utf-8');
       return `*" logs "*" ${name}") cat ${JSON.stringify(file)} ;;`;
     });
-    return `case "$*" in ${cases.join(' ')} esac`;
+    return `${ALL_UP}\ncase "$*" in ${cases.join(' ')} esac`;
   }
 
   it('sums up each kind of warning and error once, with its count and first and last time', () => {
@@ -2395,7 +2424,8 @@ describe('the incident reads: logs, journal, clock and disk', () => {
   it('takes a number of hours from 1 to 720 and refuses anything else before reading', () => {
     // Defect caught: a mistyped window handed to docker, which reads some
     // other window and answers as if it were the one asked for.
-    expect(runWith('log-problems', ['720'], { docker: 'exit 0' }).status).toBe(0);
+    const services = dockerLogs({ web: loggedLines([['2026-12-20T01:00:00.000Z', 'info', 'server started']]) });
+    expect(runWith('log-problems', ['720'], { docker: services }).status).toBe(0);
     for (const bad of ['0', '721', '2d', '1;id']) {
       const r = runWith('log-problems', [bad], { docker: 'exit 0' });
       expect(r.status, `hours ${bad} was not refused`).toBe(2);
@@ -2418,7 +2448,7 @@ describe('the incident reads: logs, journal, clock and disk', () => {
     const restoreTest = runWith('journal', ['footbag-restore-test.service'], { journalctl: journal });
     expect(restoreTest.status, restoreTest.stderr).toBe(0);
     expect(restoreTest.calls).toContain('-u footbag-restore-test.service -n 100');
-    for (const unit of ['sshd.service', '', 'footbag-backup']) {
+    for (const unit of ['cron.service', '', 'footbag-backup']) {
       const r = runWith('journal', unit ? [unit] : [], { journalctl: journal });
       expect(r.status, `unit '${unit}' was not refused`).toBe(2);
       expect(r.calls, `unit '${unit}' reached journalctl`).not.toContain('journalctl');
@@ -2489,12 +2519,222 @@ describe('the incident reads: logs, journal, clock and disk', () => {
     expect(text).toContain(fixed);
     const copy = join(checkout, 'scripts/internal/host-diagnostics-remote.sh');
     writeFileSync(copy, text.replace(fixed, `LIVE_DIR='${live}'`));
-    copyFileSync(join(process.cwd(), 'scripts/lib/closing-report-remote.sh'), join(checkout, 'scripts/lib/closing-report-remote.sh'));
+    for (const lib of ['closing-report-remote.sh', 'log-redaction-remote.sh']) copyFileSync(join(process.cwd(), 'scripts/lib', lib), join(checkout, 'scripts/lib', lib));
     const copies = ['pre-migration', 'pre-restore', 'pre-restore-wal'].map((k) => `footbag.db.${k}.20261205T120000Z`);
     for (const f of ['footbag.db', ...copies]) writeFileSync(join(live, 'db', f), 'x');
     const r = runWith('disk', [], { docker: 'echo ok', journalctl: 'echo ok' }, copy);
     expect(r.status, r.stderr).toBe(0);
     const listed = r.stdout.slice(r.stdout.indexOf('Set-aside database copies'));
     for (const f of copies) expect(listed).toContain(f);
+  });
+
+  /** A docker whose project holds the services named, and whose logs are `lines`. */
+  const project = (services: string[], lines: string[] = []) => [
+    holding(...services),
+    ...lines.map((l) => `printf '%s\\n' '${l}'`),
+  ].join('\n');
+
+  it('reports an empty log read as not proved, saying whether the container is there and where the shipped lines are', () => {
+    // Defect caught: a failed start takes the containers down, the log read
+    // then answers success with nothing in it, and the operator reads a quiet
+    // service in the middle of an outage.
+    const gone = runWith('web-logs', [], { docker: project(['nginx']) });
+    expect(gone.status).toBe(3);
+    expect(gone.stdout).toMatch(/NOT PROVED: .*no web container/);
+    expect(gone.stdout).toContain('bash scripts/search-logs.sh --target staging --service web');
+    const quiet = runWith('worker-logs', [], { docker: project(['worker']) });
+    expect(quiet.status).toBe(3);
+    expect(quiet.stdout).toMatch(/NOT PROVED: .*no line came back/);
+    expect(quiet.stdout).not.toContain('no worker container');
+    const image = runWith('image-logs', [], { docker: project(['web']) });
+    expect(image.status).toBe(3);
+    expect(image.stdout).toMatch(/NOT PROVED: .*no image container/);
+    expect(image.stdout).toContain('--service image');
+    const read = runWith('web-logs', [], { docker: project(['web'], ['a line']) });
+    expect(read.status, read.stderr).toBe(0);
+    expect(read.stdout).not.toContain('NOT PROVED');
+  });
+
+  it('names a service missing from the read of every log', () => {
+    // Defect caught: the worker's container gone, the other services' lines
+    // filling the listing, and nothing saying the worker is not in it.
+    const r = runWith('all-logs', [], { docker: project(['web', 'nginx', 'image'], ['a line']) });
+    expect(r.status).toBe(3);
+    expect(r.stdout).toMatch(/NOT PROVED: .*no worker container/);
+    expect(r.stdout).not.toMatch(/no (web|nginx|image) container/);
+    expect(runWith('all-logs', [], { docker: project(['web', 'nginx', 'image', 'worker'], ['a line']) }).status).toBe(0);
+  });
+
+  it('never calls the log clean when it read no line, or when a service had no container', () => {
+    // Defect caught: "no warning or error" printed over containers that are
+    // gone, which reads as a healthy site during an outage.
+    const none = runWith('log-problems', [], { docker: project([]) });
+    expect(none.status).toBe(3);
+    expect(none.stdout).not.toMatch(/no warning or error/i);
+    expect(none.stdout).toMatch(/NOT PROVED/);
+    expect(none.stdout).toContain('bash scripts/search-logs.sh --target staging --problems');
+    const web = dockerLogs({ web: loggedLines([['2026-12-20T01:00:00.000Z', 'info', 'server started']]) });
+    const partial = runWith('log-problems', [], { docker: `${project(['web', 'image'])}\n${web}` });
+    expect(partial.status).toBe(3);
+    expect(partial.stdout).toMatch(/NOT PROVED: .*no worker container/);
+  });
+
+  it('reads Docker and sshd journals, withholding every sudo command line', () => {
+    // Defect caught: a host nobody can sign in to, or containers the engine
+    // will not start, with the journal that says why refused; or a command
+    // somebody ran through sudo, arguments and all, printed to the terminal.
+    const lines = [
+      '2026-12-08T10:00:00+0000 host sshd[812]: Connection closed by 203.0.113.5 port 4022',
+      '2026-12-08T10:00:01+0000 host sudo[815]:  footbag : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/fixture --secret-arg',
+    ];
+    const journal = lines.map((l) => `printf '%s\\n' '${l}'`).join('\n');
+    for (const unit of ['docker.service', 'sshd.service']) {
+      const r = runWith('journal', [unit], { journalctl: journal });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.calls).toContain(`-u ${unit} -n 100`);
+      expect(r.stdout).toContain('Connection closed by');
+      expect(r.stdout + r.stderr).not.toContain('secret-arg');
+      expect(r.stdout).toMatch(/1 sudo line withheld/);
+    }
+  });
+
+  // Captured 2026-12-23 from a workstation's kernel journal, a container killed
+  // at its 32 MB limit; the container id and paths are shortened.
+  const OOM = [
+    '2026-12-23T11:02:39+1300 host kernel: docker0: port 1(veth11bc669) entered blocking state',
+    '2026-12-23T11:02:39+1300 host kernel: tail invoked oom-killer: gfp_mask=0x100cca(GFP_HIGHUSER_MOVABLE), order=0, oom_score_adj=0',
+    '2026-12-23T11:02:39+1300 host kernel: oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=docker-c1d6.scope,mems_allowed=0,task=tail,pid=15622,uid=0',
+    '2026-12-23T11:02:39+1300 host kernel: Memory cgroup out of memory: Killed process 15622 (tail) total-vm:33860kB, anon-rss:32000kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:112kB oom_score_adj:0',
+  ];
+  const printed = (lines: string[]) => lines.map((l) => `printf '%s\\n' '${l}'`).join('\n');
+
+  it('lists the out-of-memory kills the kernel recorded, and tells none from no record', () => {
+    // Defect caught: a container that keeps dying with no line of its own,
+    // because the kernel killed it, and nothing the operator can run says so;
+    // or an empty kernel journal read as a host that never ran out of memory.
+    const killed = runWith('oom-kills', [], { journalctl: printed(OOM) });
+    expect(killed.status, killed.stderr).toBe(0);
+    expect(killed.calls).toContain('_TRANSPORT=kernel');
+    expect(killed.stdout).toContain('Killed process 15622 (tail)');
+    expect(killed.stdout).not.toContain('blocking state');
+    const clean = runWith('oom-kills', [], { journalctl: printed(OOM.slice(0, 1)) });
+    expect(clean.status, clean.stderr).toBe(0);
+    expect(clean.stdout).toMatch(/No out-of-memory kill.*2026-12-23T11:02:39/);
+    const empty = runWith('oom-kills', [], { journalctl: 'echo "-- No entries --"' });
+    expect(empty.status).toBe(3);
+    expect(empty.stdout).toMatch(/NOT PROVED/);
+  });
+
+  it('lists the last starts, stops and failures of the site service, counted after filtering', () => {
+    // Defect caught: a deploy that finished, or failed to start, missing from
+    // the history (a oneshot service never logs "Started"), or the newest
+    // starts lost because compose's own output filled the lines read.
+    // The systemd lines are a oneshot unit's, captured 2026-12-23 from a
+    // workstation journal, with the unit name and description replaced.
+    const systemd = [
+      '2026-12-21T00:00:12+1300 host systemd[1]: Starting Footbag Platform (Docker Compose)...',
+      '2026-12-21T00:00:12+1300 host systemd[1]: Finished Footbag Platform (Docker Compose).',
+      '2026-12-22T00:00:24+1300 host systemd[1]: footbag.service: Main process exited, code=exited, status=1/FAILURE',
+      "2026-12-22T00:00:25+1300 host systemd[1]: footbag.service: Failed with result 'exit-code'.",
+      '2026-12-22T00:00:26+1300 host systemd[1]: Failed to start Footbag Platform (Docker Compose).',
+    ];
+    const compose = Array.from({ length: 40 }, () => '2026-12-22T00:00:27+1300 host docker[99]:  Container docker-web-1  Started');
+    writeFileSync(join(workDir, 'journal.txt'), `${[...systemd, ...compose].join('\n')}\n`);
+    // Answers as journalctl does: the last n lines when asked for n.
+    const journalctl = [
+      'n=100000; while [[ $# -gt 0 ]]; do [[ "$1" == -n ]] && n="$2"; shift; done',
+      `tail -n "$n" ${JSON.stringify(join(workDir, 'journal.txt'))}`,
+    ].join('\n');
+    const all = runWith('deploy-history', [], { journalctl });
+    expect(all.status, all.stderr).toBe(0);
+    for (const l of [1, 2, 3, 4]) expect(all.stdout).toContain(systemd[l]);
+    expect(all.stdout).not.toContain('docker[99]');
+    const last = runWith('deploy-history', ['2'], { journalctl });
+    expect(last.stdout.split('\n').filter((l) => l.includes('systemd[1]'))).toEqual(systemd.slice(3));
+    expect(runWith('deploy-history', ['x'], { journalctl }).status).toBe(2);
+  });
+
+  /** `sudo` answers the script's read of PUBLIC_BASE_URL and of the environment. */
+  const envRead = 'if [[ "$1" == awk ]]; then case "$*" in *PUBLIC_BASE_URL*) echo https://www.example.org ;; *) echo staging ;; esac; exit 0; fi\nexec "$@"';
+
+  it('probes a health path the app serves through the public address', () => {
+    // Defect caught: the outside probe asking a path the app answers 404, so a
+    // healthy site reads as down from CloudFront.
+    const router = readFileSync(join(process.cwd(), 'src/routes/healthRoutes.ts'), 'utf-8');
+    const served = [...router.matchAll(/healthRouter\.get\('([^']+)'/g)].map((m) => `/health${m[1]}`);
+    const r = runWith('origin-probe', [], { sudo: envRead, curl: 'echo ok' });
+    expect(r.status, r.stderr).toBe(0);
+    const asked = /https:\/\/www\.example\.org(\/\S*)/.exec(r.calls)?.[1];
+    expect(asked).toBe('/health/ready');
+    expect(served).toContain(asked);
+  });
+
+  it('fails a name with no A record, and only notes a missing AAAA', () => {
+    // Defect caught: a deleted DNS record, which dig answers with nothing and
+    // exit 0, passing the check while no visitor can reach the site.
+    const dig = (a: string, aaaa: string) => `case "$*" in *" AAAA") printf '%s' '${aaaa}' ;; *) printf '%s' '${a}' ;; esac`;
+    const missing = runWith('dns-check', [], { sudo: envRead, dig: dig('', '') });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain(`${MARK}dns-check: www.example.org has no A record`);
+    // A name that only points on to another name reaches no address either.
+    expect(runWith('dns-check', [], { sudo: envRead, dig: dig('d1.example.net.\n', '') }).status).toBe(1);
+    const v4 = runWith('dns-check', [], { sudo: envRead, dig: dig('203.0.113.7\n', '') });
+    expect(v4.status, v4.stderr).toBe(0);
+    expect(v4.stdout).toMatch(/no AAAA record/);
+    const both = runWith('dns-check', [], { sudo: envRead, dig: dig('203.0.113.7\n', '2001:db8::1\n') });
+    expect(both.status, both.stderr).toBe(0);
+    expect(both.stdout).not.toMatch(/no AAAA record/);
+  });
+
+  it('asks each container whether memory killed it, how often it restarted and its health', () => {
+    // Defect caught: a container the kernel killed for memory, or one
+    // restarting every minute, listed as plainly running.
+    const r = runWith('containers', [], { docker: 'if [[ "$*" == *" ps -a -q" ]]; then echo aaa111; fi' });
+    expect(r.status, r.stderr).toBe(0);
+    const inspect = r.calls.split('\n').find((l) => l.startsWith('docker inspect'));
+    expect(inspect).toContain('{{.State.OOMKilled}}');
+    expect(inspect).toContain('{{.RestartCount}}');
+    // A container with no healthcheck has no Health to read, and asking for its
+    // status outright would end the whole listing in an error.
+    expect(inspect).toContain('{{if .State.Health}}{{.State.Health.Status}}');
+  });
+});
+
+describe('media-jobs lists the video uploads that failed or are stuck', () => {
+  it('names each failed or stuck job with its stored error, and no one finished, running or unnamed', () => {
+    // Defect caught: an upload stuck since the worker died, or refused by the
+    // encoder, that nothing but hand-typed SQL shows; a job still running
+    // reported stuck; or the uploader's name leaving the host.
+    const { path } = stubTools();
+    const dbPath = join(workDir, 'jobs.db');
+    const db = createTestDb(dbPath);
+    const admin = insertMember(db, { display_name: 'Fixture Uploader' });
+    const job = (id: string, state: 'pending_upload' | 'pending_transcode' | 'processing' | 'succeeded' | 'failed', set: Record<string, string | null> = {}, at = isoHoursAgo(3)) => {
+      insertMediaJob(db, { id, admin_member_id: admin, state, created_at: at });
+      for (const [col, value] of Object.entries(set)) db.prepare(`UPDATE media_jobs SET ${col} = ? WHERE id = ?`).run(value, id);
+    };
+    job('mj-failed', 'failed', { last_error: 'encoder refused the file', caption: 'Fixture caption' });
+    job('mj-expired', 'processing', { lease_expires_at: isoHoursAgo(2) });
+    job('mj-running', 'processing', { lease_expires_at: isoDaysFromNow(1) });
+    job('mj-waiting', 'pending_transcode');
+    job('mj-queued', 'pending_transcode', {}, isoHoursAgo(0));
+    job('mj-done', 'succeeded');
+    db.close();
+    writeFileSync(join(workDir, 'bin', 'docker'), [
+      '#!/usr/bin/env bash',
+      `[[ "$*" == *"exec -T web node" ]] || exit 0`,
+      `sed "s#/app/db/footbag.db#${dbPath}#" | NODE_PATH=${JSON.stringify(join(process.cwd(), 'node_modules'))} exec ${JSON.stringify(process.execPath)}`,
+      '',
+    ].join('\n'));
+    chmodSync(join(workDir, 'bin', 'docker'), 0o755);
+    const r = spawnSync('bash', [SCRIPT, 'media-jobs'], {
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^FAILED mj-failed .*encoder refused the file/m);
+    expect(r.stdout).toMatch(/^STUCK {2}mj-expired processing/m);
+    expect(r.stdout).toMatch(/^STUCK {2}mj-waiting pending_transcode/m);
+    for (const id of ['mj-running', 'mj-queued', 'mj-done']) expect(r.stdout).not.toContain(id);
+    for (const personal of ['Fixture', admin]) expect(r.stdout + r.stderr).not.toContain(personal);
   });
 });

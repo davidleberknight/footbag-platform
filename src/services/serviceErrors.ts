@@ -41,6 +41,13 @@ export class ValidationError extends ServiceError {
   }
 }
 
+/**
+ * A ValidationError about the content of an uploaded file, which the uploader is
+ * told and can replace. A background job that meets one has nothing for an
+ * operator to act on, unlike any other ValidationError reaching it.
+ */
+export class UploadedFileRefusedError extends ValidationError {}
+
 export class NotFoundError extends ServiceError {
   constructor(message: string, details?: Record<string, unknown>) {
     super('not_found', message, details);

@@ -6,7 +6,7 @@
  * run health with the age of each job's last success, and the count of alarms
  * waiting for an administrator. It is admin-only and writes nothing.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 
@@ -371,6 +371,45 @@ describe('the admin dashboard surfaces the same health signals', () => {
     expect(res.text).toContain('scheduled jobs failed recently');
     expect(res.text).toContain('scheduled jobs have never succeeded');
     expect(res.text).toContain('One scheduled job is still marked as running.');
+  });
+
+  // The run table holds nothing about a job that has never run, so a page built
+  // from it alone shows a shorter list and no sign that anything is missing.
+  it('lists a registered job that has never run, and warns only once its first run is overdue', async () => {
+    const { JOBS } = await import('../../src/services/jobRegistry');
+    const absent = 'SYS_Purge_Audit_Entries';
+    withDb((db) => {
+      for (const job of JOBS) {
+        if (job.name !== absent) insertSystemJobRun(db, { job_name: job.name, status: 'succeeded', started_at: isoHoursAgo(0) });
+      }
+    });
+    const absentRow = (html: string) => {
+      const row = new RegExp(`<tr>\\s*<td>${absent}</td>[\\s\\S]*?</tr>`).exec(html);
+      expect(row, 'the job that has never run is missing from the table').not.toBeNull();
+      return row![0];
+    };
+    const dashboard = async () =>
+      (await request(createApp()).get('/admin').set('Cookie', adminCookie())).text;
+    const uptime = vi.spyOn(process, 'uptime');
+    try {
+      // A daily job is late two hours past its day, so 25 hours up is in time.
+      uptime.mockReturnValue(25 * 60 * 60);
+      const inTime = absentRow(await healthPage());
+      expect(inTime).toContain('Not run yet');
+      expect(inTime).not.toContain('badge-warn');
+      expect(await dashboard()).not.toContain('never succeeded');
+
+      uptime.mockReturnValue(27 * 60 * 60);
+      const late = absentRow(await healthPage());
+      expect(late).toContain('Not run yet');
+      expect(late).toContain('badge-warn');
+      const notes = await dashboard();
+      expect(notes).toContain('One scheduled job has never succeeded.');
+      // One late job is one note, not two.
+      expect(notes).not.toContain('overdue');
+    } finally {
+      uptime.mockRestore();
+    }
   });
 
   // A retired job's last row is never reaped or pruned, so counting it would

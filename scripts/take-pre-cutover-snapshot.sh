@@ -18,7 +18,7 @@
 # The snapshot is the load-bearing rollback artifact, so it must leave the
 # host: FOOTBAG_DR_BUCKET names the cross-region DR bucket and the snapshot
 # plus manifest upload to pre-flip/<snapshot-id>/ there (a path distinct from
-# the routine backup stream, so retention never ages it out; Object Lock on
+# the routine backup stream, with an expiry of its own a year on; Object Lock on
 # the bucket makes it undeletable for the retention window). A run without
 # FOOTBAG_DR_BUCKET is refused unless FOOTBAG_SNAPSHOT_LOCAL_ONLY=1 is set
 # explicitly (local rehearsals), so a cutover run can never silently produce

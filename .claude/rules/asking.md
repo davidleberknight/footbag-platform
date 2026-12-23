@@ -52,7 +52,9 @@ Before any message that puts a question to the human, do this in the turn, in or
    resolve is a genuine question, asked with each side and its source. So is a story that looks
    stale or misguided for its actor's goal, a missing success criterion, or a clash between design
    intent and user intent: name the actor and goal, each side, and a recommendation.
-   `user-intent` findings are evidence, never authority. Broad research goes to a subagent.
+   `user-intent` findings are evidence, never authority. Research across many files, where only the
+   conclusion is needed, goes to the `auditor` (code and documents) or the `researcher` (web),
+   independent questions in one message; read text you will edit or quote yourself, by line range.
    Establish what the choice actually changes before offering options.
 3. Show the settlements on one `Settled from the sources:` line, at most three, each with its
    source named in plain words.

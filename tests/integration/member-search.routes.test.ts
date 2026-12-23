@@ -372,6 +372,83 @@ describe('GET /members/<slug>?q= — member search on personal home', () => {
     expect(res.text).toContain('/members/quietlink_visible_member');
   });
 
+  // Defect caught: a searcher who spells a historical player's name exactly as
+  // the record does, or types it without capitals, is told nobody matches. The
+  // names are two of the built database's shapes: the accented capital opens a
+  // later word, or the whole name.
+  it('finds a name with a capital accented letter however its letters are cased', async () => {
+    const BetterSqlite3 = (await import('better-sqlite3')).default;
+    const db = new BetterSqlite3(dbPath);
+    insertHistoricalPerson(db, { person_id: 'person-accent-001', person_name: 'Aleksi Öhman', hof_member: 1 });
+    insertHistoricalPerson(db, { person_id: 'person-accent-002', person_name: 'Łukasz Śmigulski', hof_member: 1 });
+    insertMember(db, { slug: 'emilien_edberg', display_name: 'Émilien Édberg', real_name: 'Émilien Édberg' });
+    db.close();
+    const app = createApp();
+    const { resetRateLimitForTests } = await import('../../src/services/rateLimitService');
+    const cases: Array<[string, string]> = [
+      ['Aleksi Öhman', '/history/person-accent-001'],
+      ['aleksi öhman', '/history/person-accent-001'],
+      ['Łukasz Śmig', '/history/person-accent-002'],
+      ['łukasz śmig', '/history/person-accent-002'],
+      ['ŁUKASZ ŚMIG', '/history/person-accent-002'],
+      ['Émilien Édberg', '/members/emilien_edberg'],
+      ['émilien édberg', '/members/emilien_edberg'],
+    ];
+    for (const [q, href] of cases) {
+      resetRateLimitForTests();
+      const res = await request(app)
+        .get(`/members/${SEARCHER_SLUG}?q=${encodeURIComponent(q)}`)
+        .set('Cookie', searcherCookie());
+      expect(resultsBlock(res.text), q).toContain(`href="${href}"`);
+    }
+    resetRateLimitForTests();
+  });
+
+  // Defect caught: a member found by the name they competed under reads as
+  // holding no membership tier, Active Player status or honor, while the same
+  // member found by their own name shows them.
+  it('shows a member found by their historical name with the badges their own name shows', async () => {
+    const BetterSqlite3 = (await import('better-sqlite3')).default;
+    const db = new BetterSqlite3(dbPath);
+    insertHistoricalPerson(db, { person_id: 'person-maiden-001', person_name: 'Maidenname Tierholder' });
+    createMemberAtTier(db, {
+      id: 'mem-maiden-tier', slug: 'maiden_tier', tier: 'tier2',
+      memberOverrides: {
+        display_name: 'Wedname Tierholder', real_name: 'Wedname Tierholder',
+        historical_person_id: 'person-maiden-001', is_hof: 1, is_board: 1,
+      },
+    });
+    insertHistoricalPerson(db, { person_id: 'person-maiden-002', person_name: 'Maidenname Active' });
+    insertMember(db, {
+      id: 'mem-maiden-active', slug: 'maiden_active',
+      display_name: 'Wedname Active', real_name: 'Wedname Active', historical_person_id: 'person-maiden-002',
+    });
+    insertActivePlayerGrant(db, {
+      member_id: 'mem-maiden-active',
+      change_type: 'grant',
+      new_active_player_expires_at: '2099-09-15T12:00:00.000Z',
+      reason_code: 'official_event_attendance',
+    });
+    db.close();
+    const app = createApp();
+    const { resetRateLimitForTests } = await import('../../src/services/rateLimitService');
+    const badges = async (q: string, slug: string): Promise<string[]> => {
+      resetRateLimitForTests();
+      const res = await request(app)
+        .get(`/members/${SEARCHER_SLUG}?q=${encodeURIComponent(q)}`)
+        .set('Cookie', searcherCookie());
+      const results = resultsBlock(res.text);
+      expect(results, q).toContain(`href="/members/${slug}"`);
+      return [...results.matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].map((m) => m[1]);
+    };
+    const tierBadges = ['Member', 'Tier 2 IFPA Organizer Member', 'HoF', 'Board'];
+    expect(await badges('wedname tier', 'maiden_tier')).toEqual(tierBadges);
+    expect(await badges('maidenname tier', 'maiden_tier')).toEqual(tierBadges);
+    expect(await badges('wedname act', 'maiden_active')).toEqual(['Member', 'Active Player']);
+    expect(await badges('maidenname act', 'maiden_active')).toEqual(['Member', 'Active Player']);
+    resetRateLimitForTests();
+  });
+
   it('caps results at 20 with refine prompt when 21+ matches exist (M_Search_Members A6)', async () => {
     const app = createApp();
     const res = await request(app)

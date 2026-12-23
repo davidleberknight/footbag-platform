@@ -16,20 +16,14 @@
 
 <div class="wrapper">
 
-  <p>
-    Freestyle results are documented from 1980 onward. Unfamiliar terms are
-    explained in the <a href="/freestyle/glossary">Freestyle Glossary</a>.
-  </p>
+  <p>{{#each content.opening}}{{#if href}}<a href="{{siteHref href}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/each}}</p>
 
   {{! ── Competition Formats — what each judged format is ────────────────── }}
   <section class="content-section">
     <div class="section-heading">
       <h2>Competition Formats</h2>
     </div>
-    <p class="section-intro">
-      The judged formats you will see across documented freestyle results. Each is a
-      different test of skill, from choreographed routines to single best-trick contests.
-    </p>
+    <p class="section-intro">{{content.formatsIntro}}</p>
     <div class="records-table-wrap" tabindex="0" role="region" aria-label="Competition formats">
       <table class="data-table">
         <thead>
@@ -56,9 +50,7 @@
     <div class="section-heading">
       <h2>Most World Titles</h2>
     </div>
-    <p class="section-intro">
-      Wins at events documented as World Championships.
-    </p>
+    <p class="section-intro">{{content.worldTitlesIntro}}</p>
     <div class="records-table-wrap" tabindex="0" role="region" aria-label="Most world titles">
       <table class="data-table">
         <thead>
@@ -74,7 +66,7 @@
           <tr>
             <td class="col-rank">{{rank}}</td>
             <td>{{#if profileHref}}<a href="{{profileHref}}">{{name}}</a>{{else}}{{name}}{{/if}}</td>
-            <td class="detail-muted">{{#if country}}{{country}}{{else}}&mdash;{{/if}}</td>
+            <td class="detail-muted">{{#if country}}{{country}}{{else}}-{{/if}}</td>
             <td class="col-num">{{value}}</td>
           </tr>
           {{/each}}

@@ -206,8 +206,8 @@ export class SubscriptionAlreadyEndedError extends Error {
 
 /**
  * Raised when the provider never answered a checkout request (opening one, or
- * reading one back) within its time limit, as against answering with a refusal.
- * A caller holding a web request open has already spent that limit once, so it
+ * reading one back) or a subscription cancellation within its time limit, as
+ * against answering with a refusal. A caller holding a web request open has already spent that limit once, so it
  * should not ask the provider again.
  */
 export class PaymentProviderUnreachableError extends Error {
@@ -228,8 +228,9 @@ const STUB_LEDGER_LONG_AGO = '2000-01-01T00:00:00.000Z';
 // ── Adapter interface ────────────────────────────────────────────────────────
 
 export interface PaymentAdapter {
-  /** Both checkout creates throw PaymentProviderUnreachableError when the
-   *  provider did not answer; any refusal passes through unchanged. */
+  /** Both checkout creates, and both subscription cancels below, throw
+   *  PaymentProviderUnreachableError when the provider did not answer; any
+   *  other refusal passes through unchanged. */
   createCheckoutSession(opts: OneTimeCheckoutOpts): Promise<CheckoutSessionResult>;
   createSubscriptionCheckoutSession(opts: SubscriptionCheckoutOpts): Promise<CheckoutSessionResult>;
   constructWebhookEvent(rawBody: string | Buffer, signature: string): StripeWebhookEvent;
@@ -1780,7 +1781,7 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
     return session.payment_intent?.id ?? null;
   }
 
-  /** Runs one checkout request, naming a provider that never answered it.
+  /** Runs one provider request, naming a provider that never answered it.
    *  Stripe's client raises the same error for a timeout and a lost connection. */
   async function answered<T>(request: Promise<T>): Promise<T> {
     try {
@@ -1933,9 +1934,9 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
     async cancelSubscriptionAtPeriodEnd(stripeSubscriptionId) {
       return withClient(async (stripe) => {
         try {
-          await stripe.subscriptions.update(stripeSubscriptionId, {
+          await answered(stripe.subscriptions.update(stripeSubscriptionId, {
             cancel_at_period_end: true,
-          });
+          }));
         } catch (err) {
           if (await isSubscriptionAlreadyEndedRefusal(stripe, stripeSubscriptionId, err)) {
             throw new SubscriptionAlreadyEndedError(stripeSubscriptionId);
@@ -1948,7 +1949,7 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
     async cancelSubscriptionNow(stripeSubscriptionId) {
       return withClient(async (stripe) => {
         try {
-          await stripe.subscriptions.cancel(stripeSubscriptionId);
+          await answered(stripe.subscriptions.cancel(stripeSubscriptionId));
         } catch (err) {
           if (await isSubscriptionAlreadyEndedRefusal(stripe, stripeSubscriptionId, err)) {
             throw new SubscriptionAlreadyEndedError(stripeSubscriptionId);

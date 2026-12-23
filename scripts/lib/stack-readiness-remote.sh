@@ -75,14 +75,19 @@ stack_held_service() {
   return 0
 }
 
-# The command that clears a trip, naming this host's environment where the host
-# env file records it.
-stack_clear_command() {
+# This host's environment where the host env file records it, for a command an
+# operator is told to run.
+stack_env_name() {
   local env_name="${FOOTBAG_ENV:-}"
   if [[ -z "$env_name" && -r /srv/footbag/env ]]; then
     env_name="$(sed -n 's/^FOOTBAG_ENV=//p' /srv/footbag/env | tail -n 1)"
   fi
-  echo "bash scripts/crash-loop-host.sh --target ${env_name:-<environment>} --clear"
+  echo "${env_name:-<environment>}"
+}
+
+# The command that clears a trip.
+stack_clear_command() {
+  echo "bash scripts/crash-loop-host.sh --target $(stack_env_name) --clear"
 }
 
 # stack_wait_ready
@@ -147,24 +152,27 @@ stack_wait_ready() {
 # the stack. Every service carries restart: unless-stopped, so a container that
 # cannot come up would otherwise be restarted without limit, holding a small
 # host's CPU and memory while the site is down anyway. Stop, not down, keeps
-# each container and its log for the operator to read; the site serves the
+# each container and its log for the operator to read, unless the site service
+# itself took the containers down after its start failed, so the report names the
+# read of the shipped lines beside the read on the host; the site serves the
 # maintenance page and the container monitor keeps reporting the stack
 # unhealthy until it is fixed. Reports through closing-report-remote.sh, which
 # the caller sends ahead of this library.
 stack_stop_failed() {
-  local listing="" svc state health out="" held=""
+  local listing="" svc state health out="" held="" env_name
+  env_name="$(stack_env_name)"
   held="$(stack_held_service)"
   listing="$(timeout "$READINESS_PROBE_SECS" "${STACK_COMPOSE[@]}" \
       ps --all --format '{{.Service}} {{.State}} {{.Health}}' 2>&1 </dev/null)" || listing=""
   if [[ -z "$listing" ]]; then
-    crr_error "compose lists no containers at all after the failed start"
+    crr_error "compose lists no containers at all after the failed start; what they logged: bash scripts/search-logs.sh --target ${env_name} --problems --hours 1"
   else
     while read -r svc state health; do
       [[ -n "$svc" ]] || continue
       # Down on purpose, so not a cause of the failed start.
       [[ -n "$held" && "$svc" == "$held" ]] && continue
       if [[ "$state" != "running" || ( -n "$health" && "$health" != "healthy" ) ]]; then
-        crr_error "container ${svc} is ${state}${health:+ (${health})}; its log is in docker logs on the host"
+        crr_error "container ${svc} is ${state}${health:+ (${health})}; its log: bash scripts/host-diagnostics.sh --target ${env_name} ${svc}-logs, or once the container is gone: bash scripts/search-logs.sh --target ${env_name} --service ${svc}"
       fi
     done <<<"$listing"
   fi

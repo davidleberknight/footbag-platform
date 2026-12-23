@@ -706,9 +706,11 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
     // with every ?v= variant, and nothing of the new upload was cleared.
     expect(s3Store.has(`test-bucket/${old.s3_key_thumb}`)).toBe(false);
     expect(s3Store.has(`test-bucket/${old.s3_key_display}`)).toBe(false);
-    expect(invalidatedPaths).toContain(`/media-store/${old.s3_key_thumb}*`);
-    expect(invalidatedPaths).toContain(`/media-store/${old.s3_key_display}*`);
-    expect(invalidatedPaths.filter((p) => p.includes(now.id))).toEqual([]);
+    const cleared = (key: string): boolean => invalidatedPaths.some((p) => `/media-store/${key}`.startsWith(p.replace(/\*$/, '')));
+    expect(cleared(old.s3_key_thumb)).toBe(true);
+    expect(cleared(old.s3_key_display)).toBe(true);
+    expect(cleared(now.s3_key_thumb)).toBe(false);
+    expect(cleared(now.s3_key_display)).toBe(false);
   });
 });
 

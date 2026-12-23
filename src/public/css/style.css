@@ -421,6 +421,9 @@ main :where(hr) { margin: var(--space-xl) 0; }
 /* A section owns only the gap above it, so a closing line after the last
    section, such as a back link, takes its own block gap. */
 main :where(section) + :where(p) { margin-top: var(--space-xl); }
+/* The last block of rendered Markdown has no gap of its own, so a line after
+   it, such as a news item's event link, takes the paragraph gap. */
+main :where(.markdown-body) + :where(p) { margin-top: var(--space-md); }
 main :where(legend) { margin-bottom: var(--space-xs); }
 /* Classed lists that stack their items one under another take the same
    list-item step; a list laid out as a row or a grid spaces items by gap. */
@@ -2517,6 +2520,7 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 .form-field input[type="number"],
 .form-field input[type="url"],
 .form-field input[type="date"],
+.form-field input[type="time"],
 .form-field textarea,
 .form-field select {
   width: 100%;
@@ -6966,21 +6970,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 }
 .combo-analysis-example-what {
   margin: var(--space-sm) 0;
-}
-.combo-analysis-example-why-heading {
-  margin: var(--space-md) 0 var(--space-xs) 0;
-  font-size: 1rem;
-  font-weight: 600;
-}
-.combo-analysis-example-why {
-  margin: var(--space-xs) 0 0 var(--space-lg);
-  padding: 0;
-}
-.combo-analysis-example-why li {
-  margin: var(--space-xs) 0;
-}
-.combo-analysis-example-why li:last-child {
-  margin-bottom: 0;
 }
 .combo-analysis-cross-links {
   margin-top: var(--space-2xl);

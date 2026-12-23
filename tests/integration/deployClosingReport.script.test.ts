@@ -828,6 +828,88 @@ describe.each(HALVES)('%s lists the awslogs drop-in it changed', (half) => {
   });
 });
 
+describe.each(HALVES)('%s keeps the system journal for its set time', (half) => {
+  const DROPIN = readFileSync(join(process.cwd(), 'ops/journald/footbag.conf'), 'utf8');
+
+  /** Runs the shipped install stretch over the case's own release and host paths. */
+  const drive = (dir: string, existing: string | null, restartFails = false) => {
+    const live = join(dir, 'journald-footbag.conf');
+    if (existing !== null) writeFileSync(live, existing);
+    mkdirSync(join(dir, 'release/ops/journald'), { recursive: true });
+    writeFileSync(join(dir, 'release/ops/journald/footbag.conf'), DROPIN);
+    const r = runScript(dir, [
+      'set -euo pipefail',
+      `source ${JSON.stringify(REMOTE_REPORT_LIB)}`,
+      `install() { cp "\${@: -2:1}" "\${@: -1}"; }`,
+      `systemctl() { echo "systemctl $*"; return ${restartFails ? 1 : 0}; }`,
+      'journalctl() { echo "journalctl $*"; }',
+      `LIVE_DIR=${JSON.stringify(join(dir, 'release'))}`,
+      stretch(half, 'journald_dropin=', '# end of the journal retention')
+        .split('/etc/systemd/journald.conf.d/footbag.conf').join(live),
+      'echo REACHED',
+    ]);
+    return { ...r, live: existsSync(live) ? readFileSync(live, 'utf8') : null };
+  };
+
+  // Defect caught: sign-ins, sudo and backups older than a week gone before
+  // anybody asks, or a host rebuilt from nothing keeping its default.
+  it('installs the setting and restarts the journal only when it changed', () => {
+    for (const before of [null, 'an older setting\n']) {
+      const r = drive(world(), before);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.live).toBe(DROPIN);
+      expect(r.stdout).toContain('systemctl restart systemd-journald');
+      expect(r.stdout).toContain('journalctl --flush');
+      expect(r.stderr).not.toContain('---FOOTBAG-PROBLEM---');
+    }
+    const same = drive(world(), DROPIN);
+    expect(same.status, same.stderr).toBe(0);
+    expect(same.stdout).not.toContain('systemctl');
+  });
+
+  // Defect caught: a restart that failed recorded as done, because the file is
+  // in place, so no later deploy ever tries again.
+  it('warns when the journal did not take the setting, and leaves the next deploy to retry', () => {
+    const r = drive(world(), null, true);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('REACHED');
+    expect(r.stderr).toMatch(/^---FOOTBAG-PROBLEM--- WARN .*journal/m);
+    expect(r.live).toBeNull();
+  });
+});
+
+describe('the journal retention setting', () => {
+  const REPO = process.cwd();
+  const dropin = readFileSync(join(REPO, 'ops/journald/footbag.conf'), 'utf8');
+  const setting = (name: string) => new RegExp(`^${name}=(.*)$`, 'm').exec(dropin)?.[1];
+
+  // Defect caught: a deploy or a disk reclaim trimming the journal by age, or
+  // to less than the cap, which discards the history the setting keeps.
+  it('is persistent, ninety days, capped, and every trim stops at the same cap', () => {
+    expect(setting('Storage')).toBe('persistent');
+    expect(setting('MaxRetentionSec')).toBe('90day');
+    expect(setting('SystemMaxUse')).toBe('1G');
+    // journald deletes whole files, so a month in one file would take the
+    // newer entries in it away with the oldest.
+    expect(setting('MaxFileSec')).toBe('1day');
+    for (const rel of ['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh', 'scripts/internal/reclaim-host-disk-remote.sh', ...HALVES]) {
+      const text = readFileSync(join(REPO, rel), 'utf8');
+      const trims = [...text.matchAll(/--vacuum-\S+/g)].map((m) => m[0].replace(/['"].*$/, ''));
+      for (const t of trims) expect(t, rel).toBe(`--vacuum-size=${setting('SystemMaxUse')}`);
+    }
+  });
+
+  // Defect caught: an operator short of disk handed an ssh line with no pinned
+  // host key, no backup check and no confirmation.
+  it.each(HALVES)('%s names the reclaim script when the disk is too full', (rel) => {
+    const said = readFileSync(join(REPO, rel), 'utf8').split('\n').filter((l) => l.includes('Recommendation:'));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('bash scripts/reclaim-host-disk.sh --target');
+    expect(said[0]).toContain('--apply');
+    expect(said[0]).not.toMatch(/ssh |journalctl/);
+  });
+});
+
 describe('scripts/internal/deploy-rebuild-remote.sh stops before replacing the database', () => {
   const HALF = 'scripts/internal/deploy-rebuild-remote.sh';
 

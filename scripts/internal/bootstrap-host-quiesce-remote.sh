@@ -54,7 +54,7 @@ case "${MODE:-}" in
     echo "== Running one backup to completion"
     if ! crr_run --errors "$SYSTEMCTL_ERRORS" --warnings "$SYSTEMCTL_WARNINGS" "the last backup" -- \
         systemctl start footbag-backup.service; then
-      crr_error "the backup run failed (journalctl -u footbag-backup.service says why)."
+      crr_error "the backup run failed (on your workstation, bash scripts/host-diagnostics.sh --target <env> journal footbag-backup.service 20 says why)."
       crr_finish
     fi
     echo "---FOOTBAG-QUIESCED---"

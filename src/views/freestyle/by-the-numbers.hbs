@@ -1,7 +1,7 @@
 {{! /freestyle/by-the-numbers — histogram cards summarizing how the dictionary
     distributes across difficulty, dexterity, entry, family ending, and body
     movement. A card whose dimension a dictionary view groups by links to that
-    view and carries a Browse label; a summary-only card (dexterity, which no
+    view and carries a label naming it; a summary-only card (dexterity, which no
     view groups by) renders the same histogram with no link and no label. }}
 
 <div class="hero hero-sm">
@@ -38,7 +38,7 @@
         </span>
         {{/if}}
         {{#if footnote}}<span class="by-numbers-footnote">{{footnote}}</span>{{/if}}
-        {{#if href}}<span class="by-numbers-cta">Browse</span>
+        {{#if href}}<span class="by-numbers-cta">{{browseLabel}}</span>
       </a>{{else}}</div>{{/if}}
       {{/each}}
     </div>

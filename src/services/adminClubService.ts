@@ -31,6 +31,7 @@ import type { ActionEnding } from '../lib/actionOutcome';
 import {
   clubService,
   shapeClubMatches,
+  storedKickTimes,
   type CombineCounts,
   type ClubMatchList,
   type ClubFieldChange,
@@ -43,6 +44,10 @@ import {
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { auditHistoryHref } from './auditLogService';
 import { cleanUserText } from '../lib/textSanitizer';
+import {
+  kickTimesFormView, kickTimesHiddenFields, type KickTimesFormView, type KickTimesInput,
+} from '../lib/kickTimesForm';
+import { kickDaysPhrase, kickTimesPhrase } from '../lib/placeTime';
 import { formatDateDisplay } from './dateFormat';
 import { countrySlug, openingCountrySlug } from './countryUtils';
 import { stripStandardPrefix } from './typedTokenRules';
@@ -95,6 +100,10 @@ interface AdminClubRow {
   external_url: string | null;
   external_url_validated_at: string | null;
   external_url_quarantine_reason: string | null;
+  kick_days: string | null;
+  kick_time: string | null;
+  kick_place: string | null;
+  time_zone: string | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -161,6 +170,7 @@ export interface AdminClubRecordContent {
     region: string;
     country: string;
     externalUrl: string;
+    kick: KickTimesFormView;
     /** Without the '#club_' and country the platform owns, which do not move. */
     hashtagSlug: string;
   };
@@ -255,6 +265,10 @@ const CLUB_FIELD_LABEL: Record<string, string> = {
   city:         'City',
   region:       'Region or state',
   country:      'Country',
+  kick_days:    'Kicking days',
+  kick_time:    'Kicking time',
+  time_zone:    'Time zone',
+  kick_place:   'Kicking place',
   external_url: 'Website',
   hashtag:      'Hashtag',
 };
@@ -350,6 +364,7 @@ export interface ClubContentCorrectionInput {
   region: string;
   country: string;
   externalUrl: string;
+  kickTimes?: KickTimesInput;
 }
 
 /**
@@ -357,7 +372,7 @@ export interface ClubContentCorrectionInput {
  * co-leader's own form renders each message beside the field it belongs to.
  * This record carries one error band instead, so the messages are joined into
  * it: a band saying only that something is wrong leaves the administrator to
- * guess which of six fields it meant. A taken name is passed on whole, because
+ * guess which field it meant. A taken name is passed on whole, because
  * it carries the club that holds it and already says so in one sentence.
  */
 function flattenFieldErrors(err: unknown): never {
@@ -386,10 +401,14 @@ function duplicatesAfter(row: AdminClubRow, moved: ClubFieldChange[]): PossibleD
 }
 
 function changeRows(changed: ClubFieldChange[]): ChangeRow[] {
+  // The days are stored as a list of codes and read as the club page names them.
+  const shown = (c: ClubFieldChange, value: unknown): string => displayFieldValue(
+    c.field === 'kick_days' ? kickDaysPhrase(value as string | null) : value,
+  );
   return changed.map((c) => ({
     label:  CLUB_FIELD_LABEL[c.field] ?? c.field,
-    before: displayFieldValue(c.before),
-    after:  displayFieldValue(c.after),
+    before: shown(c, c.before),
+    after:  shown(c, c.after),
   }));
 }
 
@@ -403,6 +422,7 @@ function contentHiddenFields(
     { name: 'city',         value: input.city },
     { name: 'region',       value: input.region },
     { name: 'country',      value: input.country },
+    ...(input.kickTimes ? kickTimesHiddenFields(input.kickTimes) : []),
     { name: 'external_url', value: input.externalUrl },
     { name: 'reason',       value: reason },
   ];
@@ -750,6 +770,7 @@ export const adminClubService = {
           { label: CLUB_FIELD_LABEL['city']!,        value: row.city },
           { label: CLUB_FIELD_LABEL['region']!,      value: displayOrDash(row.region) },
           { label: CLUB_FIELD_LABEL['country']!,     value: row.country },
+          { label: 'Kicks',            value: displayOrDash(kickTimesPhrase(row, new Date())) },
           { label: CLUB_FIELD_LABEL['external_url']!, value: displayOrDash(row.external_url) },
           { label: 'Website checked',  value: dateOrDash(row.external_url_validated_at) },
           { label: 'Status',           value: STATUS_LABEL[row.status] ?? row.status },
@@ -769,6 +790,7 @@ export const adminClubService = {
           region:      row.region ?? '',
           country:     row.country,
           externalUrl: row.external_url ?? '',
+          kick:        kickTimesFormView(storedKickTimes(row)),
           hashtagSlug: hashtagPartAfterCountry(row.tag_normalized, row.country),
         },
         hashtagPrefix: `#club_${countrySlug(row.country)}_`,
@@ -808,6 +830,7 @@ export const adminClubService = {
         region:      input.region,
         country:     input.country,
         externalUrl: input.externalUrl,
+        kickTimes:   input.kickTimes,
       },
       administrator('preview', reason),
       { preview: true },
@@ -853,6 +876,7 @@ export const adminClubService = {
         region:      input.region,
         country:     input.country,
         externalUrl: input.externalUrl,
+        kickTimes:   input.kickTimes,
       },
       administrator(actorId, reason),
     ).catch(flattenFieldErrors);

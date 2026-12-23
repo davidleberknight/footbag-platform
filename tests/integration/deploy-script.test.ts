@@ -2108,7 +2108,7 @@ describe('the deploy leaves reclaim host disk without risking the running releas
   it.each(LEAVES)('%s prunes dangling images and the build cache only', (relPath) => {
     const content = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
     // Each step runs on the host as its own reported step.
-    expect(content).toContain('-- journalctl --vacuum-time=7d');
+    expect(content).toContain('-- journalctl --vacuum-size=1G');
     expect(content).toContain('-- docker image prune -f');
     expect(content).toContain('-- docker builder prune -af');
     const broad = content
@@ -4897,7 +4897,7 @@ describe.each(['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh'])('%s leave
         `  if [[ "$cmd" == 'sudo -k -S -p "" '* ]]; then IFS= read -r pass; cmd="\${cmd#sudo -k -S -p \\"\\" }"; fi`,
         '  bash -c "$cmd"',
         '}',
-        'for lib in REMOTE_REPORT_LIB ONE_OFF_GUARD LOCK_LIB PRUNE_LIB DNF_PARSER_LIB HOST_TOOL_VERSIONS_LIB HOST_VALUES_LIB RELEASE_LEDGER_LIB MIGRATION_PREFLIGHT_LIB READINESS_LIB CUTOVER_GUARD PROD_LIVE_GUARD; do printf -v "$lib" %s /dev/null; done',
+        'for lib in REMOTE_REPORT_LIB ONE_OFF_GUARD LOCK_LIB PRUNE_LIB DNF_PARSER_LIB HOST_TOOL_VERSIONS_LIB HOST_VALUES_LIB RELEASE_LEDGER_LIB MIGRATION_PREFLIGHT_LIB REDACTION_LIB READINESS_LIB CUTOVER_GUARD PROD_LIVE_GUARD; do printf -v "$lib" %s /dev/null; done',
         `REMOTE_HALF=${JSON.stringify(half)}`,
         'MIGRATION_ONE_OFF=0; FIRST_INSTALL=0',
         'send_images_to_host',

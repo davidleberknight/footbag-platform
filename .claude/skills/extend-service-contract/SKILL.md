@@ -36,7 +36,7 @@ After reading docs:
 
 ## Step 3: Architecture context
 
-Path-scoped rule files in `.claude/rules/` govern the paths the change touches. For service-contract work these are typically `service-layer.md` (ownership, shape, errors, operational errors, audit log, rate limiting, discriminated-union returns and the submitted-twice repeat check, anti-enumeration, auth-conditional shaping, file-header JSDoc) and `db-layer.md` (named statements, views, transactions, SQL conventions). Read each touched path's rule yourself (the pre-writing-code gate in root `CLAUDE.md`); do not restate them in your plan.
+Path-scoped rule files in `.claude/rules/` govern the paths the change touches. For service-contract work these are typically `service-layer.md` (ownership, shape, errors, operational errors, audit log, rate limiting, discriminated-union returns and the submitted-twice repeat check, anti-enumeration, auth-conditional shaping, file-header JSDoc) and `db-layer.md` (named statements, views, transactions, SQL conventions). Read by hand only a rule that has not loaded (the pre-writing-code gate in root `CLAUDE.md`); do not restate them in your plan.
 
 Naming:
 - Services: `{domain}Service.ts` -- camelCase, singular noun.

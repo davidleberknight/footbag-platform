@@ -1622,6 +1622,36 @@ describe('the convention gate: where the local runner may reach', () => {
     expect(res.stderr).toContain('gate_smoke invokes aws or terraform outside aws_isolated_run');
   });
 
+  // Defect caught: the terraform gate hands off to a script that has lost its
+  // isolation or its private data directory, so the offline gate loads an
+  // operator's S3 backend and calls AWS on every local run.
+  it('holds the script the terraform gate hands off to, not only the gate, to the offline rule', () => {
+    const check = 'scripts/ci/check_terraform_offline.sh';
+    const handOff = runner(plant(
+      '  export TF_DATA_DIR=/tmp/x\n  aws_isolated_run terraform validate',
+      `  bash ${check}`,
+    ));
+    const script = [
+      '#!/usr/bin/env bash',
+      'source "$(dirname "$0")/../lib/aws-isolation.sh"',
+      'aws_isolate_self "$@"',
+      'export TF_DATA_DIR=/tmp/x',
+      'terraform validate',
+      '',
+    ].join('\n');
+    const good = inFixtureRepo({ ...handOff, [check]: script });
+    expect(good.exitCode, good.stderr).toBe(0);
+    expectCheckRan(good, ISOLATION_RULE);
+
+    const live = inFixtureRepo({ ...handOff, [check]: script.replace('aws_isolate_self', '# aws_isolate_self') });
+    expect(live.exitCode).toBe(1);
+    expect(live.stderr).toContain(`${check} must call aws_isolate_self`);
+
+    const shared = inFixtureRepo({ ...handOff, [check]: script.replace('export TF_DATA_DIR', '# export TF_DATA_DIR') });
+    expect(shared.exitCode).toBe(1);
+    expect(shared.stderr).toContain('gate_terraform must init into a throwaway TF_DATA_DIR');
+  });
+
   // Defect caught: the runner's startup sweep loses its flag and deletes the test
   // databases of a second run already going, which then fails on a missing table
   // far from the cause.

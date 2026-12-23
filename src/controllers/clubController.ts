@@ -8,6 +8,7 @@ import { isAdminCaller } from '../lib/routeOwnership';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
+import { NO_KICK_TIMES, kickTimesFields, kickTimesFormView, kickTimesFrom } from '../lib/kickTimesForm';
 
 // The co-leaders' edit form on the club page. A field the form leaves out
 // stays undefined, which the service reads as "leave it as it is".
@@ -16,6 +17,7 @@ const contentEditForm = z.object({
   description: formOptionalText('Description'),
   city: formOptionalText('City'),
   region: formOptionalText('Region / State'),
+  ...kickTimesFields,
   external_url: formOptionalText('External URL'),
   confirm_different: formOptionalText('The confirmation that your club is different'),
 });
@@ -26,6 +28,7 @@ const createForm = z.object({
   city: formText('City'),
   region: formText('Region / State'),
   country: formText('Country'),
+  ...kickTimesFields,
   slug: formText('Club hashtag'),
   confirm_near_matches: formOptionalText('Whether one of the listed clubs is yours'),
 });
@@ -90,8 +93,9 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
   const answer = typed.confirm_near_matches ?? '';
   const confirmNearMatches = answer === '1';
 
+  const kickTimes = kickTimesFrom(typed) ?? NO_KICK_TIMES;
   const club = {
-    name, description, city, region, country, slug, confirmNearMatches,
+    name, description, city, region, country, slug, kickTimes, confirmNearMatches,
     adoptRecordId: confirmNearMatches || answer === '' ? undefined : answer,
   };
 
@@ -109,6 +113,7 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
       fieldErrors,
       club,
       countryOptions: clubService.countryOptions(country),
+      kick: kickTimesFormView(kickTimes),
       ...extra,
     });
   };
@@ -252,6 +257,7 @@ export const clubController = {
           city:        fields.city,
           region:      fields.region,
           externalUrl: fields.external_url,
+          kickTimes:   kickTimesFrom(fields),
         },
         req.user!.userId,
         { confirmDifferent: fields.confirm_different === '1' },
@@ -291,6 +297,7 @@ export const clubController = {
       cancelHref: '/clubs',
       club: { name: '', description: '', city: '', region: '', country: '', slug: '' },
       countryOptions: clubService.countryOptions(''),
+      kick: kickTimesFormView(NO_KICK_TIMES),
     });
   },
 
@@ -300,7 +307,7 @@ export const clubController = {
    * a refused photo leaves the club created and the message says so.
    */
   postCreate(req: Request, res: Response, next: NextFunction): void {
-    readCoverForm(req, { isAdmin: isAdminCaller(req), maxTextFields: 20 }, (form) => {
+    readCoverForm(req, { isAdmin: isAdminCaller(req), maxTextFields: 30 }, (form) => {
       createClubFrom(req, res, form).catch((err: unknown) => handleControllerError(err, res, next, 'clubs controller'));
     }, (err) => next(err));
   },

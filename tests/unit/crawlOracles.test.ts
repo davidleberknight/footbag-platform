@@ -475,6 +475,25 @@ describe('crawler core', () => {
     expect([...result.visited].sort()).toEqual(['/', '/a', '/b']);
   });
 
+  it('reports a link that takes two redirects, and not one hop, an off-site hop or an unlinked address', async () => {
+    const fetcher = fakeSite({
+      '/': html(
+        '<a href="/two">two hops</a><a href="/one">one hop</a><a href="/forum-old">forum</a>'
+        + '<form method="POST" action="/save"><button>Save</button></form>',
+      ),
+      '/two': status(302, '/two-b'),
+      '/two-b': status(301, '/end'),
+      '/one': status(302, '/end'),
+      '/forum-old': status(302, '/forum'),
+      '/forum': status(302, 'https://modified.in/forum'),
+      '/saved': status(302, '/saved-b'),
+      '/saved-b': status(302, '/end'),
+      '/end': html('<p>end</p>'),
+    }, { '/save': status(303, '/saved') });
+    const result = await crawl({ ...BASE, persona: MEMBER, fetcher });
+    expect(result.findings.map((f) => [f.oracle, f.url, f.via])).toEqual([['redirect-chain', '/two', '/']]);
+  });
+
   it('reports a capped walk instead of passing on the pages it never reached', async () => {
     const fetcher = fakeSite({ '/': html('<a href="/a">a</a>'), '/a': html('<a href="/b">b</a>'), '/b': html('') });
     const result = await crawl({ ...BASE, maxPages: 2, persona: MEMBER, fetcher });

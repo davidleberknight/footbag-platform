@@ -29,6 +29,10 @@
       <dd>
         {{formatLocation content.club.city content.club.region content.club.country}}
       </dd>
+      {{#if content.club.kicks}}
+      <dt>Kicks</dt>
+      <dd id="club-kicks">{{content.club.kicks}}</dd>
+      {{/if}}
       {{#if content.club.externalUrl}}
       <dt>Website</dt>
       <dd>{{{externalLink content.club.externalUrl class="club-external-link"}}}</dd>
@@ -87,6 +91,7 @@
         <div class="form-field">
           <p>Country: {{content.club.editForm.values.country}}</p>
         </div>
+        {{> kick-times-fields kick=content.club.editForm.kick errors=content.club.editForm.errors}}
         <div class="form-field">
           <label for="club_external_url">External URL (verified before it appears publicly; leave blank to remove)</label>
           <input id="club_external_url" name="external_url" maxlength="2048" value="{{content.club.editForm.values.externalUrl}}" />

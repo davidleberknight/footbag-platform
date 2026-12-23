@@ -5,14 +5,14 @@
  * retention window. A delivered row ages from its send time; a dead-lettered
  * row ages from its last attempt, since a failure nobody reviewed in a full
  * window will not be reviewed later. Copies inside the window survive, and so
- * do rows the send worker still owns (pending, failed) and rows parked for
- * manual review, which are unresolved questions about whether a real person
- * received the message rather than history to age out.
+ * do rows the send worker still owns (pending, failed). A row parked for manual
+ * review is an unresolved question about whether a real person received the
+ * message, so it stays until an administrator reviews it and ages from then.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
-import { insertOutboxEmail, type OutboxEmailOverrides } from '../fixtures/factories';
+import { insertOutboxEmail, insertSesEvent, insertSystemConfig, type OutboxEmailOverrides } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4073');
 
@@ -102,5 +102,75 @@ describe('outbound copy cleanup', () => {
     expect(result.outboxCopies.deliveredDeleted).toBe(0);
     expect(result.outboxCopies.deadLetterDeleted).toBe(0);
     expect(remainingIds()).toHaveLength(7);
+  });
+
+  // Defect caught: a member's address and message text outlives the review that
+  // settled them, or a parked message nobody has looked at is deleted before an
+  // administrator ever sees it.
+  it('deletes a parked message a full window after its review, and never an unreviewed one', async () => {
+    const seed = new BetterSqlite3(dbPath);
+    const parked = (id: string, reviewedAt: string | null) => insertOutboxEmail(seed, {
+      id, status: 'manual_review', recipient_email: `${id}@example.test`,
+      created_at: '2025-01-01T00:00:00.000Z', last_attempt_at: '2025-01-01T00:00:00.000Z',
+      reviewed_at: reviewedAt,
+    });
+    parked('ob-parked-unreviewed', null);
+    parked('ob-parked-just-before', '2026-03-02T23:59:59.000Z');
+    parked('ob-parked-just-after', '2026-03-03T00:00:01.000Z');
+    // The provider's own report about the deleted message outlives it.
+    insertSesEvent(seed, { message_id: 'fb-parked', outbox_email_id: 'ob-parked-just-before' });
+    seed.close();
+
+    const result = await operationsPlatformService.runPiiPurgeScan({ now: NOW });
+    expect(result.outboxCopies.errors).toHaveLength(0);
+    expect(result.outboxCopies.reviewedDeleted).toBe(1);
+    expect(remainingIds().filter((id) => id.startsWith('ob-parked')))
+      .toEqual(['ob-parked-just-after', 'ob-parked-unreviewed']);
+
+    const probe = new BetterSqlite3(dbPath, { readonly: true });
+    const event = probe.prepare("SELECT outbox_email_id FROM ses_events WHERE message_id = 'fb-parked'").get();
+    const run = probe.prepare(
+      "SELECT COUNT(*) AS n FROM system_job_runs WHERE job_name = 'SYS_Cleanup_Soft_Deleted_Records' AND status <> 'succeeded'",
+    ).get();
+    probe.close();
+    expect(event).toEqual({ outbox_email_id: null });
+    expect(run).toEqual({ n: 0 });
+  });
+
+  // Defect caught: reviewing a message that failed for good restarts its clock,
+  // so the recipient's address and the message are held for a second window.
+  it('ages a dead-lettered message from its last attempt even when it was reviewed since', async () => {
+    const seed = new BetterSqlite3(dbPath);
+    insertOutboxEmail(seed, {
+      id: 'ob-dead-reviewed', status: 'dead_letter', recipient_email: 'ob-dead-reviewed@example.test',
+      created_at: '2026-01-01T00:00:00.000Z', last_attempt_at: '2026-01-09T00:00:00.000Z',
+      reviewed_at: '2026-05-20T00:00:00.000Z',
+    });
+    seed.close();
+
+    const result = await operationsPlatformService.runPiiPurgeScan({ now: NOW });
+    expect(result.outboxCopies.deadLetterDeleted).toBe(1);
+    expect(remainingIds()).not.toContain('ob-dead-reviewed');
+  });
+
+  // Defect caught: an administrator lengthens how long sent copies are kept, and
+  // the cleanup goes on deleting them at the old age.
+  it('keeps every kind of copy for as long as the administrators set', async () => {
+    const seed = new BetterSqlite3(dbPath);
+    insertSystemConfig(seed, {
+      config_key: 'outbox_retention_days', value_json: '200', created_at: '2026-05-30T00:00:00.000Z',
+    });
+    const aged = '2026-01-10T00:00:00.000Z';
+    const copy = (id: string, o: Partial<OutboxEmailOverrides>) => insertOutboxEmail(seed, {
+      id, recipient_email: `${id}@example.test`, created_at: '2026-01-01T00:00:00.000Z', ...o,
+    });
+    copy('ob-kept-sent', { status: 'sent', sent_at: aged });
+    copy('ob-kept-dead', { status: 'dead_letter', last_attempt_at: aged });
+    copy('ob-kept-reviewed', { status: 'manual_review', reviewed_at: aged });
+    seed.close();
+
+    await operationsPlatformService.runPiiPurgeScan({ now: NOW });
+    expect(remainingIds().filter((id) => id.startsWith('ob-kept')))
+      .toEqual(['ob-kept-dead', 'ob-kept-reviewed', 'ob-kept-sent']);
   });
 });

@@ -132,8 +132,6 @@ combo-analysis-example-diagram
 combo-analysis-example-heading
 combo-analysis-example-total
 combo-analysis-example-what
-combo-analysis-example-why
-combo-analysis-example-why-heading
 combo-analysis-worked-example
 combo-analysis-worked-examples
 content-section

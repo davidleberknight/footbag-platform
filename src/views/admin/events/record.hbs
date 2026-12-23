@@ -39,7 +39,7 @@
       <summary>Correct the Event's Details</summary>
       <p class="fs-sm">The event's organizers are the ordinary path for these fields. Every value is held to the rules their own form applies.</p>
       <form method="POST" action="{{content.detailsAction}}" class="form-block">
-        {{> event-details-fields values=content.values countryOptions=content.countryOptions showFees=true canEditFees=true}}
+        {{> event-details-fields values=content.values countryOptions=content.countryOptions timeZoneOptions=content.timeZoneOptions showRegistrationOptions=true showFees=true canEditFees=true}}
         {{#if content.sanctionOptions}}
           <div class="form-field">
             <label for="sanction_state">IFPA sanction</label>

@@ -186,6 +186,7 @@ describe('host-diagnostics.sh — the shape of the run', () => {
   const PASSWORD = 'fixture-sudo-password';
   const DIAGNOSTICS = readFileSync(join(process.cwd(), 'scripts/internal/host-diagnostics-remote.sh'), 'utf-8');
   const REPORT_LIB = readFileSync(join(process.cwd(), 'scripts/lib/closing-report-remote.sh'), 'utf-8');
+  const REDACT_LIB = readFileSync(join(process.cwd(), 'scripts/lib/log-redaction-remote.sh'), 'utf-8');
 
   /**
    * A stand-in host that records the one session the script opens: its argv
@@ -234,7 +235,7 @@ describe('host-diagnostics.sh — the shape of the run', () => {
     const argv = readFileSync(host.argv, 'utf-8');
     expect(argv).not.toContain(PASSWORD);
     expect(argv).toMatch(/sudo -k -S -p '' bash -s\n$/);
-    expect(readFileSync(host.stream, 'utf-8')).toBe(`${PASSWORD}\nset --\n${REPORT_LIB}${DIAGNOSTICS}`);
+    expect(readFileSync(host.stream, 'utf-8')).toBe(`${PASSWORD}\nset --\n${REPORT_LIB}${REDACT_LIB}${DIAGNOSTICS}`);
     expect(existsSync(host.scp)).toBe(false);
   });
 

@@ -1161,6 +1161,8 @@ if [[ "$MODE" == "delete-old" ]]; then
     fi
     echo "  Lightsail deletes the old instance's automatic snapshots with it. The manual"
     echo "  snapshot ${REC_NAME} taken before the restore is kept."
+    echo "  Thirty days after the restore is proven, scripts/prune-host-snapshots.sh"
+    echo "  deletes the manual ones."
     echo "  This cannot be undone."
     echo ""
     confirm_from_tty "Type 'APPLY' to delete ${OLD}: " "APPLY" || die "not confirmed; nothing was deleted"

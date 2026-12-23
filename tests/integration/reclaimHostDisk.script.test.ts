@@ -3,7 +3,7 @@
  * root-side body.
  *
  * What these pin: a report-only run removes nothing; an applied run removes
- * exactly the journal past seven days, dangling images, the build cache and the
+ * exactly the journal past its size cap, dangling images, the build cache and the
  * set-aside database copies past seven days, and never a tagged image, a
  * container or the live database; a step that fails is reported with the
  * tool's own line while the rest still run; and the operator half refuses a
@@ -37,8 +37,8 @@ const NOW_EPOCH = '1796731200';
 const OLD = 'footbag.db.pre-restore.20261120T120000Z';
 const OLD_MIGRATION = 'footbag.db.pre-migration.20261101T000000Z';
 const RECENT = 'footbag.db.pre-migration.20261206T120000Z';
-// The newest restore copy, which the prune keeps whatever its age; its
-// presence is what lets the older one above go.
+// The newest restore copy, which the prune keeps for thirty days; its presence
+// is what lets the older one above go after seven.
 const RECENT_RESTORE = 'footbag.db.pre-restore.20261205T120000Z';
 const LIVE = ['footbag.db', 'footbag.db-wal', 'footbag.db-shm'];
 
@@ -125,7 +125,7 @@ describe('the root-side body', () => {
     expect(calls()).toEqual([
       'docker system df',
       'journalctl --disk-usage',
-      'journalctl --vacuum-time=7d',
+      'journalctl --vacuum-size=1G',
       'docker image prune -f',
       'docker builder prune -af',
     ]);

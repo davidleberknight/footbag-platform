@@ -122,9 +122,9 @@ if ! out="$(systemctl start footbag-restore-test.service 2>&1)"; then
   test_status="$(systemctl show --property=ExecMainStatus --value footbag-restore-test.service 2>&1)" \
     || test_status="unread: ${test_status##*$'\n'}"
   if [[ "$test_status" == 1 ]]; then
-    crr_warn "the first restore test did not pass (${out##*$'\n'}); its reason is in journalctl -u footbag-restore-test.service. Re-run this install once the DR bucket holds today's backups."
+    crr_warn "the first restore test did not pass (${out##*$'\n'}); on your workstation, bash scripts/host-diagnostics.sh --target <env> journal footbag-restore-test.service 20 says why. Re-run this install once the DR bucket holds today's backups."
   else
-    crr_error "the first restore test could not run (exit status ${test_status:-unknown}: ${out##*$'\n'}); its reason is in journalctl -u footbag-restore-test.service. Status 127 means /srv/footbag/scripts/restore-test.sh is not on the host: deploy, then re-run this install."
+    crr_error "the first restore test could not run (exit status ${test_status:-unknown}: ${out##*$'\n'}); on your workstation, bash scripts/host-diagnostics.sh --target <env> journal footbag-restore-test.service 20 says why. Status 127 means /srv/footbag/scripts/restore-test.sh is not on the host: deploy, then re-run this install."
   fi
 fi
 crr_finish

@@ -105,11 +105,11 @@ describe('the family view shows one family at a time', () => {
     ]);
   });
 
-  // Defect caught: the family heading links to the filtered ADD dictionary
-  // instead of the page the reader is on, so copying it gives the wrong page.
-  it('links the family heading to the family\'s own address', async () => {
+  // Defect caught: the family heading links to the filtered ADD dictionary, or
+  // back to the view the reader is on, instead of the family's own page.
+  it('links the family heading to the family\'s own page', async () => {
     const res = await getPage(MIRAGE_PAGE);
-    expect(res.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=mirage">Mirage Family<\/a><\/h2>/);
+    expect(res.text).toContain('<h2><a href="/freestyle/families/mirage">Mirage Family</a></h2>');
   });
 
   // Defect caught: the cut scaffolding comes back (the in-page jump index, the

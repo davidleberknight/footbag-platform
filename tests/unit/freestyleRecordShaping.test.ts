@@ -132,6 +132,30 @@ describe('shapeFreestyleRecord', () => {
   });
 });
 
+// The dictionary's names, by the trick's own slug.
+describe('the trick name a record shows', () => {
+  const names = (slug: string) => ({
+    around_the_world: 'Around the World',
+    rev_whirl:        'Reverse Whirl',
+  } as Record<string, string>)[slug] ?? null;
+  const shown = (trick_name: string, extra: Partial<FreestyleRecordRow> = {}) =>
+    shapeFreestyleRecord(makeRow({ trick_name, ...extra }), undefined, undefined, names).trickName;
+
+  // Defect caught: a record table and the trick's own page name one trick two ways.
+  it('reads as the trick page does when the record uses the trick\'s own name', () => {
+    expect(shown('Around The World')).toBe('Around the World');
+    expect(shown('Rev Whirl')).toBe('Reverse Whirl');
+    expect(shown('Rev Whirl (ss)')).toBe('Reverse Whirl (ss)');
+  });
+
+  // Defect caught: a record's own name replaced by one it was not filed under.
+  it('stays as recorded for any other name', () => {
+    expect(shown('2-Bag Juggle')).toBe('2-Bag Juggle');
+    expect(shown('Unique Fearless')).toBe('Unique Fearless');
+    expect(shown('Rev Whirl', { curator_review_note: 'Not yet settled.' })).toBe('Rev Whirl');
+  });
+});
+
 describe('slugToHashtag', () => {
   it('converts hyphens to underscores for compound slugs', () => {
     expect(slugToHashtag('double-legover')).toBe('#double_legover');

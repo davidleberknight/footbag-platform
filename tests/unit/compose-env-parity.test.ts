@@ -518,6 +518,31 @@ describe('docker-compose.prod.yml structural invariants', () => {
     }
   });
 
+  it('every service ships its log to its CloudWatch group, each on a stream of its own', () => {
+    // Defect caught: a container whose log stays on the host, where no alarm
+    // reads it and it is lost with the instance; or two containers writing one
+    // stream, so an operator cannot tell which of them failed.
+    const overlay = loadCompose('docker/docker-compose.prod.yml');
+    const shipsTo = (group: string, stream: string) => ({
+      driver: 'awslogs',
+      options: {
+        'awslogs-region': '${AWS_REGION}',
+        'awslogs-group': `/footbag/\${FOOTBAG_ENV}/${group}`,
+        'awslogs-create-group': 'false',
+        'awslogs-stream': stream,
+      },
+    });
+    const logging = Object.fromEntries(
+      Object.entries(overlay.services).map(([name, service]) => [name, (service as { logging?: unknown }).logging]),
+    );
+    expect(logging).toEqual({
+      nginx: shipsTo('nginx', 'nginx'),
+      web: shipsTo('app', 'web'),
+      worker: shipsTo('app', 'worker'),
+      image: shipsTo('app', 'image'),
+    });
+  });
+
   // Long-term contract: the image container holds NO AWS credentials. The
   // from-storage video transcode route receives presigned GET + PUT URLs
   // from the web container and uses fetch() against those opaque URLs.

@@ -1,7 +1,7 @@
 {{! Partial: nav-links
-    Context: an array of { href, section, label, isActive } objects.
+    Context: an array of { href, section, label, isActive, isExternal } objects.
     Used by: layouts/main.hbs (header and footer). }}
 
 {{#each this}}
-  <a href="{{href}}"{{#if isActive}} class="active"{{/if}}>{{label}}</a>
+  {{#if isExternal}}{{{externalLink href label=label}}}{{else}}<a href="{{href}}"{{#if isActive}} class="active"{{/if}}>{{label}}</a>{{/if}}
 {{/each}}

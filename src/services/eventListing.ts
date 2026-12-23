@@ -18,6 +18,7 @@
  * and news services all use it without importing each other.
  */
 import { formatDateRange } from '../lib/handlebarsHelpers';
+import { dateInZone } from '../lib/placeTime';
 import { personLocation } from './countryUtils';
 import type { DatedItemMeta, DatedItemView } from '../types/datedItem';
 import type { RegistrationType } from './eventRegistrationSettlement';
@@ -69,13 +70,21 @@ export function registrationCutoff(event: { registration_deadline: string | null
   return event.registration_deadline ?? event.start_date;
 }
 
+/**
+ * Whether registration can be taken at a moment, given as a full timestamp. The
+ * cutoff day lasts until midnight where the event is, or UTC midnight when the
+ * event names no time zone.
+ */
 export function isRegistrationOpen(
-  event: { status: string; registration_status: string; registration_deadline: string | null; start_date: string },
-  todayIso: string,
+  event: {
+    status: string; registration_status: string; registration_deadline: string | null; start_date: string;
+    time_zone: string | null;
+  },
+  nowIso: string,
 ): boolean {
   return event.status === 'reg_open'
     && event.registration_status === 'open'
-    && todayIso.slice(0, 10) <= registrationCutoff(event);
+    && dateInZone(new Date(nowIso), event.time_zone) <= registrationCutoff(event);
 }
 
 /**
@@ -100,6 +109,7 @@ export interface EventStatusRow {
   registration_status: string;
   registration_deadline: string | null;
   start_date: string;
+  time_zone: string | null;
   is_attendee_registration_open: number;
   competitor_fee_cents: number | null;
   attendee_fee_cents: number | null;

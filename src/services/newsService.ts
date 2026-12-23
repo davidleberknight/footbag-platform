@@ -186,6 +186,7 @@ export interface PublicNewsItemRow extends NewsItemRow {
   event_status: string | null;
   event_registration_status: string | null;
   event_registration_deadline: string | null;
+  event_time_zone: string | null;
   event_host_club: string | null;
   payment_enabled: number | null;
   competitor_fee_cents: number | null;
@@ -321,6 +322,7 @@ export function toNewsDatedItem(
         registration_status: row.event_registration_status ?? '',
         registration_deadline: row.event_registration_deadline,
         start_date: row.event_start_date,
+        time_zone: row.event_time_zone,
         is_attendee_registration_open: row.is_attendee_registration_open ?? 0,
         competitor_fee_cents: row.competitor_fee_cents,
         attendee_fee_cents: row.attendee_fee_cents,

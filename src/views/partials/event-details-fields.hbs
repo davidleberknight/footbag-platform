@@ -28,6 +28,30 @@
 </div>
 
 <div class="form-field">
+  <label for="start_time">Start time <span class="text-muted">(optional)</span></label>
+  <input type="time" id="start_time" name="start_time" value="{{values.startTime}}" />
+  <small class="form-hint">Local time where the event is held. The start time is for the first day and the end time for the last day. Put each day's schedule in the description.</small>
+  {{#if fieldErrors.start_time}}<p class="form-field-error" role="alert">{{fieldErrors.start_time}}</p>{{/if}}
+</div>
+
+<div class="form-field">
+  <label for="end_time">End time <span class="text-muted">(optional)</span></label>
+  <input type="time" id="end_time" name="end_time" value="{{values.endTime}}" />
+  {{#if fieldErrors.end_time}}<p class="form-field-error" role="alert">{{fieldErrors.end_time}}</p>{{/if}}
+</div>
+
+<div class="form-field">
+  <label for="time_zone">Time zone</label>
+  <select id="time_zone" name="time_zone">
+    <option value="">Select a time zone</option>
+    {{#each timeZoneOptions}}
+      <option value="{{this.value}}"{{#if this.selected}} selected{{/if}}>{{this.label}}</option>
+    {{/each}}
+  </select>
+  {{#if fieldErrors.time_zone}}<p class="form-field-error" role="alert">{{fieldErrors.time_zone}}</p>{{/if}}
+</div>
+
+<div class="form-field">
   <label for="city">City</label>
   <input type="text" id="city" name="city" value="{{values.city}}" required />
   {{#if fieldErrors.city}}<p class="form-field-error" role="alert">{{fieldErrors.city}}</p>{{/if}}

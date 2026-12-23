@@ -91,7 +91,8 @@ import {
 import { trickDisplayName } from '../lib/trickDisplayName';
 import { toTitleCase } from '../lib/titleCase';
 import { fitsHeroLine } from '../lib/heroLine';
-import { buildActiveTrickAddsLookup, buildActiveTrickSlugResolver } from './freestyleResolvableSlugs';
+import { FORUM_URL } from '../lib/forumUrl';
+import { buildActiveTrickAddsLookup, buildActiveTrickNameLookup, buildActiveTrickSlugResolver } from './freestyleResolvableSlugs';
 import {
   NotationDisplay,
   shapeNotationDisplay,
@@ -145,7 +146,6 @@ import { isCoreTrick } from './coreTrickRegistry';
 import {
   HISTORY_NARRATIVE,
   type HistoryNarrative,
-  type HistoryNarrativeSource,
 } from '../content/freestyleHistoryNarrative';
 import { loadSiteVideo, loadSiteVideoMedia } from './siteMediaService';
 import { glossaryTerms, type GlossaryTermRecord } from './freestyleGlossaryRegistry';
@@ -566,6 +566,8 @@ export interface FreestyleByNumbersCard {
   // whose dimension no view groups by, which renders without a link or a
   // Browse label.
   href: string | null;
+  // Names the view the card opens; null exactly when href is null.
+  browseLabel: string | null;
   footnote: string | null;
   bars: FreestyleByNumbersBar[];
 }
@@ -624,7 +626,7 @@ function buildFreestyleByNumbers(
   // Bar width AND percent are both a share of the dictionary total N (not of the
   // largest row), so every card is directly comparable.
   const bar = (label: string, count: number): FreestyleByNumbersBar => ({
-    label: label.replace(/[-_]/g, ' '),
+    label: toTitleCase(label.replace(/[-_]/g, ' ')),
     count,
     percent: Math.round((count / N) * 100),
     widthBucket: Math.min(100, Math.max(5, Math.round(((count / N) * 100) / 5) * 5)),
@@ -686,27 +688,27 @@ function buildFreestyleByNumbers(
   const unknownDex = dex.get('Unknown') ?? 0;
   const cards: FreestyleByNumbersCard[] = [
     { key: 'difficulty', eyebrow: 'How many scoring elements do tricks have?', title: 'ADD',
-      href: '/freestyle/tricks?view=add', footnote: null, bars: ordered(add, ['1', '2', '3', '4', '5', '6', '7', '8']) },
+      href: '/freestyle/tricks?view=add', browseLabel: 'Browse by ADD', footnote: null, bars: ordered(add, ['1', '2', '3', '4', '5', '6', '7', '8']) },
     // Summary-only: no dictionary view groups tricks by dex count, so this card
     // carries no link. No "Unknown" bar: a trick with no notation has no
     // countable dex, and the page note carries the pending-notation count. The
     // count is of [DEX] tokens in the notation, so a set's own dexes are
     // included, which the footnote says.
     { key: 'dexterity', eyebrow: 'How many dexes do tricks have?', title: 'Dexterity',
-      href: null, footnote: 'Dex counts include dexes contributed by the set, as written in the trick notation.',
+      href: null, browseLabel: null, footnote: 'Dex counts include dexes contributed by the set, as written in the trick notation.',
       bars: ordered(dex, ['0', '1', '2', '3+']) },
     // "Entry elements" by design: this chart counts what a trick begins with
     // as a functional category (catch surfaces, launch sets, and the entry
     // operators paradox and symposium together), deliberately not the
     // set/modifier taxonomy, whose authority stays in operatorReference.
     { key: 'entry', eyebrow: 'How do tricks begin?', title: 'Entry Elements',
-      href: '/freestyle/tricks?view=modifier', footnote: null, bars: top(entry, 20) },
+      href: '/freestyle/tricks?view=modifier', browseLabel: 'Browse by Modifier', footnote: null, bars: top(entry, 20) },
     { key: 'terminal', eyebrow: 'How do tricks finish?', title: 'Family Endings',
-      href: '/freestyle/tricks?view=family', footnote: null, bars: histTop(familyHistogram, 20) },
+      href: '/freestyle/tricks?view=family', browseLabel: 'Browse by Family', footnote: null, bars: histTop(familyHistogram, 20) },
     // The body-movement bars are modifiers, so the modifier view is where
     // each one's tricks are listed.
     { key: 'body', eyebrow: 'What body movements shape tricks?', title: 'Body Movements',
-      href: '/freestyle/tricks?view=modifier', footnote: null, bars: top(bodyMods, 10) },
+      href: '/freestyle/tricks?view=modifier', browseLabel: 'Browse by Modifier', footnote: null, bars: top(bodyMods, 10) },
   ];
 
   // Name the universe precisely: N is the browsable dictionary-trick total (the
@@ -789,22 +791,6 @@ function resolveStartNextStep(step: StartNextStepSource): StartNextStep {
     name:   step.name,
     lesson: step.lesson,
     href:   'familySlug' in step ? familyPageHref(step.familySlug) : step.href,
-  };
-}
-
-// The history narrative with each family link resolved; a family link whose
-// family has no page is left out.
-function resolveHistoryNarrative(source: HistoryNarrativeSource): HistoryNarrative {
-  return {
-    ...source,
-    sections: source.sections.map(section => ({
-      ...section,
-      links: section.links?.flatMap(link => {
-        if (!('familySlug' in link)) return [link];
-        const href = familyPageHref(link.familySlug);
-        return href === null ? [] : [{ label: link.label, href }];
-      }),
-    })),
   };
 }
 
@@ -2077,7 +2063,7 @@ export interface DictionaryLandingOnboarding {
 export interface FreestyleFamilyGroup {
   familySlug: string;
   familyName: string;         // capitalized family name (e.g. "Whirl")
-  familyHref: string;         // the family's own page in the family view
+  familyHref: string | null;  // the family's own page; null when it has none
   members: FreestyleTrickIndexRow[];
   // Shared symbolic trick cards, with anchor-first ordering.
   // Anchor = the family's base trick (slug === familySlug) when present.
@@ -2168,6 +2154,10 @@ export interface FreestyleMilestoneEntry {
 }
 
 export interface FreestyleCompetitionContent {
+  /** The opening paragraph, as text and link segments. */
+  opening:           { text: string; href?: string }[];
+  formatsIntro:      string;
+  worldTitlesIntro:  string;
   formats:           FreestyleFormatViewModel[];
   worldChampions:    FreestyleMilestoneEntry[];
   dataNote:          string;
@@ -2622,6 +2612,8 @@ export interface FreestyleObservationalContent {
   isEmpty:             boolean;
   /** The archived footbag.org move list; null when the deployment has no archive. */
   moveListArchiveHref: string | null;
+  /** The community forum, on another site. */
+  forumHref:           string;
 }
 
 // Internal (admin) Emerging Vocabulary workbench: the James decision packet
@@ -2803,6 +2795,7 @@ export interface ModifierStubContent {
 function groupByType(rows: FreestyleRecordRow[]): FreestyleRecordGroup[] {
   const resolveActiveSlug = buildActiveTrickSlugResolver();
   const trickAdds = buildActiveTrickAddsLookup();
+  const trickNames = buildActiveTrickNameLookup();
   const groupMap = new Map<string, FreestyleRecordRow[]>();
   for (const row of rows) {
     const bucket = groupMap.get(row.record_type) ?? [];
@@ -2812,7 +2805,7 @@ function groupByType(rows: FreestyleRecordRow[]): FreestyleRecordGroup[] {
   return Array.from(groupMap.entries()).map(([recordType, typeRows]) => ({
     recordType,
     label:   labelForType(recordType),
-    records: typeRows.map(r => shapeFreestyleRecord(r, resolveActiveSlug, trickAdds)),
+    records: typeRows.map(r => shapeFreestyleRecord(r, resolveActiveSlug, trickAdds, trickNames)),
   }));
 }
 
@@ -4430,7 +4423,7 @@ function buildFamilyGroup(
   return {
     familySlug,
     familyName,
-    familyHref: familyViewHref(familySlug),
+    familyHref: familyPageHref(familySlug),
     members,
     cards,
     crossLink: familyCrossLink(familySlug),
@@ -4788,6 +4781,9 @@ export interface TrickStructuralFact {
 
 export interface TrickStructuralFacts {
   familyBase:      TrickStructuralFact | null;
+  // The trick's linked operators, split by what the registry says each one is,
+  // so a set is never labelled a modifier.
+  sets:            readonly TrickStructuralFact[];
   modifiers:       readonly TrickStructuralFact[];
   // The dex count as display words ("No dexes", "1 dex", "3 dexes"); null when
   // the trick has no notation to count. No explanatory note: the execution
@@ -4822,14 +4818,15 @@ function buildStructuralFacts(
     };
   }
 
-  // Modifier(s) — deduped by slug (a modifier can appear at multiple orders).
+  // Set(s) and modifier(s) — deduped by slug (one can appear at multiple orders).
   // Note = the beginner one-liner when one is known for the operator.
   const seenMod = new Set<string>();
+  const sets: TrickStructuralFact[] = [];
   const modifiers: TrickStructuralFact[] = [];
   for (const link of modifierLinks) {
     if (seenMod.has(link.slug)) continue;
     seenMod.add(link.slug);
-    modifiers.push({
+    (link.type === 'set' ? sets : modifiers).push({
       name: operatorTitleCase(link.slug),
       slug: link.slug,
       href: modifierPageHref(link.slug),
@@ -4840,8 +4837,8 @@ function buildStructuralFacts(
   const dexes = countNotatedDexes(row);
   const dexterity = dexes === null ? null : dexCountLabel(dexes);
 
-  const hasAny = !!familyBase || modifiers.length > 0 || dexterity !== null;
-  return { familyBase, modifiers, dexterity, hasAny };
+  const hasAny = !!familyBase || sets.length > 0 || modifiers.length > 0 || dexterity !== null;
+  return { familyBase, sets, modifiers, dexterity, hasAny };
 }
 
 // Fallback modifier links for the structural-fact block when a trick has no DB
@@ -5689,18 +5686,20 @@ export const freestyleService = {
             cur = next && next !== cur ? next : null;
           }
           const thisName = trickDisplayName(dictRow.canonical_name);
-          const hasBuildPath = !!(thisMods.length && ancestors.length);
+          const hasBuildPath = !!(addedMods.length && ancestors.length);
           return {
-            // Suppress the parent-delta line when a build path is shown: the
-            // build path already lists every operator, so a "Compared with X,
-            // this adds Y and Z" line would only repeat that same modifier list.
+            // The path adds only what this trick adds to its parent: the chain
+            // already names the parent, and with it the operators the parent
+            // carries. Suppress the parent-delta line when a build path is
+            // shown: a "Compared with X, this adds Y and Z" line would only
+            // repeat that same modifier list.
             // Keep the delta only when there is no build path, where it is the
             // sole structural line rather than a duplicate of How it's built.
             derivedDelta: addedMods.length && !hasBuildPath
               ? `Compared with ${nameOf(dictRow.base_trick)}, ${thisName} adds ${addedMods.join(' and ')}.`
               : null,
             derivedBuildPath: hasBuildPath
-              ? `${ancestors.join(' → ')} → + ${thisMods.join(' + ')} = ${thisName}`
+              ? `${ancestors.join(' → ')} → + ${addedMods.join(' + ')} = ${thisName}`
               : null,
           };
         })();
@@ -6070,6 +6069,15 @@ export const freestyleService = {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
       },
       content: {
+        opening: [
+          { text: 'Freestyle results are documented from 1980 onward. Unfamiliar terms are explained in the ' },
+          { text: 'Freestyle Glossary', href: '/freestyle/glossary' },
+          { text: '.' },
+        ],
+        formatsIntro:
+          'The judged formats you will see across documented freestyle results. Each is a ' +
+          'different test of skill, from choreographed routines to single best-trick contests.',
+        worldTitlesIntro: 'Wins at events documented as World Championships.',
         formats,
         worldChampions,
         dataNote: 'Freestyle singles only, from documented World Footbag Championships ' +
@@ -6113,7 +6121,7 @@ export const freestyleService = {
         intro:      'Freestyle doubles pairs ranked by how often they competed together.',
       },
       navigation: {
-        contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
+        contextLinks: [{ label: 'Back to Freestyle Competition', href: '/freestyle/competition' }],
       },
       content: {
         allRanked,
@@ -6140,7 +6148,7 @@ export const freestyleService = {
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
       },
-      content: resolveHistoryNarrative(HISTORY_NARRATIVE),
+      content: HISTORY_NARRATIVE,
     };
   },
 
@@ -7126,7 +7134,7 @@ export const freestyleService = {
       // Kept beside the names: where to send a source, at the point of need.
       nextStep: [
         { text: 'Someone finds a source that describes the movement. Share it on the ' },
-        { text: 'community forum', href: '/forum' },
+        { text: 'community forum', href: FORUM_URL, external: true },
         { text: '.' },
       ],
       ...investigationCountLabels(evidenceNames.length),
@@ -7198,7 +7206,7 @@ export const freestyleService = {
           summaryLabel: isOpen
             ? `${archiveNames.length} of ${archiveEntries.length} ${countNoun(archiveEntries.length, 'name', 'names')} `
               + `${countNoun(archiveNames.length, 'matches', 'match')}.`
-            : `Show all ${archiveEntries.length} ${countNoun(archiveEntries.length, 'name', 'names')}`,
+            : 'Show all names',
           query,
           outcomeOptions: [
             { value: 'all', label: 'All Outcomes', selected: chosenOutcome === null },
@@ -7211,6 +7219,7 @@ export const freestyleService = {
         addAnalysisLink: { label: 'ADD Analysis',          href: '/freestyle/add-analysis' },
         isEmpty:     investigationCount === 0 && archiveEntries.length === 0,
         moveListArchiveHref: archiveLinkService.moveListHref(),
+        forumHref: FORUM_URL,
       },
     };
   },

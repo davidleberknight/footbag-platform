@@ -96,7 +96,8 @@ describe('POST /admin/club-cleanup/claim', () => {
       .get('/admin/club-cleanup')
       .set('Cookie', cookieFor(ADMIN_TWO));
     expect(queue.status).toBe(200);
-    expect(queue.text).toContain('claimed by Admin One');
+    // A time shown without its zone cannot be read against another clock.
+    expect(queue.text).toMatch(/claimed by Admin One at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/);
   });
 
   it('a re-claim by another admin refreshes the single marker row', async () => {

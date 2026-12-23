@@ -21,7 +21,7 @@ Read:
 
 ## Step 3: Verify architecture compliance
 
-Path-scoped rule files in `.claude/rules/` (read each touched path's rule yourself, per the pre-writing-code gate in root `CLAUDE.md`) define the non-negotiable patterns for service, controller, template, view-layer, and db-layer work. Confirm the change complies. Public-page work also follows the `.claude/rules/view-layer.md` rendering invariants and the owning service's file-header JSDoc; service-boundary work also follows the service's file-header JSDoc ownership and required patterns. Intentional deviations land as private-tracker issues.
+Path-scoped rule files in `.claude/rules/` (read by hand any that has not loaded, per the pre-writing-code gate in root `CLAUDE.md`) define the non-negotiable patterns for service, controller, template, view-layer, and db-layer work. Confirm the change complies. Public-page work also follows the `.claude/rules/view-layer.md` rendering invariants and the owning service's file-header JSDoc; service-boundary work also follows the service's file-header JSDoc ownership and required patterns. Intentional deviations land as private-tracker issues.
 
 Flag any violations explicitly in the summary.
 

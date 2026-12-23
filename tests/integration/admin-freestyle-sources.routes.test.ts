@@ -148,6 +148,10 @@ describe('POST /admin/freestyle/sources — successful creation', () => {
     expect(row!.source_url).toBeNull();   // optional, unset
     expect(row!.notes).toBeNull();        // optional, unset
 
+    // The registry shows the time with its zone named, not as stored.
+    const registry = await get('/admin/freestyle/sources', admin());
+    expect(registry.text).toContain('<td>2026-05-01 00:00:00 UTC</td>');
+
     const audits = createdAudits('created-basic');
     expect(audits).toHaveLength(1);
     expect(audits[0].metadata_json).toContain('created-basic');

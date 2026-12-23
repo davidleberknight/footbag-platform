@@ -13,22 +13,16 @@
 #   - DB volume path from env (not a hardcoded local path)
 #   - No host port binding for web — traffic flows through nginx only
 #   - Secrets and config injected from host environment / SSM at deploy time
-#   - web, worker, and nginx ship stdout to CloudWatch Logs via the awslogs
-#     driver so the terraform metric-filter alarms (app errors, outbox backlog,
-#     the cutover login watch) can fire; web and worker share the app log group
-#     the filters read, each on its own stream. The image worker keeps bounded
-#     json-file rotation (no filter depends on it). Docker dual-logging retains
+#   - all four services ship stdout to CloudWatch Logs via the awslogs driver so
+#     the terraform metric-filter alarms (app errors, outbox backlog, the
+#     cutover login watch) can fire; web, worker and image share the app log
+#     group the filters read, each on its own stream. Docker dual-logging retains
 #     a local cache so `docker compose logs` still works on the host. The awslogs
-#     driver resolves credentials from the Docker daemon, which the deploy remote
-#     half points at the footbag-<env>-logs AWS profile before `compose up`; if
-#     those credentials are absent, container creation fails.
+#     driver resolves credentials from the Docker daemon, never from the
+#     container, and the deploy remote half points the daemon at the
+#     footbag-<env>-logs AWS profile before `compose up`; if those credentials
+#     are absent, container creation fails.
 # =============================================================================
-
-x-log-rotation: &log-rotation
-  driver: json-file
-  options:
-    max-size: "10m"
-    max-file: "3"
 
 services:
 
@@ -390,7 +384,14 @@ services:
       args:
         INCLUDE_DEV_SHORTCUTS: 0
     restart: unless-stopped
-    logging: *log-rotation
+    # The Docker daemon does the shipping, with its own credentials.
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION}
+        awslogs-group: /footbag/${FOOTBAG_ENV}/app
+        awslogs-create-group: "false"
+        awslogs-stream: image
     # No /root/.aws mount: this container holds NO AWS credentials. The from-
     # storage video transcode route receives presigned GET + PUT URLs from the
     # web container and uses fetch() against those opaque URLs. Eliminates

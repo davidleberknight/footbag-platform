@@ -99,6 +99,8 @@ interface AlarmRowViewModel {
   isActive: boolean;
   raisedAtDisplay: string;
   clearedAtDisplay: string | null;
+  /** The alarm's own explanation of what it means; a notice carries none. */
+  descriptionText: string | null;
   reasonText: string | null;
   acknowledgedSummary: string | null;
   acknowledgmentNote: string | null;
@@ -216,6 +218,7 @@ function shapeAlarmRow(row: AlarmListRow, rejected?: RejectedAcknowledgement): A
     isActive: row.status === 'active',
     raisedAtDisplay: tsDisplay(row.raised_at) ?? row.raised_at,
     clearedAtDisplay: tsDisplay(row.cleared_at),
+    descriptionText: detailString(details, 'description'),
     reasonText: detailString(details, 'reason'),
     acknowledgedSummary: acknowledgedAt
       ? `Acknowledged by ${who ?? 'an administrator'} on ${acknowledgedAt}`

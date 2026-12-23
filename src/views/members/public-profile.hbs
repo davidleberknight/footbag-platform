@@ -92,6 +92,10 @@
       {{/if}}
       {{> player-results eventGroups=content.eventGroups hasDetailColumn=content.resultsHaveDetail firstCompetitionYear=content.firstCompetitionYear showCompetingSince=content.showCompetingSince}}
     </div>
+    {{else if content.showCompetingSince}}
+    <div class="profile-section">
+      <p class="text-muted fs-sm">Competing since {{content.firstCompetitionYear}}</p>
+    </div>
     {{/if}}
 
     {{#if content.vouch}}

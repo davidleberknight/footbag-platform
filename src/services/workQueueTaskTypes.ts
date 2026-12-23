@@ -181,19 +181,6 @@ export type WorkQueueAction =
       href: string;
     }
   | {
-      /**
-       * A link to a form outside the platform, built per item from the item's
-       * own evidence. `bug_report` is the development tracker's bug-report form,
-       * prefilled from a member's website problem report. Its address is
-       * deployment configuration, so the action is offered only where that
-       * address is configured, and it opens in a new tab because the
-       * administrator comes back to the item to record what they filed.
-       */
-      kind: 'elsewhere';
-      label: string;
-      prefilledForm: 'bug_report';
-    }
-  | {
       kind: 'park';
       key: string;
       label: string;
@@ -460,17 +447,12 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
     brief: {
       what: 'A member reported a problem with the website.',
       why:  'Something on the site may be broken for every member who meets it.',
-      todo: 'Try to reproduce it, then create a bug report or dismiss it.',
+      todo: 'Try to reproduce it. If it is a real fault, file a bug report using the text below, after removing any names or personal details. If you cannot file one, leave this item open and unclaimed. If it is not a fault, dismiss it.',
     },
     entityTypes:   ['member'],
     routeTopic:    'platform',
     evidence:      { kind: 'structured', payload: 'problem_report' },
     actions: [
-      {
-        kind:          'elsewhere',
-        label:         'Create Bug Report',
-        prefilledForm: 'bug_report',
-      },
       {
         kind:            'decide',
         key:             'resolve',

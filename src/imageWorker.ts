@@ -36,6 +36,7 @@ import {
   FfmpegExecutionError,
   transcodeCuratorVideo,
   transcodeCuratorVideoFile,
+  UNRECOGNIZED_VIDEO_FORMAT,
   type TranscodedVideo,
   type VideoTranscodeTuning,
 } from './lib/videoProcessing';
@@ -56,7 +57,7 @@ const VALID_X264_PRESETS = new Set([
  * application logger's. This process cannot use that logger, which loads the
  * web configuration.
  */
-function writeLog(level: 'warn' | 'error', msg: string, fields: Record<string, unknown> = {}): void {
+function writeLog(level: 'info' | 'warn' | 'error', msg: string, fields: Record<string, unknown> = {}): void {
   const line = { ts: new Date().toISOString(), level, msg, ...(redact(fields) as Record<string, unknown>) };
   process.stderr.write(`${JSON.stringify(line)}\n`);
 }
@@ -346,7 +347,7 @@ export function createImageWorkerApp(opts: ImageWorkerOptions = {}): express.Exp
       return;
     }
     if (!detectVideoFormat(buf)) {
-      res.status(400).json({ error: 'unrecognized video format' });
+      res.status(400).json({ error: UNRECOGNIZED_VIDEO_FORMAT });
       return;
     }
 
@@ -465,7 +466,7 @@ export function createImageWorkerApp(opts: ImageWorkerOptions = {}): express.Exp
         return;
       }
       if (!(await detectVideoFormatFile(inputPath))) {
-        res.status(400).json({ error: 'unrecognized video format' });
+        res.status(400).json({ error: UNRECOGNIZED_VIDEO_FORMAT });
         return;
       }
 
@@ -568,15 +569,19 @@ export function createImageWorkerApp(opts: ImageWorkerOptions = {}): express.Exp
     // carries only a short refusal, because everything in it travels verbatim
     // to the curator's screen and encoder output must stay bounded there and
     // free of container internals.
+    //
+    // A file proven unreadable is the uploader's to replace: they are told, so
+    // it is a 422 and no error entry. Every other failure is this platform's
+    // own and must raise the operator alarm.
     if (err instanceof FfmpegExecutionError) {
-      writeLog('error', 'ffmpeg run failed', {
+      writeLog(err.inputUnreadable ? 'info' : 'error', 'ffmpeg run failed', {
         kind: err.kind,
         exitCode: err.exitCode,
         signal: err.signal,
         timeoutMs: err.timeoutMs,
         stderrTail: err.stderrTail,
       });
-      res.status(500).json({ error: composePublicTranscodeError(err, memoryLimitLabel) });
+      res.status(err.inputUnreadable ? 422 : 500).json({ error: composePublicTranscodeError(err, memoryLimitLabel) });
       return;
     }
     res.status(500).json({ error: err.message || 'image processing failed' });

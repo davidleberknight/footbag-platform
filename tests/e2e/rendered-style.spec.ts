@@ -44,7 +44,7 @@ import {
   EXEMPT, REACH, REACH_ROWS, STRESS, VIEWERS, forMember, listPageTemplates,
   STRESS_CLUB_KEY, STRESS_CLUB_NAME, STRESS_CLUB_URL,
   STRESS_TRICK_NAME, STRESS_TRICK_NOTATION, STRESS_TRICK_SLUG,
-  STRESS_AUDIT_ENTITY_ID, STRESS_AUDIT_METADATA,
+  STRESS_AUDIT_ENTITY_ID, STRESS_AUDIT_METADATA, STRESS_EVENT_NEWS_SLUG,
   type Reach,
 } from '../fixtures/pageLists';
 
@@ -107,6 +107,7 @@ test.beforeAll(() => {
   insertMemberGallery(db, { id: REACH_ROWS.memberGalleryId, owner_member_id: member, created_by: member, name: 'Rendered Style Gallery', description: '', is_default: 0 });
   insertMediaItem(db, { id: REACH_ROWS.memberMediaId, uploader_member_id: member, caption: 'Rendered style upload' });
   insertNewsItem(db, { id: REACH_ROWS.memberPostId, news_type: 'blog_post', title: 'Rendered Style Blog Post', author_member_id: 'member_persona_admin_t2' });
+  insertNewsItem(db, { news_type: 'event_results', title: 'Rendered Style Results', address_slug: STRESS_EVENT_NEWS_SLUG, entity_type: 'event', entity_id: REACH_ROWS.eventId });
   insertPayment(db, { id: REACH_ROWS.paymentId, member_id: member, status: 'succeeded', stripe_checkout_session_id: REACH_ROWS.checkoutSessionId });
   insertRecurringDonationSubscription(db, { member_id: member, stripe_subscription_id: REACH_ROWS.recurringSubscriptionId, status: 'active', amount_cents: 2500 });
   insertCuratorVideo(db, { uploaderMemberId: 'crawl-fh-system', sourceFilename: 'rendered-style.mp4', slotTag: '#rendered_style_demo', mediaId: REACH_ROWS.curatorMediaId });

@@ -10,7 +10,7 @@
 # release's images, and an `rm` in the database directory is one character from
 # the live database. This script owns the response. It reports the space and
 # where it went, and reclaims only what every deploy already reclaims before it
-# loads new images, plus the database copies past the seven days they are kept.
+# loads new images, plus the database copies past the time they are kept.
 #
 # WHAT IT DOES.
 #
@@ -19,10 +19,10 @@
 #      bucket is at most fifteen minutes old, or removes nothing.
 #   2. Reports free space, Docker's images, containers and build cache, the
 #      journal's size, and each database copy a deploy or a restore set aside.
-#   3. With --apply (production asks for a typed APPLY first): vacuums the
-#      journal to seven days, removes dangling images and the build cache, and
-#      deletes the set-aside database copies older than seven days; then
-#      reports free space again.
+#   3. With --apply (production asks for a typed APPLY first): trims the
+#      journal to its 1 GB cap, removes dangling images and the build cache, and
+#      deletes the set-aside database copies older than seven days, the newest
+#      of each kind once older than thirty; then reports free space again.
 #
 # WHAT IT REFUSES TO TOUCH: a tagged image, so the current release survives a
 # stopped stack; any container; the live database and its sidecars; any file
@@ -132,9 +132,9 @@ fi
 
 if (( APPLY )) && [[ "$TARGET" == "production" ]]; then
   echo ""
-  echo "About to reclaim disk on ${ALIAS}: the journal down to seven days, dangling"
+  echo "About to reclaim disk on ${ALIAS}: the journal down to 1 GB, dangling"
   echo "images, the build cache, and database copies set aside more than seven days"
-  echo "ago. No tagged image, container or live database file is touched."
+  echo "ago (thirty for the newest of each kind). No tagged image, container or live database file is touched."
   echo ""
   confirm_from_tty "Type 'APPLY' to reclaim disk on production: " "APPLY" \
     || die "not confirmed; nothing was removed"

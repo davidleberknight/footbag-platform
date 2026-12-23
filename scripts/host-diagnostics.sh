@@ -15,7 +15,8 @@
 #
 # One ssh session carries one stream into `sudo -k -S -p '' bash -s`: the sudo
 # password as line one, then the subcommand and its arguments as a `set --`
-# line, then scripts/lib/closing-report-remote.sh, then
+# line, then scripts/lib/closing-report-remote.sh and
+# scripts/lib/log-redaction-remote.sh, then
 # scripts/internal/host-diagnostics-remote.sh. Nothing is written to the host, so there is no
 # copy to go stale and nothing to remove afterwards.
 #
@@ -94,6 +95,7 @@ done
 # shellcheck source=lib/closing-report.sh
 source "${SCRIPT_DIR}/lib/closing-report.sh"
 REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+REDACT_LIB="${SCRIPT_DIR}/lib/log-redaction-remote.sh"
 
 # The shared refusal rather than another copy of it, so an operator meets the
 # same words here as in every other script that names an environment.
@@ -103,6 +105,7 @@ ALIAS="footbag-${TARGET}"
 
 [[ -r "$DIAGNOSTICS" ]] || cr_die "cannot read ${DIAGNOSTICS}"
 [[ -r "$REPORT_LIB" ]] || cr_die "cannot read ${REPORT_LIB}"
+[[ -r "$REDACT_LIB" ]] || cr_die "cannot read ${REDACT_LIB}"
 
 # The shared rule rather than another copy of it. The diagnostics use sudo on the
 # host, so they need the sudo password of whatever account the alias connects as,
@@ -163,7 +166,7 @@ send_session() {
   {
     printf '%s\n' "$SUDO_PASS"
     printf 'set --%s\n' "$DIAG_ARGS"
-    cat "$REPORT_LIB" "$DIAGNOSTICS"
+    cat "$REPORT_LIB" "$REDACT_LIB" "$DIAGNOSTICS"
   } | "$HOST_SSH_BIN" "${SSH_OPTS[@]}" "$ALIAS" "sudo -k -S -p '' bash -s"
 }
 

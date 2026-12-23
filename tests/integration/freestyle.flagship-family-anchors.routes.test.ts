@@ -269,8 +269,10 @@ describe('compact structural-fact block', () => {
     expect(block).not.toBe('');
     // atom-smasher operator is 'atomic + x-dex'; atomic is a registered modifier,
     // x-dex is not, so only atomic surfaces. Atomic is taught on its set page,
-    // so the link goes there directly rather than through the modifier redirect.
-    expect(block).toContain('Modifier');
+    // so the link goes there directly rather than through the modifier redirect,
+    // and the row names it a set.
+    expect(block).toContain('<dt>Set</dt>');
+    expect(block).not.toContain('<dt>Modifier</dt>');
     expect(block).toContain('href="/freestyle/sets/atomic"');
     expect(block).not.toContain('href="/freestyle/modifier/x-dex"');
   });

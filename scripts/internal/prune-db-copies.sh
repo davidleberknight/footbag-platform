@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Deletes the database copies a deploy or a restore set aside, once they are
-# more than seven days old. Defines one function and runs nothing, so it can
-# travel ahead of a remote half on the same ssh stream, the way the deploy's
+# more than seven days old, or thirty for the newest of each kind. Defines one
+# function and runs nothing, so it can travel ahead of a remote half on the same ssh stream, the way the deploy's
 # guards do:
 #
 #   cat scripts/internal/prune-db-copies.sh scripts/internal/<name>-remote.sh
@@ -18,7 +18,10 @@
 #   footbag.db.pre-restore.<YYYYMMDDTHHMMSSZ>
 #   footbag.db.pre-restore-wal.<YYYYMMDDTHHMMSSZ>  (a damaged database's log)
 # strictly older than seven days by the UTC timestamp in the name, except the
-# newest of each kind, which is always kept. The name is
+# newest of each kind, which is kept until it is older than thirty. A copy a
+# running migration or restore may still fall back to is minutes old, so neither
+# limit reaches it. Nothing runs this on a clock: a host with no deploy, restore
+# or reclaim keeps its copies until the next one. The name is
 # the clock, not the file's modification time: both copies are taken with
 # `cp -a`, which keeps the original's modification time, so a copy taken today
 # of a database last written a month ago would look a month old and be deleted
@@ -67,7 +70,7 @@ _prune_stamp_epoch() {
 
 prune_db_copies() {
   local db_dir="${1:-}"
-  local now max_age=$(( 7 * 24 * 60 * 60 ))
+  local now day=$(( 24 * 60 * 60 )) keep_days why
   local path name stamp epoch rm_err rc=0
   local saved_nullglob
 
@@ -89,9 +92,9 @@ prune_db_copies() {
 
   saved_nullglob="$(shopt -p nullglob)"
   shopt -s nullglob
-  # The newest copy of each kind is kept whatever its age: on a host that has
-  # not deployed or restored for a week it is still the last way back, and
-  # deleting it would leave none on the host.
+  # The newest copy of each kind is kept for thirty days: on a host that has not
+  # deployed or restored for a week it is still the last way back, and after a
+  # month the change it guarded has long been proven.
   # Chosen among the copies this helper would otherwise judge by age, so a
   # stray name, an impossible date or a symlink sorting after them cannot stand
   # in for the newest copy and leave it unprotected.
@@ -102,9 +105,11 @@ prune_db_copies() {
   for path in "${db_dir}"/footbag.db.pre-migration.* "${db_dir}"/footbag.db.pre-restore.* "${db_dir}"/footbag.db.pre-restore-wal.*; do
     name="${path##*/}"
     stamp="${name##*.}"
+    keep_days=7
+    why="seven days old or less"
     if [[ "$name" == "$newest_migration" || "$name" == "$newest_restore" || "$name" == "$newest_restore_wal" ]]; then
-      echo "prune-db-copies: kept ${name} (the newest of its kind)"
-      continue
+      keep_days=30
+      why="the newest of its kind, thirty days old or less"
     fi
     if [[ ! "$stamp" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]]; then
       _prune_warn "kept ${name}: its name carries no readable timestamp."
@@ -119,7 +124,7 @@ prune_db_copies() {
       _prune_warn "kept ${name}: not a regular file."
       continue
     fi
-    if (( now - epoch > max_age )); then
+    if (( now - epoch > keep_days * day )); then
       if rm_err="$(rm -f -- "$path" 2>&1)"; then
         echo "prune-db-copies: deleted ${name}"
       else
@@ -127,7 +132,7 @@ prune_db_copies() {
         rc=1
       fi
     else
-      echo "prune-db-copies: kept ${name} (seven days old or less)"
+      echo "prune-db-copies: kept ${name} (${why})"
     fi
   done
   eval "$saved_nullglob"

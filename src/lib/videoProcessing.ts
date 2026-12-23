@@ -52,6 +52,11 @@ export const FFMPEG_STDERR_PUBLIC_LIMIT_BYTES = 512;
  *     memory-limited container that is the cgroup enforcing its ceiling, which
  *     arrives as an exit code of null and a signal.
  *   - 'exit': ffmpeg itself failed and returned a non-zero exit code.
+ *
+ * `inputUnreadable` says whose fault an 'exit' was. It is true only when a
+ * second run that merely reads the input, with none of the platform's encoder
+ * settings and nothing written, failed on the file itself. Anything not proven
+ * that way, a bad setting, a full disk or a missing codec included, is false.
  */
 export class FfmpegExecutionError extends Error {
   readonly kind: 'timeout' | 'signal' | 'exit';
@@ -59,6 +64,7 @@ export class FfmpegExecutionError extends Error {
   readonly signal: NodeJS.Signals | null;
   readonly timeoutMs?: number;
   readonly stderrTail: string;
+  readonly inputUnreadable: boolean;
 
   constructor(fields: {
     kind: 'timeout' | 'signal' | 'exit';
@@ -66,6 +72,7 @@ export class FfmpegExecutionError extends Error {
     signal: NodeJS.Signals | null;
     timeoutMs?: number;
     stderrTail: string;
+    inputUnreadable?: boolean;
   }) {
     super(composeFfmpegErrorMessage(fields));
     this.name = 'FfmpegExecutionError';
@@ -74,6 +81,7 @@ export class FfmpegExecutionError extends Error {
     this.signal = fields.signal;
     this.timeoutMs = fields.timeoutMs;
     this.stderrTail = fields.stderrTail;
+    this.inputUnreadable = fields.inputUnreadable ?? false;
   }
 }
 
@@ -104,12 +112,14 @@ function composeFfmpegErrorMessage(fields: {
  * whose two vCPUs are shared with the web application. Without a cap a single
  * 4K upload dictates the time budget for everything.
  *
- * `-2` for width keeps the source aspect ratio and rounds to an even number,
- * which libx264 requires with yuv420p chroma subsampling. It works for portrait
- * sources too: a tall video is capped on its height and its width follows.
+ * Both dimensions come out even, which libx264 requires with yuv420p chroma
+ * subsampling: an uncapped source loses the last pixel of an odd edge and an even
+ * one is untouched. A capped source takes `-2` for width, which keeps the aspect
+ * ratio on an even number. It works for portrait sources too: a tall video is
+ * capped on its height and its width follows.
  */
 export function buildHeightCapFilter(maxHeight: number): string {
-  return `scale=-2:'min(${maxHeight},ih)'`;
+  return `scale='if(gt(ih,${maxHeight}),-2,trunc(iw/2)*2)':'trunc(min(${maxHeight},ih)/2)*2'`;
 }
 
 const MP4_MAGIC_OFFSET = 4;
@@ -122,6 +132,10 @@ const MOV_BRAND_QT = Buffer.from('qt  ', 'ascii');
 // that age are among the platform's own media.
 const MOV_CLASSIC_FIRST_ATOMS = ['moov', 'mdat', 'wide', 'free', 'skip', 'pnot']
   .map((atom) => Buffer.from(atom, 'ascii'));
+
+/** The refusal of a file whose leading bytes are no accepted video format. The
+ *  transcode worker matches it to tell that refusal from a malformed call. */
+export const UNRECOGNIZED_VIDEO_FORMAT = 'unrecognized video format';
 
 export type CuratorVideoFormat = 'mp4' | 'webm' | 'mov';
 
@@ -198,6 +212,9 @@ export function detectVideoFormat(data: Buffer): CuratorVideoFormat | null {
  *   re-encoding destroys codec-level malware.
  * Web-safe pixel format (`-pix_fmt yuv420p`).
  * Streaming-friendly output (`-movflags +faststart`).
+ * Errors only (`-hide_banner -loglevel error`): at its default level ffmpeg
+ *   prints the input's own metadata, title and artist included, and that text
+ *   would reach the log and the refusal with a failed run.
  *
  * Encoder-quality knobs (CRF, preset, audio bitrate) match the settings the
  * legacy site capture transcoded its videos with.
@@ -228,9 +245,48 @@ export function buildFfmpegArgs(
     '-c:a', 'aac',
     '-pix_fmt', 'yuv420p',
     '-movflags', '+faststart',
+    '-hide_banner', '-loglevel', 'error',
     '-y',
     outputPath,
   ];
+}
+
+/** Upper bound on the read-only check of a refused input. The worker's caller
+ *  allows a minute beyond the encode's own limit, and this must fit inside it. */
+const INPUT_CHECK_TIMEOUT_MS = 15_000;
+
+/**
+ * The exit codes with which ffmpeg reports the input itself as the fault: too
+ * many undecodable frames (69), invalid data (183), and an input holding no
+ * usable video stream (234). Any other code, out of memory or an I/O error
+ * among them, is not evidence against the file.
+ */
+const INPUT_FAULT_EXIT_CODES: ReadonlySet<number | null> = new Set([69, 183, 234]);
+
+/**
+ * Whether a file whose encode failed is itself unreadable, judged by reading it
+ * the way the encode does with every platform setting left out: no scaling, no
+ * encoder choice, no output file. A file that reads cleanly was refused by
+ * something of ours. So was one in a codec ffmpeg recognises and this build
+ * cannot decode, which ffmpeg reports by naming the codec; it says "none" for a
+ * codec nobody could decode. Any doubt answers false, so it is treated as ours.
+ */
+async function isInputUnreadable(inputPath: string): Promise<boolean> {
+  try {
+    await runFfmpeg([
+      '-i', inputPath,
+      '-map', '0:v',
+      '-map', '0:a?',
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'null', '-',
+    ], INPUT_CHECK_TIMEOUT_MS);
+    return false;
+  } catch (err) {
+    return err instanceof FfmpegExecutionError
+      && err.kind === 'exit'
+      && INPUT_FAULT_EXIT_CODES.has(err.exitCode)
+      && !/no decoder found for: (?!none\b)/.test(err.stderrTail);
+  }
 }
 
 /**
@@ -246,8 +302,9 @@ export function buildFfmpegArgs(
  *   - FfmpegExecutionError, classified by `kind`, when the ffmpeg run fails,
  *     including a run that exits 0 but writes no output (`kind` 'exit',
  *     `exitCode` 0). Its stderr tail and message never contain either file's
- *     directory.
- *   - 'unrecognized video format' if the file's magic bytes do not match
+ *     directory, and `inputUnreadable` says whether the file itself was at
+ *     fault.
+ *   - UNRECOGNIZED_VIDEO_FORMAT if the file's magic bytes do not match
  *     the curator-video input whitelist.
  */
 export async function transcodeCuratorVideoFile(
@@ -257,7 +314,7 @@ export async function transcodeCuratorVideoFile(
 ): Promise<{ outputFormat: 'mp4' }> {
   const detected = await detectVideoFormatFile(inputPath);
   if (!detected) {
-    throw new Error('unrecognized video format');
+    throw new Error(UNRECOGNIZED_VIDEO_FORMAT);
   }
   // The encoder writes beside the destination and the result is renamed into
   // place only once it is complete, so a failed or killed run never truncates
@@ -293,6 +350,7 @@ export async function transcodeCuratorVideoFile(
         stderrTail: err.stderrTail
           .split(path.dirname(inputPath)).join('[tmp]')
           .split(path.dirname(outputPath)).join('[tmp]'),
+        inputUnreadable: err.kind === 'exit' && await isInputUnreadable(inputPath),
       });
     }
     throw err;
@@ -315,7 +373,7 @@ export async function transcodeCuratorVideo(
 ): Promise<TranscodedVideo> {
   const detected = detectVideoFormat(input);
   if (!detected) {
-    throw new Error('unrecognized video format');
+    throw new Error(UNRECOGNIZED_VIDEO_FORMAT);
   }
 
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'curator-video-'));

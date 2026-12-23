@@ -35,9 +35,8 @@ source "${BH_STEPS_DIR}/../lib/host-snapshot.sh"
 # of them is not a deployed runtime: a missing worker sends no mail, a missing
 # image service serves no media, and either looks healthy from the front page.
 BH_CONTAINERS=(web worker image nginx)
-# The ones that ship their output to CloudWatch Logs. The image service logs
-# locally by design.
-BH_LOGGING_CONTAINERS=(web worker nginx)
+# The ones that ship their output to CloudWatch Logs: every one of them.
+BH_LOGGING_CONTAINERS=("${BH_CONTAINERS[@]}")
 # The account the containers run as, which owns the database directory.
 BH_APP_UID=1000
 

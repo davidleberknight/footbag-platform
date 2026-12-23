@@ -71,6 +71,7 @@
           <label for="club_country">Country</label>
           <input type="text" id="club_country" name="country" value="{{content.form.country}}" required />
         </div>
+        {{> kick-times-fields kick=content.form.kick}}
         <div class="form-field">
           <label for="club_external_url">Website (verified before it appears publicly; leave blank to remove)</label>
           <input type="text" id="club_external_url" name="external_url" value="{{content.form.externalUrl}}" maxlength="2048" />

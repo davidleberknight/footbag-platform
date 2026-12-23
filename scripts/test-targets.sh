@@ -991,7 +991,7 @@ map_path() {
       return ;;
     terraform/*)
       collect naming "$p" || true
-      note "$p: terraform validation runs only in the full gate"
+      add_check "bash scripts/ci/check_terraform_offline.sh"
       return ;;
     tests/*.test.ts|tests/*/*.test.ts|tests/*/*/*.test.ts)
       add_test "$p"
@@ -1176,7 +1176,7 @@ for c in "${CHECKS[@]+"${CHECKS[@]}"}"; do echo "CHECK: $c"; done
 # A targeted run takes a minute or more; in the foreground it blocks every other
 # piece of work until it ends.
 if [ "${#TESTS[@]}" -gt 0 ] || [ "${#CHECKS[@]}" -gt 0 ]; then
-  echo "NOTE: run every VITEST and CHECK command in the background with its output in the scratchpad, and keep working until it finishes"
+  echo "NOTE: start these together, each lane its own background call with its output in the scratchpad: the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish"
 fi
 for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "NOTE: $n"; done
 exit 0

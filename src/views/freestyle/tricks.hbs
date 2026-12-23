@@ -259,7 +259,7 @@
   {{#each content.familyGroups}}
   <section class="content-section trick-family-group" id="family-{{familySlug}}">
     <div class="section-heading">
-      <h2><a href="{{siteHref familyHref}}">{{familyName}} Family</a></h2>
+      <h2>{{#if familyHref}}<a href="{{siteHref familyHref}}">{{familyName}} Family</a>{{else}}{{familyName}} Family{{/if}}</h2>
       <span class="section-count">{{cards.length}}</span>
     </div>
     {{#if branchParentName}}

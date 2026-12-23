@@ -237,6 +237,8 @@ Clubs do **not** use soft-delete. `deleted_at` and `deleted_by` are **not** pres
 
 Each club has a unique `hashtag_tag_id` (enforced by `UNIQUE INDEX ux_clubs_hashtag`). This hashtag is the canonical club identifier for gallery auto-linking. `clubs.cover_media_id` names the club's optional cover photo, honoured only while that photo is active and still carries the club's hashtag; NULL shows none.
 
+`clubs.kick_days` (in week order, such as `mon,thu`), `kick_time` (`HH:MM`) and `kick_place` say when and where the club kicks, and `time_zone` names the zone the time is local to, such as `Pacific/Auckland`. Each is NULL when not given; a time requires a day and a zone (a table CHECK).
+
 ### 4.3 Events
 
 **Tables:** `events`, `event_disciplines`
@@ -248,6 +250,8 @@ Events use hard-delete (US `EO_Delete_Event`; DD §2.3). An event is removed imm
 `events.host_legacy_club_candidate_id` names the old club record that hosted an imported event while that record is not a listed club, and no page shows it as the host. When the record becomes a club, or is joined to one, the event moves to `host_club_id` and this column is cleared, so an event never carries both (a table CHECK). Deleting the old record clears it.
 
 `events.cover_media_id` names the event's optional cover photo, honoured only while that photo is active and still carries the event's hashtag; NULL shows none.
+
+`events.start_time` (on the first day) and `events.end_time` (on the last day) are `HH:MM` local to `events.time_zone`, a zone name such as `Pacific/Auckland`. All are NULL when not given, as on every imported event; a time requires the zone (a table CHECK). The zone also decides the event's own date today, for its registration cutoff and its last day; an event with no zone uses UTC.
 
 `events.not_held_at` and `events.not_held_by_member_id` record an organizer's "Event Not Held" on an unsanctioned event that ended with no results: when, and who. Set, they meet the event's results obligation; NULL on every other event.
 
@@ -425,11 +429,13 @@ Admin task queue keyed by `task_type`. Active `task_type` values include `member
 
 `status` carries `open`, `resolved`, and `dismissed`. An item an administrator acted on is `resolved`; one they read and ruled settled without acting is `dismissed`, which is what the internal-review close path writes. A fourth parked value was considered for an item waiting on a member's answer and rejected: eight statements select `status = 'open'`, among them the de-duplication probe that stops a second item being raised for the same member, and both close paths. A parked item would therefore admit a duplicate and then refuse to be closed. An item waiting on a member stays `open` and carries the wait on the message row instead. An administrator setting an item aside records that beside the status too, in `parked_at`, `parked_by_member_id` and `park_reason`, for the same reason a parked status was rejected. A parked item leaves the working list, the digests and the escalation sweep by those columns rather than by its status, and returns when the member answers a question on it or an administrator clears the park.
 
+Items have no time limit: when the member an item is about is erased, or scrubbed as deceased, its `reason_text` is replaced by a placeholder, its `detail_text` and `park_reason` are cleared, and the row stays.
+
 #### Work-queue topic owners
 `work_queue_topic_owners` records the one accountable owner of each work-queue topic: one row per topic (`finance`, `membership`, `platform`, `sanctioning`, `freestyle`, `moderation`), naming the owning administrator, with the usual stamp columns. Any administrator may change an owner, and every change appends an audit row with the owner before and after. The owner orients the queue page and the dashboard; who receives a topic's digest is the membership of its queue address, held outside the platform. A topic with no row has no owner and its items read as shared.
 
 #### Member messages
-`member_messages` carries an administrator's direct question to one member and that member's structured answer. Every message hangs off the work-queue item that raised the question, so the queue row stays the single record of the matter and the answer returns to the administrator where they were already looking; the originating `work_queue_items` id is therefore required, not optional, and there is no free-standing composer. One row per message: recipient member, sending administrator, originating work-queue item, subject, the message body, the expected answer kind (acknowledge, or confirm and correct a date of birth), status, the structured outcome, the member's optional note, and the sent and answered timestamps. The item's own status is untouched by a question: it stays `open` while it waits, and an administrator still decides when it closes.
+`member_messages` carries an administrator's direct question to one member and that member's structured answer. Every message hangs off the work-queue item that raised the question, so the queue row stays the single record of the matter and the answer returns to the administrator where they were already looking; the originating `work_queue_items` id is therefore required, not optional, and there is no free-standing composer. One row per message: recipient member, sending administrator, originating work-queue item, subject, the message body, the expected answer kind (acknowledge, or confirm and correct a date of birth), status, the structured outcome, the member's optional note, and the sent and answered timestamps. The item's own status is untouched by a question: it stays `open` while it waits, and an administrator still decides when it closes. Messages have no time limit: when the recipient is erased, or scrubbed as deceased, the subject, body and note are cleared and the row stays.
 
 The subject, the body and the member's note are owner-and-admin-private content held in purgeable columns: all three are cleared by account erasure and by the deceased contact scrub, each appending an `erasure_log` row, matching `birth_date` handling. The subject is included because an administrator writes it about a member, the same reason the outbound-mail scrub replaces a stored subject. The audit ledger records that a message was sent and answered, carrying the expected answer kind and the body length but never the body, so free text stays off the append-only ledger. Message content never travels by email: the member receives a content-free nudge to their verified login address and reads the message in the application, which is what lets the channel carry a date of birth at all.
 
@@ -438,7 +444,7 @@ The subject, the body and the member's note are owner-and-admin-private content 
 
 `system_config_current` is the authoritative read surface for all runtime config lookups. All background jobs and application code MUST use this view for config reads; never query `system_config` directly unless building admin history UIs or audit reports.
 
-Config values are admin-configurable. Numeric limits and time windows are stored here rather than hardcoded (US §1 Global Behaviors). Background jobs and application code read their thresholds from `system_config_current` at runtime, falling back to a built-in default where a key has no row. See the Seed Data section for the config keys and their default values.
+Config values are admin-configurable. The numeric limits and time windows listed under Configurable Parameters in the user stories are stored here rather than hardcoded. Background jobs and application code read their thresholds from `system_config_current` at runtime, falling back to a built-in default where a key has no row. See the Seed Data section for the config keys and their default values.
 
 `changed_by_member_id` is a typed FK to `members` (not free-form text). System-seeded rows at initialization use NULL for this field with a documented `reason_text` explaining the system origin.
 
@@ -495,7 +501,7 @@ This list is the authoritative inventory; new action_types must be added here as
 `erasure_log` is an append-only ledger of applied PII erasures (UPDATE and DELETE blocked by DB triggers). Each row records one erasure shape applied to one entity: `erasure_kind` is `account_pii_purge` (full anonymization of a deleted account) or `deceased_contact_scrub` (contact-only erasure of a deceased member's record). The ledger serves two purposes. First, any restore from backup re-applies, before restored data becomes reachable, every erasure the restored data shows as due (an account still soft-deleted or still flagged deceased, past its grace window), so an erasure cannot be silently undone by routine recovery (DD §1.2); the ledger rows are rolled back with the snapshot, so the replay works from that restored state rather than from the ledger. Second, it is the authority on which erasure shapes a member row has received, since both shapes must set `personal_data_purged_at` to satisfy the members credential CHECK; a contact-scrubbed row can still receive the full purge, and a fully purged row receives nothing further.
 
 #### Alarms
-`system_alarm_events` tracks infrastructure and operational alarms, and one-off notices with no return to normal (AWS Health events, security findings, a backup deleted by hand, any other notification on a feed topic), which acknowledging ends; a notice's `details_json` carries the key of the event or finding it reports, so repeats of it while unacknowledged update one row. `acknowledgment_note` is set alongside `acknowledged_at` when an admin acknowledges an alarm. `sns_alarm_events` claims each inbound alarm-notification message identifier so a redelivery is processed exactly once, parallel to `ses_events` for SES feedback and `stripe_events` for payment webhooks. It also records each notification's alarm state and the time the monitoring service changed it, which is how a notification arriving after a newer one for the same alarm is recognised and ignored.
+`system_alarm_events` tracks infrastructure and operational alarms, and one-off notices with no return to normal (AWS Health events, security findings, a backup deleted by hand, any other notification on a feed topic), which acknowledging ends; a notice's `details_json` carries the key of the event or finding it reports, so repeats of it while unacknowledged update one row. `acknowledgment_note` is set alongside `acknowledged_at` when an admin acknowledges an alarm. `sns_alarm_events` claims each inbound alarm-notification message identifier so a redelivery is processed exactly once, parallel to `ses_events` for SES feedback and `stripe_events` for payment webhooks. It also records each notification's alarm state and the time the monitoring service changed it, which is how a notification arriving after a newer one for the same alarm is recognised and ignored. Rows of both tables are kept without a time limit.
 
 ### 4.10 Payments
 
@@ -512,7 +518,7 @@ State machine (DB-enforced by trg_payments_status_monotonicity):
   succeeded → refunded
 ```
 
-Same-status no-ops are allowed (idempotent webhook redelivery). No backward transitions.
+Same-status no-ops are allowed (idempotent webhook redelivery). No backward transitions. The trigger admits `failed`, but no payment event writes it: a declined attempt leaves the payment `pending`, and an expired checkout makes it `canceled`.
 
 > **Vocabulary note:** The US uses the term "completed" for a successfully processed one-time payment. This schema uses `'succeeded'` to align with Stripe's `payment_intent` status vocabulary and avoid ambiguity with the event `status` value `'completed'`. This is an intentional deviation from US terminology, documented here.
 
@@ -542,7 +548,7 @@ strftime('%Y-%m-%dT%H:%M:%fZ', stripe_event.created, 'unixepoch')
 ```
 
 #### Stripe event deduplication
-`stripe_events` deduplicates all incoming webhook events by `event_id` (Stripe's globally unique event ID), regardless of payment model. The row is claimed inside the same transaction as the state change it guards, so a handler that throws rolls the claim back and leaves no row: a redelivery then re-runs cleanly rather than being mistaken for a duplicate. A row therefore exists only for an event that was processed, and the table records just the event's identity, type, Stripe creation time, and the moment it was processed. Delivery failures cannot be recorded here: a rejected signature never yields an event id to key on, and a failed handler rolls its claim back. They are counted instead in `stripe_webhook_failures`, a time-bucketed counter table the controller increments on every rejected delivery, which is what the admin payments health view reads. One row per five-minute bucket per reason, incremented in place rather than one row per delivery: the webhook endpoint is public and unauthenticated by design, so per-delivery rows would let anything on the internet inflate the database holding the money records. The same rejection also emits the structured `webhook.delivery_failed` log line feeding the CloudWatch metric filter and its alarm; the table serves the administrator, the metric wakes the operator.
+`stripe_events` deduplicates all incoming webhook events by `event_id` (Stripe's globally unique event ID), regardless of payment model. The row is claimed inside the same transaction as the state change it guards, so a handler that throws rolls the claim back and leaves no row: a redelivery then re-runs cleanly rather than being mistaken for a duplicate. A row therefore exists only for an event that was processed, and the table records just the event's identity, type, Stripe creation time, and the moment it was processed. Rows are kept without a time limit. Delivery failures cannot be recorded here: a rejected signature never yields an event id to key on, and a failed handler rolls its claim back. They are counted instead in `stripe_webhook_failures`, a time-bucketed counter table the controller increments on every rejected delivery, which is what the admin payments health view reads. One row per five-minute bucket per reason, incremented in place rather than one row per delivery: the webhook endpoint is public and unauthenticated by design, so per-delivery rows would let anything on the internet inflate the database holding the money records. The same rejection also emits the structured `webhook.delivery_failed` log line feeding the CloudWatch metric filter and its alarm; the table serves the administrator, the metric wakes the operator.
 
 #### Recurring subscriptions view
 - `recurring_donation_subscriptions_active`: `WHERE status NOT IN ('canceled', 'incomplete')`. Use for active-subscription queries. `incomplete` is excluded because a checkout that was opened and never completed is not a donation: it must not reach the member's history, the admin surfaces, or the provider comparison.
@@ -1096,7 +1102,7 @@ A "named gallery" is a stable URL bookmark, not a content bucket. The `member_ga
 
 #### Curator video transcode jobs (`media_jobs`)
 
-**Table:** `media_jobs`. Lifecycle row backing the asynchronous interactive admin video upload (DD §6.8 "Asynchronous orchestration"). The row records the full state machine of a single admin upload from sign-time through transcode-complete, plus the metadata captured on the form (caption, tags, source filename, external URL) so the worker can persist the resulting `media_items` row on success.
+**Table:** `media_jobs`. Lifecycle row backing the asynchronous interactive admin video upload (DD §6.8 "Asynchronous orchestration"). The row records the full state machine of a single admin upload from sign-time through transcode-complete, plus the metadata captured on the form (caption, tags, source filename, external URL) so the worker can persist the resulting `media_items` row on success. Rows are kept without a time limit.
 
 `kind`: discriminator. Only `'curator_video'` exists today; future variants share this table if other media paths move off the synchronous request chain.
 
@@ -1108,7 +1114,7 @@ A "named gallery" is a stable URL bookmark, not a content bucket. The `member_ga
 - `failed`: terminal after the configured max attempts; admin re-uploads to retry.
 - `pending_upload` past its TTL (browser closed before `/finalize`) reads as abandoned; abandoned is derived from `expires_at` and never stored.
 
-`source_video_key`, `source_poster_key`: S3 object keys under the configured pending-upload prefix (`pending/<jobId>/source.{ext}` and `/poster.{ext}`). Both deleted by the worker on success; an S3 lifecycle rule expires anything under `pending/` after 24 hours as defense in depth.
+`source_video_key`, `source_poster_key`: S3 object keys under the configured pending-upload prefix (`pending/<jobId>/source.{ext}` and `/poster.{ext}`). Both deleted by the worker on success; an S3 lifecycle rule expires anything under `pending/` after a day, and its bytes are gone about two days after upload, as defense in depth.
 
 `admin_member_id REFERENCES members(id)`: the admin who initiated the job. Used for owner-scoped status-page lookups (anti-enumeration: another admin's job appears as 404, same as a job that does not exist) and for the audit entry written on `succeeded`.
 
@@ -1272,7 +1278,7 @@ To change any value: INSERT a new row into `system_config` with the desired `val
 | `outbox_max_retry_attempts` | `5` | Max email retry attempts before moving to dead-letter queue |
 | `outbox_poll_interval_seconds` | `30` | Outbox worker polling interval (seconds) |
 | `outbox_sending_lease_seconds` | `600` | Lease before a stranded `sending` outbox row is reaped back to `pending` (seconds) |
-| `outbox_retention_days` | `90` | Age (days) at which a per-recipient outbox copy is deleted: from `sent_at` when delivered, from the last attempt when dead-lettered |
+| `outbox_retention_days` | `90` | Age (days) at which a per-recipient outbox copy is deleted: from `sent_at` when delivered, from the last attempt when dead-lettered, from `reviewed_at` when parked for manual review (never while unreviewed) |
 | `outbox_batch_limit` | `10` | Messages the outbox worker sends in one polling pass, both streams together |
 | `outbox_bulk_batch_limit` | `5` | The most of one polling pass that bulk mail may take, so a bulk run paces itself and never delays transactional mail |
 | `outbox_retry_base_seconds` | `60` | Base interval (seconds) for the exponential backoff after a definitive send failure |

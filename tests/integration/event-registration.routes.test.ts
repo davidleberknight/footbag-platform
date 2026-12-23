@@ -24,6 +24,7 @@ import { isoDaysFromNow, isoDaysAgo } from '../fixtures/clock';
 import { spendMemberSearchAllowance, retryAfterIsAWait } from '../fixtures/memberSearchLimit';
 import {
   createMemberAtTier,
+  createTier0WithActivePlayer,
   completeOnboarding,
   createTestSessionJwt,
   insertEvent,
@@ -710,6 +711,75 @@ describe('who is registered, on the event page', () => {
     expect(member.text).not.toContain(`Member ${wren}`);
     expect(member.text).not.toContain(`Member ${una}`);
     expect(member.text).not.toContain(`${ada}@example.com`);
+  });
+
+  // Defect caught: a member reading who is registered sees bare names, with no
+  // sign of who holds a tier, Active Player status or an honor; or a visitor is
+  // shown a registrant's standing.
+  it('shows each registrant\'s tier, Active Player and honor badges to members only', async () => {
+    const ev = seedEvent();
+    withDb((db) => {
+      createMemberAtTier(db, {
+        id: 'reg-badge-tier', slug: 'reg_badge_tier', tier: 'tier2',
+        memberOverrides: { display_name: 'Badge Tierholder', is_hof: 1, is_bap: 1, is_board: 1 },
+      });
+      createTier0WithActivePlayer(db, { id: 'reg-badge-active', slug: 'reg_badge_active', expiresAt: '2099-09-15T12:00:00.000Z', memberOverrides: { display_name: 'Badge Active' } });
+      createMemberAtTier(db, {
+        id: 'reg-badge-plain', slug: 'reg_badge_plain', tier: 'tier0', memberOverrides: { display_name: 'Badge Plain' },
+      });
+      for (const id of ['reg-badge-tier', 'reg-badge-active', 'reg-badge-plain']) {
+        completeOnboarding(db, id);
+        insertRegistrationDisciplineSelection(db, insertRegistration(db, ev.id, id), ev.singles);
+      }
+    });
+
+    const page = (await get(nobody, `/events/${ev.key}`)).text;
+    const badgesOf = (slug: string): string[] => {
+      const item = page.split('<li>').find((li) => li.includes(`href="/members/${slug}"`))?.split('</li>')[0];
+      expect(item, slug).toBeDefined();
+      return [...item!.matchAll(/<span class="badge [^"]*">([^<]*)<\/span>/g)].map((m) => m[1]);
+    };
+    expect(badgesOf('reg_badge_tier')).toEqual(['Tier 2 IFPA Organizer Member', 'HoF', 'BAP', 'Board']);
+    expect(badgesOf('reg_badge_active')).toEqual(['Active Player']);
+    expect(badgesOf('reg_badge_plain')).toEqual([]);
+
+    const visitor = (await get(null, `/events/${ev.key}`)).text;
+    expect(visitor).not.toContain('Badge Tierholder');
+    expect(visitor).not.toContain('badge badge-tier');
+    expect(visitor).not.toContain('Active Player');
+  });
+
+  // Defect caught: a registrant is shown an honor they do not hold in place of
+  // the one they do, or someone who has died is listed as coming to the event.
+  it('gives each registrant their own honor, and lists nobody who has died', async () => {
+    const ev = seedEvent();
+    const honors = { hof: { is_hof: 1 }, bap: { is_bap: 1 }, board: { is_board: 1 } } as const;
+    withDb((db) => {
+      for (const [honor, flag] of Object.entries(honors)) {
+        const id = `reg-only-${honor}`;
+        createMemberAtTier(db, {
+          id, slug: `reg_only_${honor}`, tier: 'tier1',
+          memberOverrides: { display_name: `Only ${honor}`, ...flag },
+        });
+        completeOnboarding(db, id);
+        insertRegistrationDisciplineSelection(db, insertRegistration(db, ev.id, id), ev.singles);
+      }
+    });
+    const late = makeMember('reg-has-died', 'female', 'tier1', { is_deceased: 1 });
+    withDb((db) => {
+      insertRegistrationDisciplineSelection(db, insertRegistration(db, ev.id, late), ev.singles);
+    });
+
+    const page = (await get(nobody, `/events/${ev.key}`)).text;
+    const honorsOf = (slug: string): string[] => {
+      const item = page.split('<li>').find((li) => li.includes(`href="/members/${slug}"`))?.split('</li>')[0];
+      expect(item, slug).toBeDefined();
+      return [...item!.matchAll(/<span class="badge badge-honor">([^<]*)<\/span>/g)].map((m) => m[1]);
+    };
+    expect(honorsOf('reg_only_hof')).toEqual(['HoF']);
+    expect(honorsOf('reg_only_bap')).toEqual(['BAP']);
+    expect(honorsOf('reg_only_board')).toEqual(['Board']);
+    expect(page).not.toContain('reg_has_died');
   });
 });
 

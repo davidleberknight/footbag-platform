@@ -47,13 +47,13 @@ test('the finance administrator walks the finance pages in the walkthrough order
   await expect(page.getByText('Thanks for keeping the site running.')).toBeVisible();
 
   // Financial Reports, then the newest report: the refresh's own run, carrying
-  // the seeded euro donations and the explained rehearsal charge forward.
+  // the seeded donations' total and the explained rehearsal charge forward.
   await page.goto('/admin/payments/reports');
   const reportLinks = page.locator('a[href^="/admin/payments/reports/"]');
   await expect(reportLinks.first()).toBeVisible();
   await reportLinks.first().click();
   await expect(page).toHaveURL(/\/admin\/payments\/reports\/[^/]+$/);
-  await expect(page.getByRole('cell', { name: '45.00 EUR' }).first()).toBeVisible();
+  await expect(page.getByRole('cell', { name: '210.00 USD' }).first()).toBeVisible();
   await expect(page.getByText(/A rehearsal charge made in Stripe test mode/).first()).toBeVisible();
 
   // Reconciliation Issues, switched to the resolved view.

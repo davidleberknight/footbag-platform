@@ -111,7 +111,7 @@ describe('Family view — Whirl family renders separately', () => {
     expect(sectionStart).toBeGreaterThan(-1);
     const sectionEnd = res.text.indexOf('</section>', sectionStart);
     const sectionHtml = res.text.slice(sectionStart, sectionEnd);
-    expect(sectionHtml).toMatch(/<a href="\/freestyle\/tricks\?view=family&amp;family=whirl">Whirl Family<\/a>/);
+    expect(sectionHtml).toContain('<a href="/freestyle/families/whirl">Whirl Family</a>');
   });
 
   it('tomahawk STAYS in the Whirl section', async () => {

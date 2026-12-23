@@ -107,7 +107,9 @@
     <div class="section-heading">
       <h2>Scheduled Jobs</h2>
     </div>
-    {{#if content.jobs.hasSummaries}}
+    {{#if content.jobs.hasNoRunYet}}
+      <p>No scheduled job has run yet.</p>
+    {{/if}}
       <div class="records-table-wrap" tabindex="0" role="region" aria-label="Scheduled jobs">
       <table class="data-table">
         <thead>
@@ -139,9 +141,6 @@
         </tbody>
       </table>
       </div>
-    {{else}}
-      <p>No scheduled job has run yet.</p>
-    {{/if}}
 
     {{#if content.jobs.hasRecentRuns}}
       <h3 class="mt-6">Recent Runs</h3>

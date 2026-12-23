@@ -123,12 +123,17 @@
  *     actually moved it may append to the ledger. A gift already ended, here or
  *     at the provider before its deletion event arrives, is the outcome the
  *     member asked for: the cancellation reports it as already held, records
- *     nothing, and gives back its throttle slot; any other provider refusal
- *     still fails.
+ *     nothing, and gives back its throttle slot. A provider that does not
+ *     answer the cancellation is reported as a passing outage, recording nothing
+ *     and giving back the slot; any other provider refusal still fails.
  *   - A deceased marking and an account deletion end the gift through the
  *     member's own cancel path. The ledger and the audit row name the reason
  *     and, where an administrator acted, the administrator; the member's
- *     throttle does not apply to an administrator's act.
+ *     throttle does not apply to an administrator's act. A gift the provider
+ *     confirms after the account ended is recorded and then ended the same way,
+ *     with the system as the actor, by receiveWebhook once the confirmation has
+ *     committed; if the provider cannot end it, the delivery is still
+ *     acknowledged and an administrator gets one work item to end it by hand.
  *   - Recurring donations mirror Stripe, never lead it. Stripe owns the annual
  *     billing cycle, the dunning schedule, and every retry; the local
  *     subscription row moves only in response to a webhook. A cancellation of a
@@ -351,14 +356,17 @@
  *     the commit, the redelivery would return early as a duplicate and the
  *     record would be lost. Only the member and administrator notices (receipt,
  *     lifecycle email, the donation-ended alert) run after the commit, gated on
- *     the processed outcome.
+ *     the processed outcome. The queued receipt and its audit row then share a
+ *     transaction of their own, so neither exists without the other and a
+ *     failure there leaves the payment settled.
  *
  * Persistence:
  *   payments, payment_status_transitions, stripe_events,
  *   recurring_donation_subscriptions,
  *   recurring_donation_subscription_transitions, members.stripe_customer_id,
  *   audit_entries, and reconciliation_issues through the reconciliation
- *   service's own raise path (the settlement-time amount mismatch).
+ *   service's own raise path (the settlement-time amount mismatch and a gift
+ *   that could not be ended).
  *   registrations and registration_discipline_selections are written inside
  *   this service's transactions by the event service's writer and by
  *   eventRegistrationSettlement, never by this service's own statements.
@@ -371,7 +379,7 @@
  *     notices, admin alert when a recurring donation ends; all best-effort
  *     after the commit, the recipient lookup included, so none can turn a
  *     settled event into an error). A payer who is deceased or no longer an active member
- *     is skipped with a warning, never failed, because the event has already
+ *     is skipped and logged, never failed, because the event has already
  *     applied; and a receipt is recorded as sent once, when it is first queued
  *     for a payment that succeeded, never when suppressed or for a declined attempt.
  *     A settled registration fee also enqueues the registration confirmation,
@@ -382,9 +390,10 @@
  *     not return to the card, a card dispute at every stage but an evidence
  *     update (including the money coming back when it is won), a failed
  *     payout, a subscription paused at the provider, a membership paid for by
- *     a member who already held that tier, and a settlement that disagrees
- *     with the local amount or currency (raised as a reconciliation
- *     discrepancy)
+ *     a member who already held that tier, and, raised as reconciliation
+ *     discrepancies, a settlement that disagrees with the local amount or
+ *     currency and a gift confirmed after its account ended that could not be
+ *     ended at the provider
  *
  * Provider contract:
  *   Payload shapes are specific to the pinned Stripe API version (see
@@ -875,7 +884,9 @@ function parseDonationAmount(raw: DonationAmountInput): number {
   switch (typed.status) {
     case 'ok': return validateDonationAmount(typed.cents);
     case 'empty': throw new ValidationError('Enter a donation amount.');
-    case 'finer_than_a_cent': throw new ValidationError('A donation amount cannot be smaller than one cent.');
+    // A third decimal is as likely a thousand written as 1.000 as a fraction of
+    // a cent, so the donor is told how to write the amount.
+    case 'finer_than_a_cent':
     case 'not_a_number': throw new ValidationError(DONATION_AMOUNT_NOT_A_NUMBER);
   }
 }
@@ -1011,8 +1022,17 @@ function releaseClosedCheckoutInTx(
     metadata: {
       member_id: payment.member_id,
       stripe_checkout_session_id: payment.stripe_checkout_session_id,
+      ...heldIntentId(payment),
     },
   });
+}
+
+/** The payment intent a closed checkout's audit row names. The provider may not
+ *  create one until the buyer pays, so the row can hold none. */
+function heldIntentId(payment: PaymentRow): { stripe_payment_intent_id?: string } {
+  return payment.stripe_payment_intent_id === null
+    ? {}
+    : { stripe_payment_intent_id: payment.stripe_payment_intent_id };
 }
 
 function recordTransition(args: {
@@ -1117,9 +1137,11 @@ async function openNewCheckout<T>(memberId: string, open: () => Promise<T>): Pro
     logger.warn('payment provider did not answer a checkout request', {
       memberId, ...describeError(err.cause ?? err),
     });
-    throw new ServiceUnavailableError('The payment provider is not answering. Please try again later.');
+    throw new ServiceUnavailableError(PROVIDER_NOT_ANSWERING);
   }
 }
+
+const PROVIDER_NOT_ANSWERING = 'The payment provider is not answering. Please try again later.';
 
 /**
  * Ask the provider to close a checkout the buyer is not going back to, and
@@ -1342,7 +1364,67 @@ async function receiveWebhook(rawBody: string | Buffer, signature: string): Prom
       err: err instanceof Error ? err.message : String(err),
     });
   }
-  return handleVerifiedEvent(adapter, event);
+  const outcome = handleVerifiedEvent(adapter, event);
+  if (event.type === 'customer.subscription.created') {
+    await endGiftOfEndedAccount(subscriptionEventSubscriptionId(event));
+  }
+  return outcome;
+}
+
+/**
+ * Ends a yearly gift the provider confirmed after its giver's account had ended.
+ *
+ * The deletion and the deceased marking end every gift the member holds, but
+ * one still at checkout had no provider subscription to end. The gift is ended
+ * on the same terms they use. It is judged on the stored row, never on the
+ * event's outcome, so a delivery interrupted before this point is made good by
+ * its redelivery and one that already ended the gift does nothing. The
+ * confirmation is recorded by now, so a provider failure is never answered as a
+ * failed delivery: it becomes one work item to end the gift by hand.
+ */
+async function endGiftOfEndedAccount(stripeSubscriptionId: string | null): Promise<void> {
+  if (!stripeSubscriptionId) return;
+  const sub = subsDb.findByStripeSubscriptionId.get(stripeSubscriptionId) as
+    | RecurringSubscriptionRow
+    | undefined;
+  if (!sub || sub.status === 'canceled' || sub.cancel_requested_at !== null) return;
+  const account = memberBillingDb.findAccountEnd.get(sub.member_id) as
+    | { is_deceased: number; deleted_at: string | null; deleted_by: string | null }
+    | undefined;
+  if (!account) return;
+
+  let reason: RecurringDonationEndCause['reason'];
+  if (account.deleted_at !== null) {
+    reason = account.deleted_by === null || account.deleted_by === sub.member_id
+      ? 'account_deleted'
+      : 'account_deleted_by_admin';
+  } else if (account.is_deceased === 1) {
+    reason = 'member_deceased';
+  } else {
+    return;
+  }
+
+  try {
+    await cancelRecurringDonation(sub.member_id, stripeSubscriptionId, { reason, bySystem: true });
+  } catch (err) {
+    logger.warn('recurring donation confirmed after its account ended could not be cancelled', {
+      memberId: sub.member_id, subscriptionId: sub.id, ...describeError(err),
+    });
+    transaction(() => paymentReconciliationService.raiseIssue({
+      issueType: 'subscription_status_mismatch',
+      paymentId: null,
+      stripePaymentIntentId: null,
+      stripeSubscriptionId,
+      stripeInvoiceId: null,
+      details: {
+        reason: `this gift must be ended by hand in Stripe ${CANCEL_CAUSE_TEXT[reason]}; `
+          + 'the platform could not end it',
+        local_status: sub.status,
+        amount_cents: sub.amount_cents,
+        currency: sub.currency,
+      },
+    }, new Date()));
+  }
 }
 
 function handleWebhook(rawBody: string | Buffer, signature: string): WebhookOutcome {
@@ -2612,6 +2694,7 @@ function handleCheckoutExpired(event: StripeWebhookEvent): WebhookOutcome {
         member_id: payment.member_id,
         stripe_event_id: event.id,
         stripe_checkout_session_id: sessionId,
+        ...heldIntentId(payment),
       },
     });
     return true;
@@ -2627,7 +2710,7 @@ function enqueueReceiptEmail(payment: PaymentRow, outcome: 'succeeded' | 'failed
   try {
     const contact = lookupMemberContact(payment.member_id);
     if (!contact) {
-      logger.warn(
+      logger.info(
         'payment receipt skipped: payer is deceased or no longer an active member',
         { paymentId: payment.id, memberId: payment.member_id },
       );
@@ -2641,59 +2724,62 @@ function enqueueReceiptEmail(payment: PaymentRow, outcome: 'succeeded' | 'failed
       return;
     }
 
-    const sent = emailService.send({
-      template: 'payment_receipt',
-      params: {
-        descriptor: payment.descriptor,
-        amountDisplay: paymentAmountDisplay(payment),
-        paymentDate: formatDateDisplay(payment.created_at, { style: 'long' }),
-        // A charge carrying a subscription is one cycle of a yearly gift; every
-        // other payment on this platform is charged once.
-        intervalPhrase: payment.recurring_subscription_id
-          ? 'Yearly recurring donation'
-          : 'One-time payment',
-        outcome,
-        isMembership: payment.payment_type === 'membership',
-        isDonation: payment.payment_type === 'donation',
-        isEventRegistration: payment.payment_type === 'event_registration',
-        // Read from its own column rather than off the descriptor, which is a
-        // neutral label. Only the gift acknowledgement renders it.
-        donationNote: payment.donation_note,
-        purchasedTier:
-          payment.purchased_tier_status === 'tier1' || payment.purchased_tier_status === 'tier2'
-            ? payment.purchased_tier_status
-            : null,
-        referenceId: payment.id,
-      },
-      recipientEmail: contact.loginEmail,
-      recipientMemberId: payment.member_id,
-      idempotencyKey: `payment_receipt:${payment.id}:${outcome}`,
-    });
-    // A receipt the outbox refused, because the mailbox bounced or the payer
-    // can no longer be mailed, did not go out, and one already queued is
-    // already recorded. A declined attempt took no money, so its notice is no
-    // receipt; the declined attempt has its own row.
-    if (sent.status !== 'enqueued' || outcome !== 'succeeded') return;
-    // That a receipt went out is part of the record, not just a queue entry.
-    // The outbox row is deleted once it ages past the outbound-copy retention
-    // window, so without this there is no durable evidence anywhere that a
-    // donation was ever acknowledged — and "was this gift acknowledged" is
-    // exactly the question a board or a funder asks about a gift from a year or
-    // two ago. The audit ledger already keeps its rows for seven years. It
-    // carries no address and no body, only that the platform sent one.
-    appendAuditEntry({
-      actionType: 'payment.receipt_sent',
-      actorType: 'system',
-      actorMemberId: null,
-      entityType: 'payment',
-      entityId: payment.id,
-      reasonText: null,
-      metadata: {
-        member_id: payment.member_id,
-        payment_type: payment.payment_type,
-        amount_cents: payment.amount_cents,
-        currency: payment.currency,
-      },
+    const recipientEmail = contact.loginEmail;
+    // The queued receipt and its audit row commit together, so no receipt goes
+    // out unrecorded. This transaction is its own, after the settlement's, so a
+    // failure here leaves the payment settled.
+    transaction(() => {
+      const sent = emailService.send({
+        template: 'payment_receipt',
+        params: {
+          descriptor: payment.descriptor,
+          amountDisplay: paymentAmountDisplay(payment),
+          paymentDate: formatDateDisplay(payment.created_at, { style: 'long' }),
+          // A charge carrying a subscription is one cycle of a yearly gift; every
+          // other payment on this platform is charged once.
+          intervalPhrase: payment.recurring_subscription_id
+            ? 'Yearly recurring donation'
+            : 'One-time payment',
+          outcome,
+          isMembership: payment.payment_type === 'membership',
+          isDonation: payment.payment_type === 'donation',
+          isEventRegistration: payment.payment_type === 'event_registration',
+          purchasedTier:
+            payment.purchased_tier_status === 'tier1' || payment.purchased_tier_status === 'tier2'
+              ? payment.purchased_tier_status
+              : null,
+          referenceId: payment.id,
+        },
+        recipientEmail,
+        recipientMemberId: payment.member_id,
+        idempotencyKey: `payment_receipt:${payment.id}:${outcome}`,
+      });
+      // A receipt the outbox refused, because the mailbox bounced or the payer
+      // can no longer be mailed, did not go out, and one already queued is
+      // already recorded. A declined attempt took no money, so its notice is no
+      // receipt; the declined attempt has its own row.
+      if (sent.status !== 'enqueued' || outcome !== 'succeeded') return;
+      // That a receipt went out is part of the record, not just a queue entry.
+      // The outbox row is deleted once it ages past the outbound-copy retention
+      // window, so without this there is no durable evidence anywhere that a
+      // donation was ever acknowledged — and "was this gift acknowledged" is
+      // exactly the question a board or a funder asks about a gift from a year or
+      // two ago. The audit ledger already keeps its rows for seven years. It
+      // carries no address and no body, only that the platform sent one.
+      appendAuditEntry({
+        actionType: 'payment.receipt_sent',
+        actorType: 'system',
+        actorMemberId: null,
+        entityType: 'payment',
+        entityId: payment.id,
+        reasonText: null,
+        metadata: {
+          member_id: payment.member_id,
+          payment_type: payment.payment_type,
+          amount_cents: payment.amount_cents,
+          currency: payment.currency,
+        },
+      });
     });
   } catch (err) {
     // Best-effort: log but never block on receipt-email failure.
@@ -3795,7 +3881,9 @@ function enqueueSubscriptionEmail(
   try {
     const contact = lookupMemberContact(sub.member_id);
     if (!contact) {
-      logger.warn('recurring donation notice skipped: donor is deceased or no longer an active member', {
+      // Mailing nothing to a member who is gone is the intended outcome, so it
+      // is not a warning; a live donor with no address, below, is.
+      logger.info('recurring donation notice skipped: donor is deceased or no longer an active member', {
         subscriptionId: sub.id,
         memberId: sub.member_id,
         template,
@@ -3814,7 +3902,6 @@ function enqueueSubscriptionEmail(
       template,
       params: {
         amountDisplay: formatAmount(sub.amount_cents, sub.currency),
-        donationNote: sub.donation_note,
         referenceId: sub.id,
         // Rendered by the setup confirmation only. The date the gift was set
         // up, not the date of this notice, so a later lifecycle notice cannot
@@ -4043,8 +4130,29 @@ function getPaymentSuccessPage(
  * its confirmation instead. A pending row stays on the cancel page: that is the
  * ordinary state of a checkout the member walked away from, which stays open
  * until its own expiry, and the confirmation page would tell them it is
- * processing. Display routing only; nothing is written.
+ * processing. A yearly gift has no payment row under its session, so the
+ * member's own subscription answers for it, by the same rule. Display routing
+ * only; nothing is written.
  */
+function getPaymentCancelRedirect(
+  payment: PaymentRow | null,
+  opts: { sessionId: string; memberId: string; continueHref: string },
+): string | null {
+  const returnTo = `&returnTo=${encodeURIComponent(opts.continueHref)}`;
+  if (!payment) {
+    const gift = opts.sessionId
+      ? subsDb.findByCheckoutSessionId.get(opts.sessionId) as RecurringSubscriptionRow | undefined
+      : undefined;
+    // The provider's own id is what tells a gift that went through from a
+    // checkout still open or closed unpaid, neither of which ever gets one.
+    if (!gift || gift.member_id !== opts.memberId || gift.stripe_subscription_id === null) return null;
+    return `/payments/success?ref=${encodeURIComponent(gift.id)}${returnTo}`;
+  }
+  if (!payment.stripe_checkout_session_id) return null;
+  if (payment.status !== 'succeeded' && payment.status !== 'refunded') return null;
+  return `/payments/success?session_id=${encodeURIComponent(payment.stripe_checkout_session_id)}${returnTo}`;
+}
+
 /**
  * The label of the control leaving a payment result page, naming where it
  * goes: the member's profile, the usual return, or else the page the member
@@ -4054,13 +4162,6 @@ export function paymentContinueLabel(continueHref: string): string {
   return /^\/members\/[^/?#]+$/.test(continueHref)
     ? 'Continue to Your Profile'
     : 'Return to the Previous Page';
-}
-
-function getPaymentCancelRedirect(payment: PaymentRow | null, continueHref: string): string | null {
-  if (!payment || !payment.stripe_checkout_session_id) return null;
-  if (payment.status !== 'succeeded' && payment.status !== 'refunded') return null;
-  return `/payments/success?session_id=${encodeURIComponent(payment.stripe_checkout_session_id)}`
-    + `&returnTo=${encodeURIComponent(continueHref)}`;
 }
 
 function getPaymentCancelPage(
@@ -4100,10 +4201,16 @@ function getPaymentCancelPage(
   };
 }
 
+/** A yearly gift whose checkout closed unpaid: canceled without the provider
+ *  ever confirming a subscription behind it. */
+function neverStarted(sub: RecurringSubscriptionRow): boolean {
+  return sub.status === 'canceled' && sub.stripe_subscription_id === null;
+}
+
 const SUBSCRIPTION_STATUS_LABELS: Record<SubscriptionStatus, string> = {
-  // An unconfirmed row never reaches the member's page: the history statement
-  // filters it out. The label exists so the map stays total over the status
-  // vocabulary, which is what makes adding a status a compile error here.
+  // A row still unconfirmed never reaches the member's page: the history
+  // statement filters it out. The label is what a gift that never started
+  // reads as once its checkout has closed.
   incomplete: 'Not completed',
   active: 'Active',
   past_due: 'Payment overdue',
@@ -4122,9 +4229,11 @@ function shapeRecurringRow(
     amountDisplay: formatAmount(sub.amount_cents, sub.currency),
     // An overdue gift ends at once, with no paid period left to run, so it keeps
     // its own status until the provider reports the end.
+    // A closed checkout the provider never confirmed is a gift that never ran,
+    // so it reads as not completed rather than as one that ended.
     statusLabel: isCancelPending && sub.status !== 'past_due'
       ? 'Ending after this period'
-      : SUBSCRIPTION_STATUS_LABELS[sub.status],
+      : SUBSCRIPTION_STATUS_LABELS[neverStarted(sub) ? 'incomplete' : sub.status],
     noteDisplay: sub.donation_note ?? '',
     showCancel: isLive && !isCancelPending,
     cancelHref: `/members/${memberKey}/recurring-donations/${sub.stripe_subscription_id}/cancel`,
@@ -4136,13 +4245,15 @@ function shapeRecurringRow(
  * Confirmation page for a recurring donation, which has no payments row to
  * resolve by checkout-session id until its first invoice arrives.
  *
- * Two shapes, because the browser redirect from checkout races Stripe's webhook:
- * once the provider has confirmed the subscription the member sees it
- * confirmed; before then they see their amount and a truthful "being set up"
- * message rather than a not-found page after having just paid. Presence of the row is not the test,
+ * The browser redirect from checkout races Stripe's webhook: once the provider
+ * has confirmed the subscription the member sees it confirmed; before then they
+ * see their amount and a truthful "being set up" message rather than a
+ * not-found page after having just paid. Presence of the row is not the test,
  * because checkout writes it before the redirect and it is therefore always
  * there by the time this page renders; the test is whether the provider has
- * confirmed it. A reference naming another member's subscription is
+ * confirmed it. The address can be reopened long afterwards, so a gift that is
+ * ending or has ended says so instead of promising a renewal, and a checkout
+ * that closed unpaid says what the cancel page says. A reference naming another member's subscription is
  * indistinguishable from an unknown one: both show the generic being-set-up
  * page, so the parameter reveals nothing about who owns a subscription.
  */
@@ -4159,10 +4270,12 @@ function getDonationSuccessPage(
   // both fall through to the same generic page with no amount, so the reference
   // cannot be used to probe another member's subscription.
   const own = sub !== undefined && sub.member_id === memberId ? sub : undefined;
-  const confirmed = own !== undefined && own.status !== 'incomplete';
+  const abandoned = own !== undefined && neverStarted(own);
+  const { message, benefits } = donationSuccessText(own, abandoned);
+  const title = abandoned ? 'Payment Not Completed' : 'Thank You';
   return {
-    seo: { title: 'Thank You' },
-    page: { sectionKey: '', pageKey: 'payment_success', title: 'Thank You' },
+    seo: { title },
+    page: { sectionKey: '', pageKey: 'payment_success', title },
     content: {
       paymentId: subscriptionRef,
       paymentType: 'donation',
@@ -4172,15 +4285,39 @@ function getDonationSuccessPage(
             chargedAmount: null, chargedCurrency: null, isYearlyCharge: true,
           })
         : '',
-      message: confirmed
-        ? 'Your recurring annual donation is set up.'
-        : 'Thank you. Your recurring annual donation is being set up.',
-      benefits: confirmed
-        ? 'It renews each year until you cancel it, and you can cancel at any time from your Payment History.'
-        : 'It will appear on your Payment History shortly. You can cancel it at any time from there.',
+      message,
+      benefits,
       continueHref,
       continueLabel: paymentContinueLabel(continueHref),
     },
+  };
+}
+
+/** What the confirmation page says of a yearly gift, by the state it is in now. */
+function donationSuccessText(
+  own: RecurringSubscriptionRow | undefined,
+  abandoned: boolean,
+): Pick<SuccessContent, 'message' | 'benefits'> {
+  if (!own || own.status === 'incomplete') {
+    return {
+      message: 'Thank you. Your recurring annual donation is being set up.',
+      benefits: 'It will appear on your Payment History shortly. You can cancel it at any time from there.',
+    };
+  }
+  if (abandoned) {
+    return { message: 'Your payment was not completed. You have not been charged.', benefits: '' };
+  }
+  if (own.status === 'canceled' || own.is_cancel_at_period_end === 1) {
+    return {
+      message: own.status === 'canceled'
+        ? RECURRING_DONATION_ALREADY_ENDED
+        : 'Your recurring donation has been cancelled.',
+      benefits: 'You will not be charged again, and any period you have already given still counts.',
+    };
+  }
+  return {
+    message: 'Your recurring annual donation is set up.',
+    benefits: 'It renews each year until you cancel it, and you can cancel at any time from your Payment History.',
   };
 }
 
@@ -4576,7 +4713,10 @@ async function startDonation(
 /** What ended a gift when it was not the member cancelling it on its own page. */
 type RecurringDonationEndCause =
   | { reason: 'account_deleted' }
-  | { reason: 'member_deceased' | 'account_deleted_by_admin'; adminMemberId: string };
+  | { reason: 'member_deceased' | 'account_deleted_by_admin'; adminMemberId: string }
+  // The account had already ended when the provider confirmed the gift, so no
+  // person asked for this cancellation.
+  | { reason: 'account_deleted' | 'member_deceased' | 'account_deleted_by_admin'; bySystem: true };
 
 const CANCEL_CAUSE_TEXT: Record<RecurringDonationEndCause['reason'], string> = {
   account_deleted: 'because the member deleted the account',
@@ -4598,9 +4738,10 @@ const CANCEL_CAUSE_TEXT: Record<RecurringDonationEndCause['reason'], string> = {
  *
  * Marking the member deceased and deleting the account end the gift through
  * this same path, passing `cause`. An administrator's act is recorded in the
- * ledger and the audit row under their own name and reason, so the trail never
- * reads as the member's own request, and the member's per-person throttle does
- * not apply because the act that triggers it commits once.
+ * ledger and the audit row under their own name and reason, and the system's
+ * under the system's, so the trail never reads as the member's own request, and
+ * the member's per-person throttle does not apply because the act that triggers
+ * it commits once.
  */
 async function cancelRecurringDonation(
   memberId: string,
@@ -4624,6 +4765,8 @@ async function cancelRecurringDonation(
     return { status: 'already_held', message: RECURRING_DONATION_ALREADY_ENDED };
   }
   const adminMemberId = cause && 'adminMemberId' in cause ? cause.adminMemberId : null;
+  const bySystem = cause !== undefined && 'bySystem' in cause;
+  const byMember = adminMemberId === null && !bySystem;
   const accountDeleted = cause !== undefined && cause.reason !== 'member_deceased';
   // Judged on the recorded request, never on the period-end flag: the provider's
   // own event sets that flag too, and can land before the reply to the request
@@ -4638,7 +4781,7 @@ async function cancelRecurringDonation(
   // every request, and its guard above is read before an await, so a rapid
   // double submit could otherwise call Stripe twice and append two rows to an
   // append-only ledger that documents one row per event.
-  if (adminMemberId === null) {
+  if (byMember) {
     const rlMax = readIntConfig('donation_rate_limit_per_hour', 20);
     const rl = rateLimitHit(`cancel-recurring:${memberId}`, rlMax, 60);
     if (!rl.allowed) {
@@ -4661,8 +4804,16 @@ async function cancelRecurringDonation(
     // already holds, so nothing is recorded and the attempt is given back; the
     // local status still moves only when the deletion event arrives.
     if (err instanceof SubscriptionAlreadyEndedError) {
-      if (adminMemberId === null) rateLimitRefund(`cancel-recurring:${memberId}`);
+      if (byMember) rateLimitRefund(`cancel-recurring:${memberId}`);
       return { status: 'already_held', message: RECURRING_DONATION_ALREADY_ENDED };
+    }
+    // An outage the member can retry, so it costs them no attempt.
+    if (err instanceof PaymentProviderUnreachableError) {
+      if (byMember) rateLimitRefund(`cancel-recurring:${memberId}`);
+      logger.warn('payment provider did not answer a recurring donation cancellation', {
+        memberId, subscriptionId: sub.id, ...describeError(err.cause ?? err),
+      });
+      throw new ServiceUnavailableError(PROVIDER_NOT_ANSWERING);
     }
     throw err;
   }
@@ -4696,8 +4847,8 @@ async function cancelRecurringDonation(
     });
     appendAuditEntry({
       actionType: 'payment.recurring_cancel_requested',
-      actorType: adminMemberId !== null ? 'admin' : 'member',
-      actorMemberId: adminMemberId ?? memberId,
+      actorType: byMember ? 'member' : bySystem ? 'system' : 'admin',
+      actorMemberId: byMember ? memberId : adminMemberId,
       entityType: 'recurring_donation_subscription',
       entityId: sub.id,
       reasonText: cause ? cause.reason : null,
@@ -4705,7 +4856,7 @@ async function cancelRecurringDonation(
         stripe_subscription_id: stripeSubscriptionId,
         amount_cents: sub.amount_cents,
         currency: sub.currency,
-        ...(adminMemberId !== null ? { member_id: memberId } : {}),
+        ...(byMember ? {} : { member_id: memberId }),
       },
     });
     return true;
@@ -5006,9 +5157,10 @@ async function linkTestClockCustomer(opts: {
  *
  * The failed purchase needs attention now, because the member tried to pay for
  * something and holds nothing, and it offers the one thing that fixes it. The
- * failed donation charge is pending and offers no action, because the provider
- * is still retrying on its own schedule and there is nothing for the member to
- * do until it collects or gives up; telling them is the whole point.
+ * failed donation charge is pending, because the provider is still retrying on
+ * its own schedule. Its one option opens the gift's record; a card that expired
+ * or changed is updated through the link in the provider's own mail about the
+ * failed charge, which the item points to.
  */
 export const paymentActionSource: MemberActionSource = {
   sourceKey: 'payment',
@@ -5035,8 +5187,8 @@ export const paymentActionSource: MemberActionSource = {
         headline: 'A payment on your recurring donation could not be collected',
         detail:
           `The card on your ${pastDue.amountDisplay} yearly donation was declined. `
-          + 'The payment provider will try again on its own schedule, so there is nothing to do '
-          + 'unless it stops trying.',
+          + 'Stripe, our payment provider, will try again on its own schedule. If your card has '
+          + 'expired or changed, use the link in the email Stripe sent you about this charge to update it.',
         options: [navigateTo('View Your Recurring Donation', `/members/${ctx.slug}/payments`)],
       }));
     }

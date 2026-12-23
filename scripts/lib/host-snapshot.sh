@@ -7,7 +7,9 @@
 #
 # Sourced, never run. Shared by scripts/bootstrap-host.sh (before it replaces an
 # instance) and scripts/step-amazon-linux.sh (before it steps production's
-# release), so the two take and judge a snapshot the same way. Every function
+# release), so the two take and judge a snapshot the same way, and by
+# scripts/prune-host-snapshots.sh and scripts/preserve-host-evidence.sh, which
+# delete one and prove it gone. Every function
 # takes the AWS CLI to call as its first argument, so each caller keeps its own
 # announced test seam. Nothing here exits: each function returns non-zero and
 # leaves the reason in HS_ERROR, and the caller decides what a failure means.
@@ -114,4 +116,31 @@ host_snapshot_wait() {
     return 1
   fi
   return 0
+}
+
+# host_snapshot_delete <aws> <name> <wait-secs> <poll-secs>
+# Deletes the snapshot and returns 0 only once a read says it does not exist:
+# Lightsail removes one shortly after accepting the delete, and a read that
+# fails for any other reason proves nothing. The caller asks for confirmation.
+host_snapshot_delete() {
+  local aws="$1" name="$2" wait_secs="$3" poll="$4" said waited_from=$SECONDS
+  HS_ERROR=""
+  said="$("$aws" lightsail delete-instance-snapshot --region us-east-1 \
+      --instance-snapshot-name "$name" </dev/null 2>&1)" || {
+    HS_ERROR="Lightsail refused to delete ${name}: ${said##*$'\n'}"
+    return 1
+  }
+  while :; do
+    said="$("$aws" lightsail get-instance-snapshot --region us-east-1 \
+        --instance-snapshot-name "$name" --query 'instanceSnapshot.state' \
+        --output text </dev/null 2>&1)" || {
+      [[ "$said" == *NotFoundException* ]] && return 0
+      HS_ERROR="could not read ${name} back after the delete: ${said##*$'\n'}"
+      return 1
+    }
+    (( SECONDS - waited_from < wait_secs )) || break
+    sleep "$poll"
+  done
+  HS_ERROR="${name} still reads back (${said}) $(( SECONDS - waited_from ))s after Lightsail accepted the delete"
+  return 1
 }

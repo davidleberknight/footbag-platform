@@ -50,7 +50,8 @@
 
     {{! A website problem report: every field the member filled in, under its
         label, kept as typed with its line breaks, and the browser's own
-        description of itself. }}
+        description of itself. Below it, the same report as text the
+        administrator copies into a bug report. }}
     {{#if evidence.isProblemReport}}
       <dl class="club-detail-meta" data-problem-report>
         {{#each evidence.problemReport.fields}}
@@ -58,6 +59,10 @@
           <dd class="broadcast-body">{{value}}</dd>
         {{/each}}
       </dl>
+      <div class="form-field">
+        <label for="bug_report_text">Bug report text</label>
+        <textarea id="bug_report_text" rows="14" readonly>{{evidence.problemReport.bugReportText}}</textarea>
+      </div>
     {{/if}}
 
     {{! A held announcement is shown exactly as the member wrote it, as plain
@@ -295,7 +300,7 @@
           every item page reads and behaves the same way. }}
       {{#each actions}}
         {{#if this.isLink}}
-          <p><a href="{{this.href}}" class="{{this.buttonClass}}"{{#if this.opensNewTab}} target="_blank" rel="noopener noreferrer"{{/if}}>{{this.label}}{{#if this.opensNewTab}}{{externalLinkIcon}}{{/if}}</a></p>
+          <p><a href="{{this.href}}" class="{{this.buttonClass}}">{{this.label}}</a></p>
         {{else}}
           <form method="POST" action="{{this.actionPath}}" id="{{this.formId}}" class="form-block">
             <input type="hidden" name="kind" value="{{@root.content.state.kind}}" /><input type="hidden" name="topic" value="{{@root.content.state.topic}}" /><input type="hidden" name="unclaimed" value="{{@root.content.state.unclaimed}}" /><input type="hidden" name="page" value="{{@root.content.state.page}}" /><input type="hidden" name="from" value="item" />

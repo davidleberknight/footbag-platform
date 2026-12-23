@@ -47,11 +47,13 @@ resource "aws_s3_bucket_public_access_block" "media" {
 #     the 30-day expiry bounds that recovery headroom, so deleted bytes
 #     (a replaced avatar, a removed upload, an erasure) do not accumulate
 #     forever.
-#   - expire-pending-uploads: objects under the pending/ prefix are
-#     hard-deleted after 24 hours. Defense in depth for the async curator
-#     video upload flow (DD §6.8): the worker deletes pending sources on
-#     finalize-success, but if the browser PUT lands and the admin never
-#     POSTs /finalize, lifecycle still reclaims the bytes.
+#   - expire-pending-uploads: objects under the pending/ prefix are hidden
+#     after a day and their bytes removed a day later, about two days after
+#     upload. An upload is never worth undoing, so it does not wait out the 30
+#     days above; S3 honours the shorter of the two windows. Defense in depth
+#     for the async curator video upload flow (DD §6.8): the worker deletes
+#     pending sources on finalize-success, but if the browser PUT lands and the
+#     admin never POSTs /finalize, lifecycle still reclaims the bytes.
 
 resource "aws_s3_bucket_lifecycle_configuration" "media" {
   bucket = aws_s3_bucket.media.id
@@ -73,6 +75,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "media" {
     }
     expiration {
       days = 1
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
     }
     abort_incomplete_multipart_upload {
       days_after_initiation = 1
@@ -280,6 +285,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "media_dr" {
     }
     expiration {
       days = 1
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
     }
     abort_incomplete_multipart_upload {
       days_after_initiation = 1
@@ -684,17 +692,24 @@ resource "aws_s3_bucket_policy" "dr" {
 # sooner, because the lock refuses until it lapses; it would only put the rule
 # and the lock into disagreement.
 #
-# Scoped to routine/ deliberately. The pre-cutover snapshot lands under
-# pre-flip/ in this bucket precisely so routine retention cannot age it out,
-# and that is the copy whose whole purpose is to outlive everything else.
+# Each prefix has its own rule, never the whole bucket: the full copy taken at
+# launch, under pre-flip/, is kept a year, and S3 honours the shorter of two
+# overlapping windows.
 resource "aws_s3_bucket_lifecycle_configuration" "dr" {
   provider = aws.us_west_2
   bucket   = aws_s3_bucket.dr.id
+
+  # Expiry in a versioned bucket only hides a copy behind a delete marker, and
+  # the noncurrent clock starts then, not when the copy was written. One day is
+  # the shortest window, so the bytes go as the lock lapses instead of a second
+  # 90 days later. A copy hidden early stays until its lock ends, because
+  # lifecycle never removes a locked version.
   rule {
     id     = "expire-dr-routine-stream"
     status = "Enabled"
     filter { prefix = "routine/" }
     expiration { days = 90 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
   }
 
   # The hourly generation is the off-region recovery granularity. 90 days rather than the
@@ -705,6 +720,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "dr" {
     status = "Enabled"
     filter { prefix = "hourly/" }
     expiration { days = 90 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
   }
 
   # 90 days, matching the Object Lock, not the primary's 400-day daily window.
@@ -720,23 +736,28 @@ resource "aws_s3_bucket_lifecycle_configuration" "dr" {
     status = "Enabled"
     filter { prefix = "daily/" }
     expiration { days = 90 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
   }
 
-  # The rule above only writes a delete marker, because this bucket is versioned.
-  # Without this second rule the superseded versions sit behind those markers
-  # forever, so "expires after 90 days" was true of visibility and false of
-  # storage, and the bucket grew without bound at roughly 3.5 GB a day. The
-  # primary snapshots bucket has carried the equivalent rule all along; this one
-  # did not, which is why the two diverged silently.
-  #
-  # 90 days matches the Object Lock retention on this bucket: a version cannot be
-  # removed before the lock lapses anyway, so a shorter window here would only
-  # put the rule and the lock into disagreement.
+  # The full copy of the database taken at launch, and its manifest. It is the
+  # way back from a failed launch and the record of what was loaded, so it is
+  # kept a year; it holds every member's data, so it is not kept for good. It is
+  # uploaded minutes after it is taken, so its age counts from the launch.
   rule {
-    id     = "expire-dr-noncurrent-versions"
+    id     = "expire-dr-launch-copy"
+    status = "Enabled"
+    filter { prefix = "pre-flip/" }
+    expiration { days = 365 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
+  }
+
+  # The host uploads the launch copy in parts, and parts left by a killed upload
+  # are not objects, so no expiry above reaches them.
+  rule {
+    id     = "abort-incomplete-uploads"
     status = "Enabled"
     filter {}
-    noncurrent_version_expiration { noncurrent_days = 90 }
+    abort_incomplete_multipart_upload { days_after_initiation = 7 }
   }
 }
 

@@ -28,7 +28,7 @@ import type { TranscodedVideo } from '../../src/lib/videoProcessing';
 import { formatGallerySidecarJson } from '../../src/lib/curatorGallerySidecar';
 import { urlRefMediaId } from '../../src/lib/curatorUrlSidecar';
 import { youTubeIdFor } from '../fixtures/factories';
-import { ValidationError } from '../../src/services/serviceErrors';
+import { UploadedFileRefusedError, ValidationError } from '../../src/services/serviceErrors';
 import { expectLoggedError } from '../setup-env';
 
 const { dbPath } = setTestEnv('3091');
@@ -2826,6 +2826,33 @@ describe('curatorMediaService.finalizeTranscodeForJob', () => {
     const second = svc.finalizeTranscodeForJob(makeJobRow({ source_filename: 'raced-clip.mp4' }));
     await expect(second).rejects.toBeInstanceOf(ValidationError);
     await expect(second).rejects.toThrow('"raced-clip.mp4"');
+  });
+
+  // Defect caught: a poster the uploader has to replace is reported like a
+  // broken job and raises the operator alarm, or an image worker that is down
+  // is passed off as the uploader's bad poster and raises none.
+  it('says a poster was refused only when the poster itself is at fault', async () => {
+    const { ImageProcessingError } = await import('../../src/adapters/imageProcessingAdapter');
+    const attempt = async (poster: Buffer, failure: Error | null) => {
+      const storage = makeStubStorage();
+      await storage.put('pending/job-finalize/source.mp4', makeFakeMp4());
+      await storage.put('pending/job-finalize/source-poster.jpg', poster);
+      const svc = svcModule.createCuratorMediaService({
+        storage,
+        imageProcessor: failure === null
+          ? makeStubImageProcessor()
+          : { ...makeStubImageProcessor(), processPhoto: async () => { throw failure; } },
+        videoTranscoder: fakeTranscoder(storage),
+      });
+      return svc.finalizeTranscodeForJob(makeJobRow({ source_filename: 'poster-fault.mp4' }))
+        .then(() => null, (e: unknown) => e);
+    };
+    expect(await attempt(Buffer.from('not an image'), null)).toBeInstanceOf(UploadedFileRefusedError);
+    const tooSmall = await attempt(await makeJpegBuffer(), new ImageProcessingError('Image is too small', 400));
+    expect(tooSmall).toBeInstanceOf(UploadedFileRefusedError);
+    expect((tooSmall as Error).message).toBe('Image is too small');
+    const down = await attempt(await makeJpegBuffer(), new ImageProcessingError('image worker returned 500: x', 500));
+    expect(down).toBeInstanceOf(ImageProcessingError);
   });
 
   it('deletes the objects it wrote when the upload fails before the media row is committed', async () => {

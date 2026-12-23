@@ -296,7 +296,8 @@ if [[ -n "$SRV_AVAIL_KB" ]] && (( SRV_AVAIL_KB < 512000 )); then
   # On a host whose stack is down that is the current release. Dangling images and
   # the build cache are what an operator short of disk actually wants back, and neither
   # form can take a tagged image a container holds.
-  echo "Recommendation: ssh ${DEPLOY_TARGET:-<deploy host>} 'sudo journalctl --vacuum-time=7d; sudo docker image prune -f; sudo docker builder prune -af'" >&2
+  _reclaim_target="${DEPLOY_TARGET:-footbag-<environment>}"
+  echo "Recommendation: on your workstation, bash scripts/reclaim-host-disk.sh --target ${_reclaim_target#footbag-} --apply" >&2
   exit 1
 fi
 
@@ -374,6 +375,7 @@ require_path "monitor unit source" "$RELEASE_DIR/ops/systemd/footbag-container-m
 require_path "monitor timer source" "$RELEASE_DIR/ops/systemd/footbag-container-monitor.timer"
 require_path "burst unit source"   "$RELEASE_DIR/ops/systemd/footbag-burst-monitor.service"
 require_path "burst timer source"  "$RELEASE_DIR/ops/systemd/footbag-burst-monitor.timer"
+require_path "journal retention"   "$RELEASE_DIR/ops/journald/footbag.conf"
 require_path "compose file"       "$RELEASE_DIR/docker/docker-compose.yml"
 require_path "compose prod file"   "$RELEASE_DIR/docker/docker-compose.prod.yml"
 
@@ -1553,6 +1555,20 @@ cp "$LIVE_DIR/ops/systemd/footbag-container-monitor.timer" /etc/systemd/system/
 cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.service" /etc/systemd/system/
 cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.timer" /etc/systemd/system/
 systemctl daemon-reload
+# How long the system journal is kept, which only journald's own setting
+# decides. A restart that fails takes the file away again, so the next deploy
+# finds it missing and retries instead of reading the step as done.
+journald_dropin=/etc/systemd/journald.conf.d/footbag.conf
+if ! cmp -s "$LIVE_DIR/ops/journald/footbag.conf" "$journald_dropin"; then
+  install -D -m 0644 -o root -g root "$LIVE_DIR/ops/journald/footbag.conf" "$journald_dropin"
+  if systemctl restart systemd-journald && journalctl --flush; then
+    echo "== Applied the system journal's retention"
+  else
+    rm -f "$journald_dropin"
+    crr_warn "the system journal did not take its retention setting (systemd-journald did not restart), so the journal keeps its old limits until the next deploy retries"
+  fi
+fi
+# end of the journal retention
 # The deploy restarts this unit below, thereby asserting it must be running;
 # leaving it disabled would assert the incoherent "run now, but not after a
 # reboot". Enabling is idempotent. The backup timer below is enabled only once
@@ -1595,7 +1611,7 @@ if systemctl is-enabled --quiet footbag-backup.timer 2>/dev/null; then
   # Result is the outcome of the unit's last run, so a start systemd refused
   # leaves an earlier run's success in place: the start's own exit is judged too.
   if (( _backup_start_rc != 0 )) || [[ "$_backup_result" != "success" ]]; then
-    crr_error "the backup after this deploy ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; see journalctl -u footbag-backup.service"
+    crr_error "the backup after this deploy ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; on your workstation, bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV:-<env>} journal footbag-backup.service 20 says why"
   fi
 elif [[ "${FIRST_INSTALL:-0}" != "1" ]]; then
   if [[ -n "$(awk -F= '$1=="BACKUP_S3_BUCKET" {sub(/^[^=]*=/,""); print}' "$ENV_PATH" | tail -1)" ]]; then
@@ -1605,7 +1621,7 @@ elif [[ "${FIRST_INSTALL:-0}" != "1" ]]; then
     systemctl start footbag-backup.service || _backup_start_rc=$?
     _backup_result="$(systemctl show -p Result --value footbag-backup.service)"
     if (( _backup_start_rc != 0 )) || [[ "$_backup_result" != "success" ]]; then
-      crr_error "the first backup ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; see journalctl -u footbag-backup.service"
+      crr_error "the first backup ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; on your workstation, bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV:-<env>} journal footbag-backup.service 20 says why"
     fi
   else
     crr_warn "the backup timer is not enabled: BACKUP_S3_BUCKET is not set in ${ENV_PATH}, so this host takes no backups"
@@ -1620,7 +1636,7 @@ fi
 # and no error anywhere — the metric filters and their alarms simply had nothing
 # to read.
 #
-# The prod compose overlay routes nginx/web/worker stdout into the CloudWatch
+# The prod compose overlay routes every container's stdout into the CloudWatch
 # groups the metric filters read; the awslogs driver authenticates with the
 # Docker daemon's own credential chain, so dockerd is pointed at a
 # least-privilege logs profile that assumes the Terraform-owned logs-publisher
@@ -2051,7 +2067,7 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
     if ! systemctl start footbag-backup.service; then
       echo "ERROR: the off-host snapshot before the migration failed (footbag-backup.service)." >&2
       echo "       Refusing to migrate without it; nothing was migrated. Restarting the service." >&2
-      echo "       journalctl -u footbag-backup.service says why." >&2
+      echo "       On your workstation, bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV:-<env>} journal footbag-backup.service 20 says why." >&2
       restart_after_refusal
       exit 1
     fi
@@ -2412,7 +2428,7 @@ if systemctl is-enabled --quiet footbag-container-monitor.timer; then
   systemctl start footbag-container-monitor.service || _monitor_start_rc=$?
   _monitor_result="$(systemctl show -p Result --value footbag-container-monitor.service)"
   if (( _monitor_start_rc != 0 )) || [[ "$_monitor_result" != "success" ]]; then
-    crr_error "the container monitor's first reading ended '${_monitor_result}' (start exited ${_monitor_start_rc}), not success; see journalctl -u footbag-container-monitor.service"
+    crr_error "the container monitor's first reading ended '${_monitor_result}' (start exited ${_monitor_start_rc}), not success; on your workstation, bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV:-<env>} journal footbag-container-monitor.service 20 says why"
   fi
   # The agent re-apply above restarts the agent, and its StatsD input binds only
   # once the agent is up, so one read straight after the restart finds nothing
@@ -2466,7 +2482,8 @@ fi
 echo "    Container AWS identity verified: ${_expected_role}."
 
 # Delete the database copies a migrating deploy or an in-place restore set
-# aside, once they are more than seven days old. Only here, after the release
+# aside, once they are more than seven days old (thirty for the newest of each
+# kind). Only here, after the release
 # reports ready and runs as the right identity: a deploy that has not come up is
 # one whose operator may still need every copy on the host. The function arrives
 # ahead of this body on the same stream (scripts/internal/prune-db-copies.sh).
@@ -2477,7 +2494,7 @@ echo "    Container AWS identity verified: ${_expected_role}."
 _prune_db_dir="$(read_env FOOTBAG_DB_DIR)"
 [[ -n "$_prune_db_dir" ]] || _prune_db_dir="/srv/footbag/db"
 if declare -F prune_db_copies >/dev/null; then
-  echo "== Pruning database copies older than seven days..."
+  echo "== Pruning old database copies..."
   prune_db_copies "$_prune_db_dir" \
     || crr_warn "pruning old database copies did not complete; some may remain in ${_prune_db_dir}. The deploy itself succeeded."
 else

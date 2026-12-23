@@ -95,21 +95,21 @@ describe('By the Numbers — modifier counts on the Body movements and Entry ele
     // spinning links a,b,c = 3 tricks; c's second-order link, the inactive trick
     // and the modifier stub also link spinning but none adds a trick, so the
     // count is 3, not 4 or 6.
-    expect(body.get('spinning')).toBe(3);
-    expect(body.get('ducking')).toBe(2);
-    expect(body.get('gyro')).toBe(1);
-    expect(entry.get('pixie')).toBe(2);
-    expect(entry.get('paradox')).toBe(1);
+    expect(body.get('Spinning')).toBe(3);
+    expect(body.get('Ducking')).toBe(2);
+    expect(body.get('Gyro')).toBe(1);
+    expect(entry.get('Pixie')).toBe(2);
+    expect(entry.get('Paradox')).toBe(1);
   });
 
   it('places movement operators on Body movements and set-system slugs on Entry elements', async () => {
     const body = new Map(await cardBars('Body Movements'));
     const entry = new Map(await cardBars('Entry Elements'));
-    for (const label of ['spinning', 'ducking', 'gyro']) {
+    for (const label of ['Spinning', 'Ducking', 'Gyro']) {
       expect(body.has(label), `${label} on Body movements`).toBe(true);
       expect(entry.has(label), `${label} kept off Entry elements`).toBe(false);
     }
-    for (const label of ['pixie', 'paradox']) {
+    for (const label of ['Pixie', 'Paradox']) {
       expect(entry.has(label), `${label} on Entry elements`).toBe(true);
       expect(body.has(label), `${label} kept off Body movements`).toBe(false);
     }

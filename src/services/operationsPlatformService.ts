@@ -24,7 +24,8 @@
  *     contact scrub for deceased ones), plus anonymizing payments past the
  *     compliance-retention window (ballots are out of scope: destroying IFPA
  *     vote records is the IFPA secretary's decision, not an operator job), plus
- *     deleting delivered outbox copies past the outbound-copy retention window
+ *     deleting delivered, dead-lettered and reviewed outbox copies past the
+ *     outbound-copy retention window
  *   - The audit retention purge: deleting audit rows past audit_retention_days,
  *     never less than seven years; the delete trigger refuses anything younger
  *
@@ -50,7 +51,7 @@
  *
  * Persistence:
  *   system_job_runs, outbox_emails (backlog read +
- *   mailing-list enqueue + retention delete of delivered copies), members
+ *   mailing-list enqueue + retention delete of aged copies), members
  *   (purge-eligibility read; unfinished-account delete, with that account's
  *   account_tokens, member_onboarding_tasks, member_declared_anchors,
  *   mailing_list_subscriptions, member_links and outbox_emails rows), payments (compliance-retention read + anonymize
@@ -62,7 +63,8 @@
  *   - system_config append (`payments_declared_mode`, only when the deployment's
  *     declared arming state differs from the last one recorded, so the admin
  *     payments-health page can say since when the declared mode has held)
- *   - outbox_emails delete (delivered copies past the retention window)
+ *   - outbox_emails delete (delivered, dead-lettered and reviewed copies past
+ *     the retention window)
  *   - payments anonymize-write (compliance-retention cleanup)
  *   - audit_entries delete (the retention purge, rows past the window only)
  *   - members hard delete (an unfinished account idle past its period, with
@@ -145,13 +147,15 @@ export interface PiiPurgeScanResult {
     errors: { paymentId: string; error: string }[];
   };
   // Per-recipient outbox copies past the outbound-copy retention window are
-  // deleted outright: delivered ones, and dead-lettered ones no operator acted
-  // on within the window. The per-send broadcast archive is a separate record
+  // deleted outright: delivered ones, dead-lettered ones no operator acted
+  // on within the window, and ones parked for manual review that an
+  // administrator reviewed a whole window ago. The per-send broadcast archive is a separate record
   // with no recipient in it and is kept indefinitely, so it is not in scope
   // here.
   outboxCopies: {
     deliveredDeleted: number;
     deadLetterDeleted: number;
+    reviewedDeleted: number;
     errors: { error: string }[];
   };
 }
@@ -813,9 +817,10 @@ export class OperationsPlatformService {
    * because they are kept only while bounce correlation and delivery questions
    * can still use them; dead-lettered rows age on their last attempt, because a
    * failure nobody reviewed within a whole window will not be reviewed now.
-   * Pending and failed rows are live work the drain still owns, and a
-   * manual_review row is an unresolved question about whether a real person
-   * received a message, so neither ages out. The per-send broadcast archive is a
+   * Pending and failed rows are live work the drain still owns, so they do not
+   * age out. A manual_review row is an unresolved question about whether a real
+   * person received a message, so it is kept until an administrator reviews it
+   * and ages on `reviewed_at`. The per-send broadcast archive is a
    * different record, names no recipient, and is kept indefinitely.
    */
   async runPiiPurgeScan(opts: { now?: Date } = {}): Promise<PiiPurgeScanResult> {
@@ -915,11 +920,12 @@ export class OperationsPlatformService {
       const outboxRetentionDays = readIntConfig('outbox_retention_days', 90);
       const outboxCutoff = new Date(now.getTime() - outboxRetentionDays * 86_400_000).toISOString();
       const outboxCopies: PiiPurgeScanResult['outboxCopies'] = {
-        deliveredDeleted: 0, deadLetterDeleted: 0, errors: [],
+        deliveredDeleted: 0, deadLetterDeleted: 0, reviewedDeleted: 0, errors: [],
       };
       try {
         outboxCopies.deliveredDeleted  = outbox.deleteSentBefore.run(outboxCutoff).changes;
         outboxCopies.deadLetterDeleted = outbox.deleteDeadLetterBefore.run(outboxCutoff).changes;
+        outboxCopies.reviewedDeleted   = outbox.deleteReviewedManualReviewBefore.run(outboxCutoff).changes;
       } catch (err) {
         outboxCopies.errors.push({ error: err instanceof Error ? err.message : String(err) });
         recordOperationalError({

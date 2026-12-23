@@ -126,8 +126,8 @@ describe('Family skeleton — public families render top-level', () => {
   it('renders "Whirl" and "Swirl" as separate family headings', async () => {
     const whirl = await familyView('whirl');
     const swirl = await familyView('swirl');
-    expect(whirl).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=whirl">Whirl Family<\/a><\/h2>/);
-    expect(swirl).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=swirl">Swirl Family<\/a><\/h2>/);
+    expect(whirl).toContain('<h2><a href="/freestyle/families/whirl">Whirl Family</a></h2>');
+    expect(swirl).toContain('<h2><a href="/freestyle/families/swirl">Swirl Family</a></h2>');
     // The combined "Whirl / Swirl" name is gone.
     expect(whirl).not.toContain('Whirl / Swirl family');
     expect(swirl).not.toContain('Whirl / Swirl family');

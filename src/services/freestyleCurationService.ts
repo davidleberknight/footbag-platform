@@ -270,6 +270,7 @@ import {
 } from '../content/freestyleNotationProvenance';
 import { countScoringBrackets } from '../lib/freestyleNotation';
 import { trickDisplayName } from '../lib/trickDisplayName';
+import { formatUtcTimestamp } from '../lib/utcTimestamp';
 import {
   getCuratedAuthoringAdapter,
   type CuratedSaveReceipt,
@@ -1632,7 +1633,7 @@ export const freestyleCurationService = {
           ? 'This notation carries 1 scoring bracket.'
           : `This notation carries ${brackets} scoring brackets.`,
         isAuthored:  row.authored_notation !== null,
-        authoredAt:  row.notation_authored_at ?? '',
+        authoredAt:  row.notation_authored_at ? formatUtcTimestamp(row.notation_authored_at) : '',
         authoredBy:  row.notation_authored_by ?? '',
         saveHref:    `/admin/freestyle/notation-backlog/${row.candidate_id}/author`,
         backlogHref: '/admin/freestyle/notation-backlog',
@@ -2112,7 +2113,7 @@ export const freestyleCurationService = {
       methodLabel:         notationMethodLabel(r.notation_derivation_method ?? ''),
       conventionTitle:     r.notation_convention_id ? notationConventionTitle(r.notation_convention_id) : '',
       provenanceNote:      r.notation_provenance_note ?? '',
-      authoredAt:          r.notation_authored_at ?? '',
+      authoredAt:          r.notation_authored_at ? formatUtcTimestamp(r.notation_authored_at) : '',
       authoredBy:          r.notation_authored_by ?? '',
       blockerId:           r.blocker_id,
       owner:               r.owner,
@@ -3151,7 +3152,7 @@ export const freestyleCurationService = {
       sourceType:  r.source_type,
       sourceLabel: r.source_label,
       sourceUrl:   r.source_url ?? '',
-      retrievedAt: r.retrieved_at,
+      retrievedAt: formatUtcTimestamp(r.retrieved_at),
       notes:       r.notes ?? '',
     }));
     const submitted = opts.submitted ?? {};

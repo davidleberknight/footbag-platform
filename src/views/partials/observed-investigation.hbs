@@ -15,7 +15,7 @@
   <summary class="observed-disclosure-summary">{{title}} <span class="text-muted" data-name-count-label>{{nameCountLabel}}</span></summary>
   {{#if question}}<p class="observed-question-text">{{question}}</p>{{/if}}
   {{#if open}}<p class="observed-question-text" data-open><strong>What is open:</strong> {{open}}</p>{{/if}}
-  {{#if nextStep}}<p class="observed-question-text" data-next-step><strong>Next step:</strong> {{#each nextStep}}{{#if href}}<a href="{{siteHref href}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/each}}</p>{{/if}}
+  {{#if nextStep}}<p class="observed-question-text" data-next-step><strong>Next step:</strong> {{#each nextStep}}{{#if external}}{{{externalLink href label=text}}}{{else if href}}<a href="{{siteHref href}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/each}}</p>{{/if}}
   <p class="observed-question-text"><strong data-waiting-label>{{waitingLabel}}</strong> <span class="text-muted" data-name-count>({{nameCount}})</span></p>
   {{#if cards.length}}
   <div class="observed-card-grid">

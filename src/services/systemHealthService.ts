@@ -32,7 +32,8 @@
  *
  * Jobs: a job is reported overdue by the same rule, and from the same job
  * registry, that the worker's missed-run heartbeat uses, so the page and the
- * alarm cannot disagree about which job is late.
+ * alarm cannot disagree about which job is late. Every registered job is listed,
+ * one that has never run included.
  *
  * Persistence: reads outbox_emails, system_job_runs, system_alarm_events and
  * system_config_current directly, and reaches ses_events only through the
@@ -139,7 +140,7 @@ export interface SystemHealthContent {
   };
   jobs: {
     summaries: JobHealthViewModel[];
-    hasSummaries: boolean;
+    hasNoRunYet: boolean;
     recentRuns: JobRunViewModel[];
     hasRecentRuns: boolean;
   };
@@ -233,10 +234,32 @@ function windowStartIso(hours: number, nowMs: number): string {
   return new Date(nowMs - hours * HOUR_MS).toISOString();
 }
 
-/** Whether a job with a recorded success has gone longer than its cadence plus
- *  grace since it, judged by the same rule the missed-run alarm uses. A job the
- *  registry no longer declares is never overdue, and one that has never
- *  succeeded is reported as such rather than as overdue. */
+/** Every registered job's run summary, plus any job that still has runs but has
+ *  left the registry, by name. The run table alone cannot show a job that has
+ *  never run, so each registered job without a row gets an empty one, whose
+ *  missing last start is what marks it as never run. */
+function readJobSummaries(sinceIso: string): JobSummaryRow[] {
+  const rows = systemJobRuns.summarizeByJob.all(sinceIso, sinceIso) as JobSummaryRow[];
+  const seen = new Set(rows.map((row) => row.job_name));
+  const neverRun = JOBS.filter((job) => !seen.has(job.name)).map((job) => ({
+    job_name: job.name,
+    last_started_at: null,
+    last_success_at: null,
+    runs_in_window: 0,
+    failures_in_window: 0,
+    last_status: null,
+  }));
+  return [...rows, ...neverRun].sort((a, b) => (a.job_name < b.job_name ? -1 : 1));
+}
+
+/** Whether a job has gone longer than its cadence plus grace without a success,
+ *  judged by the same rule the missed-run alarm uses. That rule measures a job
+ *  with no success from when the worker started. This process cannot see that,
+ *  so it measures a job that has never run from its own start: a deploy starts
+ *  both together, so a site just started, or a job just added, gets its full
+ *  first period before it reads as late. A job the registry no longer declares
+ *  is never overdue, and one that has run without succeeding is reported as
+ *  such rather than as overdue. */
 function isRowOverdue(row: JobSummaryRow, nowMs: number): boolean {
   const job = JOBS.find((j) => j.name === row.job_name);
   if (!job) return false;
@@ -244,8 +267,15 @@ function isRowOverdue(row: JobSummaryRow, nowMs: number): boolean {
     job,
     { lastSuccessAt: row.last_success_at, lastStartedAt: row.last_started_at },
     new Date(nowMs),
-    null,
+    row.last_started_at === null ? new Date(nowMs - process.uptime() * 1000) : null,
   );
+}
+
+/** Whether to warn that a job has never succeeded: it has run and not
+ *  succeeded, or its first run is overdue. */
+function hasNeverSucceeded(row: JobSummaryRow, nowMs: number): boolean {
+  return row.last_success_at === null
+    && (row.last_started_at !== null || isRowOverdue(row, nowMs));
 }
 
 
@@ -278,7 +308,7 @@ export const systemHealthService = {
         const watched = new Set(listHighFrequencyJobNames());
         const since = windowStartIso(readHealthWindowHours(), Date.now());
         const nowMs = Date.now();
-        feedStalled = (systemJobRuns.summarizeByJob.all(since, since) as JobSummaryRow[])
+        feedStalled = readJobSummaries(since)
           .some((row) => watched.has(row.job_name) && isRowOverdue(row, nowMs));
       }
       if (active === 0 && !feedStalled) return null;
@@ -330,7 +360,7 @@ export const systemHealthService = {
     // reaped or pruned, so counting it would hold a note on the dashboard for
     // ever with nothing an administrator could do about it.
     const registered = new Set(JOBS.map((job) => job.name));
-    const jobRows = (systemJobRuns.summarizeByJob.all(since, since) as JobSummaryRow[])
+    const jobRows = readJobSummaries(since)
       .filter((row) => registered.has(row.job_name));
     const failing = jobRows.filter((r) => r.failures_in_window > 0).length;
     if (failing > 0) {
@@ -338,13 +368,15 @@ export const systemHealthService = {
         ? 'One scheduled job failed recently.'
         : `${failing} scheduled jobs failed recently.`);
     }
-    const overdue = jobRows.filter((r) => isRowOverdue(r, Date.now())).length;
+    // A job that has never run is counted once, by the never-succeeded note.
+    const overdue = jobRows
+      .filter((r) => r.last_success_at !== null && isRowOverdue(r, Date.now())).length;
     if (overdue > 0) {
       attentionNotes.push(overdue === 1
         ? 'One scheduled job is overdue.'
         : `${overdue} scheduled jobs are overdue.`);
     }
-    const neverSucceeded = jobRows.filter((r) => r.last_success_at === null).length;
+    const neverSucceeded = jobRows.filter((r) => hasNeverSucceeded(r, Date.now())).length;
     if (neverSucceeded > 0) {
       attentionNotes.push(neverSucceeded === 1
         ? 'One scheduled job has never succeeded.'
@@ -434,7 +466,7 @@ export const systemHealthService = {
       : per10kLabel(halt.bouncePer10k);
     const haltMeasure = halt.reason === 'complaint_rate' ? 'complaint rate' : 'bounce rate';
 
-    const summaryRows = systemJobRuns.summarizeByJob.all(since, since) as JobSummaryRow[];
+    const summaryRows = readJobSummaries(since);
     const runRows = systemJobRuns.listRecentRuns.all(
       JSON.stringify(listHighFrequencyJobNames()),
       RECENT_RUN_LIMIT,
@@ -513,17 +545,19 @@ export const systemHealthService = {
         jobs: {
           summaries: summaryRows.map((row) => ({
             jobName: row.job_name,
-            lastStatusLabel: titleize(row.last_status ?? 'unknown'),
+            lastStatusLabel: row.last_started_at === null
+              ? 'Not run yet'
+              : titleize(row.last_status ?? 'unknown'),
             lastRunDisplay: tsDisplay(row.last_started_at),
             lastSuccessDisplay: tsDisplay(row.last_success_at),
             lastSuccessAgeLabel: ageLabel(row.last_success_at, nowMs),
             runsInWindow: row.runs_in_window,
             failuresInWindow: row.failures_in_window,
             hasFailures: row.failures_in_window > 0,
-            hasNeverSucceeded: row.last_success_at === null,
+            hasNeverSucceeded: hasNeverSucceeded(row, nowMs),
             isOverdue: isRowOverdue(row, nowMs),
           })),
-          hasSummaries: summaryRows.length > 0,
+          hasNoRunYet: summaryRows.every((row) => row.last_started_at === null),
           recentRuns: runRows.map((row) => ({
             jobName: row.job_name,
             startedAtDisplay: tsDisplay(row.started_at) ?? row.started_at,

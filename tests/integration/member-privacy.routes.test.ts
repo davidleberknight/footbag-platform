@@ -100,6 +100,9 @@ beforeAll(async () => {
     legacy_member_id: 'legacy-hof-nr',
     event_count: 1, placement_count: 1, hof_member: 1,
   });
+  // A real result behind the setting, so the setting is what keeps it off the page.
+  const hiddenEntryId = insertResultEntry(db, evtId, uploadId, discId, { placement: 2 });
+  insertResultParticipant(db, hiddenEntryId, 'HoF No Results', { historical_person_id: 'hp-hof-nr' });
 
   // An erased account: deleted, credentials gone, and a ledger row recording the
   // full purge. No honor, so the record does not stand and the profile is gone.

@@ -18,6 +18,7 @@ process.env.PAYMENT_ADAPTER = 'stub';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { insertMember } from '../fixtures/factories';
+import { armWriteFault } from '../fixtures/faultInjection';
 import { expectLoggedError } from '../setup-env';
 
 const M_REOPENED = 'edge-reopened';
@@ -35,7 +36,14 @@ const M_ADMIN_ALERT = 'edge-admin-alert';
 const M_DONATE_LIMIT = 'edge-donate-limit';
 const M_WINNER_LIMIT = 'edge-winner-limit';
 const M_MEMBERSHIP_LIMIT = 'edge-membership-limit';
+const M_RECEIPT_ATOMIC = 'edge-receipt-atomic';
+const M_SKIP_GONE = 'edge-skip-gone';
+const M_SKIP_NO_EMAIL = 'edge-skip-no-email';
+const M_NOTED = 'edge-noted';
+const M_NEVER_STARTED = 'edge-never-started';
+const M_DECIMALS = 'edge-decimals';
 const ALL_MEMBERS = [
+  M_RECEIPT_ATOMIC, M_SKIP_GONE, M_SKIP_NO_EMAIL, M_NOTED, M_NEVER_STARTED, M_DECIMALS,
   M_REOPENED, M_OWNER, M_STRANGER, M_SAME_SECOND, M_SAME_SECOND_REFUNDED, M_UNPAID_START, M_PAID_START,
   M_INVOICE_RACE, M_OTHER_UNIQUE, M_RECEIPT, M_NOTICE, M_ADMIN_ALERT,
   M_DONATE_LIMIT, M_WINNER_LIMIT, M_MEMBERSHIP_LIMIT,
@@ -442,6 +450,204 @@ describe('a notice after the commit never fails the settled event', () => {
     expect(alarm.mock.calls.map(([msg]) => msg)).toEqual(['recurring donation ended admin alert enqueue failed']);
     expect(row('SELECT status FROM recurring_donation_subscriptions WHERE id = ?', subscriptionId))
       .toEqual({ status: 'canceled' });
+  });
+
+  // Defect caught: a receipt goes out with no lasting record that the gift was
+  // acknowledged, the failed record undoes the settled payment, or a
+  // redelivery mails the donor a second receipt.
+  it('queues a receipt and records it together, and leaves the payment settled when neither can be written', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const receipts = (paymentId: string) => ({
+      status: row('SELECT status FROM payments WHERE id = ?', paymentId)!.status,
+      queued: outboxCount(`payment_receipt:${paymentId}:`),
+      recorded: count(
+        "SELECT COUNT(*) AS c FROM audit_entries WHERE action_type = 'payment.receipt_sent' AND entity_id = ?",
+        paymentId,
+      ),
+    });
+
+    const failed = await paymentService.startDonation(M_RECEIPT_ATOMIC, 2500, null, false, '/x');
+    const failedEvent = stub.buildSignedStubWebhookEvent(failed.sessionId);
+    const alarm = await expectAlarm();
+    const fault = armWriteFault(dbPath, {
+      table: 'audit_entries', op: 'INSERT', when: "NEW.action_type = 'payment.receipt_sent'",
+    });
+    try {
+      expect(paymentService.handleWebhook(failedEvent.rawBody, failedEvent.signature))
+        .toEqual({ outcome: 'processed' });
+    } finally {
+      fault.disarm();
+    }
+    expect(alarm.mock.calls.map(([msg]) => msg)).toEqual(['payment receipt email enqueue failed']);
+    expect(receipts(failed.reference)).toEqual({ status: 'succeeded', queued: 0, recorded: 0 });
+
+    const sent = await paymentService.startDonation(M_RECEIPT_ATOMIC, 3000, null, false, '/x');
+    const sentEvent = stub.buildSignedStubWebhookEvent(sent.sessionId);
+    expect(paymentService.handleWebhook(sentEvent.rawBody, sentEvent.signature))
+      .toEqual({ outcome: 'processed' });
+    expect(paymentService.handleWebhook(sentEvent.rawBody, sentEvent.signature))
+      .toEqual({ outcome: 'duplicate' });
+    expect(receipts(sent.reference)).toEqual({ status: 'succeeded', queued: 1, recorded: 1 });
+  });
+
+  // Defect caught: production warns an operator each time the platform rightly
+  // mails nothing to a member who is gone, or stays quiet about a live donor
+  // it has no address for.
+  it('warns only about a donor it should have been able to mail', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const { logger } = await import('../../src/config/logger');
+    const dbMod = await import('../../src/db/db');
+    const real = dbMod.memberBilling.findPayerContact;
+    const levels: Record<string, { info: number; warn: number }> = {};
+    for (const [memberId, contact] of [
+      [M_SKIP_GONE, undefined],
+      [M_SKIP_NO_EMAIL, { login_email: null }],
+    ] as const) {
+      const { sessionId } = await activate(memberId);
+      const lookup = vi.spyOn(dbMod.memberBilling, 'findPayerContact', 'get').mockReturnValue({
+        get: () => contact,
+      } as unknown as typeof real);
+      const info = vi.spyOn(logger, 'info');
+      const warn = vi.spyOn(logger, 'warn');
+      info.mockClear();
+      warn.mockClear();
+      const declined = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_failed', {
+        invoiceId: `in_edge_skip_${memberId}`,
+      });
+      expect(paymentService.handleWebhook(declined.rawBody, declined.signature))
+        .toEqual({ outcome: 'processed' });
+      const skips = (calls: unknown[][]) =>
+        calls.filter(([msg]) => String(msg).startsWith('recurring donation notice skipped')).length;
+      levels[memberId] = { info: skips(info.mock.calls), warn: skips(warn.mock.calls) };
+      lookup.mockRestore();
+    }
+    expect(levels).toEqual({
+      [M_SKIP_GONE]: { info: 1, warn: 0 },
+      [M_SKIP_NO_EMAIL]: { info: 0, warn: 1 },
+    });
+  });
+});
+
+describe('a receipt that is not sent', () => {
+  // Defect caught: production warns an operator each time the platform rightly
+  // sends no receipt to a payer who is gone, or stays quiet about a live payer
+  // it has no address for.
+  it('warns only about a payer it should have been able to mail', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const { logger } = await import('../../src/config/logger');
+    const dbMod = await import('../../src/db/db');
+    const real = dbMod.memberBilling.findPayerContact;
+    const levels: Record<string, { info: number; warn: number }> = {};
+    for (const [memberId, contact] of [
+      [M_SKIP_GONE, undefined],
+      [M_SKIP_NO_EMAIL, { login_email: null }],
+    ] as const) {
+      const { sessionId } = await paymentService.startDonation(memberId, 2500, null, false, '/x');
+      const lookup = vi.spyOn(dbMod.memberBilling, 'findPayerContact', 'get').mockReturnValue({
+        get: () => contact,
+      } as unknown as typeof real);
+      const info = vi.spyOn(logger, 'info');
+      const warn = vi.spyOn(logger, 'warn');
+      info.mockClear();
+      warn.mockClear();
+      const paid = stub.buildSignedStubWebhookEvent(sessionId);
+      expect(paymentService.handleWebhook(paid.rawBody, paid.signature)).toEqual({ outcome: 'processed' });
+      const skips = (calls: unknown[][]) =>
+        calls.filter(([msg]) => String(msg).startsWith('payment receipt skipped')).length;
+      levels[memberId] = { info: skips(info.mock.calls), warn: skips(warn.mock.calls) };
+      lookup.mockRestore();
+    }
+    expect(levels).toEqual({
+      [M_SKIP_GONE]: { info: 1, warn: 0 },
+      [M_SKIP_NO_EMAIL]: { info: 0, warn: 1 },
+    });
+  });
+});
+
+describe('what a donor is shown of their own gift', () => {
+  // Defect caught: the admin-only note a donor left is printed in a mail that
+  // acknowledges the gift or reports on it.
+  it('puts the note in none of the donation mails', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const note = 'Zqxnote for my coach';
+    const deliver = (evt: { rawBody: string; signature: string }) =>
+      expect(paymentService.handleWebhook(evt.rawBody, evt.signature)).toEqual({ outcome: 'processed' });
+
+    const once = await paymentService.startDonation(M_NOTED, 2500, note, false, '/x');
+    deliver(stub.buildSignedStubWebhookEvent(once.sessionId));
+    const yearly = await paymentService.startDonation(M_NOTED, 2500, note, true, '/x');
+    deliver(stub.buildSignedStubWebhookEvent(yearly.sessionId));
+    deliver(stub.buildSignedStubSubscriptionEvent(yearly.sessionId, 'invoice_failed', { invoiceId: 'in_edge_noted' }));
+    await paymentService.cancelRecurringDonation(
+      M_NOTED, stub.sessions.get(yearly.sessionId)!.stripeSubscriptionId!,
+    );
+    deliver(stub.buildSignedStubSubscriptionEvent(yearly.sessionId, 'deleted'));
+
+    const db = openDb();
+    try {
+      const mails = db.prepare(
+        'SELECT template_key, subject, body_text FROM outbox_emails WHERE recipient_member_id = ? ORDER BY template_key',
+      ).all(M_NOTED) as Array<{ template_key: string; subject: string; body_text: string }>;
+      expect(mails.map((m) => m.template_key)).toEqual([
+        'donation_subscription_cancel_requested',
+        'donation_subscription_canceled',
+        'donation_subscription_charge_failed',
+        'donation_subscription_started',
+        'payment_receipt_succeeded_donation',
+      ]);
+      expect(mails.filter((m) => `${m.subject} ${m.body_text}`.includes(note)).map((m) => m.template_key))
+        .toEqual([]);
+      // A token no shaper fills is left literal, so none may remain either.
+      expect(mails.filter((m) => /\{[a-zA-Z]+\}/.test(m.body_text)).map((m) => m.template_key)).toEqual([]);
+    } finally {
+      db.close();
+    }
+    // The note was given, and the donor's own page still shows it.
+    const shown = paymentService.getPaymentHistoryPage(M_NOTED, 'edge_noted').content;
+    expect(shown.rows.map((r) => r.noteDisplay)).toEqual([note]);
+  });
+
+  // Defect caught: a donor who left the checkout is told their gift ran and
+  // then ended, though nothing was ever charged.
+  it('shows a yearly gift that never started as not completed, and one that ran as ended', async () => {
+    const paymentService = await svc();
+    const stub = await stubAdapter();
+    const ran = await activate(M_NEVER_STARTED);
+    const deleted = stub.buildSignedStubSubscriptionEvent(ran.sessionId, 'deleted');
+    expect(paymentService.handleWebhook(deleted.rawBody, deleted.signature)).toEqual({ outcome: 'processed' });
+
+    const left = await paymentService.startDonation(M_NEVER_STARTED, 4000, null, true, '/x');
+    stub.overrideSessionOutcome(left.sessionId, 'cancel');
+    const expired = stub.buildSignedStubWebhookEvent(left.sessionId);
+    expect(paymentService.handleWebhook(expired.rawBody, expired.signature)).toEqual({ outcome: 'processed' });
+
+    const { recurringRows } = paymentService.getPaymentHistoryPage(M_NEVER_STARTED, 'edge_never').content;
+    expect(Object.fromEntries(recurringRows.map((r) => [r.reference, r.statusLabel]))).toEqual({
+      [ran.subscriptionId]: 'Ended',
+      [left.reference]: 'Not completed',
+    });
+  });
+
+  // Defect caught: a donor who writes one thousand as 1.000 is told the gift is
+  // smaller than a cent, instead of how to write the amount.
+  it('answers an amount with a third decimal as one it cannot read', async () => {
+    const paymentService = await svc();
+    await stubAdapter();
+    const refusal = async (typedDollars: string): Promise<string> => {
+      try {
+        await paymentService.startDonation(M_DECIMALS, { typedDollars }, null, false, '/x');
+      } catch (err) {
+        return (err as Error).message;
+      }
+      throw new Error(`${typedDollars} was accepted`);
+    };
+    const unreadable = await refusal('ten');
+    expect(await refusal('1.000')).toBe(unreadable);
+    expect(await refusal('10.005')).toBe(unreadable);
   });
 });
 

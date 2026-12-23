@@ -116,6 +116,27 @@ describe('GET /admin/alarms', () => {
     expect(res.text).toContain(`action="/admin/alarms/${id}/acknowledge"`);
   });
 
+  // Defect caught: an administrator who has only the site sees a metric
+  // threshold and no word of what the alarm means.
+  it("shows the alarm's own explanation above the reason", async () => {
+    const { systemAlarmService } = await import('../../src/services/systemAlarmService');
+    systemAlarmService.processSnsMessage(JSON.stringify({
+      Type: 'Notification',
+      MessageId: 'al-described',
+      Message: JSON.stringify({
+        AlarmName: 'footbag-described',
+        AlarmDescription: 'Mail is waiting & not going out.',
+        NewStateValue: 'ALARM',
+        NewStateReason: 'Threshold crossed: 51 datapoints',
+        StateChangeTime: isoHoursAgo(1),
+      }),
+    }));
+    const res = await request(createApp()).get('/admin/alarms').set('Cookie', cookieFor(ADMIN_ID));
+    const explanation = res.text.indexOf('Mail is waiting &amp; not going out.');
+    expect(explanation).toBeGreaterThan(-1);
+    expect(explanation).toBeLessThan(res.text.indexOf('Threshold crossed: 51 datapoints'));
+  });
+
   it('offers no acknowledge control on an alarm that has already been taken or has cleared', async () => {
     const acked = withDb((db) => insertSystemAlarmEvent(db, {
       alarm_type: 'footbag-acked', status: 'acknowledged', raised_at: isoHoursAgo(5),

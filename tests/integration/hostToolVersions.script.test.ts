@@ -230,7 +230,7 @@ const DEPLOYS = [
   {
     sender: 'scripts/deploy-rebuild.sh', remote: 'scripts/internal/deploy-rebuild-remote.sh',
     steps: ['SRV_AVAIL_KB=', '\nseed_committed_host_config apply', 'rsync '],
-    ships: /cat "\$REMOTE_REPORT_LIB" "\$LOCK_LIB" "\$CUTOVER_GUARD" "\$PROD_LIVE_GUARD" "\$DNF_PARSER_LIB" "\$HOST_TOOL_VERSIONS_LIB" "\$HOST_VALUES_LIB" "\$READINESS_LIB" "\$REMOTE_HALF"/,
+    ships: /cat "\$REMOTE_REPORT_LIB" "\$LOCK_LIB" "\$CUTOVER_GUARD" "\$PROD_LIVE_GUARD" "\$DNF_PARSER_LIB" "\$HOST_TOOL_VERSIONS_LIB" "\$HOST_VALUES_LIB" "\$REDACTION_LIB" "\$READINESS_LIB" "\$REMOTE_HALF"/,
   },
 ];
 

@@ -1,6 +1,6 @@
 {{!--
-  Compact structural-fact block. Family base / Modifier(s) / Dexterity as
-  concise labeled rows. Family base and modifiers carry a one-line plain-English
+  Compact structural-fact block. Family base / Set(s) / Modifier(s) / Dexterity
+  as concise labeled rows. Sets and modifiers carry a one-line plain-English
   note so a beginner grasps what the classification means without leaving the
   page; Dexterity is the bare count, since the execution notation above already
   shows the dexes. Each row hides when it has nothing to show; Dexterity hides
@@ -17,6 +17,11 @@
     {{#if content.structuralFacts.familyBase}}
     <dt>Family Base</dt>
     <dd><span class="structural-fact"><a href="{{content.structuralFacts.familyBase.href}}">{{content.structuralFacts.familyBase.name}}</a>{{#if content.structuralFacts.familyBase.note}} <span class="structural-fact-note">{{content.structuralFacts.familyBase.note}}</span>{{/if}}</span></dd>
+    {{/if}}
+
+    {{#if content.structuralFacts.sets.length}}
+    <dt>{{#if (gt content.structuralFacts.sets.length 1)}}Sets{{else}}Set{{/if}}</dt>
+    <dd>{{#each content.structuralFacts.sets}}<span class="structural-fact"><a href="{{href}}">{{name}}</a>{{#if note}} <span class="structural-fact-note">{{note}}</span>{{/if}}</span>{{/each}}</dd>
     {{/if}}
 
     {{#if content.structuralFacts.modifiers.length}}

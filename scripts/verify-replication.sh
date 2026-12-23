@@ -302,10 +302,11 @@ for check in "${CHECKS[@]}"; do
 done
 
 # Epoch seconds of the snapshot time a key's name carries, or nothing when it
-# carries none.
+# carries none. The copy taken at launch is named pre-cutover-<time>, every other
+# backup footbag-<time>.
 key_epoch() {
-  [[ "$1" =~ footbag-([0-9]{8})T([0-9]{2})([0-9]{2})([0-9]{2})Z ]] || return 0
-  date -u -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[4]}" +%s
+  [[ "$1" =~ (footbag|pre-cutover)-([0-9]{8})T([0-9]{2})([0-9]{2})([0-9]{2})Z ]] || return 0
+  date -u -d "${BASH_REMATCH[2]} ${BASH_REMATCH[3]}:${BASH_REMATCH[4]}:${BASH_REMATCH[5]}" +%s
 }
 
 check_delete_markers() {

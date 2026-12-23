@@ -93,6 +93,10 @@
  *     required, length, region-match and duplicate-name checks see what is
  *     stored; a comparison with a stored value reads it cleaned too. A club
  *     description is at most 2000 characters.
+ *   - A club may say the days, time and place it kicks, all optional and
+ *     written on creation and content edit. The time is local to the zone the
+ *     leader chose, so a time needs a zone and at least one day; the club page
+ *     shows it with the UTC time of the next session.
  *   - Every club row names a country: creation requires one, and promotion
  *     refuses a candidate that carries none, since nobody triggering it can
  *     supply one. The clubs index lists only countries that name a country
@@ -224,6 +228,7 @@
  * storage is reached only through entityCoverPhoto).
  */
 import {
+  PublicClubDetailRow,
   PublicClubRow,
   MemberCountRow,
   account,
@@ -265,6 +270,10 @@ import {
   type CoverPhotoChange, type CoverPhotoFile, type CoverPhotoImage, type CoverPhotoSection, type CoverPhotoUploader,
 } from './entityCoverPhoto';
 import { validateExternalUrl } from '../lib/externalUrlValidator';
+import {
+  NO_KICK_TIMES, kickTimesFormView, kickTimesFrom, type KickTimesFormView, type KickTimesInput,
+} from '../lib/kickTimesForm';
+import { CLOCK_TIME_MESSAGE, isClockTime, isTimeZone, kickTimesPhrase } from '../lib/placeTime';
 import { sanitizeUserText, INVALID_TEXT_ENCODING_MESSAGE } from '../lib/textSanitizer';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import {
@@ -342,6 +351,7 @@ export const CLUB_REGION_NAME_MESSAGE =
 // The same limit the club forms declare, held here too because a form's limit
 // binds only a browser that honours it.
 const CLUB_DESCRIPTION_MAX_LEN = 2000;
+const KICK_PLACE_MAX_LEN = 150;
 const CLUB_DESCRIPTION_TOO_LONG_MESSAGE =
   `Club description must be ${CLUB_DESCRIPTION_MAX_LEN} characters or fewer.`;
 
@@ -935,7 +945,48 @@ export interface ClubEditForm {
   errors: Record<string, string>;
   // Pre-shaped so the template renders the error summary without counting keys.
   hasErrors: boolean;
+  kick: KickTimesFormView;
   duplicates: ClubMatchList;
+}
+
+/** When and where a club kicks as it is stored, each NULL when not given. */
+interface StoredKickTimes {
+  kick_days: string | null;
+  kick_time: string | null;
+  kick_place: string | null;
+  time_zone: string | null;
+}
+
+const KICK_FIELDS = ['kick_days', 'kick_time', 'time_zone', 'kick_place'] as const;
+
+/** A club's stored kicking times as its forms take them. */
+export function storedKickTimes(row: StoredKickTimes): KickTimesInput {
+  return {
+    days: row.kick_days ?? '', time: row.kick_time ?? '', place: row.kick_place ?? '', timeZone: row.time_zone ?? '',
+  };
+}
+
+/**
+ * Reads the submitted kicking times into their stored form. All are optional;
+ * a time needs a zone to be local to and a day to fall on.
+ */
+function readKickTimes(input: KickTimesInput, fieldErrors: Record<string, string>): StoredKickTimes {
+  const place = cleanClubText(input.place, 'single_line', 'kick_place', fieldErrors);
+  if (place.length > KICK_PLACE_MAX_LEN) {
+    fieldErrors.kick_place = `Kicking place must be ${KICK_PLACE_MAX_LEN} characters or fewer.`;
+  }
+  const time = input.time.trim();
+  if (time && !isClockTime(time)) fieldErrors.kick_time = CLOCK_TIME_MESSAGE;
+  if (time && !input.days) fieldErrors.kick_days = 'Choose at least one day for this time.';
+  if (input.timeZone ? !isTimeZone(input.timeZone) : time !== '') {
+    fieldErrors.time_zone = 'Choose the time zone for this time.';
+  }
+  return {
+    kick_days: input.days || null,
+    kick_time: time || null,
+    kick_place: place || null,
+    time_zone: input.timeZone || null,
+  };
 }
 
 /**
@@ -972,8 +1023,12 @@ const CLUB_CHANGE_PHRASE: Record<string, string> = {
   city:         "the club's city",
   region:       "the club's region",
   country:      "the club's country",
+  kick_days:    'the days the club kicks',
+  kick_time:    'the time the club kicks',
+  time_zone:    "the club's time zone",
+  kick_place:   'the place the club kicks',
   external_url: "the club's website address",
-  hashtag:      "the club's hashtag, which is the address its page sits at",
+  hashtag:     "the club's hashtag, which is the address its page sits at",
 };
 
 /** "the club's city", "the club's city and its country", and so on. */
@@ -990,6 +1045,8 @@ export interface PublicClubDetail extends PublicClubSummary {
   // anonymous public shell, shown to logged-in members only. The template then
   // renders an archival note in place of the description.
   descriptionGated: boolean;
+  /** When and where the club kicks, on one line; null when it has not said. */
+  kicks: string | null;
   countrySlug: string;
   members: ClubMemberSummary[]; // full roster: confirmed members plus 'pending' legacy affiliations labeled unconfirmed
   leaders: ClubLeader[];
@@ -1286,7 +1343,7 @@ function byClubDiscovery(a: PublicClubSummary, b: PublicClubSummary): number {
 }
 
 function toPublicClubDetail(
-  row: PublicClubRow,
+  row: PublicClubDetailRow,
   vitality: ClubVitalitySignals,
   members: ClubMemberSummary[],
   leaders: ClubLeader[],
@@ -1297,6 +1354,7 @@ function toPublicClubDetail(
     leaders,
     description: row.description,
     descriptionGated: false,
+    kicks: kickTimesPhrase(row, new Date()),
     countrySlug: slugifyCountry(row.country),
     members,
     viewerIsMember: false,
@@ -1632,7 +1690,7 @@ function buildClubEditForm(
         region: string | null;
         country: string;
         external_url: string | null;
-      }
+      } & StoredKickTimes
     | undefined;
   if (!row) return null;
 
@@ -1652,6 +1710,7 @@ function buildClubEditForm(
     },
     errors,
     hasErrors: Object.keys(errors).length > 0,
+    kick: kickTimesFormView(kickTimesFrom(submitted ?? {}) ?? storedKickTimes(row)),
     duplicates: shapeClubMatches(opts?.editDuplicates?.matches ?? [], {
       offersDifferent: opts?.editDuplicates?.refused === false,
     }),
@@ -1881,7 +1940,7 @@ export class ClubService {
     const tagNormalized = normalizePublicClubKeyToStoredTag(clubKey);
 
     return runSqliteRead('clubService.getPublicClubPage', () => {
-      const row = clubs.getByTagNormalized.get(tagNormalized) as PublicClubRow | undefined;
+      const row = clubs.getByTagNormalized.get(tagNormalized) as PublicClubDetailRow | undefined;
 
       if (!row) {
         throw new NotFoundError('Club not found.', {
@@ -2781,6 +2840,7 @@ export class ClubService {
           clubId, now, 'club_service', now, 'club_service',
           promotedName, candidate.description ?? '',
           capitalizeLowercaseCity(candidate.city ?? ''), promotedRegion, promotedCountry,
+          null, null, null, null,
           tagId,
         );
         if (externalUrl) {
@@ -2869,6 +2929,7 @@ export class ClubService {
       region: string;
       country: string;
       slug: string;
+      kickTimes?: KickTimesInput;
       /** Set when the creator saw the possible duplicates and said theirs is different. */
       confirmNearMatches?: boolean;
       /** The listed old record the creator said is the club they are creating. */
@@ -2913,6 +2974,8 @@ export class ClubService {
       }
     }
     const storedRegion = regionResolution.status === 'ok' ? regionResolution.region : null;
+
+    const kick = readKickTimes(input.kickTimes ?? NO_KICK_TIMES, fieldErrors);
 
     // A typed hashtag folds by the one rule, like the default made from the city,
     // and every check below judges the folded form. The field already shows
@@ -2967,7 +3030,7 @@ export class ClubService {
       | {
           club_id: string; name: string; country: string; club_key: string;
           description: string | null; city: string; region: string | null;
-        }
+        } & StoredKickTimes
       | undefined;
     if (
       sameClub
@@ -2976,6 +3039,7 @@ export class ClubService {
       && comparableClubText(sameClub.description, 'multi_line') === description
       && comparableClubText(sameClub.city, 'single_line') === city
       && sameClub.region === storedRegion
+      && KICK_FIELDS.every((field) => sameClub[field] === kick[field])
       && sameClub.club_key === clubKey
       && clubLeaders.memberInClubLeadership.get(sameClub.club_id, actorMemberId)
       && findOwnLatestAudit(actorMemberId, 'club.created', 'club', sameClub.club_id)
@@ -3055,6 +3119,7 @@ export class ClubService {
         clubs.insertClub.run(
           clubId, now, 'club_service', now, 'club_service',
           name, description, city, storedRegion, country,
+          kick.kick_days, kick.kick_time, kick.kick_place, kick.time_zone,
           tagId,
         );
         clubLeaders.insertClubLeader.run(
@@ -3572,6 +3637,7 @@ export class ClubService {
       region?: string;
       country?: string;
       externalUrl?: string;
+      kickTimes?: KickTimesInput;
     },
     actor: ClubWriteActor,
     opts: { preview?: boolean; confirmDifferent?: boolean } = {},
@@ -3585,7 +3651,7 @@ export class ClubService {
           region: string | null;
           country: string;
           external_url: string | null;
-        }
+        } & StoredKickTimes
       | undefined;
     if (!club) throw new NotFoundError('Club not found.');
     if (actor.kind === 'leader') {
@@ -3679,6 +3745,8 @@ export class ClubService {
       }
     }
 
+    const kick: StoredKickTimes = input.kickTimes ? readKickTimes(input.kickTimes, fieldErrors) : club;
+
     if (Object.keys(fieldErrors).length > 0) {
       throw new ValidationError('Please fix the errors below.', { fieldErrors });
     }
@@ -3741,6 +3809,7 @@ export class ClubService {
     note('city', club.city, city ?? club.city);
     note('region', club.region, storedRegion !== undefined ? storedRegion : club.region);
     note('country', club.country, country ?? club.country);
+    for (const field of KICK_FIELDS) note(field, club[field], kick[field]);
     if (normalizedUrl !== undefined) {
       note('external_url', club.external_url, normalizedUrl);
     }
@@ -3765,6 +3834,7 @@ export class ClubService {
         city ?? club.city,
         storedRegion !== undefined ? storedRegion : club.region,
         country ?? club.country,
+        kick.kick_days, kick.kick_time, kick.kick_place, kick.time_zone,
         now,
         actorMemberId,
         clubId,

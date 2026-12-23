@@ -158,12 +158,12 @@ describe('what the summary counts', () => {
     expect(rows.map((r) => r[1])).toEqual(['0', '0', '0', '2']);
   });
 
-  // Defect caught: a status with no payments vanishes, so "no failures" and
-  // "failures not reported" look the same; a canceled registration's payment
-  // is counted as paid; or a free event shows payments.
-  it('always lists paid, pending and failed for a charging event, and nothing for a free one', async () => {
+  // Defect caught: a canceled registration's payment is counted as paid; a
+  // status no payment of the event is in shows as a row; or a free event shows
+  // payments.
+  it('lists paid and pending for a charging event, and nothing for a free one', async () => {
     const rows = rowsOf((await get(olive, `/events/${paid.key}/summary`)).text, 'summary-payments');
-    expect(rows.map((r) => r[1])).toEqual(['1', '1', '0']);
+    expect(rows.map((r) => r[1])).toEqual(['1', '1']);
     expect((await get(olive, `/events/${free.key}/summary`)).text).not.toContain('id="summary-payments"');
   });
 });

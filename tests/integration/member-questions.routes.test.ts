@@ -853,6 +853,107 @@ describe('the administrator sees the answer on the item they asked from', () => 
   });
 });
 
+describe('closing the item ends the question', () => {
+  const close = (itemId: string): Test => request(createApp())
+    .post(`/admin/work-queue/${itemId}/dismiss`)
+    .set('Cookie', adminCookie())
+    .type('form')
+    .send({ note: 'Settled another way.' });
+  const answer = (messageId: string): Test => request(createApp())
+    .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
+    .set('Cookie', memberCookie())
+    .type('form')
+    .send({ dateAnswer: 'correct', birthDay: '2', birthMonth: '7', birthYear: '1980', note: 'too late' });
+  const memberPage = async (path: string): Promise<string> =>
+    (await request(createApp()).get(`/members/${MEMBER_SLUG}${path}`).set('Cookie', memberCookie())).text;
+  const questionsLink = `/members/${MEMBER_SLUG}/questions`;
+
+  // Defect caught: an administrator closes the matter and the member goes on
+  // being told to answer it, or answers it and has their birth date changed for
+  // a matter already settled.
+  it('takes the question off the member pages and refuses a late answer, saving nothing', async () => {
+    const itemId = seedItem('website_problem_report');
+    await ask(itemId);
+    const asked = messageRow()!;
+    // Seen while the question waits, so its absence afterwards means something.
+    // The banner is drawn on every page but the member's own dashboard.
+    expect(await memberPage('')).toContain(questionsLink);
+    expect(await memberPage('/edit')).toContain('flash-action');
+    expect(await memberPage('/questions')).toContain(asked.subject as string);
+
+    expect((await close(itemId)).status).toBe(303);
+
+    expect(await memberPage('')).not.toContain(questionsLink);
+    expect(await memberPage('/edit')).not.toContain('flash-action');
+    expect(await memberPage('/questions')).not.toContain(asked.subject as string);
+
+    const res = await answer(asked.id as string);
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('This question has been closed, so your answer was not saved.');
+    // The question itself stays on record exactly as it was asked.
+    expect(messageRow()).toEqual(asked);
+    const conn = readDb();
+    const member = conn.prepare('SELECT birth_date FROM members WHERE id = ?').get(MEMBER_ID) as { birth_date: string };
+    conn.close();
+    expect(member.birth_date).toBe('1978-03-14');
+  });
+
+  // Defect caught: only a dismissed item ends its question, so a member goes on
+  // being asked about a matter an administrator settled with a decision.
+  it('ends the question of an item settled with a decision too', async () => {
+    const itemId = seedItem('website_problem_report');
+    await ask(itemId);
+    const asked = messageRow()!;
+    const settled = await request(createApp())
+      .post(`/admin/work-queue/${itemId}/resolve`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ decision_label: 'bug_filed', resolution_note: '123' });
+    expect(settled.status).toBe(303);
+    const conn = readDb();
+    const item = conn.prepare('SELECT status FROM work_queue_items WHERE id = ?').get(itemId);
+    conn.close();
+    expect(item).toEqual({ status: 'resolved' });
+
+    expect(await memberPage('')).not.toContain(questionsLink);
+    expect(await memberPage('/edit')).not.toContain('flash-action');
+    expect(await memberPage('/questions')).not.toContain(asked.subject as string);
+    expect((await answer(asked.id as string)).status).toBe(422);
+    expect(messageRow()).toEqual(asked);
+  });
+
+  // Defect caught: setting an item aside is taken for closing it, so the member
+  // can no longer give the answer the parked item is waiting for.
+  it('leaves the question of a parked item waiting and answerable', async () => {
+    const itemId = seedItem('website_problem_report');
+    await ask(itemId);
+    await request(createApp())
+      .post(`/admin/work-queue/${itemId}/park`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ note: 'Waiting on their answer.' });
+
+    expect(await memberPage('')).toContain(questionsLink);
+    expect((await answer(messageRow()!.id as string)).status).toBe(303);
+    expect(messageRow()).toMatchObject({ status: 'answered', note_text: 'too late' });
+  });
+
+  // Defect caught: closing the item loses or alters the answer it was closed on.
+  it('keeps an answer given before the item closed', async () => {
+    const itemId = seedItem('website_problem_report');
+    await ask(itemId);
+    await answer(messageRow()!.id as string);
+    const answered = messageRow()!;
+    expect(answered.status).toBe('answered');
+
+    expect((await close(itemId)).status).toBe(303);
+
+    expect(messageRow()).toEqual(answered);
+    // Their own answer sent again is still their first answer, not a refusal.
+    expect((await answer(answered.id as string)).status).toBe(303);
+  });
+});
+
 describe('erasure clears the words and keeps the rows', () => {
   function purgeFixture(): void {
     const conn = db();

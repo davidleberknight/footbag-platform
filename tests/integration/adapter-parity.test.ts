@@ -1519,12 +1519,35 @@ describe('adapter-parity: MediaStorageAdapter S3 contract', () => {
     expect(batch.DistributionId).toBe(PARITY_DISTRIBUTION);
     // The cache key carries the ?v= token, so only a trailing wildcard reaches
     // every cached copy; the stripped form is what the cache sees after the
-    // viewer-request function removes the prefix.
+    // viewer-request function removes the prefix. One item's files are cleared
+    // through what they share, which no other item's files start with.
     expect(batch.InvalidationBatch?.Paths?.Items).toEqual([
-      '/media-store/m-1/gallery/p1-thumb.jpg*', '/m-1/gallery/p1-thumb.jpg*',
-      '/media-store/m-1/gallery/p1-display.jpg*', '/m-1/gallery/p1-display.jpg*',
+      '/media-store/m-1/gallery/p1-*', '/m-1/gallery/p1-*',
     ]);
-    expect(batch.InvalidationBatch?.Paths?.Quantity).toBe(4);
+    expect(batch.InvalidationBatch?.Paths?.Quantity).toBe(2);
+  });
+
+  // Defect caught: an account's clear names two wildcard paths per file, so a
+  // member with many photos goes over the CDN's limit and cannot be deleted;
+  // or files with no folder in common are cleared by one path matching the
+  // whole site.
+  it('s3 deleteMany clears one folder with one pair of paths, and unrelated keys one by one', async () => {
+    const cdn = makeFakeCloudFrontClient();
+    const adapter = createS3MediaStorageAdapter({
+      bucket: 'parity-bucket',
+      s3Client: makeFakeS3Client().client,
+      distributionId: PARITY_DISTRIBUTION,
+      cloudFrontClient: cdn.client,
+    });
+    const album = ['a1', 'b2', 'c3'].flatMap((id) => [`m-1/detached/${id}-thumb.jpg`, `m-1/detached/${id}-display.jpg`]);
+    await adapter.deleteMany(album);
+    await adapter.deleteMany(['m-1/detached/a1-thumb.jpg']);
+    await adapter.deleteMany(['x.jpg', 'y.jpg']);
+    expect(cdn.invalidations.map((c) => c.input.InvalidationBatch?.Paths?.Items)).toEqual([
+      ['/media-store/m-1/detached/*', '/m-1/detached/*'],
+      ['/media-store/m-1/detached/a1-thumb.jpg*', '/m-1/detached/a1-thumb.jpg*'],
+      ['/media-store/x.jpg*', '/x.jpg*', '/media-store/y.jpg*', '/y.jpg*'],
+    ]);
   });
 
   // Defect caught: two deletions reuse one caller reference, CloudFront treats
@@ -3207,6 +3230,33 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
       expect(unanswered, name).toBeInstanceOf(PaymentProviderUnreachableError);
       expect((unanswered as Error).cause, name).toBe(timeout);
       await expect(create(liveThrowing(refusal)), name).rejects.toBe(refusal);
+    }
+  });
+
+  // Defect caught: a donor cancelling a yearly gift during an outage at the
+  // provider is shown a fault of the site instead of being told to try again.
+  it('live subscription cancels name a provider that did not answer, and pass a refusal through unchanged', async () => {
+    const { client } = makeFakeStripe();
+    const secrets = createStubSecretsAdapter();
+    secrets.setSecret('stripe_secret_key', 'sk_test_parity_fake');
+    const liveThrowing = (err: Error) => createLivePaymentAdapter({
+      secrets,
+      stripeFactory: () => ({
+        ...client,
+        subscriptions: {
+          ...client.subscriptions, async update() { throw err; }, async cancel() { throw err; },
+        },
+      }),
+    });
+    const timeout = new Stripe.errors.StripeConnectionError({
+      message: 'Request aborted due to timeout being reached (10000ms)', type: 'api_error',
+    });
+    const refusal = new Stripe.errors.StripeAPIError({ message: 'An unknown error occurred', type: 'api_error' });
+    for (const cancel of ['cancelSubscriptionAtPeriodEnd', 'cancelSubscriptionNow'] as const) {
+      const unanswered = await liveThrowing(timeout)[cancel]('sub_a').catch((e: unknown) => e);
+      expect(unanswered, cancel).toBeInstanceOf(PaymentProviderUnreachableError);
+      expect((unanswered as Error).cause, cancel).toBe(timeout);
+      await expect(liveThrowing(refusal)[cancel]('sub_a'), cancel).rejects.toBe(refusal);
     }
   });
 

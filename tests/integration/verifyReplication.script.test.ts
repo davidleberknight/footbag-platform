@@ -743,6 +743,35 @@ describe('delete markers in the snapshot buckets', () => {
     expect(deleted.stderr).toMatch(/delete marker on routine\/2026\/10\/07\/footbag-20261007T070000Z\.db\.gz in footbag-env-db-snapshots-routine-dr .*2-day/);
   });
 
+  // Defect caught: the launch copy and its manifest, named unlike a routine
+  // snapshot, read as deleted by hand when their own year-long expiry removes
+  // them; or one deleted early reads as that expiry.
+  it('explains a launch copy\'s marker by its own expiry, and only once that is due', () => {
+    const { buckets, present } = healthyProduction();
+    const lifecycle = {
+      ...SNAPSHOT_LIFECYCLE,
+      'footbag-env-db-snapshots-dr': [...SNAPSHOT_LIFECYCLE['footbag-env-db-snapshots-dr'], ['pre-flip/', 365] as [string, number]],
+    };
+    const id = 'pre-cutover-20250901T000000Z';
+    const check = (markedAt: string) => run('production', buckets, present, ARCHIVE_OUTPUT, LOCKED, 'OK', {
+      lifecycle,
+      markers: {
+        'footbag-env-db-snapshots-dr': [
+          [`pre-flip/${id}/${id}.db.gz`, markedAt],
+          [`pre-flip/${id}/${id}.manifest.json`, markedAt],
+        ],
+      },
+    });
+
+    const expired = check('2026-09-02T00:00:00+00:00');
+    expect(expired.status, expired.stderr).toBe(0);
+    expect(expired.stdout).toMatch(/2 delete marker\(s\) checked/);
+
+    const deleted = check('2026-01-05T00:00:00+00:00');
+    expect(deleted.status).toBe(1);
+    expect(deleted.stderr).toMatch(/delete marker on pre-flip\/.*\.db\.gz in footbag-env-db-snapshots-dr .*365-day/);
+  });
+
   // Defect caught: someone deletes a backup (the newest daily point, long
   // before its 400 days), both regions read without it, and every alarm stays
   // healthy, because nothing looked at the markers.

@@ -412,6 +412,76 @@ describe('memberService.purgeAccountPII', () => {
     }
   });
 
+  // Defect caught: an administrator's reason for setting aside a member's
+  // request names that member, and still reads on the parked queue after the
+  // account is erased or the contact data of someone who died is cleared.
+  it('clears why an administrator parked an item about the member, and leaves other items\' reasons', async () => {
+    seedClaimedMember('purge-parked');
+    const d = db();
+    insertMember(d, { id: 'purge-parked-dead', slug: 'purge_parked_dead', login_email: 'ppd@example.com', is_deceased: 1 });
+    insertMember(d, { id: 'purge-parked-other', slug: 'purge_parked_other', login_email: 'ppo@example.com' });
+    const parked = (memberId: string) => insertWorkQueueItem(d, {
+      id: `wq-${memberId}`, entity_id: memberId, parked_at: '2026-01-02T00:00:00.000Z',
+      parked_by_member_id: 'purge-parked-other', park_reason: 'Waiting for Dana Example to send her papers.',
+    });
+    parked('purge-parked');
+    parked('purge-parked-dead');
+    parked('purge-parked-other');
+    d.close();
+
+    expect((await memberService.purgeAccountPII('purge-parked')).status).toBe('purged');
+    expect((await memberService.scrubDeceasedMemberPII('purge-parked-dead')).status).toBe('scrubbed');
+
+    const r = db();
+    const item = (memberId: string) =>
+      r.prepare('SELECT parked_at, park_reason FROM work_queue_items WHERE id = ?').get(`wq-${memberId}`);
+    // Only the words go: the item stays set aside.
+    expect(item('purge-parked')).toEqual({ parked_at: '2026-01-02T00:00:00.000Z', park_reason: null });
+    expect(item('purge-parked-dead')).toEqual({ parked_at: '2026-01-02T00:00:00.000Z', park_reason: null });
+    expect(item('purge-parked-other')).toEqual({
+      parked_at: '2026-01-02T00:00:00.000Z', park_reason: 'Waiting for Dana Example to send her papers.',
+    });
+    r.close();
+  });
+
+  // Defect caught: a matter settled before the member left keeps their words and
+  // the administrator's reason for setting it aside, or clearing those words
+  // closes a matter an administrator still has to settle.
+  it('clears the words of settled items as well as open ones, and settles or reopens none', async () => {
+    seedClaimedMember('purge-settled');
+    const d = db();
+    insertMember(d, { id: 'purge-settled-dead', slug: 'purge_settled_dead', login_email: 'psd@example.com', is_deceased: 1 });
+    insertMember(d, { id: 'purge-settled-admin', slug: 'purge_settled_admin', login_email: 'psa@example.com' });
+    const statuses = ['dismissed', 'open', 'resolved'];
+    for (const memberId of ['purge-settled', 'purge-settled-dead']) {
+      for (const status of statuses) {
+        insertWorkQueueItem(d, {
+          id: `wq-${memberId}-${status}`, entity_id: memberId, status,
+          reason_text: 'Dana Example wrote in.', detail_text: 'Dana Example wrote this.',
+          parked_at: '2026-01-02T00:00:00.000Z', parked_by_member_id: 'purge-settled-admin',
+          park_reason: 'Waiting for Dana Example to send her papers.',
+          ...(status === 'open'
+            ? {}
+            : { resolved_at: '2026-01-03T00:00:00.000Z', resolved_by_member_id: 'purge-settled-admin' }),
+        });
+      }
+    }
+    d.close();
+
+    expect((await memberService.purgeAccountPII('purge-settled')).status).toBe('purged');
+    expect((await memberService.scrubDeceasedMemberPII('purge-settled-dead')).status).toBe('scrubbed');
+
+    const r = db();
+    for (const memberId of ['purge-settled', 'purge-settled-dead']) {
+      expect(r.prepare(
+        'SELECT status, reason_text, detail_text, park_reason FROM work_queue_items WHERE entity_id = ? ORDER BY status',
+      ).all(memberId), memberId).toEqual(statuses.map((status) => ({
+        status, reason_text: '(removed on account erasure)', detail_text: null, park_reason: null,
+      })));
+    }
+    r.close();
+  });
+
   // What a member broadcast in IFPA's name is a record of what went out, and on
   // a group-backed list it is the group's own discussion, so erasure leaves the
   // message standing and takes only the link back to its author. Both halves

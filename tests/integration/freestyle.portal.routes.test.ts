@@ -136,6 +136,20 @@ beforeAll(async () => {
   insertResultParticipant(db, entry4, 'Vera Champion', { historical_person_id: PERSON_A, participant_order: 1 });
   insertResultParticipant(db, entry4, 'Tom Runner', { historical_person_id: PERSON_B, participant_order: 2 });
 
+  // 51 more pairs, each entered in the same two doubles events and placed below
+  // the podium, so the full partnership list runs past fifty.
+  for (let n = 1; n <= 51; n++) {
+    const left = `person-pair-${n}-left`;
+    const right = `person-pair-${n}-right`;
+    insertHistoricalPerson(db, { person_id: left, person_name: `Pair ${n} Left`, source_scope: 'CANONICAL' });
+    insertHistoricalPerson(db, { person_id: right, person_name: `Pair ${n} Right`, source_scope: 'CANONICAL' });
+    for (const [ev, up, disc] of [[event3Id, upload3, disc3Id], [event4Id, upload4, disc4Id]] as const) {
+      const entry = insertResultEntry(db, ev, up, disc, { placement: n + 3 });
+      insertResultParticipant(db, entry, `Pair ${n} Left`, { historical_person_id: left, participant_order: 1 });
+      insertResultParticipant(db, entry, `Pair ${n} Right`, { historical_person_id: right, participant_order: 2 });
+    }
+  }
+
   // World titles named by format, as real Worlds contests are: two open singles
   // wins count. An intermediate-class win, an overall standing and a win at an
   // event that only mentions the Worlds do not, so Rita has exactly two titles
@@ -568,8 +582,16 @@ describe('GET /freestyle/partnerships', () => {
     expect(res.text.match(new RegExp(`href="/history/${PERSON_A}">Vera Champion</a> / `, 'g')) ?? []).toHaveLength(1);
   });
 
-  it('offers a back link to /freestyle', async () => {
+  // Defect caught: the list stops at a fixed number of pairs, so a pair that
+  // qualifies is missing. Seeded: 51 pairs with two events each, plus Vera and Tom.
+  it('lists every pair that qualifies', async () => {
     const res = await page('/freestyle/partnerships');
-    expect(res.text).toContain('<a href="/freestyle" class="action-link">');
+    expect(res.text.match(/<td class="col-rank">/g) ?? []).toHaveLength(52);
+    for (const n of [1, 51]) expect(res.text).toContain(`Pair ${n} Left`);
+  });
+
+  it('offers a back link to the competition page it is reached from', async () => {
+    const res = await page('/freestyle/partnerships');
+    expect(res.text).toContain('<a href="/freestyle/competition" class="action-link">');
   });
 });

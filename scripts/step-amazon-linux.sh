@@ -359,4 +359,5 @@ fi
 cr_unproved "the patch date and any notable change are recorded: that is the System Administrator's note, per the patching story"
 echo ""
 echo "The manual snapshot ${SNAP} is kept: it is the way back to ${ALIAS} as it was before the step."
+echo "Thirty days after the step is proven, scripts/prune-host-snapshots.sh deletes it."
 cr_finish

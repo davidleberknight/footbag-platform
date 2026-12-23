@@ -38,11 +38,13 @@
  *     on top of `members_active` or the bare `members` table for search.
  *   - `searchMembers` is authenticated Tier 0+ only; never callable from public
  *     routes. Minimum 2-character query; substring match on display name; 20-result
- *     cap with `hasMore` flag; no browse-all pagination. A live-member row carries
+ *     cap with `hasMore` flag; no browse-all pagination. Letter case never
+ *     matters, accented letters included. A live-member row carries
  *     the row-level tier badge and the Active Player badge, which the search
- *     statement reads by joining `member_membership_status_current`; an unclaimed
- *     historical row carries neither, because a membership tier belongs to a live
- *     account. It enforces a per-IP and
+ *     statements read by joining `member_membership_status_current`, whether the
+ *     member's own name matched or that of the historical record they hold; an
+ *     unclaimed historical row carries neither, because a membership tier belongs
+ *     to a live account. It enforces a per-IP and
  *     per-member rate limit (config keys member_search_rate_limit_max_per_ip /
  *     _per_member / _window_minutes). A search is a read and records nothing; a
  *     rate-limit hit logs a warning naming the actor member id, never the caller
@@ -2358,14 +2360,14 @@ export const memberService = {
         displayName: r.person_name,
         location: personLocation(null, null, r.country)?.text ?? null,
         href: isClaimed ? `/members/${r.linked_member_slug}` : `/history/${r.person_id}`,
-        // A historical row carries the person's honours, never a membership
-        // tier: the tier belongs to a live member account, and any live account
-        // that would show one has already been emitted by the member branch above.
-        tierBadge: null,
-        isActivePlayer: false,
-        isHof: Boolean(r.hof_member),
-        isBap: Boolean(r.bap_member),
-        isBoard: false,
+        // A record nobody holds carries the person's honours and no membership
+        // standing. One a member holds is that member, matched here because the
+        // two names differ, so it shows the badges their own name shows.
+        tierBadge: isClaimed ? tierBadgeShort(r.linked_tier_status) : null,
+        isActivePlayer: r.linked_is_active_player === 1,
+        isHof: Boolean(isClaimed ? r.linked_is_hof : r.hof_member),
+        isBap: Boolean(isClaimed ? r.linked_is_bap : r.bap_member),
+        isBoard: Boolean(r.linked_is_board),
         isHistorical: !isClaimed,
         genderLabel: null,
         playerTag: r.linked_member_slug

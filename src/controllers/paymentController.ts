@@ -213,7 +213,9 @@ export const paymentController = {
       // stays open until its own short expiry, and the member's next purchase
       // attempt for the same tier goes back to it.
       const continueHref = safeReturnTo(req.query.returnTo, `/members/${user.slug}`);
-      const confirmed = paymentService.getPaymentCancelRedirect(payment, continueHref);
+      const confirmed = paymentService.getPaymentCancelRedirect(
+        payment, { sessionId, memberId: user.userId, continueHref },
+      );
       if (confirmed) {
         res.redirect(303, confirmed);
         return;

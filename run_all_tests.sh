@@ -1496,81 +1496,11 @@ final_verdict() {
 # -----------------------------------------------------------------------------
 # Compound / conditional gate bodies.
 # -----------------------------------------------------------------------------
+# The formatting check, then init and validate for every tree. The script cuts
+# itself off from AWS as its first command, names every failure in one run, and
+# exits 77 where terraform is not installed.
 gate_terraform() {
-  if ! command -v terraform >/dev/null 2>&1; then
-    echo "  terraform CLI absent — skipping (CI's terraform job covers it)."
-    return 77
-  fi
-  # Every check runs and every failure is named. run_gate calls this with errexit
-  # off, so a step's status is either collected here or lost: left alone, the
-  # function's status was the last tree's, and a broken format check or a broken
-  # earlier tree reported PASS while the push gate's terraform job went red.
-  local failed=()
-  # Format-check the files git would commit, tracked or new and not ignored,
-  # because that is the set CI's clean checkout holds. A recursive check also
-  # reads a workstation's gitignored terraform.tfvars and fails the local run on
-  # a file the push never carries. A tracked file deleted from disk is dropped,
-  # since fmt fails on a path that does not exist.
-  local listed=() fmt_files=() f
-  mapfile -d '' -t listed < <(git -C terraform ls-files -z --cached --others \
-    --exclude-standard --deduplicate -- '*.tf' '*.tfvars' '*.tftest.hcl')
-  for f in ${listed[@]+"${listed[@]}"}; do
-    [[ -f "terraform/$f" ]] && fmt_files+=("$f")
-  done
-  if (( ${#fmt_files[@]} == 0 )); then
-    echo "  terraform: git lists no .tf or .tfvars file under terraform/" >&2
-    failed+=("fmt -check")
-  else
-    ( cd terraform && aws_isolated_run terraform fmt -check "${fmt_files[@]}" ) \
-      || failed+=("fmt -check")
-  fi
-  local d data_dir
-  local plugin_arg=()
-  # Terraform's own provider cache, in the conventional place under the home
-  # directory: providers are hundreds of megabytes per stack, and the data
-  # directory below is thrown away after every run, so without a cache that
-  # outlives it every run downloads them all again for every stack. Outside the
-  # repository, so it is never tracked and never read as a change to the tree.
-  local plugin_cache="${TF_PLUGIN_CACHE_DIR:-${HOME}/.terraform.d/plugin-cache}"
-  mkdir -p "$plugin_cache"
-  for d in staging production shared identity; do
-    # `-backend=false` disables *configuring* a backend, not *using* one:
-    # terraform's own help says it uses "what was previously initialized
-    # instead". An operator's `terraform init` leaves a .terraform holding the S3
-    # state backend, so this gate used to load it and call STS on every run —
-    # green while the key worked, and blaming terraform for a dead key once it
-    # stopped. A throwaway TF_DATA_DIR leaves no previous initialization to
-    # reuse, which is what makes the init offline; it lands under LOG_DIR so the
-    # existing EXIT trap removes it and the operator's own .terraform (which the
-    # staging smoke reads outputs from) is never touched.
-    #
-    # -plugin-dir reuses the providers already on disk, ~740M per stack, so
-    # nothing is re-downloaded. Where there is no local mirror it is omitted and
-    # init resolves providers through the shared cache above, downloading only
-    # what the cache does not yet hold.
-    #
-    # aws_isolated_run is what keeps this honest: it is enforcement, not
-    # decoration. Remove it and a future edit can start reaching AWS again
-    # without anything failing on a machine where a key happens to work.
-    data_dir="${LOG_DIR}/terraform-${d}"
-    plugin_arg=()
-    [[ -d "terraform/$d/.terraform/providers" ]] && plugin_arg=(-plugin-dir=.terraform/providers)
-    (
-      cd "terraform/$d"
-      export TF_DATA_DIR="$data_dir"
-      export TF_PLUGIN_CACHE_DIR="$plugin_cache"
-      aws_isolated_run terraform init -backend=false \
-        ${plugin_arg[@]+"${plugin_arg[@]}"} >/dev/null \
-        && aws_isolated_run terraform validate >/dev/null
-    ) || failed+=("$d")
-    # init and validate print nothing useful on success, so without this line
-    # a passing gate's log is empty and cannot show which stacks it covered.
-    [[ " ${failed[*]-} " == *" $d "* ]] || echo "terraform: ${d} initialised and validated"
-  done
-  if (( ${#failed[@]} )); then
-    echo "ERROR: terraform failed: ${failed[*]}" >&2
-    return 1
-  fi
+  bash scripts/ci/check_terraform_offline.sh
 }
 
 # Reclaim a TCP port from any leaked holder before the e2e gate. Playwright's

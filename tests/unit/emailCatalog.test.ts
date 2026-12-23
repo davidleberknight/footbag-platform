@@ -255,25 +255,25 @@ const CATALOG: CatalogEntry[] = [
     { params: { displayDate: 'January 1, 2030', isDayOf: true }, variant: 'active_player_expiry_day_of' },
   ] },
   { template: 'payment_receipt', services: ['paymentService'], samples: [
-    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'succeeded', isMembership: true, isDonation: false, purchasedTier: 'tier1', donationNote: null, referenceId: 'r' }, variant: 'payment_receipt_succeeded_tier1' },
-    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'succeeded', isMembership: true, isDonation: false, purchasedTier: 'tier2', donationNote: null, referenceId: 'r' }, variant: 'payment_receipt_succeeded_tier2' },
-    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'succeeded', isMembership: false, isDonation: false, purchasedTier: null, donationNote: null, referenceId: 'r' }, variant: 'payment_receipt_succeeded' },
-    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'Yearly recurring donation', outcome: 'succeeded', isMembership: false, isDonation: true, purchasedTier: null, donationNote: 'In memory of my coach', referenceId: 'r' }, variant: 'payment_receipt_succeeded_donation' },
-    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'failed', isMembership: true, isDonation: false, purchasedTier: 'tier1', donationNote: null, referenceId: 'r' }, variant: 'payment_receipt_failed_membership' },
-    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'failed', isMembership: false, isDonation: false, purchasedTier: null, donationNote: null, referenceId: 'r' }, variant: 'payment_receipt_failed' },
-    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'failed', isMembership: false, isDonation: false, isEventRegistration: true, purchasedTier: null, donationNote: null, referenceId: 'r' }, variant: 'payment_receipt_failed_event_registration' },
+    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'succeeded', isMembership: true, isDonation: false, purchasedTier: 'tier1', referenceId: 'r' }, variant: 'payment_receipt_succeeded_tier1' },
+    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'succeeded', isMembership: true, isDonation: false, purchasedTier: 'tier2', referenceId: 'r' }, variant: 'payment_receipt_succeeded_tier2' },
+    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'succeeded', isMembership: false, isDonation: false, purchasedTier: null, referenceId: 'r' }, variant: 'payment_receipt_succeeded' },
+    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'Yearly recurring donation', outcome: 'succeeded', isMembership: false, isDonation: true, purchasedTier: null, referenceId: 'r' }, variant: 'payment_receipt_succeeded_donation' },
+    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'failed', isMembership: true, isDonation: false, purchasedTier: 'tier1', referenceId: 'r' }, variant: 'payment_receipt_failed_membership' },
+    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'failed', isMembership: false, isDonation: false, purchasedTier: null, referenceId: 'r' }, variant: 'payment_receipt_failed' },
+    { params: { descriptor: 'd', amountDisplay: '$1.00 USD', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment', outcome: 'failed', isMembership: false, isDonation: false, isEventRegistration: true, purchasedTier: null, referenceId: 'r' }, variant: 'payment_receipt_failed_event_registration' },
   ] },
   { template: 'donation_subscription_started', services: ['paymentService'], samples: [
-    { params: { amountDisplay: '$25.00 USD', donationNote: 'HoF Fund', referenceId: 'r', startedDate: '1 January 2030' }, variant: 'donation_subscription_started' },
+    { params: { amountDisplay: '$25.00 USD', referenceId: 'r', startedDate: '1 January 2030' }, variant: 'donation_subscription_started' },
   ] },
   { template: 'donation_subscription_cancel_requested', services: ['paymentService'], samples: [
-    { params: { amountDisplay: '$25.00 USD', donationNote: null, referenceId: 'r' }, variant: 'donation_subscription_cancel_requested' },
+    { params: { amountDisplay: '$25.00 USD', referenceId: 'r' }, variant: 'donation_subscription_cancel_requested' },
   ] },
   { template: 'donation_subscription_charge_failed', services: ['paymentService'], samples: [
-    { params: { amountDisplay: '$25.00 USD', donationNote: null, referenceId: 'r' }, variant: 'donation_subscription_charge_failed' },
+    { params: { amountDisplay: '$25.00 USD', referenceId: 'r' }, variant: 'donation_subscription_charge_failed' },
   ] },
   { template: 'donation_subscription_canceled', services: ['paymentService'], samples: [
-    { params: { amountDisplay: '$25.00 USD', donationNote: 'BAP Fund', referenceId: 'r' }, variant: 'donation_subscription_canceled' },
+    { params: { amountDisplay: '$25.00 USD', referenceId: 'r' }, variant: 'donation_subscription_canceled' },
   ] },
   { template: 'admin_recurring_donation_ended', services: ['paymentService'], samples: [
     { params: { referenceId: 'r', amountDisplay: '$25.00 USD', cancelRequested: true }, variant: 'admin_recurring_donation_ended' },
@@ -387,38 +387,28 @@ describe('email catalog', () => {
     }
   });
 
-  it('the gift acknowledgement carries the donor note, and no other receipt does', () => {
-    const withNote = shapeEmail('payment_receipt', {
-      descriptor: 'Donation', amountDisplay: '$50.00 USD', paymentDate: '1 January 2030',
-      intervalPhrase: 'One-time payment', outcome: 'succeeded', isMembership: false,
-      isDonation: true, purchasedTier: null, donationNote: 'In memory of my coach',
-      referenceId: 'r',
-    });
-    expect(withNote.variant).toBe('payment_receipt_succeeded_donation');
-    expect(withNote.merge.notePhrase).toBe('Your note: In memory of my coach');
-    expect(withNote.merge.descriptor).toBe('Donation');
-
-    // A gift with no note still renders a complete sentence, because the stored
-    // template text is logic-less and an empty value would leave a gap.
-    const withoutNote = shapeEmail('payment_receipt', {
-      descriptor: 'Donation', amountDisplay: '$50.00 USD', paymentDate: '1 January 2030',
-      intervalPhrase: 'One-time payment', outcome: 'succeeded', isMembership: false,
-      isDonation: true, purchasedTier: null, donationNote: null, referenceId: 'r',
-    });
-    expect(withoutNote.merge.notePhrase).toBe('You did not include a note.');
-
-    // A failed donation renders the failure variant, whose subject is built from
-    // the descriptor. It must carry no note field at all: an email subject is the
-    // least protected place a member's own words could land.
-    const failed = shapeEmail('payment_receipt', {
-      descriptor: 'Donation', amountDisplay: '$50.00 USD', paymentDate: '1 January 2030',
-      intervalPhrase: 'One-time payment', outcome: 'failed', isMembership: false,
-      isDonation: true, purchasedTier: null, donationNote: 'In memory of my coach',
-      referenceId: 'r',
-    });
-    expect(failed.variant).toBe('payment_receipt_failed');
-    expect(Object.keys(failed.merge)).not.toContain('notePhrase');
-    expect(Object.values(failed.merge).join(' ')).not.toContain('my coach');
+  it('no donation mail carries the donor note, even when a caller hands it one', () => {
+    // The note is for administrators and the donor's own payment history; a
+    // merge value holding it could reach a mail body or, worse, a subject.
+    const donation = {
+      amountDisplay: '$50.00 USD', referenceId: 'r', startedDate: '1 January 2030',
+      descriptor: 'Donation', paymentDate: '1 January 2030', intervalPhrase: 'One-time payment',
+      isMembership: false, isDonation: true, purchasedTier: null,
+      donationNote: 'In memory of my coach',
+    };
+    const shaped = [
+      shapeEmail('payment_receipt', { ...donation, outcome: 'succeeded' }),
+      shapeEmail('payment_receipt', { ...donation, outcome: 'failed' }),
+      shapeEmail('donation_subscription_started', donation),
+      shapeEmail('donation_subscription_cancel_requested', donation),
+      shapeEmail('donation_subscription_charge_failed', donation),
+      shapeEmail('donation_subscription_canceled', donation),
+    ];
+    const carrying = shaped
+      .filter((s) => Object.values(s.merge).join(' ').includes('my coach'))
+      .map((s) => s.variant);
+    expect(carrying).toEqual([]);
+    expect(shaped.map((s) => s.merge.amountDisplay)).toEqual(shaped.map(() => '$50.00 USD'));
   });
 
   it('the Active Player reminders offer no route the rules refuse their reader', () => {

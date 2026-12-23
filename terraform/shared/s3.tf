@@ -21,6 +21,24 @@ resource "aws_s3_bucket_versioning" "terraform_state" {
   }
 }
 
+# Every apply leaves the previous state behind as a superseded version, so old
+# versions expire after 90 days. The newest twenty of each tree are kept whatever
+# their age: they are how lost or damaged state is recovered, and a tree can go
+# months without an apply. The current state never expires.
+resource "aws_s3_bucket_lifecycle_configuration" "terraform_state" {
+  bucket = aws_s3_bucket.terraform_state.id
+
+  rule {
+    id     = "expire-old-state-versions"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days           = 90
+      newer_noncurrent_versions = 20
+    }
+  }
+}
+
 resource "aws_s3_bucket_server_side_encryption_configuration" "terraform_state" {
   bucket = aws_s3_bucket.terraform_state.id
 

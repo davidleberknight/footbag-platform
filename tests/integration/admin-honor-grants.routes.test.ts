@@ -143,6 +143,9 @@ describe('GET /admin/honor-grants', () => {
     const res = await request(createApp()).get('/admin/honor-grants').set('Cookie', adminCookie());
     const recent = res.text.slice(res.text.indexOf('Recent Honor Grants'));
     expect(recent).toContain('<span class="badge">Removed</span>');
+    // Both times name their zone, as every time the platform shows does.
+    expect(recent).toContain('2026-03-01 10:00:00 UTC');
+    expect(recent).toContain('2026-03-02 10:00:00 UTC');
   });
 
   // The page offers to take a grant back, keyed on a member id typed by hand.

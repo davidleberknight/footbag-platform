@@ -294,7 +294,11 @@ compose_cmd() {
     "$@"
 }
 
-dump_diagnostics() {
+# Masked like every other log read an operator sees (redact_tokens, sent ahead of
+# this half).
+dump_diagnostics() { print_diagnostics 2>&1 | redact_tokens; }
+
+print_diagnostics() {
   echo "    ---- systemctl status footbag.service ----" >&2
   systemctl status footbag.service --no-pager -l || true
 
@@ -312,6 +316,12 @@ dump_diagnostics() {
 
   echo "    ---- docker compose logs nginx ----" >&2
   compose_cmd logs nginx --tail=100 || true
+
+  echo "    ---- docker compose logs image ----" >&2
+  compose_cmd logs image --tail=100 || true
+
+  echo "    An empty log above means its container is gone; what it logged was shipped:" >&2
+  echo "      bash scripts/search-logs.sh --target ${FOOTBAG_ENV:-<environment>} --problems --hours 1" >&2
 }
 
 # Tool-version preflight, before anything on the host changes: the host's
@@ -353,7 +363,8 @@ if (( SRV_AVAIL_KB < 512000 )); then
   # On a host whose stack is down that is the current release. Dangling images and
   # the build cache are what an operator short of disk actually wants back, and
   # neither form can take a tagged image a container holds.
-  echo "Recommendation: ssh ${DEPLOY_TARGET:-<deploy host>} 'sudo journalctl --vacuum-time=7d; sudo docker image prune -f; sudo docker builder prune -af'" >&2
+  _reclaim_target="${DEPLOY_TARGET:-footbag-<environment>}"
+  echo "Recommendation: on your workstation, bash scripts/reclaim-host-disk.sh --target ${_reclaim_target#footbag-} --apply" >&2
   exit 1
 fi
 
@@ -365,6 +376,7 @@ require_path "monitor unit source" "$RELEASE_DIR/ops/systemd/footbag-container-m
 require_path "monitor timer source" "$RELEASE_DIR/ops/systemd/footbag-container-monitor.timer"
 require_path "burst unit source"   "$RELEASE_DIR/ops/systemd/footbag-burst-monitor.service"
 require_path "burst timer source"  "$RELEASE_DIR/ops/systemd/footbag-burst-monitor.timer"
+require_path "journal retention"   "$RELEASE_DIR/ops/journald/footbag.conf"
 require_path "compose file"        "$RELEASE_DIR/docker/docker-compose.yml"
 require_path "compose prod file"   "$RELEASE_DIR/docker/docker-compose.prod.yml"
 
@@ -1260,7 +1272,7 @@ while :; do
       exit 1 ;;
   esac
   if (( SECONDS >= backup_wait_deadline )); then
-    crr_error "a backup is still running past its own time limit, so the database was not replaced under it; see journalctl -u footbag-backup.service"
+    crr_error "a backup is still running past its own time limit, so the database was not replaced under it; on your workstation, bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV:-<env>} journal footbag-backup.service 20 says why"
     exit 1
   fi
   echo "    Waiting for the running backup to finish..."
@@ -1534,6 +1546,20 @@ cp "$LIVE_DIR/ops/systemd/footbag-container-monitor.timer" /etc/systemd/system/
 cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.service" /etc/systemd/system/
 cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.timer" /etc/systemd/system/
 systemctl daemon-reload
+# How long the system journal is kept, which only journald's own setting
+# decides. A restart that fails takes the file away again, so the next deploy
+# finds it missing and retries instead of reading the step as done.
+journald_dropin=/etc/systemd/journald.conf.d/footbag.conf
+if ! cmp -s "$LIVE_DIR/ops/journald/footbag.conf" "$journald_dropin"; then
+  install -D -m 0644 -o root -g root "$LIVE_DIR/ops/journald/footbag.conf" "$journald_dropin"
+  if systemctl restart systemd-journald && journalctl --flush; then
+    echo "== Applied the system journal's retention"
+  else
+    rm -f "$journald_dropin"
+    crr_warn "the system journal did not take its retention setting (systemd-journald did not restart), so the journal keeps its old limits until the next deploy retries"
+  fi
+fi
+# end of the journal retention
 # Enable for boot, not merely start. A unit installed and started without
 # being enabled runs correctly on a host whose first deploy was a rebuild until
 # its first reboot, and then comes back with nothing running. Leaving it disabled asserts the incoherent "run now, but not after a reboot".
@@ -1564,7 +1590,7 @@ if systemctl is-enabled --quiet footbag-backup.timer 2>/dev/null; then
   # Result is the outcome of the unit's last run, so a start systemd refused
   # leaves an earlier run's success in place: the start's own exit is judged too.
   if (( _backup_start_rc != 0 )) || [[ "$_backup_result" != "success" ]]; then
-    crr_error "the backup after this deploy ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; see journalctl -u footbag-backup.service"
+    crr_error "the backup after this deploy ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; on your workstation, bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV:-<env>} journal footbag-backup.service 20 says why"
   fi
 elif [[ "${FIRST_INSTALL:-0}" != "1" ]]; then
   if [[ -n "$(awk -F= '$1=="BACKUP_S3_BUCKET" {sub(/^[^=]*=/,""); print}' "$ENV_PATH" | tail -1)" ]]; then
@@ -1574,7 +1600,7 @@ elif [[ "${FIRST_INSTALL:-0}" != "1" ]]; then
     systemctl start footbag-backup.service || _backup_start_rc=$?
     _backup_result="$(systemctl show -p Result --value footbag-backup.service)"
     if (( _backup_start_rc != 0 )) || [[ "$_backup_result" != "success" ]]; then
-      crr_error "the first backup ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; see journalctl -u footbag-backup.service"
+      crr_error "the first backup ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; on your workstation, bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV:-<env>} journal footbag-backup.service 20 says why"
     fi
   else
     crr_warn "the backup timer is not enabled: BACKUP_S3_BUCKET is not set in ${ENV_PATH}, so this host takes no backups"
@@ -1584,8 +1610,8 @@ fi
 # No host-side image build: the workstation builds + ships images via
 # docker save | docker load before this remote-half runs.
 
-# Container log shipping (awslogs). The prod compose overlay routes nginx/web/
-# worker stdout into the CloudWatch groups the metric filters read; the awslogs
+# Container log shipping (awslogs). The prod compose overlay routes every
+# container's stdout into the CloudWatch groups the metric filters read; the awslogs
 # driver authenticates with the Docker daemon's own credential chain, so dockerd
 # is pointed at a least-privilege logs profile that assumes the Terraform-owned
 # logs-publisher role. Installed before the compose restart so container
@@ -1726,7 +1752,7 @@ if systemctl is-enabled --quiet footbag-container-monitor.timer; then
   systemctl start footbag-container-monitor.service || _monitor_start_rc=$?
   _monitor_result="$(systemctl show -p Result --value footbag-container-monitor.service)"
   if (( _monitor_start_rc != 0 )) || [[ "$_monitor_result" != "success" ]]; then
-    crr_error "the container monitor's first reading ended '${_monitor_result}' (start exited ${_monitor_start_rc}), not success; see journalctl -u footbag-container-monitor.service"
+    crr_error "the container monitor's first reading ended '${_monitor_result}' (start exited ${_monitor_start_rc}), not success; on your workstation, bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV:-<env>} journal footbag-container-monitor.service 20 says why"
   fi
   # The agent re-apply above restarts the agent, and its StatsD input binds only
   # once the agent is up, so one read straight after the restart finds nothing

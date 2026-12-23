@@ -185,10 +185,29 @@ function recordAddsFor(
   return (canonical ? trickAdds(canonical) : null) ?? row.adds_count;
 }
 
+/**
+ * The trick name a record table shows. A name that is a dictionary trick's own
+ * name reads as it does on that trick's page, keeping a "(ss)" the record was
+ * filed with. Every other name (an alias, another side of a trick, a
+ * "Unique ..." entry, a record under review, a trick the dictionary does not
+ * hold) stays as recorded.
+ */
+function recordTrickNameFor(
+  name: string | null,
+  underReview: boolean,
+  trickNames: ((slug: string) => string | null) | undefined,
+): string | null {
+  if (!name || underReview || !trickNames || isRecordOnlyTrickName(name)) return name;
+  const pageName = trickNames(recordTrickNameToSlug(name));
+  if (pageName === null) return name;
+  return /\(\s*ss\s*\)\s*$/i.test(name) ? `${pageName} (ss)` : pageName;
+}
+
 export function shapeFreestyleRecord(
   row: FreestyleRecordRow,
   resolveActiveSlug?: (slug: string) => string | null,
   trickAdds?: (slug: string) => number | null,
+  trickNames?: (slug: string) => string | null,
 ): FreestyleRecordViewModel {
   const placeholderDate = dateIsPlaceholder(row.achieved_date);
   // A record under curator review must not link to a speculative canonical
@@ -198,7 +217,7 @@ export function shapeFreestyleRecord(
     id:              row.id,
     holderName:      row.holder_name,
     holderHref:      personHref(row.holder_member_slug, row.person_id),
-    trickName:       row.trick_name,
+    trickName:       recordTrickNameFor(row.trick_name, !!reviewNote, trickNames),
     trickHref:       reviewNote ? null : trickHrefFor(row.trick_name, resolveActiveSlug),
     sortName:        row.sort_name,
     addsCount:       recordAddsFor(row, !!reviewNote, resolveActiveSlug, trickAdds),

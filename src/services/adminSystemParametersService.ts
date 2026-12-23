@@ -241,7 +241,7 @@ const SECTIONS: SectionSpec[] = [
         max: 3650,
         defaultValue: 90,
         disposition: 'Delete',
-        helpText: 'How long a copy of a message sent to one person is kept before it is deleted, address and text together. The record of what went out to a list names no recipient and is kept permanently, so it is not governed by this.',
+        helpText: 'How long a copy of a message sent to one person is kept before it is deleted, address and text together. A message waiting for an administrator’s review is kept until it is reviewed, and the time is counted from then. The record of what went out to a list names no recipient and is kept permanently, so it is not governed by this.',
       },
       {
         key: 'audit_retention_days',

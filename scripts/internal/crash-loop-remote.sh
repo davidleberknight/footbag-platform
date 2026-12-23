@@ -142,7 +142,7 @@ case "$CRASH_LOOP_ACTION" in
     printf '%s %s %s\n' "$(date +%s)" "$CRASH_LOOP_SERVICE" "$limit" >> "$EXITS_FILE"
     echo "recorded ${limit} failures for ${CRASH_LOOP_SERVICE}; running the monitor and the breaker now"
     if ! "$SYSTEMCTL_BIN" start footbag-container-monitor.service </dev/null; then
-      crr_warn "the monitor unit's run did not succeed; journalctl -u footbag-container-monitor.service says why"
+      crr_warn "the monitor unit's run did not succeed; on your workstation, bash scripts/host-diagnostics.sh --target <env> journal footbag-container-monitor.service 20 says why"
     fi
     report
     ;;

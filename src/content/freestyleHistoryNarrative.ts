@@ -17,22 +17,14 @@ export interface HistoryLink {
   external?: boolean;
 }
 
-/** A link to a family's page, named by family: the service links it only while
- *  that family has a page, and leaves it out otherwise. */
-export interface HistoryFamilyLink {
-  label:      string;
-  familySlug: string;
-}
-
-export interface HistorySection<L = HistoryLink | HistoryFamilyLink> {
+export interface HistorySection {
   id:         string;
   heading:    string;
   paragraphs: readonly string[];
-  links?:     readonly L[];
+  links?:     readonly HistoryLink[];
 }
 
-/** The narrative as authored; its section links may name a family. */
-export interface HistoryNarrativeSource {
+export interface HistoryNarrative {
   thesis:     string;
   intro:      readonly string[];
   /** Links shown under the opening, in the same style as a section's links. */
@@ -41,12 +33,7 @@ export interface HistoryNarrativeSource {
   whereNext:  readonly HistoryLink[];
 }
 
-/** The narrative as rendered: every link resolved to an href. */
-export interface HistoryNarrative extends Omit<HistoryNarrativeSource, 'sections'> {
-  sections: readonly HistorySection<HistoryLink>[];
-}
-
-export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
+export const HISTORY_NARRATIVE: HistoryNarrative = {
   thesis:
     'Freestyle grew because each generation of players added new ideas to a vocabulary everyone could share.',
   intro: [

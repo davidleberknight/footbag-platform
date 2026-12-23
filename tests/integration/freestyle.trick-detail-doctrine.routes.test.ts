@@ -81,6 +81,21 @@ beforeAll(async () => {
   insertFreestyleTrickModifier(db, { slug: 'blurry', modifier_name: 'blurry', modifier_type: 'body' });
   insertFreestyleTrickModifierLink(db, 'blur', 'blurry');
 
+  // Built on blur, whose own operator is blurry: one trick adds spinning to
+  // it, the other carries nothing its parent does not.
+  insertFreestyleTrickModifier(db, { slug: 'spinning', modifier_name: 'spinning', modifier_type: 'body' });
+  for (const [slug, name, mods] of [
+    ['spun_blur', 'spun blur', ['blurry', 'spinning']],
+    ['same_blur', 'same blur', ['blurry']],
+  ] as const) {
+    insertFreestyleTrick(db, {
+      slug, canonical_name: name, adds: '5',
+      base_trick: 'blur', trick_family: 'mirage', category: 'compound',
+      review_status: 'expert_reviewed', is_active: 1,
+    });
+    mods.forEach((mod, i) => insertFreestyleTrickModifierLink(db, slug, mod, i + 1));
+  }
+
   db.close();
   createApp = await importApp();
 });
@@ -140,6 +155,18 @@ describe('Build path and parent delta', () => {
     expect(about).toContain('data-build-path');
     // Title-cased base chain; the equals sign renders HTML-escaped.
     expect(about).toMatch(/Mirage .* \+ blurry &#x3D; Blur/);
+  });
+
+  // Defect caught: the path adds an operator the parent already carries, so
+  // the sum it shows is wrong.
+  it('adds only the operators the parent does not already carry', async () => {
+    const path = (html: string) => html.match(/data-build-path[^>]*>([\s\S]*?)<\/dd>/)?.[1] ?? '';
+    const spun = path((await page('/freestyle/tricks/spun_blur')).text);
+    expect(spun).toMatch(/Blur .*\+ spinning &#x3D; Spun Blur/);
+    expect(spun).not.toContain('blurry');
+    const same = await page('/freestyle/tricks/same_blur');
+    expect(same.status).toBe(200);
+    expect(same.text).not.toContain('data-build-path');
   });
 
   it('mirage (atom, no modifier links) renders neither the delta nor the build-path line', async () => {

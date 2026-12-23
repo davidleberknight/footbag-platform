@@ -99,33 +99,37 @@
     </section>
   {{/if}}
 
+  {{#if content.canChange}}
   <section>
     <div class="section-heading"><h2>Event Details</h2></div>
     {{#if content.detailsMessage}}
       {{> outcome-notice tone='no' text=content.detailsMessage}}
     {{/if}}
     <form method="POST" action="{{content.detailsAction}}" class="form-block">
-      {{> event-details-fields values=content.values fieldErrors=content.fieldErrors countryOptions=content.countryOptions showRegistrationOptions=true showFees=content.showFees canEditFees=content.canEditFees}}
+      {{> event-details-fields values=content.values fieldErrors=content.fieldErrors countryOptions=content.countryOptions timeZoneOptions=content.timeZoneOptions showRegistrationOptions=true showFees=content.showFees canEditFees=content.canEditFees}}
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">Save Changes</button>
       </div>
     </form>
   </section>
+  {{/if}}
 
   <section id="cover-photo">
     {{> cover-photo-section section=content.coverPhoto fieldId="event_cover_photo"}}
   </section>
 
+  {{#if content.showCompetitions}}
   <section id="division-form">
     <div class="section-heading"><h2>Competitions</h2></div>
     {{#if content.divisions.length}}
       <div class="records-table-wrap" tabindex="0" role="region" aria-label="Competitions">
       <table class="data-table">
-        <thead><tr><th scope="col">Competition</th><th scope="col">Actions</th></tr></thead>
+        <thead><tr><th scope="col">Competition</th>{{#if content.canChange}}<th scope="col">Actions</th>{{/if}}</tr></thead>
         <tbody>
           {{#each content.divisions}}
             <tr>
               <td>{{this.name}}{{#if this.prizeLabel}} <span class="badge">{{this.prizeLabel}}</span>{{/if}}</td>
+              {{#if ../content.canChange}}
               <td>
                 {{#if this.isLocked}}
                   <span class="text-muted">Has confirmed registrations</span>
@@ -136,15 +140,17 @@
                   </form>
                 {{/if}}
               </td>
+              {{/if}}
             </tr>
           {{/each}}
         </tbody>
       </table>
       </div>
-    {{else}}
+    {{else if content.canChange}}
       <p>This event has no competitions yet. Add each competition the event runs.</p>
     {{/if}}
 
+    {{#if content.canChange}}
     {{#if content.partsStep}}
       <form method="POST" action="{{content.partsStep.action}}" class="form-block">
         <h3>{{content.partsStep.submitLabel}}: {{content.partsStep.gameName}}</h3>
@@ -216,18 +222,21 @@
         </div>
       </form>
     {{/if}}
+    {{/if}}
   </section>
+  {{/if}}
 
   <section>
     <div class="section-heading"><h2>Organizers</h2></div>
     <div class="records-table-wrap" tabindex="0" role="region" aria-label="Organizers">
     <table class="data-table">
-      <thead><tr><th scope="col">Name</th><th scope="col">Added</th><th scope="col">Actions</th></tr></thead>
+      <thead><tr><th scope="col">Name</th><th scope="col">Added</th>{{#if content.canChange}}<th scope="col">Actions</th>{{/if}}</tr></thead>
       <tbody>
         {{#each content.organizers}}
           <tr>
             <td><a href="{{this.profileHref}}">{{this.name}}</a>{{#if this.isSelf}} <span class="badge">You</span>{{/if}}</td>
             <td>{{formatDate this.addedOn}}</td>
+            {{#if ../content.canChange}}
             <td>
               {{#if this.canRemove}}
                 <form method="POST" action="{{this.removeAction}}" class="inline-form">
@@ -236,12 +245,14 @@
                 </form>
               {{/if}}
             </td>
+            {{/if}}
           </tr>
         {{/each}}
       </tbody>
     </table>
     </div>
 
+    {{#if content.canChange}}
     {{#if content.organizerPicker}}
       <form method="POST" action="{{content.addOrganizerAction}}" id="{{content.addOrganizerFormId}}" class="form-block">
         {{> member-picker content.organizerPicker}}
@@ -260,6 +271,7 @@
       </form>
     {{else}}
       <p class="text-muted">You are the only organizer, so you cannot step down until you add another.</p>
+    {{/if}}
     {{/if}}
   </section>
 

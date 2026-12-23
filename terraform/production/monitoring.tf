@@ -331,7 +331,7 @@ resource "aws_cloudwatch_metric_alarm" "rate_limit_refusals" {
   statistic                 = "Sum"
   threshold                 = var.rate_limit_refusal_alarm_threshold
   treat_missing_data        = "notBreaching"
-  alarm_description         = "More than ${var.rate_limit_refusal_alarm_threshold} rate-limit refusals in 15 minutes; the app log's rate_limit.refused lines name the action."
+  alarm_description         = "The site refused an unusual number of repeated requests in 15 minutes. Someone may be trying the same action over and over. For the system administrator: more than ${var.rate_limit_refusal_alarm_threshold} rate-limit refusals; the app log's rate_limit.refused lines name the action."
   alarm_actions             = local.warning_alarm_actions
   ok_actions                = local.warning_alarm_actions
   insufficient_data_actions = local.warning_alarm_actions

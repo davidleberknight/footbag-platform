@@ -241,6 +241,12 @@ describe('saving a draft', () => {
     expect(drafts.text).toContain('Backlog Name 1');
     expect(drafts.text).toContain('The source wrote it this way');
     expect(drafts.text).toContain('4 scoring brackets');
+
+    // Both pages show when it was written with the zone named, not as stored.
+    const shown = `${ruling(CANDIDATES[0]).notation_authored_at!.slice(0, 19).replace('T', ' ')} UTC`;
+    expect(drafts.text).toContain(shown);
+    const form = await get(`/admin/freestyle/notation-backlog/${CANDIDATES[0]}/author`, admin());
+    expect(form.text).toContain(`Last authored ${shown}`);
   });
 
   it('shows the bracket count as information, not as a verdict', async () => {

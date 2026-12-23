@@ -167,14 +167,14 @@ backup_now() {
     journal="$(journalctl -u footbag-backup.service --since "@${since_epoch}" --no-pager 2>&1)" \
       || { crr_error "could not read the backup's journal: ${journal##*$'\n'}"; return 1; }
     if ! grep -q 'does not continue the stored history' <<<"$journal"; then
-      crr_error "the backup failed (${result}), but not by refusing the database for not continuing the stored history; journalctl -u footbag-backup.service says why."
+      crr_error "the backup failed (${result}), but not by refusing the database for not continuing the stored history; on your workstation, bash scripts/host-diagnostics.sh --target staging journal footbag-backup.service 20 says why."
       return 1
     fi
     echo "    the backup refuses the database in place: it does not continue the stored history"
     return 0
   fi
   if [[ "$start_rc" != 0 || "$result" != "success" ]]; then
-    crr_error "the backup did not complete (result '${result}', start exited ${start_rc}); journalctl -u footbag-backup.service says why."
+    crr_error "the backup did not complete (result '${result}', start exited ${start_rc}); on your workstation, bash scripts/host-diagnostics.sh --target staging journal footbag-backup.service 20 says why."
     return 1
   fi
   keys="$(routine_keys "$since")" || return 1

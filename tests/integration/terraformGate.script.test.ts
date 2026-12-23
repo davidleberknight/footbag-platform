@@ -11,12 +11,12 @@
  * is rotated, as `FAILED gates (1): terraform`: a credential outage reported as a
  * terraform verdict, against a configuration that is valid the whole time.
  *
- * `gate_terraform` runs every terraform invocation through `aws_isolated_run` and
- * initializes into a throwaway TF_DATA_DIR, so there is no previous initialization
- * to reuse. This
+ * `gate_terraform` runs scripts/ci/check_terraform_offline.sh, which breaks every AWS
+ * credential source for itself first and initializes into a throwaway TF_DATA_DIR, so
+ * there is no previous initialization to reuse. This
  * suite pins the outcome rather than the spelling: a stub terraform on PATH records
  * the environment and arguments it was actually handed, and the cases assert what
- * reached it. That is deliberate — a grep for `aws_isolated_run` would pass on a gate
+ * reached it. That is deliberate — a grep for the isolation call would pass on a gate
  * that called it with the isolation already broken, and the conventions gate covers
  * the structural half.
  *
@@ -31,6 +31,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
+  cpSync,
   mkdtempSync,
   mkdirSync,
   writeFileSync,
@@ -81,11 +82,17 @@ interface GateRun {
  * that is the condition under which a step's failure has to be collected by the
  * gate itself or is lost. `fail` names one step the stub fails: `fmt`, or
  * `validate:<tree>`. `root` is the checkout the gate runs in, the repository
- * itself unless a case builds a throwaway one.
+ * itself unless a case builds a throwaway one, which is given its own copy of
+ * check_terraform_offline.sh, the script the gate is.
  */
 function runGate(fail = '', root = REPO_ROOT): GateRun {
   const dir = mkdtempSync(join(tmpdir(), 'footbag-test-terraform-gate-'));
   workdirs.push(dir);
+  if (root !== REPO_ROOT) {
+    for (const rel of ['ci/check_terraform_offline.sh', 'lib']) {
+      cpSync(join(REPO_ROOT, 'scripts', rel), join(root, 'scripts', rel), { recursive: true });
+    }
+  }
   const stubDir = join(dir, 'bin');
   const logDir = join(dir, 'log');
   const record = join(dir, 'invocations.jsonl');

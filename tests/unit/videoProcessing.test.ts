@@ -9,6 +9,7 @@ import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { requireToolInCI } from '../fixtures/toolAvailability';
 import {
   buildFfmpegArgs,
@@ -95,21 +96,21 @@ describe('buildFfmpegArgs', () => {
     // Bounds the per-frame encoding cost of an arbitrary upload. Measured on
     // one source at the same preset, 1080p costs about 2.1x what 720p does and
     // 4K several times more again, on a host whose two vCPUs are shared with
-    // the web application. min() never upscales, so a source at or below the
-    // ceiling is untouched, and -2 keeps the aspect ratio on an even width,
-    // which libx264 requires with yuv420p chroma subsampling.
+    // the web application. min() never upscales, so an even-sized source at or
+    // below the ceiling is untouched, and both dimensions come out even, which
+    // libx264 requires with yuv420p chroma subsampling.
     const args = buildFfmpegArgs('in.mp4', 'out.mp4');
     const filterIndex = args.indexOf('-vf');
     expect(filterIndex).toBeGreaterThan(-1);
     const filter = args[filterIndex + 1];
-    expect(filter).toMatch(/^scale=-2:'min\(\d+,ih\)'$/);
+    expect(filter).toMatch(/^scale='if\(gt\(ih,(\d+)\),-2,trunc\(iw\/2\)\*2\)':'trunc\(min\(\1,ih\)\/2\)\*2'$/);
   });
 
   it('takes the height ceiling from configuration', () => {
     const args = buildFfmpegArgs('in.mp4', 'out.mp4', { maxHeight: 720 });
-    expect(args[args.indexOf('-vf') + 1]).toBe("scale=-2:'min(720,ih)'");
+    expect(args[args.indexOf('-vf') + 1]).toBe("scale='if(gt(ih,720),-2,trunc(iw/2)*2)':'trunc(min(720,ih)/2)*2'");
     const taller = buildFfmpegArgs('in.mp4', 'out.mp4', { maxHeight: 1080 });
-    expect(taller[taller.indexOf('-vf') + 1]).toBe("scale=-2:'min(1080,ih)'");
+    expect(taller[taller.indexOf('-vf') + 1]).toBe("scale='if(gt(ih,1080),-2,trunc(iw/2)*2)':'trunc(min(1080,ih)/2)*2'");
   });
 
   it('applies the height cap before the encoder options', () => {
@@ -475,6 +476,102 @@ describe('transcodeCuratorVideo', () => {
         expect(detectVideoFormat(result.bytes)).toBe('mp4');
       } finally {
         rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // Defect caught: a video whose height or width is an odd number of pixels
+  // cannot be published at all, or fixing that enlarges it or changes the size
+  // of an ordinary one.
+  it.skipIf(!ffmpegAvailable)('encodes odd-sized video by dropping the odd pixel, and keeps even sizes', async () => {
+    const { readFileSync } = await import('node:fs');
+    const path = await import('node:path');
+    const dir = createScratchDir('video-odd');
+    try {
+      const sizes: Array<[source: string, maxHeight: number | undefined, output: string]> = [
+        ['65x67', undefined, '64x66'],
+        ['65x66', undefined, '64x66'],
+        ['64x67', undefined, '64x66'],
+        ['66x64', undefined, '66x64'],
+        // Over the height limit: reduced to it, the width following.
+        ['201x101', 50, '100x50'],
+        ['200x100', 50, '100x50'],
+      ];
+      for (const [source, maxHeight, output] of sizes) {
+        const clip = path.join(dir, `${source}.mov`);
+        // 4:4:4 chroma, which alone can hold an odd-sized frame.
+        const synth = spawnSync('ffmpeg', [
+          '-f', 'lavfi', '-i', `color=c=red:s=${source}:d=0.3:r=10,format=yuv444p`,
+          '-c:v', 'libx264', '-f', 'mov', '-y', clip,
+        ], { stdio: 'ignore', ...SPAWN_GUARD });
+        expect(synth.status, source).toBe(0);
+        const out = path.join(dir, 'out.mp4');
+        await transcodeCuratorVideoFile(clip, out, maxHeight === undefined ? undefined : { maxHeight });
+        // The video sample entry holds its width and height 24 bytes after its tag.
+        const bytes = readFileSync(out);
+        const entry = bytes.lastIndexOf('avc1');
+        expect(`${bytes.readUInt16BE(entry + 28)}x${bytes.readUInt16BE(entry + 30)}`, source).toBe(output);
+      }
+    } finally {
+      removeScratch(dir);
+    }
+  });
+
+  // Real failing encodes of a file carrying a title and an artist. Defects
+  // caught: the encoder's error text puts that metadata in the log; and a
+  // broken upload is not told apart from a fault in the platform's own
+  // settings or build, so either one bad file raises the alarm or our own fault
+  // does not.
+  it.skipIf(!ffmpegAvailable)(
+    "blames the file only when the file cannot be read, and never prints its metadata",
+    async () => {
+      const { readFileSync, writeFileSync } = await import('node:fs');
+      const path = await import('node:path');
+      const dir = createScratchDir('video-fault');
+      try {
+        const source = path.join(dir, 'in.mp4');
+        const synth = spawnSync('ffmpeg', [
+          '-f', 'lavfi', '-i', 'color=c=red:s=64x64:d=1:r=10',
+          '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+          '-metadata', 'title=Private Clip Title', '-metadata', 'artist=Named Person',
+          '-y', source,
+        ], { stdio: 'ignore', ...SPAWN_GUARD });
+        expect(synth.status).toBe(0);
+        const good = readFileSync(source);
+        expect(good.includes('Private Clip Title')).toBe(true);
+
+        // Frames overwritten with noise, the index and its metadata intact.
+        const undecodable = Buffer.from(good);
+        const frames = undecodable.indexOf('mdat') + 4;
+        undecodable.fill(0xa5, frames, undecodable.indexOf('moov', frames) - 4);
+        const recoded = (tag: string) => {
+          const bytes = Buffer.from(good);
+          bytes.write(tag, bytes.lastIndexOf('avc1'), 'ascii');
+          return bytes;
+        };
+
+        const cases: Array<[string, Buffer, VideoTranscodeTuning | undefined, boolean]> = [
+          ['undecodable frames', undecodable, undefined, true],
+          ['cut off before its index', good.subarray(0, 64), undefined, true],
+          ['a codec nobody could decode', recoded('zzzz'), undefined, true],
+          ['a codec this build has no decoder for', recoded('evc1'), undefined, false],
+          ['our own bad encoder setting', good, { preset: 'no-such-preset' }, false],
+        ];
+        for (const [label, bytes, tuning, inputUnreadable] of cases) {
+          const input = path.join(dir, 'case.mp4');
+          writeFileSync(input, bytes);
+          const err = await transcodeCuratorVideoFile(input, path.join(dir, 'out.mp4'), tuning)
+            .then(() => null, (e: unknown) => e);
+          expect(err, label).toBeInstanceOf(FfmpegExecutionError);
+          const failure = err as FfmpegExecutionError;
+          expect(failure.kind, label).toBe('exit');
+          expect(failure.stderrTail, label).not.toBe('');
+          expect(failure.stderrTail, label).not.toContain('Private Clip Title');
+          expect(failure.stderrTail, label).not.toContain('Named Person');
+          expect(failure.inputUnreadable, `${label}: ${failure.stderrTail}`).toBe(inputUnreadable);
+        }
+      } finally {
+        removeScratch(dir);
       }
     },
   );

@@ -20,6 +20,7 @@
  *     registrant still onboarding sent into the wizard from outside it);
  *   - a redirect whose Location leaves the site, including a path-carrying
  *     query parameter replayed with an off-site value;
+ *   - a rendered link that reaches its page only through two or more redirects;
  *   - reaching the page budget, which would truncate coverage silently.
  */
 import request from '../supertestWithOrigin';
@@ -312,6 +313,10 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
   const postStatus = new Map<string, number>();
   const pages: PageVisit[] = [];
   const replayed = new Set<string>();
+  /** Every GET that redirected within the site, and where to. */
+  const redirectedTo = new Map<string, string>();
+  /** Every address a page linked, with the first page that linked it. */
+  const linkedFrom = new Map<string, string>();
   const queue: Array<{ url: string; via: string; kind: TargetKind }> =
     opts.seeds.map((url) => ({ url, via: '(seed)', kind: 'seed' as const }));
   const add = (oracle: OracleName, url: string, via: string, problem: string) =>
@@ -371,6 +376,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
     }
     if (res.status >= 300 && res.status < 400) {
       const loc = checkLocation(res, url, via);
+      if (loc) redirectedTo.set(url, loc);
       if (loc && !visited.has(loc)) queue.push({ url: loc, via: `${url} (redirect)`, kind: 'redirect' });
     }
 
@@ -402,6 +408,7 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
       if (!visited.has(target) && !opts.shouldSkip(target)) queue.push({ url: target, via: url, kind: 'asset' });
     }
     for (const target of gets) {
+      if (!linkedFrom.has(target)) linkedFrom.set(target, url);
       if (!visited.has(target) && !opts.shouldSkip(target)) queue.push({ url: target, via: url, kind: 'link' });
     }
     for (const target of posts) {
@@ -425,6 +432,14 @@ export async function crawl(opts: CrawlOptions): Promise<CrawlResult> {
         }
       }
     }
+  }
+
+  // Judged after the walk, because a link's later hops may be fetched long
+  // after the link itself.
+  for (const [url, via] of linkedFrom) {
+    const first = redirectedTo.get(url);
+    const second = first === undefined ? undefined : redirectedTo.get(first);
+    if (second !== undefined) add('redirect-chain', url, via, `redirects more than once: to ${first}, then to ${second}`);
   }
 
   // Reaching the page budget means coverage was capped: links beyond it were

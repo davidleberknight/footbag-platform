@@ -170,6 +170,16 @@ describe('trick-detail: structural facts and dictionary-view links', () => {
     expect(block).toContain('href="/freestyle/modifier/paradox"');
   });
 
+  // Defect caught: a set listed as one of the trick's modifiers. Seeded:
+  // phoenix links pixie, a set, and ducking, a body modifier.
+  it('phoenix lists its set and its modifier in separate rows', async () => {
+    const block = structuralBlock((await page('/freestyle/tricks/phoenix')).text);
+    const row = (term: string) => block.match(new RegExp(`<dt>${term}</dt>\\s*<dd>([\\s\\S]*?)</dd>`))?.[1] ?? '';
+    const links = (html: string) => [...html.matchAll(/<a href="[^"]*">([^<]+)</g)].map(m => m[1]!.toLowerCase());
+    expect(links(row('Set'))).toEqual(['pixie']);
+    expect(links(row('Modifier'))).toEqual(['ducking']);
+  });
+
   // Defect caught: a trick page linking a dictionary view that no longer
   // exists, which renders the default view instead of what the link promises.
   it('no fixture trick page links into a dictionary view the dictionary does not offer', async () => {

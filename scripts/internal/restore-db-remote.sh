@@ -110,7 +110,8 @@
 #
 # Ships with scripts/internal/prune-db-copies.sh ahead of it on the same stream,
 # which defines prune_db_copies; after a restore whose service reports ready,
-# that deletes set-aside database copies more than seven days old.
+# that deletes set-aside database copies more than seven days old, the newest of
+# each kind once more than thirty.
 #
 # Ships behind scripts/lib/closing-report-remote.sh too, which defines
 # crr_error, crr_warn and crr_finish: every problem this half meets is a marked
@@ -1161,7 +1162,7 @@ fi
 # A prune that fails costs disk, not data, so it warns and never fails a
 # restore that has already succeeded.
 if declare -F prune_db_copies >/dev/null; then
-  echo "== Pruning database copies older than seven days"
+  echo "== Pruning old database copies"
   prune_db_copies "$DB_DIR" \
     || crr_warn "pruning old database copies did not complete; some may remain in ${DB_DIR}. The restore itself succeeded."
 else
@@ -1175,8 +1176,8 @@ echo "  From:     s3://${BUCKET}/${SNAPSHOT_KEY}"
 echo "  Contents: $(counts_for "$DB_FILE")"
 echo "  Newest audit row: $(sqlite3 "$DB_FILE" 'SELECT MAX(occurred_at) FROM audit_entries;' 2>/dev/null || echo 'unreadable')"
 echo "  The database this replaced is at ${superseded}"
-echo "  It is the way back for seven days, after which the first deploy or"
-echo "  restore deletes it."
+echo "  It is the way back for thirty days, or seven once a later restore sets"
+echo "  another aside; the first deploy or restore after that deletes it."
 if [[ "${PRE_FLIP:-0}" == "1" ]]; then
   echo ""
   echo "  Payments and outbound mail are PAUSED on this database. It predates"

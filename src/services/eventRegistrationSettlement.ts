@@ -30,6 +30,7 @@
 import { eventRegistrations } from '../db/db';
 import { emailService } from './emailService';
 import { formatDateRange } from '../lib/handlebarsHelpers';
+import { eventTimePhrases, type EventTimes } from '../lib/placeTime';
 
 export type RegistrationType = 'competitor' | 'attendee_supporter';
 
@@ -103,13 +104,21 @@ export function notifyNamedPartnersInTx(registrationId: string): void {
   }
 }
 
-/** The confirmation email's summary of what the member registered for. */
+/**
+ * A registration email's summary: the event's start and end times where its
+ * organizers gave them, then what the member registered for.
+ */
 export function registrationSummary(
+  event: EventTimes,
   type: RegistrationType,
   entries: Array<Pick<RegistrationEntryView, 'divisionName' | 'partnerName' | 'isAmateur'>>,
   tshirtSize: string | null,
 ): string {
-  const lines = [`Registered as: ${REGISTRATION_TYPE_LABELS[type]}`];
+  const { starts, ends } = eventTimePhrases(event);
+  const lines: string[] = [];
+  if (starts) lines.push(`Starts: ${starts}`);
+  if (ends) lines.push(`Ends: ${ends}`);
+  lines.push(`Registered as: ${REGISTRATION_TYPE_LABELS[type]}`);
   for (const e of entries) {
     lines.push(`${e.divisionName}${e.partnerName ? ` with ${e.partnerName}` : ''}${e.isAmateur ? ', as an Amateur' : ''}`);
   }
@@ -117,7 +126,7 @@ export function registrationSummary(
   return lines.join('\n');
 }
 
-interface PaidRegistrationRow {
+interface PaidRegistrationRow extends EventTimes {
   id: string;
   member_id: string;
   status: string;
@@ -125,8 +134,6 @@ interface PaidRegistrationRow {
   tshirt_size: string | null;
   event_title: string;
   event_status: string;
-  start_date: string;
-  end_date: string;
 }
 
 type SelectionRow = Parameters<typeof toEntryView>[0];
@@ -150,7 +157,7 @@ export function confirmPaidRegistrationInTx(
     params: {
       eventTitle: reg.event_title,
       eventDates: eventDatesPhrase(reg.start_date, reg.end_date),
-      registrationSummary: registrationSummary(reg.registration_type, entries, reg.tshirt_size),
+      registrationSummary: registrationSummary(reg, reg.registration_type, entries, reg.tshirt_size),
     },
     memberId: reg.member_id,
     idempotencyKey: `event-registration:${reg.id}:${paymentId}`,

@@ -537,6 +537,11 @@ export interface ClubOverrides {
   publiclyVisible?: boolean;
   /** The club's cover photo pointer; NULL (no cover) by default. */
   cover_media_id?: string | null;
+  /** When and where the club kicks; NULL by default, as on every imported club. */
+  kick_days?: string | null;
+  kick_time?: string | null;
+  kick_place?: string | null;
+  time_zone?: string | null;
 }
 
 export function insertClub(db: BetterSqlite3.Database, o: ClubOverrides = {}): string {
@@ -559,9 +564,9 @@ export function insertClub(db: BetterSqlite3.Database, o: ClubOverrides = {}): s
     INSERT INTO clubs (
       id, hashtag_tag_id, name, description, city, region, country,
       external_url, external_url_validated_at, external_url_quarantine_reason, status,
-      cover_media_id,
+      cover_media_id, kick_days, kick_time, kick_place, time_zone,
       created_at, created_by, updated_at, updated_by, version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
     id, tagId,
     o.name         ?? 'Test Club',
@@ -574,6 +579,7 @@ export function insertClub(db: BetterSqlite3.Database, o: ClubOverrides = {}): s
     quarantineReason,
     o.status       ?? 'active',
     o.cover_media_id ?? null,
+    o.kick_days ?? null, o.kick_time ?? null, o.kick_place ?? null, o.time_zone ?? null,
     nowIso(), SYS, nowIso(), SYS,
   );
   return id;
@@ -2174,6 +2180,10 @@ export interface EventOverrides {
   host_legacy_club_candidate_id?: string | null;
   /** The event's cover photo pointer; NULL (no cover) by default. */
   cover_media_id?: string | null;
+  /** Local start and end times and their zone; NULL by default, as on every imported event. */
+  start_time?: string | null;
+  end_time?: string | null;
+  time_zone?: string | null;
 }
 
 export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}): string {
@@ -2195,8 +2205,9 @@ export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}):
       payment_enabled, currency, competitor_fee_cents, attendee_fee_cents,
       prize_money_total_cents, prize_money_currency,
       is_attendee_registration_open, is_tshirt_size_collected, cover_media_id,
+      start_time, end_time, time_zone,
       created_at, created_by, updated_at, updated_by, version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
     id, tagId,
     o.title              ?? 'Test Event',
@@ -2229,6 +2240,7 @@ export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}):
     o.is_attendee_registration_open ?? 0,
     o.is_tshirt_size_collected ?? 0,
     o.cover_media_id     ?? null,
+    o.start_time ?? null, o.end_time ?? null, o.time_zone ?? null,
     nowIso(), SYS, nowIso(), SYS,
   );
   return id;

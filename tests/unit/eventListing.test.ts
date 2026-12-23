@@ -25,6 +25,7 @@ const open: EventListingRow = {
   status: 'reg_open',
   registration_status: 'open',
   registration_deadline: '2031-05-10',
+  time_zone: null,
   tag_normalized: '#event_2031_mountain_open',
   tag_display: '#event_2031_mountain_open',
   is_attendee_registration_open: 0,
