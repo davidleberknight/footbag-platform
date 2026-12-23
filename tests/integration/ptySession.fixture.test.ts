@@ -75,6 +75,13 @@ describe.skipIf(!HAS_PTY_DRIVER)('spawnAtTerminal', () => {
     expect(r.stdout).toContain('GOT=[AHEAD]');
   });
 
+  it('throws, naming the command, when the run never ends', () => {
+    // Defect caught: a hung run handed back as an exit status with half its
+    // output, which a suite then reads as the script's own answer.
+    expect(() => spawnAtTerminal('exec sleep infinity', { timeout: 4_000 }))
+      .toThrow(/killed after \d+s without finishing: exec sleep infinity/);
+  });
+
   it('reports the command exit status and passes the environment and working directory through', () => {
     // Defect caught: a refusal exit read as success, or a stub seam set in
     // the environment never reaching the script under test.

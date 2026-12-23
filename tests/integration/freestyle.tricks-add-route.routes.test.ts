@@ -15,7 +15,8 @@
  *
  *   3. The numeric segment never shadows trick slugs: ordinary slugs and
  *      digit-led slugs (2_bag_juggling) still resolve to the trick-detail
- *      page.
+ *      page. An all-digit alias redirects to its trick, except where a
+ *      documented tier has that number: the tier page wins.
  *
  *   4. A dictionary size line renders under the hero on every state:
  *      'N documented tricks' unfiltered, 'M of N tricks' under a family
@@ -25,7 +26,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertFreestyleTrick } from '../fixtures/factories';
+import { insertFreestyleTrick, insertFreestyleTrickAlias } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4068');
 let createApp: Awaited<ReturnType<typeof importApp>>;
@@ -45,6 +46,10 @@ beforeAll(async () => {
   t('spinning_whirl', '5', 'whirl', 'compound');
   // Digit-led slug: must resolve to trick detail, never the numeric ADD route.
   t('2_bag_juggling', '2', 'toe_stall', 'compound');
+  // All-digit aliases: one that no tier claims, and one that shares its number
+  // with the documented 5-ADD tier.
+  insertFreestyleTrickAlias(db, '69', 'whirl');
+  insertFreestyleTrickAlias(db, '5', 'whirl');
   db.close();
   createApp = await importApp();
 });
@@ -142,6 +147,22 @@ describe('Trick-detail regression — numeric route never shadows slugs', () => 
     const html = await page('/freestyle/tricks/2_bag_juggling');
     expect(html).not.toContain('aria-label="Browse by ADD level"');
     expect(html).toContain('2 Bag Juggling');
+  });
+
+  // Defect caught: the numeric route swallows an all-digit nickname, so a
+  // visitor who follows it gets Page Not Found instead of the trick.
+  it('an all-digit alias redirects permanently to its trick', async () => {
+    const res = await getPage('/freestyle/tricks/69');
+    expect(res.status).toBe(301);
+    expect(res.headers.location).toBe('/freestyle/tricks/whirl');
+  });
+
+  // Defect caught: an alias sharing a level's number takes over that level's
+  // page, so its ADD chip leads to one trick.
+  it('a documented tier keeps its page when an alias has the same number', async () => {
+    const html = await page('/freestyle/tricks/5');
+    expect(html).toContain('id="add-5"');
+    expect(html).toContain('data-trick-slug="blurry_whirl"');
   });
 });
 

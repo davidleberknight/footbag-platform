@@ -67,7 +67,7 @@ beforeAll(async () => {
 
   seedStartedAt = new Date().toISOString();
   ({ code: seedCode, out: seedOut } = await runPersonaCommand('personaSeedRunner', dbPath));
-}, 180_000);
+});
 
 afterAll(() => cleanupTestDb(dbPath));
 

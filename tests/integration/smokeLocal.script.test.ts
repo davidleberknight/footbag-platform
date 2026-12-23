@@ -48,7 +48,7 @@ function startProcess(cmd: string, args: string[], env: NodeJS.ProcessEnv): Prom
     const proc = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     children.push(proc);
     let out = '';
-    const timer = setTimeout(() => reject(new Error(`no port announced: ${out}`)), 60_000);
+    const timer = setTimeout(() => reject(new Error(`no port announced: ${out}`)), SPAWN_GUARD.timeout);
     proc.stdout!.on('data', (chunk: Buffer) => {
       out += chunk.toString();
       const m = /PORT=(\d+)/.exec(out);
@@ -99,7 +99,7 @@ describe('smoke-local.sh against the real application', () => {
     expect(res.status, res.out).toBe(0);
     expect(res.out).toContain('assets linked from /');
     expect(res.out).not.toContain('✗');
-  }, 120_000);
+  });
 });
 
 // A stub target. MODE breaks one thing:

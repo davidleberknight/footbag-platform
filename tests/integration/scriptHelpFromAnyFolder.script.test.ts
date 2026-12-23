@@ -46,5 +46,5 @@ describe('script help', () => {
         : [];
     });
     expect(broken).toEqual([]);
-  }, 120_000);
+  });
 });

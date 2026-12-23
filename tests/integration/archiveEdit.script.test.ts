@@ -26,7 +26,6 @@ import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'archive-edit.sh');
 const BUCKET = 'footbag-archive-stub';
-const SPAWN = { ...SPAWN_GUARD, timeout: 60_000 };
 /**
  * Production's ffmpeg release, from the one version list, without Alpine's
  * package revision: what `ffmpeg -version` reports for the pinned build.
@@ -278,14 +277,14 @@ function env(extra: Record<string, string> = {}): Record<string, string> {
 
 /** No terminal attached: the condition of an agent session or a scheduled job. */
 function run(args: string[], extra: Record<string, string> = {}) {
-  const r = spawnSync('bash', [SCRIPT, ...args], { cwd: work, env: env(extra), encoding: 'utf-8', input: '', ...SPAWN });
+  const r = spawnSync('bash', [SCRIPT, ...args], { cwd: work, env: env(extra), encoding: 'utf-8', input: '', ...SPAWN_GUARD });
   return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }
 
 /** At a terminal, typing `typed`. */
 function runAtTerminal(args: string[], typed = 'APPLY\n', extra: Record<string, string> = {}) {
   const inner = ['bash', JSON.stringify(SCRIPT), ...args.map((a) => JSON.stringify(a)), '</dev/null'].join(' ');
-  const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { cwd: work, env: env(extra), typed, timeout: SPAWN.timeout });
+  const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { cwd: work, env: env(extra), typed });
   const out = r.stdout ?? '';
   const m = out.match(/EXIT=(\d+)/);
   return { status: m ? Number(m[1]) : -1, out };
@@ -421,7 +420,7 @@ describe('archive-edit.sh pull', () => {
     const pullInto = (to: string) => {
       const r = spawnSync('bash', [path.join(link, 'scripts', 'archive-edit.sh'),
         'pull', '--target', 'staging', '--prefix', '', '--dest', to],
-      { cwd: work, env: { ...process.env, ...env() }, encoding: 'utf-8', input: '', ...SPAWN });
+      { cwd: work, env: { ...process.env, ...env() }, encoding: 'utf-8', input: '', ...SPAWN_GUARD });
       return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
     };
     const refused = pullInto(path.join(link, 'pulled'));

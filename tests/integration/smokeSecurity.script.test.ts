@@ -149,7 +149,7 @@ function startTarget(
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const bail = setTimeout(() => reject(new Error('stub target never reported a port')), 10_000);
+    const bail = setTimeout(() => reject(new Error('stub target never reported a port')), SPAWN_GUARD.timeout);
     let out = '';
     server.stdout!.on('data', (chunk: Buffer) => {
       out += chunk.toString();

@@ -7,6 +7,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
@@ -262,13 +263,16 @@ describe('file-based transcode API', () => {
           // Writes a partial file wherever it was told to, then fails.
           writeFileSync(
             path.join(shimDir, 'ffmpeg'),
-            '#!/bin/sh\neval last=\\${$#}\necho partial > "$last"\nexit 1\n',
+            '#!/bin/sh\neval last=\\${$#}\n[ "$last" = - ] || echo partial > "$last"\nexit 1\n',
             { mode: 0o755 },
           );
           process.env.PATH = `${shimDir}:${originalPath ?? ''}`;
           await expect(transcodeCuratorVideoFile(inputPath, outputPath)).rejects.toBeInstanceOf(FfmpegExecutionError);
           expect(readFileSync(outputPath, 'utf-8')).toBe('previous good encode');
           expect(readdirSync(dir).sort()).toEqual(['clip.mp4', 'in.bin']);
+          // Defect caught: the read-only check's "-" output taken as a file
+          // name, leaving a stray file in the repository.
+          expect(existsSync('-')).toBe(false);
         } finally {
           process.env.PATH = originalPath;
           rmSync(shimDir, { recursive: true, force: true });
@@ -420,13 +424,16 @@ describe('transcodeCuratorVideo', () => {
   it.skipIf(!posixOnly)('refuses a run that exits 0 without writing a usable output', async () => {
     for (const [label, script] of [
       ['no file', 'exit 0'],
-      ['empty file', 'eval last=\\${$#}; : > "$last"; exit 0'],
+      ['empty file', 'eval last=\\${$#}; [ "$last" = - ] || : > "$last"; exit 0'],
     ] as const) {
       const err = await runWithFakeFfmpeg(script);
       expect(err, label).toBeInstanceOf(FfmpegExecutionError);
       expect((err as FfmpegExecutionError).kind, label).toBe('exit');
       expect((err as FfmpegExecutionError).exitCode, label).toBe(0);
     }
+    // Defect caught: the read-only check's "-" output taken as a file name,
+    // leaving a stray file in the repository.
+    expect(existsSync('-')).toBe(false);
   });
 
   it.skipIf(!posixOnly)('keeps only the bounded tail of a large stderr stream', async () => {

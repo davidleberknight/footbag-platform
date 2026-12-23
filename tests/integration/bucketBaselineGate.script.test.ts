@@ -165,6 +165,18 @@ describe('check_bucket_baseline.sh', () => {
     expect(r.stdout).not.toMatch(/terraform\/empty\//);
   });
 
+  it('judges the tree\'s own files only, never what terraform init downloaded into it', () => {
+    // Defect caught: a downloaded module's example bucket refused as if this
+    // repository declared it, and gigabytes of provider binaries searched on
+    // every run.
+    const r = inFixtureRepo({
+      demo: bucket('media'),
+      'demo/.terraform/modules/vendor': bucket('downloaded', { policy: false }),
+    });
+    expect(r.exitCode, r.stdout).toBe(0);
+    expect(r.stdout).toMatch(/pass \(1 bucket\(s\) across 1 tree\(s\)\)/);
+  });
+
   it('refuses a run that found no bucket anywhere, instead of passing on an empty scan', () => {
     // Every refusal this gate makes is raised from inside its loop, so a run
     // that never enters the loop body reaches the end with nothing to report.

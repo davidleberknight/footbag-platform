@@ -128,7 +128,7 @@ Three scans in `scripts/ci/assert_conventions.sh` are advisory and print a warni
 - **No "tested manually" as a substitute.** Manual verification is for UI/visual checks. Logic is tested by the suite.
 - **No tests that run on the dev DB.** Tests always use `setTestEnv` + `createTestDb` from `tests/fixtures/testDb.ts`.
 - **No test artifacts under the project root.** Temp DBs, WAL sidecars and scratch files go under `os.tmpdir()` with a `footbag-test-` prefix (`setTestEnv` builds the database path, `tests/fixtures/scratchDir.ts` everything else; a conventions check refuses a temp path spelled any other way).
-- **No unbounded process spawn.** Every synchronous spawn (`spawnSync`, `execFileSync`, `execSync`) passes the shared bound from `tests/fixtures/spawnGuard.ts`, because a blocked event loop cannot fire `testTimeout` and the suite would hang instead of failing; `SIGKILL`, since a script waiting on input can ignore `SIGTERM`. The gate enforces it at file level.
+- **No unbounded process spawn.** Every synchronous spawn (`spawnSync`, `execFileSync`, `execSync`) passes the shared bound from `tests/fixtures/spawnGuard.ts`, because a blocked event loop cannot fire `testTimeout` and the suite would hang instead of failing; `SIGKILL`, since a script waiting on input can ignore `SIGTERM`. The gate enforces it at file level. The bound catches a hang and nothing else: it sits far above any healthy run on an overloaded machine, and reaching it fails the test by name.
 - **No invented secret-shaped literals.** A fake AWS key id (`AKIA…`/`ASIA…`) or any other
   credential-shaped value in a test is copied from one `.gitleaks.toml` already allowlists; a new
   one fails the pre-commit secret scan. If none fits, ask; never extend the allowlist.

@@ -83,7 +83,7 @@ describe('persona refresh command line', () => {
       slug: RETIRED_SLUG,
     });
     after.close();
-  }, 90_000);
+  });
 
   afterAll(async () => {
     const fs = await import('node:fs');
@@ -98,7 +98,7 @@ describe('persona refresh command line', () => {
     expect(code).toBe(0);
     expect(out).toContain(`would drop orphan (no longer in the catalog): ${RETIRED_SLUG}`);
     expect(out).toContain('report only, nothing written.');    expect(personaSlugs(dbPath, BetterSqlite3)).toEqual(before);
-  }, 60_000);
+  });
 
   it('converges the database on the catalog when applied', async () => {
     const { CANONICAL_PERSONAS } = await import('../../src/testkit/canonicalPersonas');
@@ -129,7 +129,7 @@ describe('persona refresh command line', () => {
     expect(after.filter((s) => !s.startsWith('removed_')).sort())
       .toEqual(buildable.filter((s) => !erasedSlugs.includes(s)).sort());
     expect(after.filter((s) => s.startsWith('removed_'))).toHaveLength(erasedSlugs.length);
-  }, 90_000);
+  });
 
   it('leaves a database holding no personas untouched, even when applied', async () => {
     const fs = await import('node:fs');
@@ -172,5 +172,5 @@ describe('persona refresh command line', () => {
     } finally {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 });

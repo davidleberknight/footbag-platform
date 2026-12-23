@@ -30,15 +30,15 @@
  * The command runs under bash with the terminal as its stdin, stdout and
  * stderr and as its controlling terminal; stdout is everything the terminal
  * showed (the terminal ends lines with CR LF). The driver gives up and kills
- * the whole run a few seconds inside the shared spawn bound, reporting on
- * stderr how many answers were never typed, so a prompt that is never
- * answered fails as itself rather than as a killed spawn.
+ * the whole run a few seconds inside the shared spawn bound, and the call then
+ * throws, naming the command and how many answers were never typed, so a run
+ * that hung is never read as the script's own answer.
  *
  * Linux only: it reads each process's current system call from /proc.
  */
 import { spawnSync } from 'node:child_process';
 
-import { SPAWN_GUARD } from './spawnGuard';
+import { SPAWN_GUARD, killedAtBound } from './spawnGuard';
 import { requireToolInCI } from './toolAvailability';
 
 /** Availability of the driver's interpreter, for a suite's `skipIf`. */
@@ -167,12 +167,12 @@ export interface PtySessionOptions {
   typeAhead?: string;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
-  /** A longer spawn bound, for a suite whose own bound is longer than the shared one. */
+  /** A spawn bound of the case's own, only for a case whose expected outcome is that bound running out. */
   timeout?: number;
 }
 
 export interface PtySessionResult {
-  /** The command's exit status; 124, as `timeout(1)` uses, when the driver gave up waiting. */
+  /** The command's exit status. */
   status: number | null;
   /** Everything the terminal showed. */
   stdout: string;
@@ -202,5 +202,8 @@ export function spawnAtTerminal(command: string, opts: PtySessionOptions = {}): 
     cwd: opts.cwd,
     ...bound,
   });
+  if (res.status === 124 && res.stderr?.includes('pty driver: gave up')) {
+    throw killedAtBound(command.slice(0, 500), config.deadlineMs, `${res.stdout ?? ''}\n${res.stderr}`);
+  }
   return { status: res.status, stdout: res.stdout ?? '', stderr: `${res.stderr ?? ''}${res.error ? String(res.error) : ''}` };
 }

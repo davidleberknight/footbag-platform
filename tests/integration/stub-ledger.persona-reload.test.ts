@@ -103,7 +103,7 @@ describe('a seed that loads personas', () => {
     const again = await runPersonaCommand('personaSeedRunner', dbPath);
     expect(again.code, again.out).toBe(0);
     expect((await held()).intents, 'a seed that created no persona kept it').toEqual([kept]);
-  }, 180_000);
+  });
 });
 
 describe('a persona refresh', () => {
@@ -125,7 +125,7 @@ describe('a persona refresh', () => {
     running.buildSignedStubWebhookEvent(sessionId);
     expect(await held(), 'the running stand-in still records, and another process reads it')
       .toEqual({ intents: [paymentIntentId], sessions: 1 });
-  }, 180_000);
+  });
 });
 
 describe('what counts as a reload', () => {

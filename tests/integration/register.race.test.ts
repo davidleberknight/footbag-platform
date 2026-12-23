@@ -28,7 +28,7 @@ let createApp: Awaited<ReturnType<typeof importApp>>;
 beforeAll(async () => {
   createTestDb(dbPath).close();
   createApp = await importApp();
-}, 30000);
+});
 
 afterAll(() => cleanupTestDb(dbPath));
 

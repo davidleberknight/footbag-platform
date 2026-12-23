@@ -21,6 +21,11 @@ import {
   machineIsolationRoot,
   noMachineState,
 } from './fixtures/machineIsolation';
+import { reportKilledSpawns } from './fixtures/spawnGuard';
+
+// A child killed at the shared spawn bound fails its test by name, in every
+// suite, instead of being read as whatever answer it had printed so far.
+reportKilledSpawns();
 
 // Refuse to run under a vitest configuration that is not this repository's.
 //

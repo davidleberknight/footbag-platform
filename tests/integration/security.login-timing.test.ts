@@ -63,7 +63,7 @@ beforeAll(async () => {
     config.useCheapPasswordHash,
     'precondition: this file must run at production argon2 cost, or the cost comparison means nothing',
   ).toBe(false);
-}, 30000);
+});
 
 afterAll(() => cleanupTestDb(dbPath));
 

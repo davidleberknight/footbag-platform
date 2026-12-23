@@ -59,14 +59,12 @@ console.log(`[vitest] file order seed ${seed} (VITEST_SEED=${seed} to reproduce)
 
 export default defineConfig({
   test: {
-    // Per-test ceiling with headroom for a slow or loaded box: the deploy
-    // preflight runs the full suite while docker image builds compete for CPU,
-    // so a tight limit turns load into spurious timeout failures.
-    testTimeout: 30_000,
-    // beforeAll hooks transpile and import the whole app graph on first run;
-    // on a slow laptop that cold transform can exceed half a minute, so the
-    // ceiling is generous enough that the import cost is never the failure.
-    hookTimeout: 120_000,
+    // Both ceilings exist to end a hang and never to judge speed: a limit a
+    // healthy test can reach on an overloaded machine lets the load decide the
+    // verdict. They sit above the shared spawn bound, so a hung child is
+    // reported as the command that hung rather than as a bare timeout.
+    testTimeout: 900_000,
+    hookTimeout: 900_000,
     // Worker threads rather than child processes. A process pool has to manage
     // fork lifecycle itself, and a child that dies or never signals ready can
     // park the whole run with no test executing and no timeout to end it, which

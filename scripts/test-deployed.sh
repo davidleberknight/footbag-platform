@@ -78,7 +78,7 @@ WAIT_SECS="${TEST_DEPLOYED_POLL_SECS:-15}"
 quick=0
 for (( read_no = 1; read_no <= 30 && quick < 3; read_no++ )); do
   rc=0
-  "$CURL_BIN" -sS -o /dev/null --max-time 5 "${BASE_URL}/clubs/club_new_york" 2>/dev/null || rc=$?
+  "$CURL_BIN" -sS -o /dev/null --max-time 5 "${BASE_URL}/clubs/club_usa_new_york" 2>/dev/null || rc=$?
   case "$rc" in
     0) quick=$(( quick + 1 )) ;;
     28)

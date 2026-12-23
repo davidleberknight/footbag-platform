@@ -932,6 +932,7 @@ No test may be flaky. A test whose verdict can change with machine load, schedul
 
 - Wait on the event itself: a promise the code resolves, a test seam the code calls, a child's own exit. Never on a fixed delay. The conventions gate refuses a promise that resolves on a fixed timeout, Playwright's `waitForTimeout`, and a shell `sleep` inside a stub; the one allowed form is `exec sleep`, a child that never finishes on its own.
 - Set the clock instead of waiting for it (`vi.useFakeTimers({ toFake: ['Date'] })` with `setSystemTime`), and never let a wall-clock measurement decide pass or fail in the default suite.
+- Time limits exist to end a hang, never to judge speed. Each sits far above what a healthy test needs on an overloaded machine, and a program killed at its limit is reported as killed, never as a wrong answer.
 - `.skip`, `.todo`, and `xit` remain forbidden per `.claude/rules/testing.md`, and there is no quarantine path.
 - Test retries to mask flake are not used. A test that needs retries to pass is a test that does not deserve to pass.
 - Vitest shuffles the order of test files on every run (never the cases inside a file), so a file that depends on another file having run first is found on a workstation instead of on the push. Each run prints its seed; `VITEST_SEED=<seed>` replays that order to reproduce a failure, and is never a way to switch the shuffle off.

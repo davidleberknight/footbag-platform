@@ -49,13 +49,13 @@ describe('runOutboxSmoke (send-path smoke entry point)', () => {
     });
     const pending = runner.runOutboxSmoke({
       to: 'outbox-smoke-pass@example.com',
-      timeoutSeconds: 10,
+      timeoutSeconds: 600,
       pollMs: 25,
     });
     // Drain only once the smoke has enqueued its row; a fixed pause could
     // drain before the enqueue under load and leave nothing to send. rowFor
     // throws until exactly one row exists, which is what waitFor retries on.
-    await vi.waitFor(() => rowFor('outbox-smoke-pass@example.com'), { timeout: 5000, interval: 10 });
+    await vi.waitFor(() => rowFor('outbox-smoke-pass@example.com'), { timeout: 300_000, interval: 10 });
     const drained = await ops.operationsPlatformService.runEmailWorker();
     expect(drained.sent).toBeGreaterThanOrEqual(1);
 
@@ -83,8 +83,8 @@ describe('runOutboxSmoke (send-path smoke entry point)', () => {
       return true;
     });
     const to = 'outbox-smoke-noid@example.com';
-    const pending = runner.runOutboxSmoke({ to, timeoutSeconds: 10, pollMs: 25 });
-    await vi.waitFor(() => rowFor(to), { timeout: 5000, interval: 10 });
+    const pending = runner.runOutboxSmoke({ to, timeoutSeconds: 600, pollMs: 25 });
+    await vi.waitFor(() => rowFor(to), { timeout: 300_000, interval: 10 });
     const { outbox } = await import('../../src/db/db');
     const db = new BetterSqlite3(dbPath, { readonly: true });
     const { id } = theOnlyRow<{ id: string }>(db, rowPin('outbox_emails', 'recipient_email = ?', [to]));

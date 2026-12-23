@@ -40,7 +40,7 @@ beforeAll(async () => {
   });
   db.close();
   createApp = await importApp();
-}, 30000);
+});
 
 afterAll(() => cleanupTestDb(dbPath));
 

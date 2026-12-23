@@ -65,7 +65,7 @@ describe('persona seed runner: drift reporting', () => {
     expect(out).toContain('this database is CURRENT against the catalog.');
     expect(out).toContain('orphaned=0');
     expect(out).toContain('failed=0');
-  }, 60_000);
+  });
 
   it('reports a re-run over existing personas as complete but not current', async () => {
     const { code, out } = await runSeed(dbPath);
@@ -75,7 +75,7 @@ describe('persona seed runner: drift reporting', () => {
     expect(code).toBe(0);
     expect(out).toContain('COMPLETE against the catalog, not CURRENT');
     expect(out).toContain('--refresh-test-personas');
-  }, 60_000);
+  });
 
   it('names a persona whose slug the catalog no longer carries', async () => {
     const BetterSqlite3 = (await import('better-sqlite3')).default;
@@ -104,7 +104,7 @@ describe('persona seed runner: drift reporting', () => {
     // Nor "healed=0 skipped=3", which the notice grammar reads as a skip, so
     // every seed that keeps its existing personas ends with a warning.
     expect(summary).not.toMatch(/[0-9]+ skipped/);
-  }, 60_000);
+  });
 
   it('names a persona it cannot seed, seeds the rest, and exits non-zero', async () => {
     const fs = await import('node:fs');
@@ -157,5 +157,5 @@ describe('persona seed runner: drift reporting', () => {
     } finally {
       fs.rmSync(collisionDir, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 });

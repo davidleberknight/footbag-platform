@@ -76,7 +76,7 @@ beforeAll(async () => {
   const createApp = await importApp();
   fetcher = supertestFetcher(createApp());
   await refresh();
-}, 180_000);
+});
 
 afterAll(() => cleanupTestDb(dbPath));
 
@@ -108,7 +108,7 @@ describe('refreshing the personas twice in one day', () => {
       `SELECT id, status, started_at FROM system_job_runs WHERE id IN (${workerRuns.map(() => '?').join(', ')}) ORDER BY id`,
       ...workerRuns.map((r) => r.id),
     ), "the worker's runs are untouched").toEqual(workerRuns);
-  }, 120_000);
+  });
 });
 
 describe('the refresh and the issues the nightly pass raises', () => {
@@ -146,7 +146,7 @@ describe('the refresh and the issues the nightly pass raises', () => {
     );
     expect(orphans, 'no card points at a deleted issue').toEqual([]);
     expect(rows('SELECT id FROM work_queue_items WHERE id = ?', realCard), "the real member's card stays").toHaveLength(1);
-  }, 120_000);
+  });
 
   it('deletes only the unaddressed digest a pointer names, never mail addressed to a member', async () => {
     // Defect: a pointer naming the wrong row makes the refresh delete a member's mail.
@@ -171,7 +171,7 @@ describe('the refresh and the issues the nightly pass raises', () => {
     expect(rows('SELECT id FROM audit_entries WHERE id = ?', planted), 'the planted pointer was torn down').toEqual([]);
     expect(rows('SELECT id FROM outbox_emails WHERE id = ?', demoDigest), "the demo's own digest was").toEqual([]);
     expect(rows('SELECT id FROM outbox_emails WHERE id = ?', memberMail), "the member's mail stays").toHaveLength(1);
-  }, 120_000);
+  });
 });
 
 describe('the persona commands and the application database', () => {
@@ -210,7 +210,7 @@ describe('the persona commands and the application database', () => {
     expect(applied.code, applied.out).toBe(0);
     expect(applied.out).toContain('finance journey: reconciliation and digest ran at');
     expect(todaysDigests(), 'still one digest today').toHaveLength(1);
-  }, 180_000);
+  });
 });
 
 describe('a digest the worker already sent today', () => {
@@ -234,5 +234,5 @@ describe('a digest the worker already sent today', () => {
     expect(rows('SELECT id FROM system_job_runs WHERE job_name = ? AND started_at = ?',
       JOBS[1], midday.toISOString()), 'no digest run at midday').toEqual([]);
     expect(digestsThatDay(), 'no second digest').toHaveLength(1);
-  }, 120_000);
+  });
 });

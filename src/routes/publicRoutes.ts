@@ -150,10 +150,10 @@ publicRouter.get('/freestyle/modifier/:slug', freestyleController.modifierFamily
 // bare /freestyle/families path has no page.
 publicRouter.get('/freestyle/families/:slug', freestyleController.familyDetail);
 // Canonical per-ADD-tier dictionary view: /freestyle/tricks/5 is the 5-ADD
-// browse view. The all-digits segment cannot collide with a trick slug
-// (slugs are lowercase word tokens; the digit-led ones like 2_bag_juggling
-// carry a non-digit suffix), and it registers ahead of the :slug route so a
-// numeric segment never reaches the trick-detail resolver.
+// browse view. It registers ahead of the :slug route, so a documented tier
+// always wins. No trick slug is all digits (the digit-led ones like
+// 2_bag_juggling carry a non-digit suffix), but an alias can be, so a number
+// with no documented tier falls through to :slug.
 publicRouter.get('/freestyle/tricks/:add(\\d+)', freestyleController.tricksByAdd);
 publicRouter.get('/freestyle/tricks/:slug', freestyleController.trick);
 publicRouter.get('/freestyle',             freestyleController.landing);

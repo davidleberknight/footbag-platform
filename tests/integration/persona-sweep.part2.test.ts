@@ -10,5 +10,5 @@ import { runSweepPart } from '../fixtures/crawl/sweepSuite';
 describe('persona sweep (part 2 of 3)', () => {
   it('every persona in this part renders its pages without a crawl finding', async () => {
     await runSweepPart(1);
-  }, 300_000);
+  });
 });

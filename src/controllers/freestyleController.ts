@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { freestyleService } from '../services/freestyleService';
+import { NotFoundError } from '../services/serviceErrors';
 import { handleControllerError, renderNotFound } from '../lib/controllerErrors';
 
 /**
@@ -158,7 +159,9 @@ export const freestyleController = {
 
   /**
    * GET /freestyle/tricks/:add (all-digits segment) — the canonical URL for
-   * one ADD tier of the dictionary. An undocumented tier renders 404.
+   * one ADD tier of the dictionary. A number with no documented tier falls
+   * through to the trick route, because a trick's alias can be all digits; one
+   * that is no alias either renders 404.
    */
   tricksByAdd(req: Request, res: Response, next: NextFunction): void {
     try {
@@ -166,6 +169,10 @@ export const freestyleController = {
       const vm = freestyleService.getFreestyleTricksIndexPage(undefined, 'add', addTier);
       res.render('freestyle/tricks', vm);
     } catch (err) {
+      if (err instanceof NotFoundError) {
+        next('route');
+        return;
+      }
       handleControllerError(err, res, next, 'freestyle controller');
     }
   },

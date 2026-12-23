@@ -241,7 +241,7 @@ beforeAll(async () => {
       heldProseStructure.push(slug);
     }
   }
-}, 600_000);
+});
 
 afterAll(() => cleanupTestDb(dbPath));
 

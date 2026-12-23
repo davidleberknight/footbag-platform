@@ -48,8 +48,8 @@ const EXPECTED: ReadonlyArray<readonly [string, string]> = [
   ['/worlds97/hall-of-fame.html', '/hof'],
   ['/groups/list/hof', '/hof'],
   ['/groups/list/85', '/hof'],
-  ['/clubs/show/nyfa', '/clubs/club_new_york'],
-  ['/clubs/show/1230848919', '/clubs/club_montreal'],
+  ['/clubs/show/nyfa', '/clubs/club_usa_new_york'],
+  ['/clubs/show/1230848919', '/clubs/club_canada_montreal'],
   ['/clubs/index', '/clubs'],
   ['/footbags', '/equipment'],
   ['/footbags/patterns', '/equipment/patterns'],
@@ -61,7 +61,7 @@ beforeAll(async () => {
   const db = createTestDb(dbPath);
   const eventTag = insertTag(db, { tag_normalized: '#event_2025_worlds_france', tag_display: '#event_2025_worlds_france' });
   insertEvent(db, { hashtag_tag_id: eventTag, title: 'World Footbag Championships 2025', start_date: '2025-07-28', status: 'completed', registration_status: 'closed' });
-  const clubTag = insertTag(db, { standard_type: 'club', tag_normalized: '#club_new_york', tag_display: '#club_new_york' });
+  const clubTag = insertTag(db, { standard_type: 'club', tag_normalized: '#club_usa_new_york', tag_display: '#club_usa_new_york' });
   insertClub(db, { hashtag_tag_id: clubTag, name: 'New York Footbag Association', status: 'active' });
   db.close();
   createApp = await importApp();
@@ -133,7 +133,7 @@ describe('cited old footbag.org addresses', () => {
       '/freestyle/tricks', '/freestyle/tricks?view=add', '/consecutives',
       '/rules/net/footbag-net', '/rules/golf/footbag-golf', '/rules/freestyle/footbag-freestyle',
       '/hof', '/freestyle/about', '/freestyle/concepts',
-      '/events/event_2025_worlds_france', '/clubs/club_new_york',
+      '/events/event_2025_worlds_france', '/clubs/club_usa_new_york',
       '/clubs', '/equipment',
     ];
     const statuses = await Promise.all(targets.map((t) => request(app).get(t).then((r) => `${t} ${r.status}`)));

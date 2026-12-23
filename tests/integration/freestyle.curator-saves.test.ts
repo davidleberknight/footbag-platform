@@ -451,7 +451,7 @@ beforeAll(async () => {
     sourceAssertedNotation: PUBLISHED_NOTATION, modifierLinks: modifier.slug,
   }, ADMIN_ID);
   publishedModifier = modifier.slug;
-}, 180_000);
+});
 
 afterEach(() => adapterModule.resetCuratedAuthoringAdapterForTests());
 
@@ -579,7 +579,7 @@ describe('a rebuild', () => {
   beforeAll(() => {
     createTestDb(rebuildPath).close();
     rebuild(rebuildPath);
-  }, 120_000);
+  });
 
   it('a fresh database holds the base values until the saves are applied', () => {
     // The control: without it, the cases below could pass on a base input that
@@ -808,7 +808,7 @@ describe('a rebuild', () => {
     expect(readTrick(rebuildPath, publishedSlug).is_active).toBe(1);
     expect(rowCount(rebuildPath, 'freestyle_ev_adjudications', 'candidate_id = ? AND published_trick_slug = ?',
       [publishedCandidateId, publishedSlug])).toBe(1);
-  }, 120_000);
+  });
 });
 
 describe('the save loader refuses a file it cannot apply', () => {

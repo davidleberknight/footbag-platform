@@ -43,23 +43,28 @@ violations=""
 buckets_scanned=0
 trees_with_buckets=0
 
+# The repository's own files only. `terraform init` downloads providers and modules
+# into .terraform: gigabytes that declare nothing of ours and would take most of
+# this check's time to search.
+OWN_FILES=(--include='*.tf' --exclude-dir=.terraform)
+
 for tree in terraform/*/; do
   [ -d "$tree" ] || continue
   # A tree with no buckets at all is fine; nothing to hold to the baseline.
-  bucket_labels="$(grep -rhoE '^resource "aws_s3_bucket" "[a-z0-9_]+"' "$tree" 2>/dev/null \
+  bucket_labels="$(grep -rhoE "${OWN_FILES[@]}" '^resource "aws_s3_bucket" "[a-z0-9_]+"' "$tree" 2>/dev/null \
     | sed -E 's/.*"aws_s3_bucket" "([a-z0-9_]+)"/\1/' | sort -u || true)"
   [ -n "$bucket_labels" ] || continue
   trees_with_buckets=$(( trees_with_buckets + 1 ))
 
   for label in $bucket_labels; do
     buckets_scanned=$(( buckets_scanned + 1 ))
-    if ! grep -rqE "^resource \"aws_s3_bucket_server_side_encryption_configuration\" \"${label}\"" "$tree"; then
+    if ! grep -rqE "${OWN_FILES[@]}" "^resource \"aws_s3_bucket_server_side_encryption_configuration\" \"${label}\"" "$tree"; then
       violations="${violations}\n  ${tree}: bucket '${label}' has no aws_s3_bucket_server_side_encryption_configuration"
     fi
-    if ! grep -rqE "^resource \"aws_s3_bucket_public_access_block\" \"${label}\"" "$tree"; then
+    if ! grep -rqE "${OWN_FILES[@]}" "^resource \"aws_s3_bucket_public_access_block\" \"${label}\"" "$tree"; then
       violations="${violations}\n  ${tree}: bucket '${label}' has no aws_s3_bucket_public_access_block"
     fi
-    if ! grep -rqE "^resource \"aws_s3_bucket_policy\" \"${label}\"" "$tree"; then
+    if ! grep -rqE "${OWN_FILES[@]}" "^resource \"aws_s3_bucket_policy\" \"${label}\"" "$tree"; then
       violations="${violations}\n  ${tree}: bucket '${label}' has no aws_s3_bucket_policy, so nothing refuses plaintext to it"
     fi
   done
@@ -75,7 +80,7 @@ for tree in terraform/*/; do
   # aws_s3_bucket.archive[0].arn, and a pattern without it silently reports
   # every gated bucket as uncovered.
   covered="$(
-    grep -rhA 12 'sid[[:space:]]*=[[:space:]]*"DenyPlaintextAccess"' "$tree" 2>/dev/null \
+    grep -rhA 12 "${OWN_FILES[@]}" 'sid[[:space:]]*=[[:space:]]*"DenyPlaintextAccess"' "$tree" 2>/dev/null \
       | grep -oE 'aws_s3_bucket\.[a-z0-9_]+(\[[0-9]+\])?\.arn' \
       | sed -E 's/aws_s3_bucket\.([a-z0-9_]+)(\[[0-9]+\])?\.arn/\1/' | sort -u || true
   )"
