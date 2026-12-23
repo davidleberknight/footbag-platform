@@ -195,6 +195,19 @@ silently reshaping either side.
   that `IN` and `OUT` cannot faithfully encode, the notation names the path rather
   than forcing it into those terms for uniformity. Blink's `BACK SWIRL` dexterity
   is the case in use.
+- **A trick's operator links are its complete operator membership** (curator
+  ruling, 2026-12-23). A trick links every registered operator mechanically present
+  in it, not only what it adds over its parent. A trick does not inherit its parent's
+  operators by being built on it: it carries a parent's operator only where that
+  operator remains part of its own mechanics, which the parent relationship alone
+  does not show. Membership is separate from how many times an operator occurs; how a
+  repeated operator is written and scored is the open repeated-operator question in
+  the queue. Many stored tricks drop an operator their parent links; each is a
+  discrepancy to review (an omission, a real mechanical difference, a doubtful parent,
+  or a question for the rules expert), never relinked in bulk or assumed a defect.
+  Until reviewed, How It's Built shows the Base Trick line, not a construction path,
+  wherever a step drops a parent operator. Home: the modifier links; the review is in
+  the maintainers' private tracker.
 
 ## Operator rulings in force
 

@@ -351,6 +351,16 @@ Each is separable and answered on its own.
   make one an alias of the other or record and write the difference, and remove this
   entry.
 
+  Three Reverse Whirling compounds bear on this. Each links the whirling operator
+  while writing a back whirl:
+  - Reverse Whirling Rake (3): `SET > OP BACK WHIRL [DEX] > SWING [DEX] > SAME TOE [DEL]`.
+  - Reverse Whirling Twirl (5): `CLIP >> OP FRONT SWIRL [DEX] > OP BACK WHIRL [DEX] > (back) SPIN [BOD] > SAME CLIP [XBD] [DEL]`.
+  - Symposium Reverse Whirling Swirl (5): `CLIP > OP BACK WHIRL [DEX] > SAME SYMP [DEX] > SAME IN [DEX] > SAME CLIP [XBD] [DEL]`.
+
+  Ask as well: is the reverse whirling in these compounds mechanically the Scattered
+  set that footbag.org calls "Reverse Whirling", or a distinct movement? Their
+  formulas, links and ADD stay as stored until this is ruled.
+
 - **Surging's order, setting surface and set mechanics.** The Surging set card
   (`inputs/curator_content/freestyleSets.ts`) writes the spin first,
   `SET > (BACK/FRONT) SPIN [BOD] > OP IN [DEX] >`, and explains it as "A spin, then
@@ -390,6 +400,139 @@ Each is separable and answered on its own.
   forehead, neck, shoulder) were corrected to `[UNS]` under the same rule and are
   not part of this question. Close: record the ruling, correct the row and its How
   It's Built line to match, and remove this entry.
+
+- **Whether each generic-set Miraging trick is Quantum, Stepping, or either.**
+  Miraging is not a separate set (curator ruling; no registry row, and none is to be
+  added). Historically, "miraging" names a leading inward dexterity by the other leg,
+  the lead modern terms split by setting surface: Quantum from a toe set,
+  Stepping from a clipper set. Both store that lead the same way, `OP IN [DEX]`, and in
+  the stored formulas they differ only in the setting surface, for example Quantum
+  Symposium Whirl `TOE > OP IN [DEX] > (no plant while) OP IN [BOD] [DEX] > OP CLIP [XBD] [DEL]`
+  and Stepping Symposium Whirl, the same from `CLIP`. The tricks below carry a
+  Miraging name or alias and open from a generic `SET`, so no stored field records
+  which set they use, and none links Quantum or Stepping. Some of these formulas come
+  from footbag.org, which writes them from `SET` (Drifter, Double Leg Over, Miraging
+  Eclipse); others were assembled in the dictionary as a miraging lead in front of the
+  parent's formula (Miraging Symposium Mirage, Eggbeater and Double Over Down). Each is
+  listed with its stored formula and, after the
+  arrow, any active trick whose formula is identical once `SET` reads as `TOE` or
+  `CLIP` ("near": identical when `>>` reads as `>`):
+  - Drifter, alias Miraging Clipper (3): `SET > OP IN [DEX] > SAME CLIP [XBD] [DEL]`.
+    Stepping Clipper (`CLIP`, exact).
+  - Double Leg Over, alias Miraging Legover (3): `SET > OP IN [DEX] > OP OUT [DEX] > SAME TOE [DEL]`.
+    Quantum Legover (`TOE`, exact); Schmoe (`CLIP`, near).
+  - Torque, aliases Miraging Osis and Stepping Opposite Osis (4):
+    `SET > OP IN [DEX] > (back) SPIN [BOD] > OP CLIP [XBD] [DEL]`. None.
+  - Miraging Pickup (3): `SET > OP IN [DEX] > OP IN [DEX] > SAME TOE [DEL]`.
+    Stepping Pickup (`CLIP`, exact); Legeater (`TOE`, near).
+  - Miraging Flail, aliases Creature and Miraging Symposium Illusion (4):
+    `SET > OP IN [DEX] > (no plant while) OP OUT [BOD] [DEX] > OP TOE [DEL]`.
+    Quantum Flail (`TOE`, exact); Stepping Flail (`CLIP`, exact).
+  - Miraging Symposium Mirage, alias Merlin (4), and Symposium Miraging Mirage (4),
+    both `SET > OP IN [DEX] > (no plant while) OP IN [BOD] [DEX] > OP TOE [DEL]`.
+    Quantum Symposium Mirage (`TOE`, exact); Stepping Symposium Mirage (`CLIP`, exact).
+  - Miraging Symposium Whirl, alias Toxic (5):
+    `SET > OP IN [DEX] > (no plant while) OP IN [BOD] [DEX] > OP CLIP [XBD] [DEL]`.
+    Quantum Symposium Whirl (`TOE`, exact); Stepping Symposium Whirl (`CLIP`, exact).
+  - Miraging Dyno (5): `SET > OP IN [DEX] > OP OUT [DEX] > (back) SPIN [BOD] > SAME CLIP [XBD] [DEL]`.
+    Stepping Dyno (`CLIP`, exact).
+  - Miraging Symposium Butterfly (5):
+    `SET > OP IN [DEX] > (no plant while) OP OUT [BOD] [DEX] > OP CLIP [XBD] [DEL]`. None.
+  - Miraging Symposium Eggbeater, alias Armaggedon (5):
+    `SET > OP IN [DEX] > (no plant while) OP OUT [BOD] [DEX] > OP OUT [DEX] > SAME TOE [DEL]`. None.
+  - Miraging Symposium Double Over Down (6):
+    `SET > OP IN [DEX] > (no plant while) SAME OUT [BOD] [DEX] > SAME OUT [DEX] > OP CLIP [XBD] [DEL]`. None.
+  - Miraging Eclipse (4): `SET > OP IN [DEX] > JUMP [BOD] > OP INSIDE [DEL] > OP TOE [DEL]`.
+    None (Quantum Eclipse writes its jump on the dexterity).
+  - Miraging Dragon, alias Dragster (3): `SET > OP IN [DEX] > DRAGON [UNS] [DEL]`. None.
+  - Miraging Kick (1): `SET > OP IN [DEX] > OP [KICK]`. None.
+  - Spinning Miraging Symposium Torque, alias Big Applesauce (7), and Big Apple Sauce
+    (8), both opening `SET > (back) SPIN [BOD] > OP IN ... [DEX]`, the spin before
+    the lead. None.
+
+  Historical evidence (footbag.org move list): Drifter, "From a clipper ... Or,
+  setting from left toe" (either set); Double Leg Over, "The mirage can be set either
+  from a clipper or a toe delay" (either); Torque, recorded as `CLIP > OP IN [DEX] ...`
+  with the alternative name Stepping Opposite Osis and described from a clipper;
+  Miraging Eclipse, "Set the footbag from a right clipper"; Quantum Mirage ("Toe
+  Blur"), "two consecutive in to out mirages" from a toe set; Quantum Illusion ("Toe
+  Blizzard"), "Basically a miraging reverse mirage" from a toe set. The curator record
+  holds that Quantum is the modern name for the older "toe" prefix. The sources
+  establish that historical Miraging covers what modern terms split into Quantum and
+  Stepping; they do not settle which applies to each trick.
+
+  Historical naming and mechanical classification are separate: a historical name may
+  stay the trick's name, or an alias, even where the trick turns out to carry a
+  registered set. Ask for the rules expert, for each trick above: does it require a
+  toe set (Quantum), a clipper set (Stepping), or permit either? Where it matches a
+  Quantum or Stepping trick, is it that trick (one identity, the Miraging name kept as
+  a name or alias) or a distinct movement, and if distinct, what distinguishes it?
+
+  Related entries, kept separate: "What distinguishes Merlin from Symposium Miraging
+  Mirage" (Merlin's identity, and FootbagMoves' 5 ADD with an X-Dex against the
+  stored 4); "Torque's setting surface, and whether it is Quantum plus Osis"; "Whether
+  Vudoo is Paradox Merlin"; "Miraging Pincher"; "Surging's order, setting surface and
+  set mechanics" (a source reads Surging as spinning miraging); and "Repeated
+  same-operator scoring (registry Q04)". The parallel Illusioning question is its own
+  entry, "What the historical Illusioning names are", below. For reconsideration, not superseded: the curator ruling "A scored lead no
+  operator names is a leading dexterity" writes the Miraging lead as "leading
+  dexterity(+1)" because "no registered operator names" it, while Quantum and
+  Stepping, both registered, store the same lead. Names, formulas, modifier links,
+  parent tricks and published ADD values stay as stored until this is ruled; it does
+  not block launch. Close: record the ruling per trick, link or fold accordingly,
+  revisit the curator ruling, and remove this entry.
+
+- **What the historical Illusioning names are.** This is the parallel of the Miraging
+  question above, kept separate so each can be ruled on its own. Illusioning is not a
+  separate set (no registry row, and none is to be added). The rules expert has ruled
+  that "Atomic is an uptime set and Illusioning is a distinct downtime move, so they do
+  not merge"; that ruling stands unless the rules expert revises it. The stored data
+  does not yet follow it in every place, which is the question here. Atomic and
+  Tapping are both toe sets, `TOE > OP OUT [DEX] > (op side component)` and
+  `TOE > OP OUT [DEX] (plant) > (same side component)` in the Sets data, differing in
+  the side the trick continues on, not in the setting surface.
+
+  Four Illusioning names are stored as aliases of Atomic tricks, each suppressed from
+  display as "modifier-stack decomposition rather than a nickname". Three were first
+  added to the dictionary as "illusioning(+1)" plus symposium plus the base, an
+  outward lead in front of the symposium formula, and are now filed as Atomic and link
+  Atomic:
+  - Illusioning Flail on Atomic Flail, also "Toe Massacre" (4):
+    `TOE > OP OUT [DEX] > (no plant while) OP OUT [BOD] [DEX] > OP TOE [DEL]`.
+  - Illusioning Symposium Butterfly on Atomic Symposium Butterfly (5):
+    `TOE > OP OUT [DEX] > (no plant while) OP OUT [BOD] [DEX] > OP CLIP [XBD] [DEL]`.
+  - Illusioning Symposium Eggbeater on Atomic Symposium Eggbeater (5):
+    `TOE > OP OUT [DEX] > (no plant while) OP OUT [BOD] [DEX] > OP OUT [DEX] > SAME TOE [DEL]`.
+  - Illusioning Symposium Mirage on Atomic Symposium Mirage, also "Slaughter" (4):
+    `TOE > OP OUT [DEX] > (no plant while) OP IN [BOD] [DEX] > OP TOE [DEL]`.
+
+  Illusioning Osis is different: it is an alias of Flux (4), which links no Atomic,
+  `TOE > OP OUT [DEX] > (front) SPIN [BOD] > OP CLIP [XBD] [DEL]`. footbag.org gives
+  Flux the alternative name "Atomic Osis" with that formula; a Stanford list gives
+  Illusioning Osis. The entry "Reverse Torque's notation, and whether it is Flux" above
+  asks whether Reverse Torque and Flux are one movement, and its answer bears on this
+  one.
+
+  Illusioning Kick (1) is the only Illusioning trick that opens from a generic `SET`:
+  `SET > OP OUT [DEX] > OP [KICK]`, alias Illusion Kick, a curator-approved dexterity
+  kick described as "the direction-reversed sibling of Miraging Kick". No source
+  records its setting surface or timing.
+
+  No footbag.org entry uses the word "illusioning"; its move list uses "reverse
+  miraging" for the outward lead from a toe set (Atom Smasher, "Basically a reverse
+  miraging mirage"; Omelette, "a reverse miraging reverse mirage"). The curator record
+  holds Omelette as Illusioning Pickup and files it on Atomic Illusion's formula.
+
+  Ask for the rules expert. Historical identity: given the ruling, are the four
+  Illusioning names filed on Atomic tricks the same movements (synonyms), or distinct
+  downtime movements that need their own formulas? Illusioning Osis: is it Flux, and
+  how does that sit with the Reverse Torque question? Tapping: does any historical
+  Illusioning name describe Tapping mechanics (the toe-set outward circle that
+  continues on the setting foot's side), without assuming it does? Illusioning Kick:
+  what are its setting surface, timing (uptime or downtime), dexterity and side
+  relationship? Names, formulas, aliases, links and published ADD values stay as
+  stored until this is ruled; it does not block launch. Close: record the ruling per
+  name, keep, re-file or separate each, and remove this entry.
 
 - **Tombstone vs stepping reverse swirl shared notation.** Both carry
   `CLIP > OP IN [DEX] >> SAME IN [DEX] > SAME CLIP [XBD] [DEL]`. The bases
@@ -521,7 +664,14 @@ Each is separable and answered on its own.
 - **Repeated same-operator scoring (registry Q04).** When the same scored operator
   appears twice in one compound (miraging then miraging), does the second occurrence
   add again? Four rows sit in this gate, plus the active canonical paradox blur, a
-  double-paradox whose asserted ADD waits on the same answer.
+  double-paradox whose asserted ADD waits on the same answer. Bladerunner may be a
+  further case, as a candidate the historical names support rather than an
+  established fact: FootbagMoves gives its technical name as Atomic Eggbeater, and
+  footbag.org gives Eggbeater's as Atomic Legover, which would make it atomic applied
+  twice. Its formula is
+  `TOE >> OP OUT [DEX] > OP OUT [DEX] > OP OUT [DEX] > SAME TOE [DEL]`; it links atomic
+  once and is published at 4 ADD, while FootbagMoves gives 5. Is it atomic applied
+  twice, and is it 4 or 5? It stays at 4 until this is ruled.
 - **Terraging's three dexterities (registry Q05).** The rules expert ruled terraging "a triple
   Outside-In dex/set from a clipper", which settles its +3. It does not give the side
   of each of the three dexterities, nor whether Terrage, which its stored notation,
