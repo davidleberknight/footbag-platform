@@ -105,7 +105,7 @@ const COMPONENT_CLASSES: readonly AddAnalysisComponent[] = [
   {
     componentClass: 'Stall: a catch on a recognized surface',
     contribution:   '1 ADD',
-    example:        'toe-stall, neck-stall',
+    example:        'toe-stall, knee-stall',
   },
   {
     componentClass: 'Dexterity (dex): one bag-foot interaction',

@@ -2960,11 +2960,11 @@ const FIRST_CLASS_TIER_1: ReadonlySet<string> = new Set([
   //    op-notation; ADD from ATOMIC_FLAG_DECOMPOSITIONS below.
   'inside_stall',        // anatomical surface stall (inside-of-foot); base for clipper family
   'outside_stall',       // anatomical surface stall (outside-of-foot)
-  'head_stall',          // anatomical surface stall (head)
-  'forehead_stall',      // anatomical surface stall (forehead)
-  'neck_stall',          // anatomical surface stall (neck)
+  'head_stall',          // upper-body unusual-surface catch (head)
+  'forehead_stall',      // upper-body unusual-surface catch (forehead)
+  'neck_stall',          // upper-body unusual-surface catch (neck)
   'knee_stall',          // anatomical surface stall (knee)
-  'shoulder_stall',      // anatomical surface stall (shoulder)
+  'shoulder_stall',      // upper-body unusual-surface catch (shoulder)
   'sole_kick',           // unusual-surface kick; introduces the unusual-surface ADD bucket
   'cloud_kick',          // unusual-surface kick (cloud = back of calf/shin); same bucket as sole-kick + cloud-stall exception
   'peak_stall',          // folk-name surface stall (peak = rim of ballcap); universal stall=1 applies to folk surfaces
@@ -3499,17 +3499,17 @@ const ATOMIC_FLAG_DECOMPOSITIONS: ReadonlyMap<string, AtomicFlagDecomposition> =
     operationalChain: '[set] > outside',
   }],
   ['head_stall', {
-    decomposition:    'stall(1) = 1 ADD',
+    decomposition:    'UNS(1) = 1 ADD',
     totalAdd:         1,
     operationalChain: '[set] > head',
   }],
   ['forehead_stall', {
-    decomposition:    'stall(1) = 1 ADD',
+    decomposition:    'UNS(1) = 1 ADD',
     totalAdd:         1,
     operationalChain: '[set] > forehead',
   }],
   ['neck_stall', {
-    decomposition:    'stall(1) = 1 ADD',
+    decomposition:    'UNS(1) = 1 ADD',
     totalAdd:         1,
     operationalChain: '[set] > neck',
   }],
@@ -3519,7 +3519,7 @@ const ATOMIC_FLAG_DECOMPOSITIONS: ReadonlyMap<string, AtomicFlagDecomposition> =
     operationalChain: '[set] > knee',
   }],
   ['shoulder_stall', {
-    decomposition:    'stall(1) = 1 ADD',
+    decomposition:    'UNS(1) = 1 ADD',
     totalAdd:         1,
     operationalChain: '[set] > shoulder',
   }],

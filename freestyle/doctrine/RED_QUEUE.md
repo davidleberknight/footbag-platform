@@ -376,6 +376,21 @@ Each is separable and answered on its own.
   align the set card, the standalone trick and the compounds with it, and remove
   this entry.
 
+- **How Peak Stall reconciles with the IFPA hat-rim rule.** Peak Stall is stored
+  at 1 ADD as `SET > SAME PEAK [DEL]`, a catch on the brim of a cap. Its
+  description reads "Catching and balancing the bag on the brim of a cap.", and
+  its correction row treats the peak, the rim of a ballcap, as a folk-name surface
+  stall at stall(1) = 1 ADD. The IFPA freestyle rules (unusual-surface adds) state
+  that "catching the footbag on the rim of a hat ... is not considered to have
+  unusual surface element, and most certainly is not considered to be a delay."
+  The rule is not ambiguous. The question is how the published ADD and notation
+  reconcile with it: does Peak Stall keep a published ADD, and if so on what
+  element, or does it score 0, and how is its notation written? It stays as stored
+  until this is ruled; it does not block launch. The four upper-body stalls (head,
+  forehead, neck, shoulder) were corrected to `[UNS]` under the same rule and are
+  not part of this question. Close: record the ruling, correct the row and its How
+  It's Built line to match, and remove this entry.
+
 - **Tombstone vs stepping reverse swirl shared notation.** Both carry
   `CLIP > OP IN [DEX] >> SAME IN [DEX] > SAME CLIP [XBD] [DEL]`. The bases
   live in different clipper-matrix cells: drifter's dexterity is the opposite

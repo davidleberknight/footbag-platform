@@ -829,7 +829,7 @@
 "description": null,
 "aliases_json": null,
 "notation": "FOREHEAD STALL",
-"operational_notation": "SET > SAME FOREHEAD [DEL]",
+"operational_notation": "SET > SAME FOREHEAD [UNS]",
 "sort_order": 1030
 },
 {
@@ -842,7 +842,7 @@
 "description": null,
 "aliases_json": null,
 "notation": "NECK STALL",
-"operational_notation": "SET > SAME NECK [DEL]",
+"operational_notation": "SET > SAME NECK [UNS]",
 "sort_order": 1031
 },
 {
@@ -1180,7 +1180,7 @@
 "description": null,
 "aliases_json": null,
 "notation": "HEAD STALL",
-"operational_notation": "SET > SAME HEAD [DEL]",
+"operational_notation": "SET > SAME HEAD [UNS]",
 "sort_order": 1060
 },
 {
@@ -1193,7 +1193,7 @@
 "description": null,
 "aliases_json": null,
 "notation": "SHOULDER STALL",
-"operational_notation": "SET > SAME SHOULDER [DEL]",
+"operational_notation": "SET > SAME SHOULDER [UNS]",
 "sort_order": 1061
 },
 {
