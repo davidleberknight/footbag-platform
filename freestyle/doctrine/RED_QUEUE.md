@@ -251,6 +251,131 @@ Each is separable and answered on its own.
   side. Close: correct the rows the answer changes, release the torque row, write the
   seven openings, and remove this entry.
 
+- **Where the Furious (Barraging) set begins.** The Furious set's formula begins from
+  a clipper: `CLIP > OP IN [DEX] > SAME IN [DEX] >`. The tricks built on it do not
+  agree. The six on or beside the Furious set page:
+  - Furious Mirage (4): `SET > OP IN [DEX] > SAME IN [DEX] > OP IN [DEX] > OP TOE [DEL]`
+  - Furious Drifter (5): `SET > OP IN [DEX] > SAME IN [DEX] > OP IN [DEX] > SAME CLIP [XBD] [DEL]`
+  - Fury (5): `CLIP > OP IN [DEX] > SAME IN [DEX] > OP IN [PDX] [DEX] > OP TOE [DEL]`
+  - Furious Osis (5): `CLIP > OP IN [DEX] > SAME IN [DEX] > (back) SPIN [BOD] > OP CLIP [XBD] [DEL]`
+  - Jani Walker (5): `CLIP > OP IN [DEX] > SAME IN [DEX] > OP OUT [DEX] > OP CLIP [XBD] [DEL]`
+  - Flurry (4): `CLIP > OP IN [DEX] > SAME IN [DEX] >> OP OUT [DEX] > SAME TOE [DEL]`
+
+  Furious Drifter's `SET >` opening is an explicit operational-notation correction
+  in `inputs/curated/tricks/red_corrections_2026_04_20.csv`, whose reason reads
+  "Barraging two-dex prefix per the canonical furious_mirage chassis with the drifter
+  body verbatim": it takes its opening from Furious Mirage. The other Furious-linked
+  rows also open three ways: `CLIP >` (Nemesis, Archnemesis, Furious Barfly Swirl),
+  `SET >` (Furious Illusion, Furious Pickup, Furious Butterfly Swirl, Furious
+  Symposium Legover, Nebula, Rage) and `TOE >` (Clown Face, Furious Symposium
+  Eggbeater). How many rows share an opening is not evidence of which is right. Ask
+  for the rules expert: does Furious require a clipper set, or can it begin from
+  other setting surfaces? Is the generic `SET >` opening in Furious Mirage and
+  Furious Drifter intentional? Should the set formula be generalised, or should the
+  two trick formulas be corrected? Every formula stays as stored until this is
+  ruled; it does not block launch. Close: record the ruling, correct whichever
+  formulas it changes, and remove this entry.
+
+- **How Swirling tricks write the Swirling set.** The Swirling set's formula is
+  `CLIP > SAME BACK/FRONT SWIRL [DEX] >`. None of the ten Swirling tricks writes a
+  SWIRL token:
+  - Swirling Swirl (4): `CLIP > SAME OUT [DEX] > SAME OUT [DEX] > SAME CLIP [XBD] [DEL]`
+  - Swirling Paradox Mirage (4): `CLIP > SAME OUT [DEX] > OP IN [PDX] [DEX] > OP TOE [DEL]`
+  - Swirling Whirling Swirl (5): `CLIP > SAME OUT [DEX] > OP IN [DEX] > OP OUT [DEX] > SAME CLIP [XBD] [DEL]`
+  - Swirling Paradox Symposium Whirl (6): `CLIP > SAME OUT [DEX] > (no plant while) SAME IN [BOD] [PDX] [DEX] > OP CLIP [XBD] [DEL]`
+  - Swirling Mirage (3): `SET > SAME OUT [DEX] > OP IN [DEX] > OP TOE [DEL]`
+  - Swirling Whirl (4): `SET > SAME OUT [DEX] > OP IN [DEX] > OP CLIP [XBD] [DEL]`
+  - Swirling Butterfly (4): `SET > SAME OUT [DEX] > OP OUT [DEX] > OP CLIP [XBD] [DEL]`
+  - Swirling Symposium Whirl (5): `SET > SAME OUT [DEX] > (no plant while) OP IN [BOD] [DEX] > OP CLIP [XBD] [DEL]`
+  - Swirling Reverse Swirl (4): `CLIP > OP OUT [DEX] > SAME IN [DEX] > SAME CLIP [XBD] [DEL]`
+  - Fairy Swirling Swirl (5): `TOE > SAME OUT [DEX] > SAME OUT [DEX] > SAME OUT [DEX] > SAME CLIP [XBD] [DEL]`
+
+  Four separate questions for the rules expert:
+  - Notation: does Swirling require an explicit SWIRL token, or is `OUT [DEX]` an
+    acceptable equivalent?
+  - Setting surface: does Swirling require a clipper set, or can it begin from other
+    setting surfaces?
+  - Side relationship: why does Swirling Reverse Swirl open with `OP OUT [DEX]` while
+    the other Swirling tricks open with `SAME OUT [DEX]`?
+  - Compound sets: how should the Swirling component be represented in Fairy Swirling
+    Swirl, where the Fairy set opens the chain?
+
+  Whirling's two source-attested notation registers (its operator entry) are context
+  only and do not establish the answer for Swirling. The six Reverse Swirling tricks
+  are a separate question, "The reverse swirling set's dexterity side" above, and
+  are not repeated here. Every formula stays as stored until this is ruled; it does
+  not block launch. Close: record the ruling, correct whichever formulas it changes,
+  and remove this entry.
+
+- **Torque's setting surface, and whether it is Quantum plus Osis.** Three stored
+  sources describe Torque (4 ADD) differently:
+  - ADD Analysis teaches it as "Quantum + Osis = Torque = 4 ADD"
+    (`src/content/freestyleAddAnalysisContent.ts`); Quantum is a toe set,
+    `TOE > OP IN [DEX] > (op side component)`.
+  - Its stored notation opens from any set:
+    `SET > OP IN [DEX] > (back) SPIN [BOD] > OP CLIP [XBD] [DEL]`.
+  - Its stored description opens from a clipper: "A mirage into an osis. For
+    example, from a right clipper delay, quickly plant the right leg and bring your
+    left leg over the bag, simultaneously hopping off the right leg as you spin to
+    the left to catch the bag on a right foot osis."
+
+  Two related but distinct questions for the rules expert. Setting surface: does
+  Torque start from a toe, from a clipper, or from either? Decomposition: is
+  "Quantum + Osis" a mechanically accurate breakdown of Torque, beside the
+  description's "a mirage into an osis"? The ADD is 4 under every reading, which
+  does not settle the mechanics. The notation, the description and the ADD Analysis
+  example stay as stored until this is ruled; it does not block launch. Close:
+  record the ruling, align whichever of the three it changes, and remove this
+  entry.
+
+- **Whether Scattered and Broken are one set.** Both are historical whirl-family
+  sets in the Sets data (`inputs/curator_content/freestyleSets.ts`):
+  - Scattered: `CLIP > OP OUT [DEX] > (same side component)`, "A Reverse Whirl done
+    as the set rises: from a clipper set, the other foot circles the bag once, from
+    outside to inside, and the trick continues on the setting foot's side."
+  - Broken: `CLIP > OP OUT [DEX] > (SAME)`, "From a clipper set, the other foot
+    circles the bag once, from outside to inside, as in a Reverse Whirl." Its only
+    related set is Scattered.
+  - Shattered, for contrast: `CLIP > OP OUT [DEX] > (op side component)`, the same
+    circle finishing on the other side.
+
+  The historical sources name them differently: the footbag.org move list gives
+  "Broken (clipper reverse whirl)" and "Scattered (Reverse Whirling)", and the
+  historical move-set list names both without a definition. The positional notation
+  also differs in form: Scattered's "(same side component)" names the side the trick
+  continues on, while Broken's "(SAME)" does not say what it is the same as.
+  Identical opening dexterities do not by themselves establish identical mechanics.
+  Ask for the rules expert: are Scattered and Broken synonymous sets, or
+  mechanically distinct, and if distinct, what distinguishes them? Both stay as
+  stored until this is ruled; it does not block launch. Close: record the ruling,
+  make one an alias of the other or record and write the difference, and remove this
+  entry.
+
+- **Surging's order, setting surface and set mechanics.** The Surging set card
+  (`inputs/curator_content/freestyleSets.ts`) writes the spin first,
+  `SET > (BACK/FRONT) SPIN [BOD] > OP IN [DEX] >`, and explains it as "A spin, then
+  a circle: from a clipper set". The standalone Surging trick (3 ADD) also writes
+  the spin first, from a clipper: `CLIP > (back) SPIN [BOD] > OP IN [DEX] > OP TOE [DEL]`.
+  All eight active Surging compounds write the circle first, then the spin:
+  - Surging Mirage (4): `CLIP > OP IN [DEX] >> (back) SPIN [BOD] > SAME IN [DEX] > OP TOE [DEL]`
+  - Surging Legover (4): `CLIP > OP IN [DEX] >> (back) SPIN [BOD] > SAME OUT [DEX] > SAME TOE [DEL]`
+  - Surging Osis (5): `CLIP > OP IN [DEX] >> (back) SPIN [BOD] > (front) SPIN [BOD] > SAME CLIP [XBD] [DEL]`
+  - Surging Same Side Osis (5): `CLIP > SAME IN [DEX] >> (back) SPIN [BOD] > (front) SPIN [BOD] > SAME CLIP [XBD] [DEL]`
+  - Surging Whirl (5): `CLIP > OP IN [DEX] >> (back) SPIN [BOD] > SAME IN [DEX] > OP CLIP [XBD] [DEL]`
+  - Surging Ducking Torque (7): `CLIP > OP IN [DEX] >> (back) SPIN [BOD] >> DUCK [BOD] >> OP IN [DEX] > (front) SPIN [BOD] > OP CLIP [XBD] [DEL]`
+  - Surging Ducking Paradox Torque (8): `CLIP > OP IN [PDX] [DEX] >> (back) SPIN [BOD] >> DUCK [BOD] >> OP IN [DEX] > (front) SPIN [BOD] > OP CLIP [XBD] [DEL]`
+  - Surging Ducking Paradox Symposium Whirling Rake (8): `CLIP > OP IN [DEX] >> (back) SPIN [BOD] >> DUCK [BOD] >> OP FRONT WHIRL [DEX] > SAME SYMP [DEX] > SWING [DEX] [PDX] > SAME TOE [DEL]`
+
+  The set card also records that sources break Surging down differently: the
+  historical move-set list as spinning miraging, the dictionary as spinning plus
+  stepping. Three questions for the rules expert. Order: does the spin come before
+  the dexterity, or after it? Setting surface: does Surging require a clipper set,
+  or may it start from other setting surfaces? Set mechanics: do the standalone
+  Surging trick and the Surging compounds represent the same set? Every formula stays
+  as stored until this is ruled; it does not block launch. Close: record the ruling,
+  align the set card, the standalone trick and the compounds with it, and remove
+  this entry.
+
 - **Tombstone vs stepping reverse swirl shared notation.** Both carry
   `CLIP > OP IN [DEX] >> SAME IN [DEX] > SAME CLIP [XBD] [DEL]`. The bases
   live in different clipper-matrix cells: drifter's dexterity is the opposite

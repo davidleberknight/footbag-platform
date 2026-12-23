@@ -28,10 +28,10 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { STAGED_SETS } from '../../freestyle/inputs/curator_content/freestyleSets';
+import { STAGED_OPERATORS } from '../../freestyle/inputs/curator_content/freestyleOperators';
 import {
   STAGED_REFERENCE_ENTRIES as OPERATOR_REFERENCE_ENTRIES,
   STAGED_CORE_DEFINITIONS as TIER1_OPERATOR_DEFINITIONS,
-  stagedCoreDefinition,
 } from '../fixtures/stagedOperatorReference';
 import { committedNotation } from '../fixtures/committedNotation';
 
@@ -106,8 +106,8 @@ describe('[PDX] is a paradox-relationship marker, not a direction or a fixed for
 });
 
 describe('Tapping preserves base identity and re-authors the base side coordinate', () => {
-  const tappingDef = stagedCoreDefinition('tapping')!.definition;
-  const edu = read('src/services/symbolicModifierEducation.ts');
+  const tappingDef = STAGED_OPERATORS.find((o) => o.slug === 'tapping')!.definition;
+  const edu = read('src/services/symbolicSetEducation.ts');
 
   it('no tapping surface says the base runs or follows unchanged', () => {
     // Scope the check to the tapping definition/cards, which is where the audit found it.

@@ -69,7 +69,7 @@
         <span class="cross-base-base">{{baseLabel}}</span>
         {{#if isPilot}}<a class="cross-base-name" href="{{detailHref}}">{{canonicalName}}</a>{{else}}<span class="cross-base-name">{{canonicalName}}</span>{{/if}}
         {{#if adds}}<span class="cross-base-adds">{{adds}} ADD</span>{{/if}}
-        <p class="cross-base-prose">{{prose}}</p>
+        {{#if prose}}<p class="cross-base-prose">{{prose}}</p>{{/if}}
       </li>
       {{/each}}
     </ul>

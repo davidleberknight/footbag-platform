@@ -678,10 +678,64 @@ const FURIOUS_SET_CONTENT: SetEducationInput = {
   },
 };
 
+// ─────────────────────────────────────────────────────────────────────────
+// Authored content — TAPPING
+// ─────────────────────────────────────────────────────────────────────────
+
+// Its definition is the set card's explanation. Its examples carry no prose,
+// and the page omits it rather than fill it.
+const TAPPING_SET_CONTENT: SetEducationInput = {
+  slug:         'tapping',
+  displayName:  'Tapping',
+  definition:
+    'From a toe set, the other foot circles the bag once, from outside to inside, and the trick continues from there. Tapping is a set worth 1 ADD.',
+  jobNotation:
+    'Tapping adds 1 ADD to the base trick. Tapdown (Tapping Butterfly) illustrates this: tapping(+1) + butterfly(3) = 4.',
+  progression: {
+    anchorBaseLabel: 'on Butterfly',
+    steps: [
+      {
+        slug:       'butterfly',
+        addedLabel: 'anchor (no Tapping yet)',
+        rationale:
+          'Butterfly on its own, without the Tapping set.',
+      },
+      {
+        slug:       'tapdown',
+        addedLabel: '+ Tapping',
+        rationale:
+          'Tapdown is Tapping Butterfly: the Tapping set followed by a Butterfly (4 ADD).',
+      },
+      {
+        slug:       'tapping_whirl',
+        addedLabel: '+ Tapping on a Whirl',
+        rationale:
+          'Tapping Whirl: the Tapping set followed by a Whirl (4 ADD).',
+      },
+      {
+        slug:       'tapping_double_leg_over',
+        addedLabel: '+ Tapping on a Double Leg Over',
+        rationale:
+          'Tapping Double Leg Over: the Tapping set followed by a Double Leg Over (4 ADD).',
+      },
+    ],
+  },
+  representativeTricks: {
+    examples: [
+      { slug: 'tap',             baseLabel: 'Basic dex',       prose: '' },
+      { slug: 'tapping_whirl',   baseLabel: 'Whirl family',    prose: '' },
+      { slug: 'tapping_clipper', baseLabel: 'Cross-body',      prose: '' },
+      { slug: 'tapping_legover', baseLabel: 'Leg-over family', prose: '' },
+      { slug: 'tapping_drifter', baseLabel: 'Longer compound', prose: '' },
+    ],
+  },
+};
+
 // Registry — set teaching pages.
 const SET_PAGE_CONTENT: Record<string, SetEducationInput> = {
   stepping: STEPPING_SET_CONTENT,
-  pixie:    PIXIE_SET_CONTENT,
+  tapping:  TAPPING_SET_CONTENT,
+  pixie:   PIXIE_SET_CONTENT,
   fairy:    FAIRY_SET_CONTENT,
   swirling: SWIRLING_SET_CONTENT,
   floating: FLOATING_SET_CONTENT,

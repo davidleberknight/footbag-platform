@@ -699,104 +699,6 @@ const DIVING_CONTENT: ModifierEducationInput = {
   ],
 };
 
-// Tapping is canonically a +1 modifier on the midtime-body axis: the operator
-// index classifies it that way intentionally, and the ADD-math derives it as a
-// modifier bonus (tapping(+1) + base), the same pattern as the other body-axis
-// modifiers. Its mechanic is an outward circle with the opposite foot off a toe
-// set, which the notation writes as a leading dex (TOE > OP OUT [DEX]), scored
-// as a +1 modifier rather than as a dex of the base trick. Its
-// set entry is Holden-only ("Atomic same-side"), kept as a historical
-// cross-reference, not its identity.
-const TAPPING_CONTENT: ModifierEducationInput = {
-  slug:        'tapping',
-  displayName: 'Tapping',
-  pageTitle:   'Tapping',
-  pageSubtitle: 'A set worth 1 ADD: from a toe set, the other foot circles the bag once, from outside to inside, and the trick continues from there.',
-  howItChangesBase:
-    'A Whirl becomes a Tapping Whirl and a Butterfly a Tapping Butterfly, the trick known as Tapdown; the same works on Clipper, Drifter and other tricks.',
-  progression: {
-    anchorBaseLabel: 'on Butterfly',
-    steps: [
-      {
-        slug:          'butterfly',
-        modifierAdded: 'anchor (no Tapping yet)',
-        rationale:
-          'Butterfly on its own, without the Tapping set.',
-      },
-      {
-        slug:          'tapdown',
-        modifierAdded: '+ Tapping',
-        rationale:
-          'Tapdown is Tapping Butterfly: the Tapping set followed by a Butterfly (4 ADD).',
-      },
-      {
-        slug:          'tapping_whirl',
-        modifierAdded: '+ Tapping on a Whirl',
-        rationale:
-          'Tapping Whirl: the Tapping set followed by a Whirl (4 ADD).',
-      },
-      {
-        slug:          'tapping_double_leg_over',
-        modifierAdded: '+ Tapping on a Double Leg Over',
-        rationale:
-          'Tapping Double Leg Over: the Tapping set followed by a Double Leg Over (4 ADD).',
-      },
-    ],
-  },
-  crossBase: {
-    framingLine:
-      'The Tapping set added to tricks from different families.',
-    examples: [
-      {
-        slug:      'tap',
-        baseLabel: 'Basic dex',
-      },
-      {
-        slug:      'tapping_whirl',
-        baseLabel: 'Whirl family',
-      },
-      {
-        slug:      'tapping_clipper',
-        baseLabel: 'Cross-body',
-      },
-      {
-        slug:      'tapping_legover',
-        baseLabel: 'Leg-over family',
-      },
-      {
-        slug:      'tapping_drifter',
-        baseLabel: 'Longer compound',
-      },
-    ],
-  },
-  relatedModifiers: [
-    {
-      name:  'Ducking',
-      prose: 'Also worth 1 ADD, but a modifier rather than a set: your head dips so the bag passes around your neck.',
-    },
-    {
-      name:  'Diving',
-      prose: 'Also worth 1 ADD, but a modifier rather than a set: the bag passes over the opposite side of your neck.',
-    },
-    {
-      name:  'Slapping',
-      prose: 'A short toe-set sibling of Tapping in the same family; its circle goes from inside to outside, where Tapping\'s goes from outside to inside.',
-    },
-    {
-      name:  'Quantum',
-      prose: 'A toe set like Tapping\'s, in which the other foot circles the bag from inside to outside and the trick finishes on the other side.',
-    },
-    {
-      name:  'Atomic',
-      prose: 'The historical move-set list treats the Tapping set as Atomic finishing on the same side. That is another reading, not what Tapping is here.',
-    },
-    {
-      name:  'Stepping',
-      prose: 'A set, by contrast: Stepping changes how the trick opens, where Tapping adds a tap before the trick.',
-    },
-  ],
-};
-
 const INSPINNING_CONTENT: ModifierEducationInput = {
   slug:        'inspinning',
   displayName: 'Inspinning',
@@ -901,7 +803,6 @@ const MODIFIER_PAGE_CONTENT: Record<string, ModifierEducationInput> = {
   diving:     DIVING_CONTENT,
   symposium:  SYMPOSIUM_CONTENT,
   gyro:       GYRO_CONTENT,
-  tapping:    TAPPING_CONTENT,
   inspinning: INSPINNING_CONTENT,
 };
 

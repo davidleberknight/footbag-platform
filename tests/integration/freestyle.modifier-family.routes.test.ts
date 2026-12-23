@@ -30,7 +30,7 @@ const { dbPath } = setTestEnv('3093');
 let createApp: Awaited<ReturnType<typeof importApp>>;
 const page = cachedGet(() => createApp());
 
-const TEACHING_SLUGS = ['spinning', 'paradox', 'ducking', 'diving', 'symposium', 'gyro', 'tapping', 'inspinning'];
+const TEACHING_SLUGS = ['spinning', 'paradox', 'ducking', 'diving', 'symposium', 'gyro', 'inspinning'];
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);

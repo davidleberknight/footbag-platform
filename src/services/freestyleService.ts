@@ -928,8 +928,7 @@ function operatorFeelCard(slug: string): ModifierFeelCard | undefined {
 
 // Set-only notation: a modifier carries a notation line only when its stored
 // modifier type is a set, so a body modifier never shows a set formula even when
-// a Holden-only set reading of it exists. Tapping is the case in point: it is a
-// body operator with a Holden-only set reading, so it shows no set formula here.
+// a Holden-only set reading of it exists.
 function operatorNotation(slug: string, modifierType: string | null | undefined): string | null {
   if (modifierType !== 'set') return null;
   return findCanonicalSetBySlug(slug)?.formula ?? null;
@@ -1089,6 +1088,7 @@ function buildOperatorIndexAxes(
         notation:   operatorNotation(slug, row?.modifier_type),
         descriptor: operatorDescriptor(slug),
         status:     operatorStatus(slug),
+        pageHref:   modifierPageHref(slug),
         // An operator with no dictionary section falls back to the dictionary
         // search, so the action is never a dead anchor.
         browseHref: modifierBrowseHref(slug, browse, carried) ?? `/freestyle/search?q=${encodeURIComponent(slug)}`,
@@ -2740,9 +2740,10 @@ export interface OperatorIndexRow {
   // Where "Browse tricks" goes: the operator's section in the set or modifier
   // view when it has one, else the dictionary search, so the action is never a
   // dead anchor. Rendered with a trusted triple-stache so the query string's
-  // '=' is not HTML-escaped. The View-details href is still built in
-  // the template from `slug` (single-variable URL).
+  // '=' is not HTML-escaped.
   browseHref: string;
+  // The operator's own page: a set's is its Set Encyclopedia page.
+  pageHref:   string;
 }
 
 export interface OperatorIndexAxisGroup {
