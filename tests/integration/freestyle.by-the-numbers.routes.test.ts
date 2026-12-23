@@ -101,9 +101,9 @@ describe('GET /freestyle/by-the-numbers', () => {
     expect(cards).toHaveLength(4);
     const labelsByView = new Map<string, Set<string>>();
     for (const c of cards) labelsByView.set(c.href, (labelsByView.get(c.href) ?? new Set()).add(c.label));
-    // Three views, one label each, and no label shared between two views.
-    expect([...labelsByView.values()].map(s => s.size)).toEqual([1, 1, 1]);
-    expect(new Set(cards.map(c => c.label)).size).toBe(3);
+    // One label per view, and no label shared between two views.
+    for (const [view, labels] of labelsByView) expect(labels.size, view).toBe(1);
+    expect(new Set(cards.map(c => c.label)).size).toBe(labelsByView.size);
   });
 
   it('renders the dexterity card from the seeded notation, with no Browse label', async () => {

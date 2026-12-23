@@ -579,17 +579,6 @@ export interface FreestyleByTheNumbersContent {
   note: string;
 }
 
-// The pedagogical display grouping that splits the systems chart into two
-// readable columns: named launch/set systems in one, movement operators in the
-// other. This is a chart reading aid, not the canonical operator classification.
-// The authoritative per-operator role lives in the freestyle_operators table; by that
-// doctrine paradox and symposium are operators, and they sit in this set-systems
-// column only so the chart can show how launch systems and body operators spread
-// differently across the vocabulary.
-const MODIFIER_SET_SYSTEM_SLUGS: ReadonlySet<string> = new Set([
-  'symposium', 'paradox', 'pixie', 'fairy', 'stepping', 'quantum', 'atomic', 'blurry', 'nuclear', 'furious',
-]);
-
 // Compute the five histogram cards from the already-loaded trick rows + the
 // modifier-link feed. Trick-kind population only (the row's kind is 'trick'),
 // so the counts match the dictionary browse views the cards link into.
@@ -666,7 +655,6 @@ function buildFreestyleByNumbers(
 
   const trickKind = new Set(tricks.map(r => r.slug));
   const bodyMods = new Map<string, number>();
-  const setSys = new Map<string, number>();
   // A trick carrying one modifier at two orders (double spinning) has two link
   // rows; each bar counts tricks, so a (trick, modifier) pair counts once.
   const countedPairs = new Set<string>();
@@ -675,12 +663,13 @@ function buildFreestyleByNumbers(
     const pairKey = `${l.trick_slug}|${l.modifier_slug}`;
     if (countedPairs.has(pairKey)) continue;
     countedPairs.add(pairKey);
-    // Body = movement operators only; the set-system launchers belong to Entry,
-    // so Body and Entry read as genuinely different lenses.
-    if (MODIFIER_SET_SYSTEM_SLUGS.has(l.modifier_slug)) {
-      inc(setSys, l.modifier_slug);
-      inc(entry, l.modifier_slug);   // entry = catch surfaces + set systems
-    } else {
+    // The modifier registry's type decides the card, the same classification
+    // the trick pages' Set and Modifier rows use: a set is how a trick begins,
+    // so it joins the catch surfaces on Entry; a body operator goes on Body. A
+    // type that is neither is shown on neither card.
+    if (l.modifier_type === 'set') {
+      inc(entry, l.modifier_slug);
+    } else if (l.modifier_type === 'body') {
       inc(bodyMods, l.modifier_slug);
     }
   }
@@ -697,12 +686,11 @@ function buildFreestyleByNumbers(
     { key: 'dexterity', eyebrow: 'How many dexes do tricks have?', title: 'Dexterity',
       href: null, browseLabel: null, footnote: 'Dex counts include dexes contributed by the set, as written in the trick notation.',
       bars: ordered(dex, ['0', '1', '2', '3+']) },
-    // "Entry elements" by design: this chart counts what a trick begins with
-    // as a functional category (catch surfaces, launch sets, and the entry
-    // operators paradox and symposium together), deliberately not the
-    // set/modifier taxonomy, whose authority stays in operatorReference.
+    // What a trick begins with: the toe or clipper set it starts from, and
+    // the named sets the registry types as sets. The set view is where each
+    // set's tricks are listed.
     { key: 'entry', eyebrow: 'How do tricks begin?', title: 'Entry Elements',
-      href: '/freestyle/tricks?view=modifier', browseLabel: 'Browse by Modifier', footnote: null, bars: top(entry, 20) },
+      href: '/freestyle/tricks?view=set', browseLabel: 'Browse by Set', footnote: null, bars: top(entry, 20) },
     { key: 'terminal', eyebrow: 'How do tricks finish?', title: 'Family Endings',
       href: '/freestyle/tricks?view=family', browseLabel: 'Browse by Family', footnote: null, bars: histTop(familyHistogram, 20) },
     // The body-movement bars are modifiers, so the modifier view is where
