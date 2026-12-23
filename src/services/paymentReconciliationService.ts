@@ -36,6 +36,10 @@
  *     report, and the treasurer's summary repeats it, with the resolution note,
  *     who resolved it and when. Changed figures raise a new issue. One the run
  *     no longer finds has cleared and is not listed.
+ *   - A resolved issue is kept for `reconciliation_expiry_days` from its
+ *     resolution, and that period starts again each time a run carries it
+ *     forward, so an explanation is never deleted while the mismatch it explains
+ *     is still found. An outstanding issue is never deleted.
  *   - Resolving is safe to submit twice. An issue already resolved writes
  *     nothing: the same administrator's same note is their own repeat, and
  *     anything else is answered with who resolved it and when.
@@ -484,6 +488,15 @@ function figuresOf(details: Record<string, unknown>): string {
   }));
 }
 
+/** When an issue raised, resolved or carried forward at the given time expires. */
+function issueExpiryFrom(from: Date): string {
+  const expiryDays = readIntConfig(
+    'reconciliation_expiry_days',
+    RECONCILIATION_EXPIRY_DEFAULT_DAYS,
+  );
+  return new Date(from.getTime() + expiryDays * DAY_MS).toISOString();
+}
+
 type RaiseOutcome =
   | { kind: 'raised'; id: string }
   | { kind: 'duplicate' }
@@ -499,6 +512,10 @@ type RaiseOutcome =
  * the run's report and the treasurer's summary list it with that explanation.
  * Raising it again would put a question already answered back in the queue
  * every night. Changed figures are a new discrepancy and are raised as one.
+ *
+ * Carrying an issue forward restarts its retention, so the explanation outlives
+ * the mismatch it explains. It writes no audit row: nothing was decided, and
+ * the run's report already lists the item.
  */
 function raiseIssueRow(draft: IssueDraft, now: Date): RaiseOutcome {
   const resolved = issuesDb.findLatestResolvedByDedupKey.get(
@@ -512,7 +529,10 @@ function raiseIssueRow(draft: IssueDraft, now: Date): RaiseOutcome {
     id: string; issue_type: string; payment_id: string | null; details_json: string;
     resolved_at: string | null; resolution_notes: string | null; resolved_by_slug: string | null;
   } | undefined;
+  const nowIso = now.toISOString();
+  const expiresAt = issueExpiryFrom(now);
   if (resolved && figuresOf(parseDetails(resolved.details_json)) === figuresOf(draft.details)) {
+    issuesDb.restartResolvedExpiry.run(expiresAt, nowIso, 'reconciliation', resolved.id);
     return {
       kind: 'carried_forward',
       item: {
@@ -529,12 +549,6 @@ function raiseIssueRow(draft: IssueDraft, now: Date): RaiseOutcome {
   }
 
   const id = newIssueId();
-  const nowIso = now.toISOString();
-  const expiryDays = readIntConfig(
-    'reconciliation_expiry_days',
-    RECONCILIATION_EXPIRY_DEFAULT_DAYS,
-  );
-  const expiresAt = new Date(now.getTime() + expiryDays * DAY_MS).toISOString();
 
   // The insert is the idempotency check. A check-then-insert in application
   // code cannot make this pass idempotent on its own, because two overlapping
@@ -891,13 +905,15 @@ export const paymentReconciliationService = {
     if (!issue) throw new NotFoundError('reconciliation issue not found');
     if (issue.status === 'resolved') return repeatOutcome(issue, input.adminMemberId, notes);
 
-    const nowIso = new Date().toISOString();
+    const now = new Date();
+    const nowIso = now.toISOString();
     // The issue row, its queue twin, and the audit row commit together: the
     // queue card is a pointer to the issue, and a resolved issue with a still-open
     // pointer (or the reverse) would send the next administrator in circles.
     return transaction((): ResolveIssueResult => {
       const res = issuesDb.resolveIssue.run(
-        nowIso, input.adminMemberId, notes, nowIso, input.adminMemberId, input.issueId,
+        nowIso, input.adminMemberId, notes, issueExpiryFrom(now),
+        nowIso, input.adminMemberId, input.issueId,
       );
       // Resolved by someone else between the read above and this write: their
       // note stands, and this submit is answered as a repeat.

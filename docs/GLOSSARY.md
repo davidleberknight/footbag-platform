@@ -170,7 +170,7 @@
 
 **JavaScript**: Programming language running in web browsers enabling interactive features. On footbag.org it enhances server-rendered pages with client-side form validation, autocomplete and media previews; pages render and forms submit without it, since server-side validation is authoritative. TypeScript (which compiles to JavaScript) is used for all client-side code.
 
-**Jobs notation**: The 1995 freestyle notation that describes a trick by the movement it is rather than the name it carries. Public definition: `/freestyle/glossary#term-jobs-notation`.
+**JOB notation**: The 1995 freestyle notation that describes a trick by the movement it is rather than the name it carries. Public definition: `/freestyle/glossary#term-jobs-notation`.
 
 **JSON (JavaScript Object Notation)**: Lightweight text format for structured data using keys and values. Footbag.org uses JSON as the data interchange format for API responses, webhook payloads, and local development configuration files.
 

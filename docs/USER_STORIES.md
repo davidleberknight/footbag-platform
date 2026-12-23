@@ -791,7 +791,7 @@ Story: As a visitor, I can browse the set encyclopedia so that I understand the 
 Success Criteria:
 
 - `/freestyle/sets` is the set encyclopedia index; `/freestyle/sets/{slug}` renders a set's detail page; a legacy set alias slug permanently redirects to the canonical set URL; an unknown slug returns 404.
-- `/freestyle/sets` lists each set once, by name with a one-line description linking to its detail page; the set notation lives on the detail page, not in the list. Below the list it explains how sets are built, shows the uptime reinterpretation ladders, and reproduces the historical community compilation of set notation verbatim with its source credited.
+- `/freestyle/sets` lists each set once, by name with a one-line description linking to its detail page; the set notation lives on the detail page, not in the list. Below the list it explains how sets are built, shows how some named sets relate to other moves, and reproduces the historical community compilation of set notation verbatim with its source credited.
 - Set detail pages carry no hashtag, per V_View_Trick_Reference_Videos; a set's page links to its curated gallery where one exists. A name that is both a trick and a set (pixie, fairy) has both pages.
 - Classification follows compositional role: a set launches a trick, an operator modifies one. A set page never presents its subject as a trick.
 
@@ -2971,7 +2971,7 @@ Success Criteria:
 
 ### A_Reconcile_Payments
 
-Access: Only admins can run or review payment reconciliation and view the complete list of inbound payments.
+Access: Only admins can review payment reconciliation and view the complete list of inbound payments.
 
 Story: As an administrator, I can view all inbound payments (donations, membership fees, and event registrations) and see a separate list of reconciliation issues, so that I can confirm our records match Stripe, investigate discrepancies, and, when needed, see donation comments in context.
 
@@ -3989,7 +3989,7 @@ Success Criteria:
 
 Access: Only admins can view Stripe configuration and payment details.
 
-Story: As an administrator, I can view a Stripe configuration and payments dashboard that shows test/live mode, webhook health, API key age, and recent payment volumes by category, so that I can quickly confirm that payments infrastructure is healthy and decide when to investigate deeper using the detailed payments and reconciliation views.
+Story: As an administrator, I can view a Stripe configuration and payments dashboard that shows test/live mode, webhook health, and recent payment volumes by category, so that I can quickly confirm that payments infrastructure is healthy and decide when to investigate deeper using the detailed payments and reconciliation views.
 
 Success Criteria:
 
@@ -3999,7 +3999,7 @@ Success Criteria:
 - The dashboard summarizes recent payment volume, broken down by category (donations, membership fees, event registrations) for a configurable time window (for example last 30 days), including both count and total amount, counting live-mode rows only and stating how many rows were set aside.
 - From this dashboard, admins can navigate directly to the “All Payments” view and the “Reconciliation Issues” view described in A_Reconcile_Payments for deeper inspection.
 - The dashboard is read-only and offers no state-changing control. It links to the “All Payments” and “Reconciliation Issues” views for deeper inspection, and to the payment provider's own event log for the per-delivery detail of a failed webhook. Halting live payments and rotating keys are System Administrator actions run by script, not application-administrator buttons: the payments pause flag has no application write path, and disarming payments requires the provider's webhook endpoint be disabled first. Where the dashboard shows a warning state, it names the operator procedure that clears it.
-- << V2 SCOPE >> The dashboard gains a PayPal panel showing the same things for PayPal: whether it runs against PayPal's sandbox or live PayPal, taken from the credential the running process holds; PayPal webhook health; credential age; and PayPal's share of recent payment volume. Disarming PayPal requires its webhook be removed at PayPal first.
+- << V2 SCOPE >> The dashboard gains a PayPal panel showing the same things for PayPal: whether it runs against PayPal's sandbox or live PayPal, taken from the credential the running process holds; PayPal webhook health; and PayPal's share of recent payment volume. Disarming PayPal requires its webhook be removed at PayPal first.
 
 ### A_Configure_System_Parameters
 
@@ -4266,7 +4266,7 @@ Success Criteria:
 
 ### A_View_System_Health
 
-Access: Only admins can view overall system health, cost, and performance metrics in the application UI. Important note: AWS/System Administrator features related to AWS health/cost/performance (including AWS console/CloudWatch access and infrastructure operations) require special access and are out of scope for this document. We describe only Application Admin role features here, not AWS System Administrator features.
+Access: Only admins can view overall system health in the application UI. Important note: AWS/System Administrator features related to AWS health/cost/performance (including AWS console/CloudWatch access and infrastructure operations) require special access and are out of scope for this document. We describe only Application Admin role features here, not AWS System Administrator features.
 
 Story: As an admin, I receive alerts on flagged media, webhook failures, backups, and budget alarms so that I can act quickly.
 
@@ -4275,7 +4275,7 @@ Success Criteria:
 - The health view is built only from data the platform records itself. Infrastructure health — processor, memory, storage, backup runs, origin availability, and spend against budget — is monitored outside the application and reaches an admin as an alarm under A_Acknowledge_Alarm, not as a card here. The application queries no infrastructure metric or billing service.
 - No direct links to AWS consoles (including CloudWatch), CLI tooling, or infrastructure controls are exposed in the Application Administrator UI.
 - Health view shows at least: Email delivery status, as bounce and complaint rates over a configurable recent window, counted by recipient rather than by notification and expressed against what was sent in that same window, with a dash rather than a rate when nothing was sent. Email outbox status: what was sent is counted over the window, because that is a volume figure, while everything waiting or in trouble (pending, sending, failed, dead-lettered, and held for manual review) is counted over all time, because a message stuck since before the window opened is exactly what this view exists to surface; plus whether “pause sending” is enabled. Every scheduled job with its last outcome, the age of its last success, and its runs and failures in the window, where a run the platform reaped after a crash counts as a failure. The number of alarms no admin has acknowledged.
-- Behind the aggregate outbox figures, admins can open a per-message outbound-email log: one row per message showing recipient, template, and delivery status (pending, sent, failed, or dead-lettered). Where the mail provider has reported a bounce or a complaint against that message, the row says so and when, because the first question after a bad send is which send it was, and delivery status alone answers only what happened at the moment of sending. Where a message has a body, it is shown as the underlying template with its data-merge fields left clearly unpopulated, so the log conveys what was sent without exposing the recipient's rendered personal data. The log is read-only about content: nothing on it edits, resends or deletes a message. It carries exactly one act, on a message in a terminal failure state (dead-lettered, or held for manual review), which no other part of the platform can move: an admin records that they looked at it and judged it settled, with a required note, and that review is audited. It asserts nothing about delivery, so the message keeps its status and the all-time figures above keep counting it; what it ends is the message's claim on the dashboard's urgent block, which otherwise has no resolution short of the row ageing out of retention. A message the sender may still deliver is not reviewable.
+- Behind the aggregate outbox figures, admins can open a per-message outbound-email log: one row per message showing recipient, template, and delivery status (pending, sending, sent, failed, dead-lettered, or held for manual review). Where the mail provider has reported a bounce or a complaint against that message, the row says so and when, because the first question after a bad send is which send it was, and delivery status alone answers only what happened at the moment of sending. Where a message has a body, it is shown as the underlying template with its data-merge fields left clearly unpopulated, so the log conveys what was sent without exposing the recipient's rendered personal data. The log is read-only about content: nothing on it edits, resends or deletes a message. It carries exactly one act, on a message in a terminal failure state (dead-lettered, or held for manual review), which no other part of the platform can move: an admin records that they looked at it and judged it settled, with a required note, and that review is audited. It asserts nothing about delivery, so the message keeps its status and the all-time figures above keep counting it; what it ends is the message's claim on the dashboard's urgent block, which otherwise has no resolution short of the row ageing out of retention. A message the sender may still deliver is not reviewable.
 
 ### A_View_Audit_Logs
 
@@ -4291,7 +4291,7 @@ Success Criteria:
 - Filtering uses the structured filters above; the app does not provide free-text search over reason or metadata content, which is done with an external tool when needed.
 - Audit coverage includes at least: membership tier changes, pricing updates, event sanction approvals, media takedown decisions, freestyle content edits (trick rows, aliases, sources, and modifier links), election operations (create, publish, decrypt), admin role changes, alarm acknowledgments, club cleanup decisions, and reconciliation issues raised and resolved. A scheduled job's runs are recorded on its job-run record.
 - Monthly summary view shows counts per category (for example: number of tier changes, number of event approvals, number of takedowns) to support lightweight reporting.
-- Logs retain limited identifiers necessary for traceability (IDs, not email addresses), consistent with privacy rules in Global Behaviors and Technical Requirements.
+- Logs retain limited identifiers necessary for traceability (IDs, not email addresses), consistent with privacy rules in Global Behaviors and the Design Decisions document.
 - All audit log data is read-only; no UI allows editing or deleting existing entries.
 - The filtered view exports to CSV (RFC 4180) or JSON for incident-response handoff. The export takes a required From and To window of at most 90 days and returns every row in it, preserving the ids-not-email-addresses guarantee.
 

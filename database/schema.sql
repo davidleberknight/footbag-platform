@@ -1964,8 +1964,9 @@ CREATE INDEX idx_payment_transitions_invoice
 
 -- Payment reconciliation flags raised when a Stripe event cannot be matched
 -- to an expected payment record. Tracks outstanding and resolved discrepancies
--- for admin review. expires_at is computed at INSERT (created_at + reconciliation_expiry_days);
--- resolved rows are purged by cleanup job after expiry.
+-- for admin review. expires_at is computed at INSERT (created_at + reconciliation_expiry_days)
+-- and set again, the same number of days ahead, when the issue is resolved and each time a run
+-- carries it forward; resolved rows are purged by cleanup job after expiry.
 CREATE TABLE reconciliation_issues (
   id         TEXT PRIMARY KEY,
   created_at TEXT NOT NULL,

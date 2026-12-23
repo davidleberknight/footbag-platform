@@ -66,7 +66,7 @@ Every background job the platform runs. A scheduled job runs from the job regist
 | SYS_Admin_Queue_Escalation | Escalates routine work-queue items left unclaimed | Daily | 2 hours | Error alarm | Heartbeat alarm | `admin_queue_stale_escalation_days` | Job-run row |
 | SYS_Reconcile_Payments_Nightly | Compares local payment records with the payment provider | Daily | 2 hours | Error alarm | Heartbeat alarm | `reconciliation_window_days`, `reconciliation_grace_minutes`, `reconciliation_expiry_days` | Job-run row, kept for `payment_retention_days` |
 | SYS_Reconciliation_Digest | Mails the reconciliation summary to the IFPA treasurer contact | Every `reconciliation_summary_interval_days` | 15 minutes | Error alarm | Heartbeat alarm | `reconciliation_summary_interval_days` | Job-run row |
-| SYS_Purge_Reconciliation_Issues | Deletes resolved reconciliation issues past their expiry | Daily | 2 hours | Error alarm | Heartbeat alarm | None (each issue's expiry is set when it is raised) | Job-run row |
+| SYS_Purge_Reconciliation_Issues | Deletes resolved reconciliation issues past their expiry | Daily | 2 hours | Error alarm | Heartbeat alarm | None (each issue's expiry is kept on the issue) | Job-run row |
 | SYS_Purge_Audit_Entries | Deletes audit rows past the audit retention period | Daily | 2 hours | Error alarm | Heartbeat alarm | `audit_retention_days` | Job-run row |
 | SYS_Reclaim_Expired_Media_Jobs | Reclaims media processing jobs whose lease expired | A quarter of the media-job lease, run on the five-minute tick | 15 minutes | Error alarm | Heartbeat alarm | The media-job lease (deploy-time setting) | Job-run row, kept 30 days |
 | SYS_Send_Email | Drains the email outbox | Continuous | Not applicable | Error alarm | Outbox backlog alarm | `outbox_poll_interval_seconds` and the outbox pacing keys | None (continuous) |
@@ -427,12 +427,12 @@ Every pass compares only local records of the provider mode the loaded credentia
 
 << V2 SCOPE >> With PayPal as a second provider, the passes run once per provider and each compares only that provider's rows against that provider's records; the mode rule applies to PayPal's sandbox and live environments in the same way. PayPal has no listing equivalent to Stripe's PaymentIntents, so the PayPal passes look up each local PayPal order, capture and subscription by its id, and find PayPal transactions with no local record through PayPal's transaction search. A PayPal transaction can reach that search hours after it settles, so a missing local or provider record is raised only after a grace period of at least three hours. An order PayPal reports approved but not captured is flagged, because the buyer approved and was never charged. A PayPal capture still pending at PayPal agrees with a pending local record. Every issue records its provider.
 
-Discrepancies from every pass are stored as durable reconciliation issues with status (Outstanding/Resolved), resolver, timestamps, and resolution notes; shown in admin dashboard; retained 90 days.
+Discrepancies from every pass are stored as durable reconciliation issues with status (Outstanding/Resolved), resolver, timestamps, and resolution notes; shown in admin dashboard; a resolved issue is retained as SYS_Purge_Reconciliation_Issues states.
 
 Operation:
 
 - Cadence: daily, on the first scheduler tick of a UTC day it has not yet succeeded on, whatever the hour.
-- Configuration: `reconciliation_window_days` (default 7), `reconciliation_grace_minutes` (default 30), `reconciliation_expiry_days` (default 90, fixing each raised issue's expiry).
+- Configuration: `reconciliation_window_days` (default 7), `reconciliation_grace_minutes` (default 30), `reconciliation_expiry_days` (default 90, setting the expiry of each issue the run raises or carries forward).
 - Catch-up: the window reaches back to the last successful run, so no period goes unexamined after an outage.
 - Run record: its job-run row carries the whole report (window, provider mode compared, rows set aside, per-pass findings, issues raised and resolved, gross totals by category and currency); the admin Financial Reports view reads it back.
 - Failure alarm: the error alarm.
@@ -471,14 +471,14 @@ Story: The system deletes resolved reconciliation issues once their retention ha
 
 Success Criteria:
 
-- A resolved issue is deleted once its expiry, fixed when the issue was raised from `reconciliation_expiry_days`, has passed.
+- A resolved issue is deleted once `reconciliation_expiry_days` have passed since it was resolved, or since the last nightly run that carried it forward, whichever is later.
 - An outstanding issue is never deleted.
 - The webhook-failure counters that age out on the same key are deleted with them.
 
 Operation:
 
 - Cadence: daily.
-- Configuration: none read by this job; each issue's expiry is fixed from `reconciliation_expiry_days` when the nightly reconciliation raises it.
+- Configuration: none read by this job; each issue's expiry is set from `reconciliation_expiry_days` when it is raised, and again when it is resolved and each time the nightly reconciliation carries it forward.
 - Catch-up: a cutoff on expiry, so the first pass after a missed day deletes everything that came due meanwhile.
 - Run record: its job-run row, with the issues and counters deleted.
 - Failure alarm: the error alarm.
@@ -617,15 +617,15 @@ Continuous jobs are pollers with their own worker loops rather than scheduled pa
 
 Access: This continuous polling process runs under the system role to send queued emails by polling the email outbox. Only admins can view delivery logs.
 
-Story: The system sends transactional emails so that members stay informed of important events.
+Story: The system sends queued emails, transactional and bulk, so that members stay informed of important events.
 
 Success Criteria:
 
 - System sends emails for: account registration, email verification, password reset, membership purchase or upgrade, Active Player grant/extension/expiry, payment receipt, event registration confirmation, club membership changes, co-organizer/co-leader additions, and other cases. As this is a flexible list, it is not necessary to hard-code all cases now.
-- All emails are sent via SES with deliverability tracking. Transactional mail, which is what this story sends, carries no unsubscribe control: it answers an action the member took, and offering to switch it off would let a member turn off their own security mail. The one-click unsubscribe headers belong to bulk mail, per `A_Send_Mailing_List_Email`.
+- All emails are sent via SES with deliverability tracking. Transactional mail carries no unsubscribe control: it answers an action the member took, and offering to switch it off would let a member turn off their own security mail. The one-click unsubscribe headers belong to bulk mail, per `A_Send_Mailing_List_Email`.
 - Worker respects the pause-sending switch (set by operator script, shown read-only to admins): when enabled, the worker does not attempt new sends, but enqueued items remain pending.
 - Emails are sent only via the outbox pattern: request-time controllers enqueue outbox entries and never call SES directly; a background worker polls the outbox, sends via SES, and records sent/failed status.
-- Failed email deliveries are retried up to 5 times with exponential backoff; after the maximum retry count the outbox item is moved to a dead-letter queue/folder for admin review and possible replay.
+- Failed email deliveries are retried up to 5 times with exponential backoff; after the maximum retry count the outbox item is moved to a dead-letter queue/folder for admin review.
 - Email templates are stored as plain text in the database and are editable by Administrators through the email-template editor (`A_Manage_Email_Templates`). Template changes are audit-logged.
 - Different mailing lists can have different from addresses configured and this job will use them. No list from-identity is a monitored inbox: every one is either the no-reply sender or a role address that sends without accepting replies, and a reply to platform mail is rejected rather than delivered. The route to a person is the in-platform request flow for members, and the contact address published on the legal page for everyone else. A from-identity configured here must also appear in the environment's permitted-sender list, or the send is refused at the outbox drain after appearing to succeed at compose.
 - Each send is logged with template ID, member ID, outbox message ID, timestamp, and delivery result (never a raw email address or a full subject line). Production does not keep the log line of a successful send; there the outbox row is the record of it.

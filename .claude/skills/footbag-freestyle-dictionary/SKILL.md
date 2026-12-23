@@ -115,9 +115,9 @@ Within-trick CW/CCW or in/out execution variants stay in one canonical row when 
 
 Stalls (toe-stall, inside-stall, clipper-stall, osis) are **common anchor positions** used in many tricks. This is descriptive, not prescriptive; it does not generalize to a universal rule. The ontology must also support non-stall tricks (kicks, surface-less compounds, dexterity-only sequences), body tricks (spin, hop-over, spyro), sets (pixie, fairy, atomic, quantum), modifiers, and standalone compounds without an explicit stall base. Do NOT force tricks into stall-based decomposition; when a base is unclear, defer rather than invent a stall ancestor.
 
-### Jobs notation is the structural backbone
+### JOB notation is the structural backbone
 
-Trick names are labels; Jobs notation describes the actual movement. Store as opaque text in `freestyle_tricks.notation`. Do not parse, do not regenerate. Mismatches between description and notation are flagged in QC, never silently rewritten. When canonical notation is blank and footbag.org has notation, promote it (script 20). When they disagree, preserve the disagreement in `freestyle_trick_source_links.asserted_notation`; never silently overwrite.
+Trick names are labels; JOB notation describes the actual movement. Store as opaque text in `freestyle_tricks.notation`. Do not parse, do not regenerate. Mismatches between description and notation are flagged in QC, never silently rewritten. When canonical notation is blank and footbag.org has notation, promote it (script 20). When they disagree, preserve the disagreement in `freestyle_trick_source_links.asserted_notation`; never silently overwrite.
 
 ### Description policy
 

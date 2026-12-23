@@ -241,7 +241,7 @@ Page prose kept in code:
   page.
 - `freestyleModifierClusters.ts` and `freestyleOperatorIndex.ts`: the group
   headings of the browse-by-modifier view and of the operators page.
-- `jobsNotationArticle.ts`: the text of the Jobs notation page.
+- `jobsNotationArticle.ts`: the text of the page "The Origin of JOB Notation".
 
 **Doctrine**
 
@@ -254,7 +254,7 @@ Page prose kept in code:
 `freestyle_tricks`:
 
 - **Movement notation** (`notation`): the trick written as what the movement is,
-  in the Jobs notation tradition. Its form is governed by
+  in the JOB notation tradition. Its form is governed by
   `freestyle/doctrine/JOB_NOTATION.md`. The admin trick editor calls it the
   movement notation.
 - **Execution notation** (`operational_notation`): the trick written token by

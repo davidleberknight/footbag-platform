@@ -22,6 +22,7 @@ import {
   insertPayment,
   insertRecurringDonationSubscription,
   insertAuditEntry,
+  insertSystemConfig,
 } from '../fixtures/factories';
 
 const MEMBER = 'recon-member';
@@ -132,6 +133,26 @@ function issueTypes(): string[] {
   } finally {
     db.close();
   }
+}
+
+/** The stored issue, or undefined once it has been deleted. */
+function storedIssue(issueId: string):
+  { status: string; resolution_notes: string | null; resolved_at: string | null } | undefined {
+  const db = openDb();
+  try {
+    return db.prepare('SELECT status, resolution_notes, resolved_at FROM reconciliation_issues WHERE id = ?')
+      .get(issueId) as ReturnType<typeof storedIssue>;
+  } finally {
+    db.close();
+  }
+}
+
+/** A clock a number of days after the issue's recorded resolution. Resolving
+ *  stamps the real time, so a date fixed in a test would drift against it. */
+function daysAfterResolution(issueId: string, days: number): Date {
+  const resolvedAt = storedIssue(issueId)?.resolved_at;
+  expect(resolvedAt, `a recorded resolution time on ${issueId}`).toBeTruthy();
+  return new Date(Date.parse(resolvedAt!) + days * 86_400_000);
 }
 
 describe('pass 1: one-time payments against the provider ledger', () => {
@@ -1528,13 +1549,179 @@ describe('retention', () => {
     // Nothing is due yet at the moment of resolution.
     expect(service.purgeExpiredResolvedIssues({ now: NOW }).deleted).toBe(0);
     // Well past the retention window, the resolved row goes.
-    const farFuture = new Date('2027-01-01T00:00:00.000Z');
+    const farFuture = daysAfterResolution(issueId, 180);
     expect(service.purgeExpiredResolvedIssues({ now: farFuture }).deleted).toBe(1);
 
     // An outstanding issue of the same vintage survives the same sweep.
     await service.runReconciliation({ now: NOW });
     expect(service.purgeExpiredResolvedIssues({ now: farFuture }).deleted).toBe(0);
     expect(service.countOutstandingIssues()).toBe(1);
+  });
+
+  // Defect caught: retention counted from when the discrepancy was found, so
+  // one that took months to settle is deleted the day after it is settled and
+  // the treasurer is never told how the question was answered.
+  it('keeps an issue resolved long after it was found for the full retention, counted from its resolution', async () => {
+    const service = await svc();
+    seed((db) => {
+      insertPayment(db, {
+        id: 'pay-late', member_id: MEMBER, created_at: IN_WINDOW,
+        status: 'succeeded', amount_cents: 3700, stripe_payment_intent_id: 'pi_late',
+      });
+    });
+    const found = await service.runReconciliation({ now: NOW });
+    expect(found.raised).toEqual([expect.objectContaining({ paymentId: 'pay-late' })]);
+    const issueId = found.raised[0].id;
+    service.resolveIssue({ issueId, adminMemberId: ADMIN, notes: 'Settled by bank transfer.' });
+    // The span between finding and resolving is itself longer than the
+    // retention, which is what makes this resolution a late one.
+    expect(daysAfterResolution(issueId, 0).getTime() - NOW.getTime()).toBeGreaterThan(90 * 86_400_000);
+
+    const nextDay = daysAfterResolution(issueId, 1);
+    const dayBeforeExpiry = daysAfterResolution(issueId, 89);
+    const dayAfterExpiry = daysAfterResolution(issueId, 91);
+    const resolvedDay = daysAfterResolution(issueId, 0).toISOString().slice(0, 10);
+
+    service.purgeExpiredResolvedIssues({ now: nextDay });
+    expect(storedIssue(issueId), 'the issue the day after its resolution').toMatchObject({
+      status: 'resolved', resolution_notes: 'Settled by bank transfer.',
+    });
+    expect(service.sendReconciliationDigest({ now: nextDay }).resolved).toBe(1);
+    expect(digestBodyFor(nextDay)).toContain(`37.00 USD - resolved by recon_admin on ${resolvedDay}`);
+
+    service.purgeExpiredResolvedIssues({ now: dayBeforeExpiry });
+    expect(storedIssue(issueId), 'the issue 89 days after its resolution').toBeDefined();
+    expect(service.purgeExpiredResolvedIssues({ now: dayAfterExpiry }).issuesDeleted).toBe(1);
+    expect(storedIssue(issueId), 'the issue 91 days after its resolution').toBeUndefined();
+  });
+
+  // Defect caught: an accepted mismatch the nightly run still finds loses its
+  // record when the retention passes, so the question an administrator already
+  // answered is put back in the queue as new.
+  it('keeps an accepted mismatch while runs still find it unchanged, then for the full retention after the last one', async () => {
+    const service = await svc();
+    seed((db) => {
+      insertRecurringDonationSubscription(db, {
+        id: 'rds-accepted', member_id: MEMBER, stripe_subscription_id: 'sub_accepted', status: 'active',
+      });
+    });
+    const found = await service.runReconciliation({ now: NOW });
+    expect(found.raised).toEqual([
+      expect.objectContaining({ issueType: 'subscription_missing_at_provider' }),
+    ]);
+    const issueId = found.raised[0].id;
+    service.resolveIssue({ issueId, adminMemberId: ADMIN, notes: 'Donor pays by cheque; left as is.' });
+
+    const day80 = daysAfterResolution(issueId, 80);
+    const day100 = daysAfterResolution(issueId, 100);
+    const day189 = daysAfterResolution(issueId, 189);
+    const day191 = daysAfterResolution(issueId, 191);
+    const carriedUnderItsNote = [expect.objectContaining({
+      id: issueId, resolutionNotes: 'Donor pays by cheque; left as is.', resolvedBySlug: 'recon_admin',
+    })];
+
+    expect((await service.runReconciliation({ now: day80 })).carriedForward).toEqual(carriedUnderItsNote);
+
+    service.purgeExpiredResolvedIssues({ now: day100 });
+    expect(storedIssue(issueId), 'the issue 20 days after a run found it').toBeDefined();
+    const later = await service.runReconciliation({ now: day100 });
+    expect(later.raised).toEqual([]);
+    expect(later.carriedForward).toEqual(carriedUnderItsNote);
+
+    service.purgeExpiredResolvedIssues({ now: day189 });
+    expect(storedIssue(issueId), 'the issue 89 days after the last run that found it').toBeDefined();
+    expect(service.purgeExpiredResolvedIssues({ now: day191 }).issuesDeleted).toBe(1);
+    expect(storedIssue(issueId), 'the issue 91 days after the last run that found it').toBeUndefined();
+  });
+
+  // Defect caught: one mismatch still being found keeps every other settled
+  // issue alive with it, or an explanation whose figures have since changed is
+  // kept as though it still held, so settled issues are never cleared.
+  it('restarts the retention only of the issue a run carries forward, not of others already resolved', async () => {
+    const service = await svc();
+    const adapter = await stub();
+    seed((db) => {
+      insertRecurringDonationSubscription(db, {
+        id: 'rds-still', member_id: MEMBER, stripe_subscription_id: 'sub_still', status: 'active',
+      });
+      insertRecurringDonationSubscription(db, {
+        id: 'rds-moved', member_id: MEMBER, stripe_subscription_id: 'sub_moved', status: 'active',
+      });
+    });
+    adapter.setLedgerSubscription({
+      id: 'sub_moved', customerId: 'cus_moved', status: 'past_due', amountCents: 2500, currency: 'USD',
+    });
+    const found = await service.runReconciliation({ now: NOW });
+    expect(found.raised).toHaveLength(2);
+    const stillFound = found.raised.find((i) => i.issueType === 'subscription_missing_at_provider')!.id;
+    const changedSince = found.raised.find((i) => i.issueType === 'subscription_status_mismatch')!.id;
+    service.resolveIssue({ issueId: stillFound, adminMemberId: ADMIN, notes: 'Left as is.' });
+    service.resolveIssue({ issueId: changedSince, adminMemberId: ADMIN, notes: 'Card being replaced.' });
+
+    // The provider's status moves, so this one comes back as a new issue.
+    adapter.setLedgerSubscription({
+      id: 'sub_moved', customerId: 'cus_moved', status: 'canceled', amountCents: 2500, currency: 'USD',
+    });
+    const later = await service.runReconciliation({ now: daysAfterResolution(stillFound, 80) });
+    expect(later.carriedForward).toEqual([expect.objectContaining({ id: stillFound })]);
+    expect(later.raised).toEqual([expect.objectContaining({ issueType: 'subscription_status_mismatch' })]);
+
+    service.purgeExpiredResolvedIssues({ now: daysAfterResolution(stillFound, 100) });
+    expect(storedIssue(stillFound), 'the issue the run carried forward').toBeDefined();
+    expect(storedIssue(changedSince), 'the resolved issue the run did not carry forward').toBeUndefined();
+    expect(storedIssue(later.raised[0].id), 'the new outstanding issue').toMatchObject({ status: 'outstanding' });
+  });
+
+  // Defect caught: an administrator changes how long settled issues are kept
+  // and nothing changes, or an issue outlives the day its retention ends.
+  it('keeps an issue for the configured number of days, from its resolution and from the last run that found it', async () => {
+    const service = await svc();
+    seed((db) => {
+      insertRecurringDonationSubscription(db, {
+        id: 'rds-configured', member_id: MEMBER, stripe_subscription_id: 'sub_configured', status: 'active',
+      });
+      insertPayment(db, {
+        id: 'pay-configured', member_id: MEMBER, created_at: IN_WINDOW,
+        status: 'succeeded', amount_cents: 4100, stripe_payment_intent_id: 'pi_configured',
+      });
+      insertSystemConfig(db, {
+        config_key: 'reconciliation_expiry_days', value_json: '30',
+        effective_start_at: '2026-01-01T00:00:00.000Z',
+      });
+    });
+    try {
+      const found = await service.runReconciliation({ now: NOW });
+      expect(found.raised).toHaveLength(2);
+      const stillFound = found.raised.find((i) => i.issueType === 'subscription_missing_at_provider')!.id;
+      const foundOnce = found.raised.find((i) => i.paymentId === 'pay-configured')!.id;
+      service.resolveIssue({ issueId: stillFound, adminMemberId: ADMIN, notes: 'Left as is.' });
+      service.resolveIssue({ issueId: foundOnce, adminMemberId: ADMIN, notes: 'Settled by bank transfer.' });
+
+      // The payment is older than the days this run compares, so only the
+      // subscription is found again.
+      const later = await service.runReconciliation({ now: daysAfterResolution(stillFound, 20) });
+      expect(later.carriedForward).toEqual([expect.objectContaining({ id: stillFound })]);
+
+      service.purgeExpiredResolvedIssues({ now: daysAfterResolution(foundOnce, 29) });
+      expect(storedIssue(foundOnce), 'the issue 29 days after its resolution').toBeDefined();
+      const thirtyDays = daysAfterResolution(foundOnce, 30);
+      const lastDay = daysAfterResolution(stillFound, 49);
+      const fiftyDays = daysAfterResolution(stillFound, 50);
+      service.purgeExpiredResolvedIssues({ now: thirtyDays });
+      expect(storedIssue(foundOnce), 'the issue 30 days after its resolution').toBeUndefined();
+
+      service.purgeExpiredResolvedIssues({ now: lastDay });
+      expect(storedIssue(stillFound), 'the issue 29 days after the last run that found it').toBeDefined();
+      service.purgeExpiredResolvedIssues({ now: fiftyDays });
+      expect(storedIssue(stillFound), 'the issue 30 days after the last run that found it').toBeUndefined();
+    } finally {
+      // Settings are only ever added to, so a later row puts the default back
+      // for the cases that follow.
+      seed((db) => insertSystemConfig(db, {
+        config_key: 'reconciliation_expiry_days', value_json: '90',
+        effective_start_at: '2026-01-02T00:00:00.000Z',
+      }));
+    }
   });
 });
 
@@ -2014,7 +2201,7 @@ describe('the digest cadence', () => {
     // rather than exactly eight days on, so the case reads as clearly outside
     // the interval rather than resting on which side of the boundary a
     // same-instant comparison falls.
-    const wellPastTheWindow = new Date('2027-01-01T03:00:00.000Z');
+    const wellPastTheWindow = new Date('2026-09-15T03:00:00.000Z');
     expect(await tickJob('SYS_Reconciliation_Digest', wellPastTheWindow)).toBe(true);
 
     // Each mailing is the digest for the day its run was for, the same clock
@@ -2063,7 +2250,7 @@ describe('purging resolved issues on the daily pass', () => {
     service.resolveIssue({ issueId, adminMemberId: ADMIN, notes: 'Handled with the provider.' });
 
     const { operationsPlatformService } = await import('../../src/services/operationsPlatformService');
-    const pastRetention = new Date('2027-01-01T00:00:00.000Z');
+    const pastRetention = daysAfterResolution(issueId, 180);
     const result = await operationsPlatformService.runReconciliationIssuePurge(pastRetention);
 
     // The breakdown is asserted, not just the total: one number covering two

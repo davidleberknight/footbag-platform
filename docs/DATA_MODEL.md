@@ -570,7 +570,7 @@ strftime('%Y-%m-%dT%H:%M:%fZ', stripe_event.created, 'unixepoch')
 Every `payments.status` change **must** be paired with a `payment_status_transitions` INSERT in the same transaction. The DB does not enforce this pairing; the application must.
 
 #### Reconciliation issues
-`expires_at` is set at INSERT using the `reconciliation_expiry_days` config key: `strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+' || reconciliation_expiry_days || ' days')`. The cleanup job deletes rows WHERE `expires_at <= now AND status = 'resolved'`.
+`expires_at` is set at INSERT using the `reconciliation_expiry_days` config key: `strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+' || reconciliation_expiry_days || ' days')`. It is set again, the same number of days ahead, when the issue is resolved and each time a run carries it forward. The cleanup job deletes rows WHERE `expires_at <= now AND status = 'resolved'`.
 
 The `ux_recon_outstanding_dedup` partial unique index enforces at most one outstanding issue per distinct discrepancy, keyed on `issue_type` plus the three provider references and the local `subscription_record_id`. The references are wrapped in `COALESCE` because SQLite treats NULLs as distinct in a unique index, so a discrepancy carrying no local payment id would otherwise never collide with itself. The local reference is part of the key because one discrepancy class has no provider reference by definition: a recurring checkout that was opened and never resolved carries no subscription, intent or invoice id, which is precisely what the discrepancy says. Without it every such issue collapsed onto one slot, so an outage stranding several members surfaced as a single issue naming one of them. The index is partial on `status = 'outstanding'`, so resolving an issue frees the slot. A discrepancy still present on a later run with the figures it had when resolved is carried forward as a reconciling item, listed on that run's report and the Treasurer's digest with its resolution note, who resolved it and when, and is not raised again; changed figures (amount, currency, local or provider status, provider reference) raise a new issue, and an item the run no longer finds has cleared. This is what makes the reconciliation pass idempotent: a check-then-insert in application code cannot deliver that on its own, because two overlapping runs both read "not present" before either commits.
 
@@ -1798,7 +1798,7 @@ The DB does not CHECK `reason_code` semantics; the application is the primary va
 
 ### APP-018 — Reconciliation issue expiry
 
-**Set `reconciliation_issues.expires_at` at insert using the `reconciliation_expiry_days` config key: `strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+' || reconciliation_expiry_days || ' days')`.** The cleanup job deletes rows WHERE `expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now') AND status = 'resolved'`.
+**Set `reconciliation_issues.expires_at` at insert using the `reconciliation_expiry_days` config key: `strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+' || reconciliation_expiry_days || ' days')`.** Set it again, the same number of days ahead of the current time, when the issue is resolved and each time a run carries it forward. The cleanup job deletes rows WHERE `expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now') AND status = 'resolved'`.
 
 ---
 

@@ -14674,8 +14674,18 @@ export const reconciliationIssues = {
     UPDATE reconciliation_issues
     SET status = 'resolved',
         resolved_at = ?, resolved_by_member_id = ?, resolution_notes = ?,
+        expires_at = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ? AND status = 'outstanding'
+  `); },
+
+  // A resolved issue a run still finds unchanged is still explaining a
+  // difference in the books, so its retention starts again from that run.
+  get restartResolvedExpiry() { return db.prepare(`
+    UPDATE reconciliation_issues
+    SET expires_at = ?,
+        updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ? AND status = 'resolved'
   `); },
 
   get listOutstanding() { return db.prepare(`
