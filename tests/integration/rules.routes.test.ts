@@ -16,6 +16,13 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
+/** The page's own content, without the site header and footer, which link the community forum. */
+function mainOf(html: string): string {
+  const main = html.split('<main')[1]?.split('</main>')[0] ?? '';
+  expect(main).toContain('<h1');
+  return main;
+}
+
 describe('GET /rules', () => {
   it('lists the X-Square rules with internal hrefs', async () => {
     const res = await page('/rules');
@@ -66,7 +73,7 @@ describe('GET /rules/x-square/2-square', () => {
 
   it('contains zero offsite links', async () => {
     const res = await page('/rules/x-square/2-square');
-    expect(res.text).not.toContain('target="_blank"');
+    expect(mainOf(res.text)).not.toContain('target="_blank"');
     expect(res.text).not.toContain('docs.google.com');
   });
 
@@ -118,7 +125,7 @@ describe('GET /rules/golf/footbag-golf', () => {
 
   it('contains zero offsite links', async () => {
     const res = await page('/rules/golf/footbag-golf');
-    expect(res.text).not.toContain('target="_blank"');
+    expect(mainOf(res.text)).not.toContain('target="_blank"');
     expect(res.text).not.toContain('docs.google.com');
     expect(res.text).not.toContain('footbag.org/rules');
   });

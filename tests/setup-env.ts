@@ -51,6 +51,16 @@ if (process.env.FOOTBAG_VITEST_CONFIG_LOADED !== '1') {
 // (single-process runs).
 const workerTag = `${process.pid}-${threadId}`;
 
+// The app judges a scheduled job that has never run by how long the site has
+// been up, which it reads from the process. Every worker shares the process of
+// the whole run, so late in a long run each freshly built app would look hours
+// old and warn that its background worker has stopped. Count from this file's
+// start instead, as a site that has just started does. The clock is captured
+// here so that a file's fake timers cannot replace it.
+const monotonicNs = process.hrtime.bigint.bind(process.hrtime);
+const fileStartedNs = monotonicNs();
+process.uptime = () => Number(monotonicNs() - fileStartedNs) / 1e9;
+
 process.env.PORT                    ??= '3000';
 process.env.NODE_ENV                ??= 'test';
 process.env.LOG_LEVEL               ??= 'error';
