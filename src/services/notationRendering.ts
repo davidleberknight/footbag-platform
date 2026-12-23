@@ -54,12 +54,16 @@ const DIRECTION_TOKENS = new Set([
   'REV', 'REVERSE',
 ]);
 
+// The surface groups follow the IFPA freestyle rules: the normal kicking
+// surfaces (inside, outside, toe, knee) and the clipper are delay surfaces;
+// any other surface is unusual, and a catch on the upper body is unusual
+// and never a delay.
 const DELAY_SURFACE_TOKENS = new Set([
-  'CLIPPER', 'TOE', 'INSIDE', 'HEEL', 'OUTSIDE',
+  'CLIPPER', 'TOE', 'INSIDE', 'KNEE', 'OUTSIDE',
 ]);
 
 const UNUSUAL_SURFACE_TOKENS = new Set([
-  'SOLE', 'KNEE', 'HEAD', 'NECK', 'SHOULDER', 'FOREHEAD', 'CLOUD', 'THIGH', 'PINCHER',
+  'SOLE', 'HEEL', 'HEAD', 'NECK', 'SHOULDER', 'FOREHEAD', 'CLOUD', 'THIGH', 'PINCHER',
 ]);
 
 // ── Static token sets ──────────────────────────────────────────────────────
@@ -164,18 +168,18 @@ const WORD_TOKEN_LABELS: Record<string, string> = {
   // ── Delay surfaces ────────────────────────────────────────────────────
   CLIPPER: 'Clipper, delay surface (foundational stall)',
   TOE:     'Toe (semantic), delay surface',
-  HEEL:    'Heel, delay surface',
+  KNEE:    'Knee, delay surface',
   INSIDE:  'Inside, delay surface',
   OUTSIDE: 'Outside, delay surface',
 
   // ── Unusual surfaces ──────────────────────────────────────────────────
   SOLE:     'Sole, unusual delay surface',
-  KNEE:     'Knee, unusual delay surface',
-  HEAD:     'Head, unusual delay surface',
+  HEEL:     'Heel, unusual delay surface',
+  HEAD:     'Head, unusual surface (upper body)',
   CLOUD:    'Cloud, unusual delay surface (back of shin)',
-  NECK:     'Neck, unusual delay surface',
-  SHOULDER: 'Shoulder, unusual delay surface',
-  FOREHEAD: 'Forehead, unusual delay surface',
+  NECK:     'Neck, unusual surface (upper body)',
+  SHOULDER: 'Shoulder, unusual surface (upper body)',
+  FOREHEAD: 'Forehead, unusual surface (upper body)',
   THIGH:    'Thigh, unusual delay surface (bag held between the thighs)',
   PINCHER:  'Pincher, unusual delay surface (bag held in the crook of the leg)',
 
