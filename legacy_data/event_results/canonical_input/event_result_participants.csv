@@ -8493,15 +8493,16 @@ event_key,discipline_key,placement,participant_order,display_name,person_id,team
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,4,1,Ales Zelinka,f2e73bec-d859-51b9-8312-edb5a473e83e,,
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,5,1,Sunil Jani,8f15594c-f3f9-53d9-bfe5-409e746b7c29,,
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,6,1,Eliot Piltz Galán,1685a8aa-0446-562c-bfe0-186e50c8c93b,,
-2003_eurochamp_frankfurt,open_singles_freestyle_38_player,7,1,Tuan Vu,28565dd0-2196-5404-bf23-6cf0617ce79b,,
+2003_eurochamp_frankfurt,open_singles_freestyle_38_player,7,1,Tu Vu,c50fb80d-aa35-5154-be01-19817c3b84d2,,
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,8,1,Jere Vainikka,ce36ad7d-05ea-5a90-b194-e8683a75d97c,,
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,9,1,Felix Zenger,04a43526-37ba-5ea0-a01c-8e357a694c42,,
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,9,2,Jan Zimmermann,4122d672-aba7-5e34-a94f-df9602413736,,tied_team:2
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,9,3,Tuukka Antikainen,dfd9c592-0f50-582b-8e8c-fcb60d9c2bb8,,tied_team:3
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,9,4,Yves Kreil,b274fbcc-9283-5e2e-9c68-704f3212796e,,tied_team:4
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,13,1,Ondrej Skrabal,73733b5e-6e77-5f59-b29c-e2354619bddb,,
-2003_eurochamp_frankfurt,open_singles_freestyle_38_player,13,2,Samuel Hufschmidt,36d4df82-6354-54fe-b2fe-da3383ca536a,,
-2003_eurochamp_frankfurt,open_singles_freestyle_38_player,13,3,Vesa Ruuskaanen,b6a71d11-bab9-59b1-b716-117ed2dc36c0,,
+2003_eurochamp_frankfurt,open_singles_freestyle_38_player,13,2,Samuel Hufschmidt,36d4df82-6354-54fe-b2fe-da3383ca536a,,tied_team:2
+2003_eurochamp_frankfurt,open_singles_freestyle_38_player,13,3,Vesa Ruuskaanen,b6a71d11-bab9-59b1-b716-117ed2dc36c0,,tied_team:3
+2003_eurochamp_frankfurt,open_singles_freestyle_38_player,13,4,Tuan Vu,28565dd0-2196-5404-bf23-6cf0617ce79b,,tied_team:4
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,17,1,Jan Struz,28ed65ae-ea5e-5e04-bff5-97b8f71e6696,,
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,17,2,Kahu Weber,aa21c1a8-e1ac-5f9e-93e5-b442ac0046c1,,tied_team:2
 2003_eurochamp_frankfurt,open_singles_freestyle_38_player,17,3,Matthias Lino Schmidt,f52e0fe8-4eff-5532-9af4-14124f1e92ee,,tied_team:3
