@@ -54,6 +54,7 @@ VERDICTS_PATH = Path(__file__).parent.parent / "seed" / "clubs_url_verdicts.csv"
 # candidate classifier and the pre-populated-club cutover all read this one file.
 DUPLICATE_OVERRIDES_PATH = Path(__file__).parent.parent / "overrides" / "club_duplicates.csv"
 CANDIDATES_PATH = Path(__file__).parent.parent / "clubs" / "out" / "legacy_club_candidates.csv"
+EVENTS_PATH = Path(__file__).parent.parent / "event_results" / "canonical_input" / "events.csv"
 
 
 def load_junk_keys(path: Path = CANDIDATES_PATH) -> tuple[set[str], bool]:
@@ -154,6 +155,9 @@ def main() -> None:
         "--candidates-csv", default=str(CANDIDATES_PATH),
         help="classifier output naming each club's classification; its junk "
              "cohort is never loaded, whatever the environment asks for")
+    ap.add_argument(
+        "--events-csv", default=str(EVENTS_PATH),
+        help="canonical events file whose host_club text links an event to its club")
     args = ap.parse_args()
 
     refuse_if_deployed_target(args.db)
@@ -317,10 +321,12 @@ def main() -> None:
         print(f"  no hashtag tells this club apart from another in the same place: {line}")
 
     # Resolve events.host_club_id from canonical events.csv host_club text.
-    # Step 08 inserts events with host_club_id=NULL; clubs are in the DB now,
-    # so the FK can be set. Match on normalized club name; unmatched values
-    # (federation hosts NHSA/WFA, hosts not in seed/clubs.csv) stay NULL.
-    events_csv = Path(__file__).parent.parent / "event_results" / "canonical_input" / "events.csv"
+    # Match on normalized club name; unmatched values (federation hosts
+    # NHSA/WFA, hosts not in seed/clubs.csv) stay NULL. The pipeline's host-club
+    # step runs before this in a full build and links an event either to a
+    # club or to its old legacy club record, never both; its decision stands,
+    # so only an event holding neither link is linked here.
+    events_csv = Path(args.events_csv)
     if events_csv.exists():
         def normalize_name(s: str) -> str:
             s = unicodedata.normalize("NFKD", s or "")
@@ -338,6 +344,7 @@ def main() -> None:
             events_rows = list(csv.DictReader(f))
 
         host_matched = 0
+        host_already_linked = 0
         host_unmatched: set[str] = set()
         with con:
             for row in events_rows:
@@ -350,13 +357,19 @@ def main() -> None:
                     continue
                 cur = con.execute(
                     "UPDATE events SET host_club_id = ?, updated_at = ?, updated_by = 'seed' "
-                    "WHERE id = ?",
+                    "WHERE id = ? AND host_club_id IS NULL "
+                    "AND host_legacy_club_candidate_id IS NULL",
                     (club_id, ts, row["event_key"]),
                 )
                 if cur.rowcount:
                     host_matched += 1
+                elif con.execute(
+                    "SELECT 1 FROM events WHERE id = ?", (row["event_key"],)
+                ).fetchone():
+                    host_already_linked += 1
         print(
             f"Resolved host_club_id on {host_matched} events; "
+            f"{host_already_linked} already linked by the host-club step and left as they were; "
             f"{len(host_unmatched)} distinct host_club values unmatched."
         )
     else:
