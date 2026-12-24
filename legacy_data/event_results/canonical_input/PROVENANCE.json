@@ -19,9 +19,9 @@
     "commit": "4f282081"
   },
   "known_stale": {
-    "current_fingerprint": "sha256:6e3330d1c9cfc141bd716764cfc2d7cd4ff5fd5ce3470ff1cc3609d109fdc5db",
-    "acknowledged_at": "2026-12-16",
-    "acknowledged_commit": "6cdc113f",
-    "reason": "refusal-message wording only, naming csv_only instead of the removed mirror modes; no output difference"
+    "current_fingerprint": "sha256:27d00dcbed157c18ddea6abaf29a5cb58ba98a0048eb969f9683b05a69840a2a",
+    "acknowledged_at": "2026-12-23",
+    "acknowledged_commit": "c5bb86630",
+    "reason": "Worlds naming in the remediation pass no longer numbers a name without a number from the year after 2019; the one row it affects, the 2021 online Worlds, is corrected by hand in events.csv to the same result. Earlier gap still open: refusal-message wording only, naming csv_only instead of the removed mirror modes; no output difference"
   }
 }

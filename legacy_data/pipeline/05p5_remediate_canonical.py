@@ -52,8 +52,10 @@ Coverage-flag override:
 
 Worlds normalization (year >= 1985):
   All events identified as the official World Footbag Championships have their
-  event_name set to "{Nth} Annual World Footbag Championships" (N = year - 1979)
-  and event_type set to "worlds".  Detection: event_type already == "worlds", OR
+  event_name set to "{Nth} Annual World Footbag Championships" and event_type set
+  to "worlds".  N is the number the source name carries; only a name without one
+  takes N = year - 1979, and only through 2019 (later numberless events keep their
+  name).  Detection: event_type already == "worlds", OR
   "_worlds" in event_key AND event_name contains a championship-signal substring.
 
 Pre-1985 Worlds corrections (explicit event_key table):
@@ -136,18 +138,25 @@ def _ordinal(n: int) -> str:
 def _worlds_canonical_name(year: int, existing_name: str = "") -> str:
     """Build canonical Worlds display name.
 
-    Prefer the ordinal from the mirror source (e.g. '44th Annual IFPA WORLD ...')
-    over the year-based formula, since the mirror's numbering is authoritative
-    and accounts for skipped years (e.g. 2020 COVID cancellation).
+    The ordinal comes from the mirror source (e.g. '44th Annual IFPA WORLD ...'),
+    since the published numbering is authoritative. A name without one is
+    numbered from the year (1980 = 1st) only through
+    WORLDS_YEAR_NUMBERING_LAST_YEAR, when the championships still ran every
+    year; from 2020 the count no longer follows the year (the 2020 and 2021
+    online championships carried no number, and 2022 was the 41st), so a later
+    numberless name is returned unchanged rather than given a number.
     """
-    # Try to extract the ordinal from the existing mirror name
-    m = re.match(r"(\d+)\s*(st|nd|rd|th)\b", existing_name.strip(), re.IGNORECASE)
+    m = re.match(r"\D*?(\d+)\s*(st|nd|rd|th)\b", existing_name.strip(), re.IGNORECASE)
     if m:
         n = int(m.group(1))
-    else:
-        # Fallback: formula-based (1980 = 1st)
+    elif year <= WORLDS_YEAR_NUMBERING_LAST_YEAR:
         n = year - 1979
+    else:
+        return existing_name
     return f"{_ordinal(n)} Annual World Footbag Championships"
+
+
+WORLDS_YEAR_NUMBERING_LAST_YEAR = 2019
 
 
 # Signals that confirm the event is the official championships (not a warm-up,
@@ -310,7 +319,7 @@ if _coverage_patched:
 # ── Worlds event name / type normalization ────────────────────────────────────
 # For all events year >= 1985 that are identified as the official World Footbag
 # Championships, enforce:
-#   event_name  → "{Nth} Annual World Footbag Championships"  (N = year - 1979)
+#   event_name  → "{Nth} Annual World Footbag Championships"  (N per _worlds_canonical_name)
 #   event_type  → "worlds"
 # 1980–1984 events are left untouched (fragmented / duplicate entries require
 # separate human-reviewed merge work).

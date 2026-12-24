@@ -26,6 +26,7 @@ Usage:
 import csv
 import json
 import os
+import re
 import sys
 import unicodedata
 from collections import Counter, defaultdict
@@ -188,14 +189,18 @@ def _is_worlds(ev: dict) -> bool:
 
 
 # ── Worlds naming normalization (presentation layer only) ──────────────────────
-# Rule: display name = "{N}th Annual World Footbag Championships"
-#       where N = year - 1979.
+# Rule: display name = "{N}th Annual World Footbag Championships".
 # Applied for years ≥ 1985. Pre-1984 has multiple competing org events per year
 # and is left with raw names pending authoritative merge decisions.
 #
-# The year-based formula (N = year - 1979) is intentional: it counts from the
-# first championship year (1980 = 1st) and is year-indexed, not held-count.
-# COVID-skipped years (2020/2021) are absorbed into the number, matching v22.
+# N is the championship number the event's own name already carries, which is
+# the number the organisers published. Only where the name carries none is N
+# derived from the year (1980 = 1st), and only through 2019: the championships
+# ran every year until then, so the year gives the published number. From 2020
+# the count no longer follows the year (the 2020 and 2021 online championships
+# carried no number, and 2022 was the 41st), so an event from 2020 on whose
+# name carries no number keeps its own name rather than being given one.
+WORLDS_YEAR_NUMBERING_LAST_YEAR = 2019
 
 def _ordinal(n: int) -> str:
     """Return ordinal string: 1 → '1st', 2 → '2nd', 3 → '3rd', 4 → '4th', etc."""
@@ -205,15 +210,27 @@ def _ordinal(n: int) -> str:
     return f"{n}{suffix[n % 10]}"
 
 
-def _worlds_display_name(year: int) -> str:
-    """Return normalized worlds event display name for a given year."""
-    n = year - 1979
+def _worlds_display_name(year: int, existing_name: str = "") -> str | None:
+    """Return the normalized worlds display name, or None to keep the existing name.
+
+    The number comes from the existing name when it carries one, else from the
+    year through WORLDS_YEAR_NUMBERING_LAST_YEAR; later events without a number
+    are never given one.
+    """
+    m = re.match(r"\D*?(\d+)\s*(st|nd|rd|th)\b", existing_name.strip(), re.IGNORECASE)
+    if m:
+        n = int(m.group(1))
+    elif year <= WORLDS_YEAR_NUMBERING_LAST_YEAR:
+        n = year - 1979
+    else:
+        return None
     return f"{_ordinal(n)} Annual World Footbag Championships"
 
 
 def _worlds_name_override(ev: dict) -> str | None:
-    """Return normalized display name if this is a worlds event with year ≥ 1984,
-    otherwise None (keep raw name).
+    """Return normalized display name if this is a worlds event after 1984,
+    otherwise None (keep raw name). Also None for a numberless event the
+    year cannot number (see _worlds_display_name).
 
     Post-1997 events with event_type="worlds" are always overridden.
     Pre-1997 events use a name-content guard to exclude false positives where
@@ -231,7 +248,7 @@ def _worlds_name_override(ev: dict) -> str | None:
 
     # Post-1997 standard: event_type == "worlds" is the authoritative signal.
     if etype == "worlds":
-        return _worlds_display_name(year)
+        return _worlds_display_name(year, ev.get("event_name", ""))
 
     # Pre-1997: "worlds" in event_key but event_type is a sport category.
     # Require the event_name to contain a worlds-championship signal to avoid
@@ -245,7 +262,7 @@ def _worlds_name_override(ev: dict) -> str | None:
     )
     if not any(sig in name_lower for sig in _WORLDS_SIGNALS):
         return None
-    return _worlds_display_name(year)
+    return _worlds_display_name(year, ev.get("event_name", ""))
 
 
 # ── Canonical ordering for year/event sheet layout ─────────────────────────────
