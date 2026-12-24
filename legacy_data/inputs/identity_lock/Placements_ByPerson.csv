@@ -1304,16 +1304,16 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1044952105,2003,Open Doubles Net,net,6,team,,2caf7286-2a00-5527-8ec3-313132cf469b|d0fd4b0a-a59e-525d-a918-eefb16c70e80,__NON_PERSON__,Mario Vaillancourt / Martin Graton,mostly_complete,,,
 1044952105,2003,Open Doubles Net,net,7,team,,169a272b-2931-5aa0-a245-cd495ad4891b|c312c02d-8a8c-5c73-8b68-65fc9e3fa453,__NON_PERSON__,Benjamin Rochon / Olivier Tronchon,mostly_complete,,,
 1044952105,2003,Open Doubles Net,net,7,team,,8c9a90bb-d0de-543b-b466-6138cf2bd660|d7ee4909-a76d-5639-aa82-ce4a8a7a53ba,__NON_PERSON__,Stephane Comeau / Alexandre Bélanger,mostly_complete,,,
-1045628278,2003,Intermediate Routines,freestyle,1,team,,74447ea5-f452-5635-91ba-e1236110fd3d|e9640e77-ec4a-5526-addc-91ca3c438c95,__NON_PERSON__,Chad Ellen / Ontario Guelph,complete,,,
+1045628278,2003,Intermediate Routines,freestyle,1,player,74447ea5-f452-5635-91ba-e1236110fd3d,,Chad Ellen,,complete,,chad ellen,
 1045628278,2003,Intermediate Routines,freestyle,2,team,,482c4976-ca91-5ee6-a134-0b36527b581a|664c0e58-39a1-5ea8-8992-405d62fc776d,__NON_PERSON__,Aron Tennant / Nova Scotia Sydney,complete,,,
-1045628278,2003,Intermediate Routines,freestyle,3,team,,1def020d-d02c-5d7a-9744-3b4451c38ee6|e9640e77-ec4a-5526-addc-91ca3c438c95,__NON_PERSON__,Jordan Moir / Ontario Guelph,complete,,,
+1045628278,2003,Intermediate Routines,freestyle,3,player,1def020d-d02c-5d7a-9744-3b4451c38ee6,,Jordan Moir,,complete,,jordan moir,
 1045628278,2003,Intermediate Shred30,freestyle,1,team,,482c4976-ca91-5ee6-a134-0b36527b581a|664c0e58-39a1-5ea8-8992-405d62fc776d,__NON_PERSON__,Aron Tennant / Nova Scotia Sydney,complete,,,
-1045628278,2003,Intermediate Shred30,freestyle,2,team,,8fc2faf7-21e5-501f-94b7-bb5d3f037d01|dedeb265-0b57-5729-89be-8382b2fd4e8b,__NON_PERSON__,Matt Emmings / British Victoria,complete,,,
-1045628278,2003,Intermediate Shred30,freestyle,3,team,,3da8df16-6a2a-5b1b-91db-63bad5d5f474|c9fc7508-8c52-5188-b931-9ca02ee55ddc,__NON_PERSON__,Nick Miller / Pennsylvania Langhorne,complete,,,
-1045628278,2003,Pro Routines,freestyle,1,team,,d0ad2839-ffe6-574b-bc87-c5b9fd6130e2|e1b0b026-9914-5ebb-8321-fe835ac96c25,__NON_PERSON__,Scott Bevier / Ohio Oxford,complete,,,
+1045628278,2003,Intermediate Shred30,freestyle,2,player,8fc2faf7-21e5-501f-94b7-bb5d3f037d01,,Matt Emmings,,complete,,matt emmings,
+1045628278,2003,Intermediate Shred30,freestyle,3,player,c9fc7508-8c52-5188-b931-9ca02ee55ddc,,Nick Miller,,complete,,nick miller,
+1045628278,2003,Pro Routines,freestyle,1,player,e1b0b026-9914-5ebb-8321-fe835ac96c25,,Scott Bevier,,complete,,scott bevier,
 1045628278,2003,Pro Routines,freestyle,2,team,,b31774a3-5b85-5c7d-9ce4-49006b3a6e9d,__NON_PERSON__,Yacine Merzouk / Montreal,complete,,,
 1045628278,2003,Pro Routines,freestyle,3,team,,73f415ee-765e-55ec-bde1-247d6b97eba6,__NON_PERSON__,Ellis Piltz / Montreal,complete,,,
-1045628278,2003,Pro Shred30,freestyle,1,team,,d0ad2839-ffe6-574b-bc87-c5b9fd6130e2|e1b0b026-9914-5ebb-8321-fe835ac96c25,__NON_PERSON__,Scott Bevier / Ohio Oxford,partial,,,
+1045628278,2003,Pro Shred30,freestyle,1,player,e1b0b026-9914-5ebb-8321-fe835ac96c25,,Scott Bevier,,partial,,scott bevier,
 1045628278,2003,Pro Shred30,freestyle,2,team,,d3d62f22-8f55-5ae7-a2a8-57abbb02447d|d33da49d-89e8-52c3-a798-c187789d10f1,__NON_PERSON__,"Jon Schneider / Bridgewater, NJ",unresolved,,,Pro Shred30
 1045628278,2003,Pro Shred30,freestyle,3,team,,0fbc6929-b121-534c-a041-4338c0ad7699|baab18da-920b-51d7-984d-688c23e82219,__NON_PERSON__,Nicholas Laroche / Quebec Montreal,partial,,,
 1046985067,2003,Intermediate Big 3,freestyle,2,player,,,Dan Greer,,unresolved,1,danny greer,Intermediate Big 3
@@ -1665,7 +1665,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1058378281,2003,Women's Doubles,net,1,team,,54e16a85-0204-5ef1-aa92-a09c9af8ae1c|e3000de1-60fa-51e1-bc35-98a860fadd6b,__NON_PERSON__,Tina Lewis / Kelly Kelley,complete,,,
 1058378281,2003,Women's Doubles,net,2,team,,e41184d4-ed7c-53d0-a3be-6b1e92fa5279|ff744d13-860e-5ab6-8920-dac66414b828,__NON_PERSON__,Heather Thomas / Sam Conlon,complete,,,
 1058378281,2003,Women's Freestyle,freestyle,1,player,64ce4eb8-0db7-5f91-9c06-6c504e9cec79,,Monica Sandoval,,complete,,monica sandoval dallas dfc,
-1058378281,2003,Women's Freestyle,freestyle,2,team,,1cbaa989-68df-5416-984a-564f619af31f|a52272a4-d5f3-56b0-b43b-45b2c4c5bfe7,__NON_PERSON__,Jocelyn Sandoval / Dallas DFC,complete,,,
+1058378281,2003,Women's Freestyle,freestyle,2,player,1cbaa989-68df-5416-984a-564f619af31f,,Jocelyn Sandoval,,complete,,jocelyn sandoval,
 1058378281,2003,Women's Golf,golf,1,player,4992549d-1cae-580c-8abe-108185c9f1c0,,Rebecca Hendrix,,complete,,rebecca hendrix,
 1058378281,2003,Women's Singles,net,1,player,54e16a85-0204-5ef1-aa92-a09c9af8ae1c,,Tina Lewis,,complete,True,tina lewis austin,
 1058378281,2003,Women's Singles,net,2,player,e41184d4-ed7c-53d0-a3be-6b1e92fa5279,,Heather Thomas,,complete,,heather thomas,
@@ -3373,11 +3373,10 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1103297805,2005,Sick 1,freestyle,4,player,,,__NON_PERSON__,,sparse,,nonperson,Sick 1
 1103297805,2005,Sick 1,freestyle,5,player,,,__NON_PERSON__,,sparse,,nonperson,Sick 1
 1103297805,2005,Sick 3,freestyle,1,player,,,Zerg,,unresolved,1,zerg,Sick 3
-1103297805,2005,Sick 3,freestyle,1,team,,0ba4e309-ce62-5772-8e2b-468ed11ebc2e,__NON_PERSON__,Zerg / Rip Walk,complete,,,
 1103297805,2005,Sick 3,freestyle,2,player,,,Fcky,,unresolved,1,fcky,Sick 3
 1103297805,2005,Sick 3,freestyle,2,team,,f2deaf94-95e2-5e49-b4f6-dffa48de7e83,__NON_PERSON__,Fcky / Atom Smasher,complete,,,
 1103297805,2005,Sick 3,freestyle,3,player,,,__NON_PERSON__,,complete,True,__non_person__,
-1103297805,2005,Sick 3,freestyle,3,team,,0ba4e309-ce62-5772-8e2b-468ed11ebc2e,__NON_PERSON__,Leuch / Rip Walk,complete,,,
+1103297805,2005,Sick 3,freestyle,3,player,,,Leuch,,unresolved,1,leuch,
 1103297805,2005,Sick 3,freestyle,4,player,,,Leuch,,complete,True,leuch,
 1103297805,2005,Sick 3,freestyle,5,player,,,__NON_PERSON__,,complete,False,g ,
 1103297805,2005,Simple Net,net,1,player,,,__NON_PERSON__,,complete,,poule a,
@@ -3789,7 +3788,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1124840254,2005,Open Shred 30,freestyle,4,player,1bedfc1b-885c-5426-a93f-6fe033fd5f3e,,Erik Chan,,complete,,erik chan,
 1124840254,2005,Open Shred 30,freestyle,5,player,e53e759e-e2e1-589b-a5b2-4c95e89b8e8c,,Rory Dawson,,complete,,rory dawson,
 1124840254,2005,Open Sick 1,freestyle,1,team,,81db1f43-1a66-5a91-ac93-1d1959d185a2|bf5ce745-18b5-50b5-87a5-b2af6ffbf21c,__NON_PERSON__,Byrin Wylie / Atomic Torque,complete,,,
-1124840254,2005,Open Sick 1,freestyle,2,team,,2f6168a6-333e-5cca-bbd2-b3f5dc46a68d|8606f658-92cd-570c-bf5e-2865de4a9b48,__NON_PERSON__,Andrew Grant / Symple Foodprocessor,complete,,,
+1124840254,2005,Open Sick 1,freestyle,2,player,8606f658-92cd-570c-bf5e-2865de4a9b48,,Andrew Grant,,complete,,andrew grant,
 1124840254,2005,Open Sick 1,freestyle,3,team,,96456a6d-5895-58ab-8175-9408424e79d1|fbdcd384-a1c5-5e94-a96d-2d2a1f2f75d5,__NON_PERSON__,Brett Campbell / Beta Fog,complete,,,
 1124840254,2005,Open Sick 1,freestyle,4,team,,2ac386c7-dc56-596b-ab75-8dbeebecbee3|e7710ffb-ec22-5ad4-a408-8d06e11ed595,__NON_PERSON__,Kevin Regamy - Alpha Reactor / Pandemonium,unresolved,,,Open Sick 1
 1124840254,2005,Open Sick 3,freestyle,1,player,bf5ce745-18b5-50b5-87a5-b2af6ffbf21c,,Byrin Wylie,,complete,,byrin wylie,
@@ -6784,7 +6783,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1190256479,2007,Open Singles Routines,freestyle,2,player,16aae952-d265-5e4d-81b8-5474f6c43802,,Jorden Moir,,complete,,jorden moir,
 1190256479,2007,Open Singles Routines,freestyle,3,player,76903021-2004-5979-8c93-8a3489c5c3ef,,Benjamin Kellman,,complete,,benjamin kellman,
 1190256479,2007,Open Singles Routines,freestyle,4,player,2c16c43d-6111-5231-b813-23f20f6ba7a3,,Jonathan Schneider,,complete,,jonathan schneider,
-1191627566,2007,Intermediate Circle,freestyle,1,team,,5b55e85f-27e7-53a1-a74f-bca124b4e93b|abd4dce7-d531-5e84-a02a-483a9d3c00b1,__NON_PERSON__,David B. / New Paltz,complete,,,
+1191627566,2007,Intermediate Circle,freestyle,1,player,,,David B.,,unresolved,1,david b,
 1191627566,2007,Intermediate Circle,freestyle,2,team,,0164716f-40d4-5115-a299-fe1dcd4bedb5|adad3f49-3abd-5a3a-b2f8-f21322a679a1,__NON_PERSON__,Matt B. / Pittsburgh PA,complete,,,
 1191627566,2007,Intermediate Circle,freestyle,3,player,,,"Mathieu Soucy, Montreal",,unresolved,1,"mathieu soucy, montreal",Intermediate circle
 1191627566,2007,Open Circle,freestyle,1,player,16aae952-d265-5e4d-81b8-5474f6c43802,,Jorden Moir,,complete,,jorden moir ontario,
@@ -17805,12 +17804,12 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1417735560,2015,Open Sick 3-Trick,freestyle,10,player,0f60f82c-75c9-552f-b962-5832d5cda779,,Sergio Garcia,,complete,,sergio garcia,
 1417735560,2015,Open Sick Trick,freestyle,1,team,,496f0ff9-0a0a-5012-9424-e700a3ca24d9|fa131c92-3309-5531-bcbe-98bc908fe28d,__NON_PERSON__,Evan Gatesman (USA) / Swirling Double Blender,unresolved,,,Open Sick Trick
 1417735560,2015,Open Sick Trick,freestyle,2,team,,304b24c7-8ea4-5ce6-8343-95ea90db266b|98ce4e04-05ca-56ca-b8c6-83f51c164c89,__NON_PERSON__,Václav Klouda / Symposium Whirr,mostly_complete,,,
-1417735560,2015,Open Sick Trick,freestyle,3,team,,07fcd87a-9614-590a-b2b1-881d4cb31af6|4ad82639-801d-5c4b-aae6-f07e5dfe67d2,__NON_PERSON__,Mariusz Wilk / Alpine Whirlgig,mostly_complete,,,
+1417735560,2015,Open Sick Trick,freestyle,3,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,mostly_complete,,mariusz wilk,
 1417735560,2015,Open Sick Trick,freestyle,4,team,,8e2c07e2-aeb8-5325-be31-ffcc452944ec|d8ae13c1-690c-5f66-9039-a836f6747ce7,__NON_PERSON__,Mikko Lepisto / Blurry Flux,mostly_complete,,,
 1417735560,2015,Open Sick Trick,freestyle,5,team,,a9a2e090-da16-50dd-8b33-52569a6179c0|f4d65667-f58f-5213-a2a3-6b985aa50dc5,__NON_PERSON__,Mathias Blau / Xbody Toe Spikehammer,mostly_complete,,,
 1417735560,2015,Open Sick Trick,freestyle,6,team,,5a720e25-8f35-5be5-adea-896a55dde74b|9c44969b-11e1-5812-8d0e-5e8751a25d09,__NON_PERSON__,Filip Wójcik (Poland) / Mobiusscrew,unresolved,,,Open Sick Trick
-1417735560,2015,Open Sick Trick,freestyle,7,team,,b7d020fd-3376-5224-9aa6-d56ae56ad9cb|ff61e6f1-ddee-5f7d-aa31-7b689d602033,__NON_PERSON__,Taishi Ishida / Alpine Smog,mostly_complete,,,
-1417735560,2015,Open Sick Trick,freestyle,8,team,,7a8314b4-2af9-584d-bd79-4af7a74d9c21|dab6b1fc-0f5c-5d40-88a9-fdb99cc76497,__NON_PERSON__,Jakub Mosciszewski / Phasing Rev,mostly_complete,,,
+1417735560,2015,Open Sick Trick,freestyle,7,player,b7d020fd-3376-5224-9aa6-d56ae56ad9cb,,Taishi Ishida,,mostly_complete,,taishi ishida,
+1417735560,2015,Open Sick Trick,freestyle,8,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,mostly_complete,,jakub mosciszewski,
 1417735560,2015,Open Sick Trick,freestyle,9,team,,b7de2f06-6953-5f76-92c0-c8f2614842b7|23108fcd-d8e3-5d00-bda2-7ef047ccc675,__NON_PERSON__,Wiktor Debski (Poland) / Voodoo,unresolved,,,Open Sick Trick
 1417735560,2015,Open Sick Trick,freestyle,10,team,,09aba052-72b7-5727-9b92-7b1a73a4e0f6|bd97ebe2-5ecd-5854-9d2e-b877a27ac527,__NON_PERSON__,Daryl Genz / Smear with two footbags,mostly_complete,,,
 1417735560,2015,Open Sick Trick,freestyle,11,team,,3e7743ec-8d99-59c2-a7bf-cf55ac0ff5db|4beb2ce2-19e8-5443-9b5b-e221febea787,__NON_PERSON__,Andreas Nawrath / Sailing Mirage,mostly_complete,,,
@@ -17918,7 +17917,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1417735560,2015,Women's Doubles Net,net,7,team,,3541713a-d5a8-5519-8050-70a5c14a2516|d2da3e08-0ffd-5554-b5aa-edee14972150,__NON_PERSON__,Heike Koller / Naama Livny,complete,,,
 1417735560,2015,Women's Shred:30,freestyle,5,player,ec4889ac-d5c0-52a0-aaa7-859e33108c5b,,Chrissy Fryer,,complete,,chrissy fryer,
 1417735560,2015,Women's Shred:30,freestyle,6,player,a6500854-2f53-5a6f-b63f-a3c072838ebd,,Caroline Birch,,complete,,caroline birch,
-1417735560,2015,Women's Sick Trick,freestyle,1,team,,205ca842-1055-506b-8c48-118afc6ae681|bc2d057c-f74b-54bd-accd-78440b84214d,__NON_PERSON__,Verena Lenneis / Food Processor,complete,,,
+1417735560,2015,Women's Sick Trick,freestyle,1,player,205ca842-1055-506b-8c48-118afc6ae681,,Verena Lenneis,,complete,,verena lenneis,
 1417735560,2015,Women's Sick Trick,freestyle,2,team,,6d92df68-6db3-56cf-980f-4a36a11389ea|c9d30825-ee1d-52fa-8992-25c3ab7d8fd4,__NON_PERSON__,Paloma Mayo / Whirling Swirl,complete,,,
 1417735560,2015,Women's Singles Net,net,1,player,1dc7bf3f-8a4d-57b0-912b-b6626fb29cfb,,Piia Tantarimäki,,complete,,piia tantarimaki,
 1417735560,2015,Women's Singles Net,net,2,player,40a3babb-8d9d-522c-8cbf-9f221bbc5903,,Marilyn Demuy,,complete,,marilyn demuy,
