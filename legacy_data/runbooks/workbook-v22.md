@@ -9,8 +9,6 @@ Use this runbook when:
 Do NOT use this runbook for:
 - Canonical data changes (use `complete-pipeline` instead)
 - Community format workbook (`build_workbook_community.py` — v13 lineage; separate builder)
-- Platform/DB export (see CLAUDE.md "Platform / DB Export" section)
-
 ---
 
 ## Builder

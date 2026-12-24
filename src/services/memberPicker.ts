@@ -121,6 +121,8 @@ export interface MemberPickerView {
   changeValue: string;
   /** A Remove control beside the chosen member, clearing the choice; shown only where the form allows none. */
   canRemove: boolean;
+  /** "Remove", or what clearing the choice means on this form. */
+  removeLabel: string;
   removeValue: string;
   searchValue: string;
   searchLabel: string;
@@ -165,6 +167,7 @@ export interface MemberPickerInput {
    * be removed. The page's service resolves a `remove` intent to no choice.
    */
   canRemove?: boolean;
+  removeLabel?: string;
 }
 
 /** A picker choosing a record that is not a member: rows carry the record's own id. */
@@ -221,6 +224,7 @@ function buildPicker<T extends { displayName: string; location: string | null }>
     openValue: `open:${input.fieldKey}`,
     changeValue: `change:${input.fieldKey}`,
     canRemove: (input.canRemove ?? false) && !completes && chosen !== null,
+    removeLabel: input.removeLabel ?? 'Remove',
     removeValue: `remove:${input.fieldKey}`,
     searchValue: `search:${input.fieldKey}`,
     searchLabel: input.searchLabel,

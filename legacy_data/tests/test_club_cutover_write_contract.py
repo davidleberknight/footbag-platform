@@ -95,13 +95,14 @@ def test_phase_h_names_both_artifacts_for_every_mutating_loader(script: str) -> 
 
 # The local rebuild is the second orchestrator of these loaders, and the one
 # that would have gone quiet: it runs on every developer machine and in the
-# database-load gate, and three of the four are invoked from it. A rebuild that
-# skipped the flag would produce a database with no club links, no bootstrap
-# leaders and no leader signals, and say nothing about it.
+# database-load gate, and all four are invoked from it. A rebuild that skipped
+# the flag would produce a database with no club links, no bootstrap leaders, no
+# leader signals and no event hosts, and say nothing about it.
 REBUILD_LOADERS = (
     "06_cutover_pre_populated_clubs.py",
     "07_load_bootstrap_leaders.py",
     "07a_load_bootstrap_leader_signals.py",
+    "08_resolve_event_host_clubs.py",
 )
 
 

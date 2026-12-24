@@ -252,6 +252,9 @@ describe('editing an operator', () => {
     expect(JSON.parse(fs.readFileSync(saveFile('paradox'), 'utf8'))).toMatchObject({ slug: 'paradox', definition: edited });
     expect(audits('paradox', 'freestyle.operator.updated')).toBe(1);
     expect(onlyAuditFields('paradox', 'freestyle.operator.updated')).toEqual(['definition']);
+    const kept = query<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = 'paradox' AND action_type = 'freestyle.operator.updated'")!;
+    expect(JSON.parse(kept.metadata_json).changes).toEqual({ definition: { before: before.definition, after: edited } });
 
     const escaped = Handlebars.escapeExpression(edited);
     expect((await get('/freestyle/operators')).text).toContain(escaped);

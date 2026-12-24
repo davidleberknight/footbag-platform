@@ -3341,7 +3341,7 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
    than pushing the page sideways. */
 .broadcast-body {
   white-space: pre-wrap;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   margin: 0;
   font-family: var(--font-body);
 }

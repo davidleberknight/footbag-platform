@@ -15,5 +15,6 @@
 
 ## Rules
 - Never fix at output level
-- Always fix at source (parser / override / identity)
+- Always fix at source: results and players in `event_results/canonical_input/`, clubs in
+  `seed/`, aliases in `overrides/person_aliases.csv`
 - Prefer smallest possible change

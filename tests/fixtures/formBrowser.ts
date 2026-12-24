@@ -63,7 +63,9 @@ export function formsOn(html: string): Form[] {
         const type = tag === 'button' ? 'submit' : (a.type ?? 'text');
         const ticks = type === 'radio' || type === 'checkbox';
         fields.push({
-          ...base, type, value: a.value ?? (ticks ? 'on' : ''), offered: [],
+          // A date box holds only a whole date; a browser blanks anything else.
+          ...base, type, offered: [],
+          value: type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(a.value ?? '') ? '' : a.value ?? (ticks ? 'on' : ''),
           on: ticks ? 'checked' in a : type !== 'submit',
         });
       }

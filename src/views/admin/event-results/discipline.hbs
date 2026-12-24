@@ -30,8 +30,9 @@
         </select>
       </div>
       <div class="form-field">
-        <label for="ed_reason">Reason (required)</label>
-        <input type="text" id="ed_reason" name="reason" maxlength="500" required />
+        <label for="ed_reason">Published evidence (required)</label>
+        <input type="text" id="ed_reason" name="reason" value="{{content.reason}}" maxlength="500" required aria-describedby="ed_reason_help" />
+        <small class="form-hint" id="ed_reason_help">{{content.evidenceHelp}}</small>
       </div>
       <button type="submit" class="btn btn-primary">Review the Correction</button>
     </form>

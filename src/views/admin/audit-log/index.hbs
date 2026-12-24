@@ -10,6 +10,7 @@
   <form method="GET" action="/admin/audit-log" class="mb-6">
     <p>
       <label>Member name or login email <input type="text" name="member" value="{{content.filters.member}}"></label>
+      <label>Actor name or login email <input type="text" name="q" value="{{content.filters.actor}}"></label>
       <label>Entity type <input type="text" name="entityType" value="{{content.filters.entityType}}"></label>
       <label>Entity id <input type="text" name="entityId" value="{{content.filters.entityId}}"></label>
       <label>Action type <input type="text" name="actionType" value="{{content.filters.actionType}}"></label>
@@ -34,6 +35,10 @@
       <label>From <input type="date" name="from" value="{{content.filters.fromDate}}"></label>
       <label>To <input type="date" name="to" value="{{content.filters.toDate}}"></label>
       <label><input type="checkbox" name="self" value="1"{{#if content.filters.selfActionOnly}} checked{{/if}}> Self-actions only</label>    </p>
+    {{!-- Which dates the page filled in itself, so a person or entity typed next
+          is looked up across every date rather than in that window. --}}
+    {{#if content.filters.filledFrom}}<input type="hidden" name="filled_from" value="{{content.filters.filledFrom}}">{{/if}}
+    {{#if content.filters.filledTo}}<input type="hidden" name="filled_to" value="{{content.filters.filledTo}}">{{/if}}
     <p>
       <button type="submit" class="btn btn-primary">Apply Filters</button>
       <a href="/admin/audit-log" class="btn btn-outline">Clear</a>
@@ -57,7 +62,18 @@
         &middot; on {{#if entityHref}}<a href="{{entityHref}}">{{entityLabel}}</a>{{else}}{{entityLabel}}{{/if}}
       </p>
       {{#if reasonText}}<p>Reason: {{reasonText}}</p>{{/if}}
-      {{#if metadataPreview}}<p class="card-meta">{{metadataPreview}}</p>{{/if}}
+      {{#if detailsText}}<p class="card-meta">{{detailsText}}</p>{{/if}}
+      {{#if hasValueChanges}}
+        <details>
+          <summary>Show Old and New Values</summary>
+          <dl class="trick-structural-facts-list">
+            {{#each valueChanges}}
+              <dt>{{field}}, old</dt><dd class="broadcast-body">{{before}}</dd>
+              <dt>{{field}}, new</dt><dd class="broadcast-body">{{after}}</dd>
+            {{/each}}
+          </dl>
+        </details>
+      {{/if}}
     </div>
   {{/each}}
 

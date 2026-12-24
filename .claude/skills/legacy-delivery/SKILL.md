@@ -1,14 +1,14 @@
 ---
 name: legacy-delivery
-description: Process a legacy footbag.org database delivery from the legacy webmaster's repository end to end (refresh, publish, re-audit, re-fit, member-load rehearsal with the final-load gate), settling every finding from the sources and asking the maintainer only genuine person or club judgements. Use when a new delivery is pulled, and at the cutover final refresh. Not for the mirror or freestyle pipelines.
+description: Process a legacy footbag.org database delivery from the legacy webmaster's repository end to end (refresh, publish, re-audit, re-fit, member-load rehearsal with the final-load gate), settling every finding from the sources and asking the maintainer only genuine person or club judgements. Use when a new delivery is pulled, and at the cutover final refresh. Not for the historical or freestyle pipelines.
 disable-model-invocation: true
 ---
 
 # Legacy delivery
 
 The authority order is root `CLAUDE.md`; questions follow `.claude/rules/asking.md`.
-Two inputs, never mixed: the legacy database dump (this skill) and the mirror (the
-historical pipeline). They meet only where member accounts link to people.
+Two inputs, never mixed: the legacy database dump (this skill) and the committed
+historical CSVs (the historical pipeline). They meet only where member accounts link to people.
 
 ## Run
 
@@ -17,13 +17,14 @@ historical pipeline). They meet only where member accounts link to people.
    in the background, logging to the scratchpad (the freeze date at cutover; the
    last publish's date in a rehearsal). It refreshes twice, publishes, runs the
    pre-build audit and the member-load rehearsal with the final-load gate, re-fits
-   the rulings, and prints what is left.
+   the rulings, and prints what is left. The rehearsal replaces the dev database, so
+   ask the maintainer before starting it.
 2. Settle each finding below, record it in its durable home, and re-run until it
    prints nothing left. Then the staging deploy, then the tracker comments.
 
 ## Settle from the sources, never ask
 
-- Curated data outranks the dump: check the identity-lock files, the person-alias
+- Curated data outranks the dump: check `canonical_input/persons.csv`, the person-alias
   overrides, the held-decisions ledger and the existing rulings first.
 - Removed tables or rows: footbag-ops history keeps them; report, and draft a
   question for the webmaster.
@@ -60,8 +61,8 @@ recommended ruling. Never bare ids.
 ## Durable homes
 
 Rulings: `private_data/stage_a_overrides/*.csv`. Figures:
-`legacy-publish/audit/audited_figures.json`. Verified account links:
-`legacy_data/inputs/identity_lock/member_id_supplement.csv`. Nothing settled lives
+`legacy-publish/audit/audited_figures.json`. Verified account links: the `member_id`
+column of `legacy_data/event_results/canonical_input/persons.csv`. Nothing settled lives
 only under the git-ignored `out/`. Git writes are the maintainer's.
 
 ## Stop when

@@ -17,6 +17,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as path from 'node:path';
 import { runPersonaCommand } from '../fixtures/personaCommand';
+import { seedEmailTemplates } from '../fixtures/testDb';
 const PRIOR_FOOTBAG_ENV = process.env.FOOTBAG_ENV;
 process.env.FOOTBAG_ENV = process.env.FOOTBAG_ENV ?? 'development';
 
@@ -62,6 +63,7 @@ describe('persona refresh command line', () => {
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
     db.exec(schema);
+    seedEmailTemplates(db);
     db.close();
 
     // Seed the catalog, then add a persona under a slug the catalog does not

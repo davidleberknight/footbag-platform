@@ -355,7 +355,7 @@ function ownWork(claims: { claimedByYou: number; heldByOthers: number }): Dashbo
  * and it teaches them to skip the block, which is the block they most need to
  * read on the day one of those figures is not a zero. So a figure appears here
  * only when it is the exception: mail that stopped going out, messages that
- * gave up, alarms nobody has answered.
+ * gave up or are held for a person to judge, alarms nobody has answered.
  */
 function systemStatus(
   health: ReturnType<typeof systemHealthService.getHealthBadges>,
@@ -366,6 +366,9 @@ function systemStatus(
   if (health.sendingPaused) facts.push({ label: 'Email sending', value: 'Paused' });
   if (health.deadLetterCount > 0) {
     facts.push({ label: 'Dead-lettered mail', value: String(health.deadLetterCount) });
+  }
+  if (health.manualReviewCount > 0) {
+    facts.push({ label: 'Mail held for manual review', value: String(health.manualReviewCount) });
   }
   if (health.activeAlarmCount > 0) {
     facts.push({ label: 'Unacknowledged alarms', value: String(health.activeAlarmCount) });

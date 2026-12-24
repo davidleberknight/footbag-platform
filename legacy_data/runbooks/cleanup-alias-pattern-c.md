@@ -37,6 +37,8 @@ Fix alias data safely without introducing new inconsistencies.
 1. Identify failing cases
 ```bash
 python3 legacy_data/pipeline/qc/check_alias_duplicate_persons.py
+```
+
 4. Apply minimal safe fixes
 - retarget only exact canonical matches
 - do not guess ambiguous mappings
@@ -95,7 +97,7 @@ sides are canonical rows carried by the identity lock.
   next run. One alias row pointing the stub's spelling at the canonical person suppresses
   it three steps upstream: the provisional master build never mints it, the reconciler
   routes it to the canonical person, and the persons-master build drops it again as
-  defence in depth. Re-run the provisional and persons phases plus the enrichment load,
+  defence in depth. Rebuild with `./run_dev.sh --from-csv`,
   and the stub is gone at source.
 
 - **A canonical row generated from the result stream.** Edit `canonical_input/persons.csv`
@@ -109,10 +111,6 @@ neither leaves the audit trail a patch tool does.
 
 ## HoF-only stub rows
 
-When a Hall-of-Fame honoree has no competition placements, add a PT stub via
-`tools/patch_pt_v{N}_add_hof_only_stubs.py`: `effective_person_id` is a stable
-UUID5 from the alias-resolver name normalization, or the pre-filled pid from
-`hof.csv` when present; `source = patch_v{N}:hof_only_stub`;
-`player_names_seen` = the canonical display; remaining columns empty. No
-placements changes and no alias rows in the same batch, unless correcting an
-identity collision.
+When a Hall-of-Fame honoree has no competition placements, add their row by hand to
+`event_results/canonical_input/persons.csv`, using the person id from `hof.csv`
+when it has one. A stub added to the identity lock reaches no database.

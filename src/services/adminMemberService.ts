@@ -4,8 +4,9 @@
  * Owns the member lookup, the per-member record, and the confirmation
  * view-models for every correction reached from that record. Writes nothing
  * itself: each correction is resolved and validated here, previewed with
- * nothing written, and committed by the service that owns the data. The name
- * correction goes to IdentityAccessService, the tier change and the honor and
+ * nothing written, and committed by the service that owns the data. The name,
+ * the profile URL, the login email and the undoing of a wrong claim go to
+ * IdentityAccessService, the tier change and the honor and
  * governance flags to MembershipTieringService, the Active Player expiry to
  * ActivePlayerService, the profile-picture removal to MediaModerationService,
  * which owns every takedown whether or not a report led to it, and the deletion
@@ -112,7 +113,11 @@ export type CorrectionOutcome =
   | 'account_not_restricted'
   | 'discipline_recorded'
   | 'member_expelled'
-  | 'member_expelled_storage_failed';
+  | 'member_expelled_storage_failed'
+  | 'login_email_replaced'
+  | 'login_email_unchanged'
+  | 'claim_undone'
+  | 'claim_nothing_to_undo';
 
 // Each outcome carries its tone. A correction that landed and a correction that
 // found nothing to change are different events, and painting both of them, plus
@@ -163,6 +168,12 @@ const OUTCOME_NOTICE: Record<CorrectionOutcome, [OutcomeTone, string]> = {
     ['ok', 'The expulsion is recorded. The account is deleted, its email address cannot register again, and the member has been emailed the decision.'],
   member_expelled_storage_failed:
     ['no', "The expulsion is recorded, the account is restricted and its email address barred, but some of the member's media could not be removed from storage, so the account is not deleted yet. Record the same decision again to finish."],
+  login_email_replaced:
+    ['ok', 'The login email has been changed. The member is logged out everywhere, and both addresses have been emailed.'],
+  login_email_unchanged: ['info', 'That is the login email the account already had, so nothing changed.'],
+  claim_undone:
+    ['ok', 'The claim has been undone, and the member has been emailed your reason. The records can be claimed or linked again.'],
+  claim_nothing_to_undo: ['info', 'This member holds no claimed record, so nothing changed.'],
   avatar_already_removed: ['info', 'That picture has already been taken down.'],
   avatar_removed_storage_pending:
     ['ok', 'The profile picture has been removed and the member has been told. Its stored files could not be deleted and the failure is logged for an operator; the member\'s next upload writes over them.'],
@@ -310,7 +321,7 @@ interface FactRow {
 /** The record's correction forms that carry typed fields, by the action each posts. */
 export type MemberCorrectionForm =
   | 'name' | 'slug' | 'tier' | 'activePlayer' | 'profile' | 'avatar' | 'bio' | 'delete'
-  | 'restrict' | 'lift' | 'discipline';
+  | 'restrict' | 'lift' | 'discipline' | 'loginEmail' | 'claimUndo';
 
 /**
  * A refused correction, handed back to the record so the form the
@@ -353,7 +364,14 @@ export interface AdminMemberRecordContent {
     slug: string;
     tierOptions: TierOption[];
     activePlayerExpiryDate: string;
+    /** Blank until a refusal hands back what was typed: the current address
+     *  stands under Contact, and a prefilled box invites a slip. */
+    loginEmail: string;
   };
+  /** False where nobody can log in: a deceased, deleted, erased or platform account. */
+  canChangeLoginEmail: boolean;
+  loginEmailAction: string;
+  claimUndoAction: string;
   /**
    * The member's current profile details, so the correction form opens on what
    * the record holds rather than on blanks that would wipe it.
@@ -794,6 +812,7 @@ const PROFILE_FIELD_LABEL: Record<string, string> = {
   city: 'City',
   region: 'Region',
   country: 'Country',
+  recordCountry: 'Country on the competition record',
   phone: 'Phone',
   whatsapp: 'WhatsApp',
   birthDate: 'Date of birth',
@@ -1170,7 +1189,8 @@ export const adminMemberService = {
           headsUp: [
             'Every correction except marking someone deceased takes a reason.',
             'Every correction is recorded in the member\'s audit history.',
-            'Correcting the name, profile address, tier, Active Player standing or profile, or removing the profile photo, emails the member, and the email includes the reason you give.',
+            'Correcting the name, profile address, tier, Active Player standing or profile, undoing a claim, or removing the profile photo, emails the member, and the email includes the reason you give.',
+            'Changing the login email logs the member out everywhere and emails both addresses, without your reason.',
             'Removing a profile photo deletes the files for good.',
             'Deleting an account is permanent: their media goes at once, and the member is emailed your reason.',
             'Restricting an account signs the member out at once and emails them your reason. Record a suspension or expulsion only once the IFPA board has decided it.',
@@ -1259,7 +1279,12 @@ export const adminMemberService = {
             ? tierOptionsFor(tier.tier_status).map((o) => ({ ...o, selected: o.value === refusal.values['tier'] }))
             : tierOptionsFor(tier.tier_status),
           activePlayerExpiryDate: kept('activePlayer', 'expires_on', expiresAt ? expiresAt.slice(0, 10) : ''),
+          loginEmail:  kept('loginEmail', 'login_email', ''),
         },
+        canChangeLoginEmail: row.is_system === 0 && row.is_deceased === 0
+          && !row.deleted_at && !row.personal_data_purged_at,
+        loginEmailAction:   `/admin/members/${row.id}/login-email`,
+        claimUndoAction:    `/admin/members/${row.id}/claim/undo`,
         nameAction:         `/admin/members/${row.id}/name`,
         slugAction:         `/admin/members/${row.id}/slug`,
         tierAction:         `/admin/members/${row.id}/tier`,
@@ -1334,6 +1359,8 @@ export const adminMemberService = {
           restrict:     kept('restrict', 'reason', ''),
           lift:         kept('lift', 'reason', ''),
           discipline:   kept('discipline', 'reason', ''),
+          loginEmail:   kept('loginEmail', 'reason', ''),
+          claimUndo:    kept('claimUndo', 'reason', ''),
         },
       },
     };
@@ -1360,6 +1387,7 @@ export const adminMemberService = {
       { label: 'Family name', before: displayOrDash(row.family_name), after: displayOrDash(preview.familyName) },
       { label: 'Display name', before: row.display_name, after: preview.displayName },
       { label: 'Recorded legal name', before: displayOrDash(row.real_name), after: preview.realName },
+      ...preview.recordLines,
     ].filter((c) => c.before !== c.after);
 
     return confirmEnvelope('Confirm: Correct the Member Name', {
@@ -1367,7 +1395,8 @@ export const adminMemberService = {
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
       summary: 'The corrected name is held to every rule a name is held to at registration. '
-        + "The member's profile URL, their provenance tags, and their galleries are untouched.",
+        + "The member's profile URL, their provenance tags, and their galleries are untouched. "
+        + 'Their old competition record, and the results that carried the old name, change to match the display name.',
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'These are the names the record already holds. Nothing would change.',
@@ -1394,6 +1423,91 @@ export const adminMemberService = {
     const reason = requireReason(rawReason);
     const result = identityAccessService.correctMemberNames(actorId, memberId, input, reason);
     return result.status === 'corrected' ? 'name_corrected' : 'name_unchanged';
+  },
+
+  /** Preview a new login email, run through every check the commit runs. Nothing is written. */
+  previewLoginEmailChange(
+    actorId: string, memberId: string, rawEmail: string, rawReason: string,
+  ): PageViewModel<AdminMemberConfirmContent> {
+    const row = readMember(memberId);
+    const change = identityAccessService.previewLoginEmail(actorId, row.id, rawEmail);
+    const reason = requireReason(rawReason);
+    return confirmEnvelope('Confirm: Change the Login Email', {
+      memberId:    row.id,
+      displayName: row.display_name,
+      slugLabel:   displayOrDash(row.slug),
+      summary: 'The member is logged out everywhere, and any unused password reset link stops working. '
+        + 'Both addresses are emailed. The member gets back in by choosing Forgot Password with the new address.',
+      changes: change.unchanged
+        ? []
+        : [{ label: 'Login email', before: displayOrDash(change.before), after: change.after }],
+      hasChanges:      !change.unchanged,
+      noChangeMessage: change.unchanged ? 'This is the login email the account already has. Nothing would change.' : null,
+      caution: 'Whoever controls the new address controls the account. Check who is asking before you go on.',
+      reason,
+      hiddenFields: [
+        { name: 'login_email', value: change.after },
+        { name: 'reason',      value: reason },
+      ],
+      confirmAction: `/admin/members/${row.id}/login-email/confirm`,
+      confirmLabel:  'Yes, Change the Login Email',
+      cancelHref:    recordHref(row.id),
+    });
+  },
+
+  /** Commit a new login email. Re-resolves and re-validates before writing. */
+  applyLoginEmailChange(actorId: string, memberId: string, rawEmail: string, rawReason: string): CorrectionOutcome {
+    const row = readMember(memberId);
+    const result = identityAccessService.replaceLoginEmail(actorId, row.id, rawEmail, requireReason(rawReason));
+    return result.status === 'already_held' ? 'login_email_unchanged' : 'login_email_replaced';
+  },
+
+  /**
+   * Preview undoing the claims a member confirmed: what goes is read from the
+   * undo itself, rehearsed and rolled back. Nothing is written.
+   */
+  previewClaimUndo(actorId: string, memberId: string, rawReason: string): PageViewModel<AdminMemberConfirmContent> {
+    const row = readMember(memberId);
+    const reason = requireReason(rawReason);
+    const effects = identityAccessService.previewClaimUndo(actorId, row.id, reason);
+    const changes: ChangeRow[] = [];
+    if (effects) {
+      const gone = (label: string, before: string, after = 'None'): void => { changes.push({ label, before, after }); };
+      if (effects.removesAccountId) gone('Old footbag.org account', effects.removesAccountId);
+      if (effects.removesRecordName) gone('Competition record', effects.removesRecordName);
+      if (effects.removesTierGrant) gone('Membership tier', TIER_LABEL[effects.tierBefore], TIER_LABEL[effects.tierAfter]);
+      if (effects.removesHof) gone('Hall of Fame', 'Yes', 'No');
+      if (effects.removesBap) gone('Big Add Posse', 'Yes', 'No');
+      if (effects.clearsRecordDeceasedMark) gone('Deceased mark on the competition record', 'Yes', 'No');
+      if (effects.clearedFields.length > 0) {
+        gone('Details the claim filled in', effects.clearedFields.join(', '), 'Cleared');
+      }
+      if (effects.restoresFirstCompetitionYear) {
+        gone('First competition year', 'From the claimed record', 'The one the member entered');
+      }
+    }
+    return confirmEnvelope('Confirm: Undo a Claim', {
+      memberId:    row.id,
+      displayName: row.display_name,
+      slugLabel:   displayOrDash(row.slug),
+      summary: 'Every record this member claimed is taken off their account and can be claimed or linked again. '
+        + 'They stay a member, and the details they entered themselves stay as they are. They are emailed your reason.',
+      changes,
+      hasChanges:      changes.length > 0,
+      noChangeMessage: changes.length > 0 ? null : 'This member holds no claimed record. Nothing would change.',
+      reason,
+      hiddenFields:  [{ name: 'reason', value: reason }],
+      confirmAction: `/admin/members/${row.id}/claim/undo/confirm`,
+      confirmLabel:  'Yes, Undo the Claim',
+      cancelHref:    recordHref(row.id),
+    });
+  },
+
+  /** Commit the undo through the service that owns every claim. */
+  applyClaimUndo(actorId: string, memberId: string, rawReason: string): CorrectionOutcome {
+    const row = readMember(memberId);
+    const result = identityAccessService.undoClaim(actorId, row.id, requireReason(rawReason));
+    return result.status === 'already_held' ? 'claim_nothing_to_undo' : 'claim_undone';
   },
 
   /** Preview a tier change. Nothing is written. */

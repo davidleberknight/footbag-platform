@@ -225,7 +225,9 @@
  * Side effects:
  *   - audit_entries append per upload or gallery mutation (an item edit names
  *     only the fields that differ, and a save that changes nothing writes
- *     nothing), including
+ *     nothing; a curated item or gallery carries each value before and after,
+ *     and its deletion keeps the text, tags and source, while a member's edit
+ *     of their own keeps no values), including
  *     `media.member_gallery_moderated` when an administrator acts on a gallery
  *     another member owns
  *   - outbox enqueue of the gallery owner's notice on that moderation, inside
@@ -300,6 +302,7 @@ import { getMediaJobService, isAbandonedUpload, type MediaJobState } from './med
 import { getTranscodeDispatchClient, TranscodeDispatchError } from './transcodeDispatchClient';
 import { hasTier1Benefits } from './tierPredicates';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
+import { AuditChanges } from '../lib/auditChanges';
 import { runSqliteRead } from './sqliteRetry';
 import {
   hashtagDiscoveryService,
@@ -1215,6 +1218,16 @@ function changedMediaFields(
     tags,
     externalUrl: edit.externalUrl !== undefined && edit.externalUrl !== row.external_url,
   };
+}
+
+/** An item's tags as shown, sorted, for the audit entry of an edit or a removal. */
+function mediaTagDisplays(mediaId: string): string[] {
+  return queryCuratorMediaTags([mediaId]).map((r) => r.tag_display).sort();
+}
+
+/** The tags an edit leaves on a curated item, whose own marker is never typed. */
+function withCuratedTag(tags: readonly string[]): string[] {
+  return [...new Set([CURATED_TAG, ...tags])].sort();
 }
 
 /**
@@ -2666,6 +2679,18 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       // Saving the form as it was opened is a success that changes nothing.
       if (!Object.values(changed).some(Boolean)) return { mediaId: input.mediaId, updatedAt: now };
 
+      const auditChanges = new AuditChanges();
+      if (changed.caption) auditChanges.note('caption', row.caption, input.caption);
+      if (changed.tags) {
+        auditChanges.note('tags', mediaTagDisplays(input.mediaId), withCuratedTag(input.tags ?? []));
+      }
+      if (changed.externalUrl) auditChanges.note('externalUrl', row.external_url, normalizedExternalUrlEdit);
+      if (changed.sourceId) auditChanges.note('sourceId', row.source_id, input.sourceId);
+      if (input.startSeconds !== undefined) auditChanges.note('startSeconds', row.start_seconds, input.startSeconds);
+      if (input.endSeconds !== undefined) auditChanges.note('endSeconds', row.end_seconds, input.endSeconds);
+      if (changed.thumbnailUrl) auditChanges.note('thumbnailUrl', row.thumbnail_url, input.thumbnailUrl);
+      const changes = auditChanges.forAudit();
+
       // Where the authoring tree is writable, it is the source of truth: rewrite
       // the JSON first, then update the DB inline so the list view reflects the
       // change without waiting for the next seeder run. Where it is not writable
@@ -2789,7 +2814,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
             sourceIdChanged: changed.sourceId,
             clipRangeChanged: changed.clipRange,
             thumbnailUrlChanged: changed.thumbnailUrl,
-            ...(changed.tags && { tags: input.tags }),
+            changes,
           },
         });
       });
@@ -2844,7 +2869,8 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         }
       }
 
-      const deletedTagIds = (tagStats.listTagIdsByMediaId.all(input.mediaId) as { tag_id: string }[]).map(r => r.tag_id);
+      const deletedTags = mediaTagDisplays(input.mediaId);
+      const deletedTagIds =(tagStats.listTagIdsByMediaId.all(input.mediaId) as { tag_id: string }[]).map(r => r.tag_id);
 
       transaction(() => {
         mediaTagsDb.deleteMediaTagsByMediaId.run(input.mediaId);
@@ -2864,6 +2890,16 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
             sourceFilename: row.source_filename,
             videoPlatform: row.video_platform,
             videoUrl: row.video_url,
+            // The words and facts about the item; the file itself is not kept.
+            changes: new AuditChanges()
+              .note('caption', row.caption, null)
+              .note('tags', deletedTags, null)
+              .note('externalUrl', row.external_url, null)
+              .note('sourceId', row.source_id, null)
+              .note('startSeconds', row.start_seconds, null)
+              .note('endSeconds', row.end_seconds, null)
+              .note('thumbnailUrl', row.thumbnail_url, null)
+              .forAudit(),
           },
         });
       });
@@ -3323,9 +3359,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
 
       // The tag sets and the external links are rewritten delete-then-insert,
       // so their prior values have to be read before the rewrite runs or they
-      // are gone by the time anything could record them. Only the moderation
-      // door needs them, and only it pays for the reads.
-      const changed = isModeration
+      // are gone by the time anything could record them. A member's edit of
+      // their own gallery records no values, so it skips the reads.
+      const changed = isModeration || existing.is_system === 1
         ? galleryChangesFor(galleryId, existing, validated)
         : [];
 
@@ -3402,6 +3438,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
               galleryId,
               ownerMemberId: existing.owner_member_id,
               isSystem: existing.is_system === 1,
+              ...(existing.is_system === 1 ? {
+                changes: Object.fromEntries(changed.map((c) => [c.field, { before: c.before, after: c.after }])),
+              } : {}),
             },
           });
         }
@@ -3644,7 +3683,10 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       assertTier1Benefits(actorMemberId);
 
       const existing = media.getNamedGalleryById.get(galleryId) as
-        | { id: string; owner_member_id: string; is_system: number; is_default: number }
+        | {
+            id: string; owner_member_id: string; is_system: number; is_default: number;
+            name: string; description: string; sort_order: string; cover_media_id: string | null;
+          }
         | undefined;
       if (!existing) {
         // The row goes with the delete, so a repeated delete is traced to the
@@ -3687,6 +3729,21 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       // so neither a repeat nor a refused attempt spends a slot.
       throttleGalleryWrite(actorMemberId, actorIsAdmin);
 
+      // A curated gallery's text and tags are kept on the audit entry, read
+      // before the delete takes them. A member's own gallery keeps no values.
+      const tagsOf = (rows: unknown[]) => (rows as Array<{ tag_display: string }>).map((t) => t.tag_display).sort();
+      const removed = existing.is_system === 1
+        ? new AuditChanges()
+          .note('name', existing.name, null)
+          .note('description', existing.description, null)
+          .note('sortOrder', existing.sort_order, null)
+          .note('criteriaTags', tagsOf(media.listFhNamedGalleryTags.all(galleryId)), null)
+          .note('excludeTags', tagsOf(media.listFhNamedGalleryExcludeTags.all(galleryId)), null)
+          .note('externalLinks', media.listGalleryExternalLinks.all(galleryId), null)
+          .note('coverMediaId', existing.cover_media_id, null)
+          .forAudit()
+        : null;
+
       // Delete + audit land in one transaction. Every other write method in
       // this service wraps in transaction(...) + appendAuditEntry; gallery
       // delete was the lone outlier, leaving deletions untraceable and
@@ -3713,6 +3770,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
             galleryId,
             ownerMemberId: existing.owner_member_id,
             isSystem: existing.is_system === 1,
+            ...(removed ? { changes: removed } : {}),
           },
         });
       }));
@@ -3961,7 +4019,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       if (!input.actorIsAdmin) {
         throttlePerActor(
           'media-edit', input.memberId,
-          'media_edit_rate_limit_per_hour', 15,
+          'media_edit_rate_limit_per_hour', 60,
           'Too many media edits.',
         );
       }
@@ -4070,7 +4128,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       if (!input.actorIsAdmin) {
         throttlePerActor(
           'media-edit', input.memberId,
-          'media_edit_rate_limit_per_hour', 15,
+          'media_edit_rate_limit_per_hour', 60,
           'Too many media changes.',
         );
       }
@@ -4175,7 +4233,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       if (!input.actorIsAdmin) {
         throttlePerActor(
           'member-video-submit', input.memberId,
-          'video_submission_rate_limit_per_hour', 5,
+          'video_submission_rate_limit_per_hour', 20,
           'Submission rate limit reached.',
         );
       }

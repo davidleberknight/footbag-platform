@@ -1,6 +1,7 @@
 /**
  * AdminHistoricalRecordService -- the administrator's surface for a historical
- * competition record nobody holds.
+ * competition record, whole while nobody holds it and for its years once a
+ * member does.
  *
  * Owns the lookup (also shaped for the record picker other admin forms use to
  * choose a record, and for the historical-records group of the administrator's
@@ -13,23 +14,19 @@
  *     last competition years. This service writes the correction itself.
  *
  * The correction:
- *   - takes a reason, previews before it writes, and refuses a record a member
- *     holds, which is corrected through their member record instead.
- *   - writes the record, any player-hashtag move and one audit row
- *     (`legacy.historical_person_corrected`, carrying every changed value before
- *     and after) in one transaction, and writes nothing when nothing changed.
+ *   - takes a reason and previews before it writes. On a record a member holds it
+ *     corrects the years only: the name and the country are corrected on the
+ *     member, which writes both homes together, so they never disagree.
+ *   - writes the record, everything the old name is carried to (personRename)
+ *     and one audit row (`legacy.historical_person_corrected`, carrying every
+ *     changed value before and after) in one transaction, and writes nothing
+ *     when nothing changed.
  *   - re-runs no identity matcher and touches no link. Claim matching reads the
  *     name live, so the corrected name is what the next wizard render matches.
- *   - moves the person's player hashtag (`#player_` and the name as a tag slug)
- *     when the corrected name spells it differently, renaming the one tag row
- *     in place, and each media item's copy of its display form, so the media
- *     crediting the person keep crediting them. A tag
- *     another record's name also spells is left alone, because it still
- *     credits that record; a move onto a tag already in use is refused rather
- *     than merging two tags.
  *
- * Persistence: reads and writes `historical_persons`, `tags` and `media_tags`; appends to
- * `audit_entries`. No outbox: nobody owns the record to be told.
+ * Persistence: reads and writes `historical_persons`, and through personRename
+ * the results, consecutive-kicks records, tags and name variants that carry the
+ * name; appends to `audit_entries`. No outbox.
  *
  * Why it is a surface of its own. A historical record is not a member account:
  * nobody signs in as one, it carries no contact details, and the flag on it is
@@ -40,20 +37,16 @@
  *
  * Audience: admin only, behind the route gate.
  */
-import {
-  deceasedMarking,
-  historicalRecordCorrection,
-  mediaTags,
-  nameVariants,
-  transaction,
-} from '../db/db';
+import { deceasedMarking, historicalRecordCorrection, transaction } from '../db/db';
 import { deceasedMarkingService } from './deceasedMarkingService';
 import { nicknameQueryVariants } from './nameVariantsService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { canonicalCountryOrThrow, parseFirstCompetitionYearOrThrow } from './memberLocationRules';
 import { locationPickers, type SelectOption } from './memberService';
-import { playerTagForName as playerTag } from './slugify';
+import {
+  applyPersonRenameInTx, personRenameAudit, personRenameLines, resolvePersonRename, type PersonRename,
+} from './personRename';
 import { cleanUserText } from '../lib/textSanitizer';
 import type { PageViewModel } from '../types/page';
 import type { PickerRecord, RecordSearchOutcome } from './memberPicker';
@@ -137,6 +130,11 @@ export interface AdminHistoricalRecordCorrectionContent {
   personName: string;
   form: HistoricalRecordCorrectionInput;
   countryOptions: SelectOption[];
+  /** A member holds the record, so the form offers the years alone. */
+  isHeld: boolean;
+  /** The holder's page, which corrects the name and country. Null while nobody
+   *  holds the record, or while its holder has not finished registering. */
+  holderHref: string | null;
   previewAction: string;
   cancelHref: string;
   errorMessage?: string;
@@ -149,6 +147,7 @@ interface CorrectableRow {
   first_year: number | null;
   last_year: number | null;
   claimed_by_member_id: string | null;
+  claimed_by_is_nameable: 0 | 1;
 }
 
 interface CorrectedFacts {
@@ -168,8 +167,6 @@ const FACT_LABEL: Record<FactField, string> = {
   first_year:  'First competition year',
   last_year:   'Last competition year',
 };
-
-interface TagMove { tagId: string; oldTag: string; newTag: string }
 
 function yearsLabel(row: HistoricalRecordRow): string | null {
   if (!row.first_year && !row.last_year) return null;
@@ -257,19 +254,9 @@ function correctionHref(personId: string): string {
   return `/admin/historical-records/${personId}/correction`;
 }
 
-/**
- * The record, refused when a member holds it: their member record is where the
- * name they compete under is corrected, and one set of facts must not have two
- * homes that can disagree.
- */
 function readCorrectableRecord(personId: string): CorrectableRow {
   const row = historicalRecordCorrection.findRecord.get(personId) as CorrectableRow | undefined;
   if (!row) throw new NotFoundError('No historical record with that id.');
-  if (row.claimed_by_member_id) {
-    throw new ConflictError(
-      'A member holds this record, so it is corrected through their member record instead.',
-    );
-  }
   return row;
 }
 
@@ -288,15 +275,30 @@ function requireReason(raw: string): string {
  * many imported records never carried one. A country spelled as the record
  * already holds it passes unchanged, so an imported spelling the picker does
  * not list survives a correction of some other field.
+ *
+ * On a record a member holds only the years are taken here. The name and the
+ * country are corrected on the member, which writes both homes together, so a
+ * submission that would change either (a form opened before the claim) is
+ * refused rather than half applied.
  */
 function validateFacts(row: CorrectableRow, input: HistoricalRecordCorrectionInput): CorrectedFacts {
-  const name = cleanUserText(input.name, 'single_line', 'name');
+  const typedName = cleanUserText(input.name, 'single_line', 'name');
+  const rawCountry = input.country.trim();
+  const held = row.claimed_by_member_id !== null;
+  if (held && ((typedName !== '' && typedName !== row.person_name)
+    || (rawCountry !== '' && rawCountry !== row.country))) {
+    throw new ConflictError(
+      'A member holds this record, so its name and country are corrected through their member record instead.',
+    );
+  }
+  const name = held ? row.person_name : typedName;
   if (!name) throw new ValidationError('Enter the name.');
-  if (name.length > MAX_NAME) {
+  if (!held && name.length > MAX_NAME) {
     throw new ValidationError(`The name must be ${MAX_NAME} characters or fewer.`);
   }
-  const rawCountry = input.country.trim();
-  const country = rawCountry === '' ? null : canonicalCountryOrThrow(rawCountry, row.country);
+  const country = held
+    ? row.country
+    : rawCountry === '' ? null : canonicalCountryOrThrow(rawCountry, row.country);
   const firstYear = parseFirstCompetitionYearOrThrow(input.firstYear.trim());
   const lastYear = parseFirstCompetitionYearOrThrow(input.lastYear.trim());
   if (firstYear !== null && lastYear !== null && firstYear > lastYear) {
@@ -313,30 +315,10 @@ function shown(value: string | number | null): string {
   return value === null ? '(none)' : String(value);
 }
 
-/**
- * The player-hashtag move a name correction carries, or null when there is
- * nothing to move: the spelling is unchanged, no media carry the old tag, or
- * another record's name spells the same tag and it stays theirs.
- */
-function resolveTagMove(row: CorrectableRow, facts: CorrectedFacts): TagMove | null {
-  const oldTag = playerTag(row.person_name);
-  const newTag = playerTag(facts.person_name);
-  if (oldTag === newTag) return null;
-  const existing = mediaTags.findTagByNormalized.get(oldTag) as { id: string } | undefined;
-  if (!existing) return null;
-  const people = nameVariants.listHistoricalPersonNames.all() as Array<{
-    person_id: string; person_name: string;
-  }>;
-  if (people.some((p) => p.person_id !== row.person_id && playerTag(p.person_name) === oldTag)) {
-    return null;
-  }
-  if (mediaTags.findTagByNormalized.get(newTag)) {
-    throw new ValidationError(
-      `The hashtag ${newTag} is already in use, so this correction would merge two hashtags. `
-      + 'Resolve the hashtags first, then correct the name.',
-    );
-  }
-  return { tagId: existing.id, oldTag, newTag };
+/** What a changed name carries with it, or null when the name stands. */
+function resolveRename(row: CorrectableRow, facts: CorrectedFacts): PersonRename | null {
+  if (row.person_name === facts.person_name) return null;
+  return resolvePersonRename({ personId: row.person_id, memberId: null }, row.person_name, facts.person_name);
 }
 
 function correctionHiddenFields(
@@ -451,8 +433,8 @@ export const adminHistoricalRecordService = {
           why: 'To correct a mistake in an imported record, or to record that the person has died.',
           how: 'Search by name or exact record id, then choose Correct the Record or the deceased action.',
           headsUp: [
-            'Nobody is emailed, because no member holds these records.',
-            'A record a member has claimed is corrected through that member\'s record.',
+            'Nobody is emailed.',
+            'On a record a member has claimed, the years are corrected here, and the name and country through that member\'s record.',
             'Recording a death stops the record being offered for claiming, and leaves the person\'s results and name published.',
           ],
         },
@@ -559,7 +541,7 @@ export const adminHistoricalRecordService = {
           how: 'Change what is wrong, give a reason, and review the correction before it is written.',
           headsUp: [
             'Leaving the country or a year blank clears it.',
-            'A corrected name can move the person\'s player hashtag, and the preview says so.',
+            'A corrected name also changes the results and records that carried the old name, and can move the person\'s player hashtag. The preview says so.',
           ],
         },
       },
@@ -568,6 +550,10 @@ export const adminHistoricalRecordService = {
         personName:     row.person_name,
         form,
         countryOptions: locationPickers(form.country, '').countryOptions,
+        isHeld:         row.claimed_by_member_id !== null,
+        holderHref:     row.claimed_by_member_id && row.claimed_by_is_nameable
+          ? `/admin/members/${row.claimed_by_member_id}`
+          : null,
         previewAction:  correctionHref(row.person_id),
         cancelHref:     `/admin/historical-records?q=${encodeURIComponent(row.person_id)}`,
         ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
@@ -585,11 +571,13 @@ export const adminHistoricalRecordService = {
     const reason = requireReason(rawReason);
     const facts = validateFacts(row, input);
     const fields = changedFields(row, facts);
-    const move = fields.includes('person_name') ? resolveTagMove(row, facts) : null;
+    const rename = resolveRename(row, facts);
+    const move = rename?.tagMove ?? null;
     const changes = fields.map((f) => ({
       label: FACT_LABEL[f], before: shown(row[f]), after: shown(facts[f]),
     }));
-    if (move) changes.push({ label: 'Player hashtag', before: move.oldTag, after: move.newTag });
+    if (rename) changes.push(...personRenameLines(rename));
+    const held = row.claimed_by_member_id !== null;
 
     const title = 'Confirm: Correct the Historical Record';
     return {
@@ -598,9 +586,11 @@ export const adminHistoricalRecordService = {
       content: {
         personId:   row.person_id,
         personName: row.person_name,
-        summary: 'The corrected facts appear on the public history page and in results straight '
-          + 'away, and a corrected name is what claim matching reads from then on. Nobody is '
-          + 'emailed, because no member holds this record.',
+        summary: held
+          ? 'The corrected years appear on the public history page straight away. Nobody is emailed.'
+          : 'The corrected facts appear on the public history page and in results straight '
+            + 'away, and a corrected name is what claim matching reads from then on. Nobody is '
+            + 'emailed, because no member holds this record.',
         changes,
         hasChanges:      changes.length > 0,
         noChangeMessage: changes.length > 0
@@ -642,15 +632,12 @@ export const adminHistoricalRecordService = {
       personName = facts.person_name;
       if (fields.length === 0) return;
 
-      const move = fields.includes('person_name') ? resolveTagMove(row, facts) : null;
+      const rename = resolveRename(row, facts);
       const now = new Date().toISOString();
       historicalRecordCorrection.updateRecord.run(
         facts.person_name, facts.country, facts.first_year, facts.last_year, row.person_id,
       );
-      if (move) {
-        mediaTags.updateTagDisplay.run(move.newTag, move.newTag, now, actorId, move.tagId);
-        mediaTags.updateMediaTagDisplayForTag.run(move.newTag, now, actorId, move.tagId);
-      }
+      if (rename) applyPersonRenameInTx(rename, actorId, now);
 
       const before: Record<string, string | number | null> = {};
       const after: Record<string, string | number | null> = {};
@@ -667,7 +654,7 @@ export const adminHistoricalRecordService = {
         reasonText:    reason,
         metadata: {
           fields, before, after,
-          ...(move ? { old_tag: move.oldTag, new_tag: move.newTag } : {}),
+          ...(rename ? personRenameAudit(rename) : {}),
         },
       });
       changed = true;

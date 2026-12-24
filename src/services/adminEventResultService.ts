@@ -2,11 +2,12 @@
  * AdminEventResultService -- the administrator's correction of an event's
  * published results.
  *
- * Owns the event finder, the read-only results view, and the two corrections an
+ * Owns the event finder, the read-only results view, and the corrections an
  * administrator makes to official results:
  *   - a result entry: its placement, its score text, the division it is filed
  *     under (another division of the same event and team format, which is how
- *     swapped divisions are put right), and each competitor's displayed name.
+ *     swapped divisions are put right), each competitor's displayed name, and
+ *     the person each competitor is credited to; or its removal.
  *   - a division: its sport family and its aggregate-standing mark. A division
  *     with no sport family must be an aggregate standing, as the schema requires.
  *
@@ -14,26 +15,34 @@
  *   - reach only an event whose results are public (its status is one the public
  *     event page shows). Migrated historical events qualify. A correction never
  *     publishes results that are not already public.
- *   - take a reason, preview before they write, and write nothing when nothing
- *     changed. A repeat of this admin's own standing correction reports the
- *     first submit's success.
+ *   - are made only on published evidence, which the administrator names and the
+ *     audit row keeps as its reason; a person's word is not evidence.
+ *   - preview before they write, and write nothing when nothing changed. A
+ *     repeat of this admin's own standing correction reports the first submit's
+ *     success.
  *   - write the rows and one audit row (`event.result_corrected` or
  *     `event.discipline_corrected`, carrying every changed value before and
- *     after) in one transaction.
- *   - edit a competitor's displayed name on the result row only. The link to a
- *     member or a historical record is untouched, and the historical record's
- *     own name is corrected on its own surface.
- *   - leave event fields (title, dates, sanction status) alone; those are the
- *     event-correction surface's.
+ *     after, or `event.result_removed`, carrying the whole entry) in one
+ *     transaction.
+ *   - credit a competitor to a historical record, and through it to the member
+ *     who holds it, or to nobody. A record is chosen from the ones that exist;
+ *     nothing here creates a person. A competitor credited only to a member
+ *     keeps that credit unless it is changed.
+ *   - edit a competitor's displayed name on the result row only. The credited
+ *     person's own name is corrected on its own surface.
+ *   - leave event fields (title, dates, sanction status), attendance, Active
+ *     Player status and news alone.
  *
  * Persistence: reads `events`, `tags`, `event_disciplines`,
- * `event_result_entries` and `event_result_entry_participants`; writes the last
- * three; appends to `audit_entries`. No outbox, no work-queue insert.
+ * `event_result_entries`, `event_result_entry_participants`,
+ * `historical_persons` and `members`; writes the middle three; appends to
+ * `audit_entries`. No outbox, no work-queue insert.
  *
  * Audience: admin only, behind the route gate.
  */
 import {
   eventResultCorrection,
+  historicalRecordCorrection,
   publicEvents,
   transaction,
   type EventResultDisciplineRow,
@@ -47,6 +56,8 @@ import { PUBLIC_EVENT_DETAIL_VISIBLE_STATUSES } from './eventVisibility';
 import { ALL_SPORTS, sportOptions } from './sportCategories';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
+import { adminHistoricalRecordService } from './adminHistoricalRecordService';
+import { buildRecordPicker, PICKER_LIMIT, type MemberPickerView, type PickIntent } from './memberPicker';
 import { cleanUserText } from '../lib/textSanitizer';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -59,7 +70,10 @@ const MAX_NAME = 200;
 const MAX_SCORE = 200;
 const MAX_PLACEMENT = 1000;
 const ENTRY_CORRECTED = 'event.result_corrected';
+const ENTRY_REMOVED = 'event.result_removed';
 const DISCIPLINE_CORRECTED = 'event.discipline_corrected';
+const ENTRY_FORM_ID = 'result-entry-form';
+const EVIDENCE_HELP = 'Name the published results that prove this, such as the event\'s results sheet or a magazine issue. A person\'s word is not enough.';
 
 /**
  * The sport families a division can be filed under: the five a new division
@@ -117,19 +131,28 @@ export interface EntryCorrectionInput {
   disciplineId: string;
   /** Each competitor's displayed name, keyed by the participant row id. */
   names: ReadonlyMap<string, string>;
+  /** Who each competitor is credited to, keyed the same way: a historical
+   *  record's id, or blank for nobody. A competitor not named keeps theirs. */
+  credits: ReadonlyMap<string, string>;
 }
 
 export interface AdminEntryCorrectionContent {
   eventTitle: string;
   divisionName: string;
+  formId: string;
   form: {
     placement: string;
     scoreText: string;
-    names: Array<{ fieldName: string; inputId: string; label: string; value: string }>;
+    reason: string;
+    names: Array<{
+      fieldName: string; inputId: string; label: string; value: string; creditPicker: MemberPickerView;
+    }>;
   };
+  evidenceHelp: string;
   divisionOptions: SelectOptionView[];
   canMoveDivision: boolean;
   previewAction: string;
+  removeAction: string;
   cancelHref: string;
   errorMessage?: string;
 }
@@ -144,6 +167,8 @@ export interface AdminDisciplineCorrectionContent {
   divisionName: string;
   familyOptions: SelectOptionView[];
   isAggregateStanding: boolean;
+  reason: string;
+  evidenceHelp: string;
   previewAction: string;
   cancelHref: string;
   errorMessage?: string;
@@ -156,6 +181,8 @@ export interface AdminEventResultConfirmContent {
   hasChanges: boolean;
   noChangeMessage: string | null;
   reason: string;
+  /** Set on a removal, which cannot be undone here. */
+  caution?: string;
   summary: string;
   hiddenFields: Array<{ name: string; value: string }>;
   confirmAction: string;
@@ -226,22 +253,51 @@ function divisionsFor(eventId: string, entry: EventResultEntryRow): EventResultD
   return all.filter((d) => d.team_type === entry.team_type);
 }
 
-function requireReason(raw: string): string {
-  // Cleaned first, so markup alone is no reason and the cap counts what is stored.
-  const reason = cleanUserText(raw, 'single_line', 'reason');
-  if (!reason) throw new ValidationError('Enter the reason for this correction.');
-  if (reason.length > MAX_REASON) {
-    throw new ValidationError(`The reason must be ${MAX_REASON} characters or fewer.`);
+function requireEvidence(raw: string): string {
+  // Cleaned first, so markup alone is no evidence and the cap counts what is stored.
+  const evidence = cleanUserText(raw, 'single_line', 'published evidence');
+  if (!evidence) throw new ValidationError('Name the published evidence for this correction.');
+  if (evidence.length > MAX_REASON) {
+    throw new ValidationError(`The published evidence must be ${MAX_REASON} characters or fewer.`);
   }
-  return reason;
+  return evidence;
 }
+
+/** Who a competitor is credited to, as stored on their row. */
+interface Credit { personId: string | null; memberId: string | null; name: string | null }
 
 interface EntryFacts {
   placement: number;
   scoreText: string | null;
   disciplineId: string | null;
   names: Map<string, string>;
+  credits: Map<string, Credit>;
 }
+
+// A competitor credited to a member and to no historical record. The form posts
+// it back as this marker, which names no id and is only ever read as "unchanged".
+const MEMBER_ONLY_CREDIT = 'member';
+
+function currentCredit(p: EventResultParticipantRow): Credit {
+  return { personId: p.historical_person_id, memberId: p.member_id, name: p.credited_name };
+}
+
+function creditFieldValue(p: EventResultParticipantRow): string {
+  return p.historical_person_id ?? (p.member_id === null ? '' : MEMBER_ONLY_CREDIT);
+}
+
+/** The credit a submission asks for: the stored one when it is not changed. */
+function resolveCredit(p: EventResultParticipantRow, submitted: string | undefined): Credit {
+  if (submitted === undefined || submitted === creditFieldValue(p)) return currentCredit(p);
+  if (submitted === '') return { personId: null, memberId: null, name: null };
+  const record = historicalRecordCorrection.findRecord.get(submitted) as
+    | { person_id: string; person_name: string; claimed_by_member_id: string | null }
+    | undefined;
+  if (!record) throw new ValidationError('Choose the person to credit from the search.');
+  return { personId: record.person_id, memberId: record.claimed_by_member_id, name: record.person_name };
+}
+
+const sameCredit = (a: Credit, b: Credit): boolean => a.personId === b.personId && a.memberId === b.memberId;
 
 function validateEntry(
   eventId: string,
@@ -280,7 +336,16 @@ function validateEntry(
     names.set(p.participant_row_id, name);
   }
 
-  return { placement, scoreText: score === '' ? null : score, disciplineId, names };
+  const credits = new Map(participants.map((p) =>
+    [p.participant_row_id, resolveCredit(p, input.credits.get(p.participant_row_id))] as const));
+  const creditChanged = participants.some((p) =>
+    !sameCredit(credits.get(p.participant_row_id)!, currentCredit(p)));
+  const credited = [...credits.values()].map((c) => c.personId).filter((id) => id !== null);
+  if (creditChanged && new Set(credited).size !== credited.length) {
+    throw new ValidationError('One person cannot be credited twice in the same result.');
+  }
+
+  return { placement, scoreText: score === '' ? null : score, disciplineId, names, credits };
 }
 
 interface EntryDiff {
@@ -288,7 +353,14 @@ interface EntryDiff {
   before: Record<string, string | number | null>;
   after: Record<string, string | number | null>;
   changes: ChangeView[];
+  /** Each changed credit, under the id names the audit log finds people by, so
+   *  the change shows in the history of everyone it touched. */
+  credits: Array<{ competitor: number; before: CreditIds; after: CreditIds }>;
 }
+
+interface CreditIds { historical_person_id: string | null; member_id: string | null }
+
+const creditIds = (c: Credit): CreditIds => ({ historical_person_id: c.personId, member_id: c.memberId });
 
 function shown(value: string | number | null): string {
   return value === null || value === '' ? '(none)' : String(value);
@@ -306,7 +378,9 @@ function diffEntry(
   participants: EventResultParticipantRow[],
   facts: EntryFacts,
 ): EntryDiff {
-  const diff: EntryDiff = { fields: [], before: {}, after: {}, changes: [] };
+  const diff: EntryDiff = {
+    fields: [], before: {}, after: {}, changes: [], credits: [],
+  };
   const add = (field: string, label: string, before: string | number | null, after: string | number | null,
     shownBefore = shown(before), shownAfter = shown(after)) => {
     diff.fields.push(field);
@@ -326,9 +400,51 @@ function diffEntry(
       add(`display_name:${p.participant_row_id}`, `Competitor ${p.participant_order} name`,
         p.display_name, after);
     }
+    const was = currentCredit(p);
+    const credit = facts.credits.get(p.participant_row_id)!;
+    if (!sameCredit(was, credit)) {
+      add(`credited_to:competitor_${p.participant_order}`, `Competitor ${p.participant_order} credited to`,
+        was.personId ?? was.memberId, credit.personId, shown(was.name), shown(credit.name));
+      diff.credits.push({ competitor: p.participant_order, before: creditIds(was), after: creditIds(credit) });
+    }
   }
   return diff;
 }
+
+/** The credit search beside one competitor's name, drawn with the credit the form holds. */
+function creditPicker(
+  p: EventResultParticipantRow,
+  formAction: string,
+  submitted: string | undefined,
+  pick: EntryPick | null,
+  alone: boolean,
+): MemberPickerView {
+  const fieldKey = `credit${p.participant_order}`;
+  const intent = pick?.intent?.key === fieldKey ? pick.intent : null;
+  let value = submitted ?? creditFieldValue(p);
+  if (intent?.kind === 'choose') value = intent.memberId;
+  if (intent?.kind === 'remove') value = '';
+  const query = pick?.query ?? '';
+  return buildRecordPicker({
+    formId: ENTRY_FORM_ID, formAction,
+    fieldName: `credit_${p.participant_row_id}`, fieldKey,
+    label: alone ? 'Credited to' : `Competitor ${p.participant_order} credited to`,
+    openLabel: 'Choose a Person',
+    searchLabel: 'Name, or an old account id',
+    rowAction: { label: 'Choose', completes: false, ariaLabel: (name) => `Choose ${name}` },
+    chosen: value === MEMBER_ONLY_CREDIT && value === creditFieldValue(p)
+      ? { id: value, displayName: p.credited_name ?? p.display_name, location: null }
+      : adminHistoricalRecordService.findRecordForPicker(value),
+    intent, openOnLoad: false, query, canRemove: true, removeLabel: 'Credit Nobody', notFoundHint: null,
+    search: intent?.kind === 'search'
+      ? adminHistoricalRecordService.lookupRecordsForPicker(query, PICKER_LIMIT)
+      : null,
+    notFoundNoun: 'record',
+  });
+}
+
+/** A press of one of the form's credit pickers, which draws the form again and writes nothing. */
+export interface EntryPick { intent: PickIntent | null; query: string }
 
 function entryHiddenFields(input: EntryCorrectionInput, reason: string): Array<{ name: string; value: string }> {
   return [
@@ -336,6 +452,7 @@ function entryHiddenFields(input: EntryCorrectionInput, reason: string): Array<{
     { name: 'score_text',    value: input.scoreText },
     { name: 'discipline_id', value: input.disciplineId },
     ...[...input.names].map(([id, value]) => ({ name: `name_${id}`, value })),
+    ...[...input.credits].map(([id, value]) => ({ name: `credit_${id}`, value })),
     { name: 'reason',        value: reason },
   ];
 }
@@ -405,7 +522,7 @@ function eventFacts(event: EventResultEventRow): string[] {
   return [dates, [event.city, event.region, event.country].filter(Boolean).join(', ')];
 }
 
-const CONFIRM_INSTRUCTIONS_HEADS_UP = 'Nothing is written until you confirm. The correction shows on the public event page straight away, and it is recorded in the audit log with your reason and the values before and after.';
+const CONFIRM_INSTRUCTIONS_HEADS_UP = 'Nothing is written until you confirm. The correction shows on the public event page straight away, and it is recorded in the audit log with the evidence you named and the values before and after.';
 
 export const adminEventResultService = {
   /** The finder, by part of an event's title or its start year. */
@@ -465,8 +582,9 @@ export const adminEventResultService = {
         instructions: {
           what: 'Shows this event\'s published results as the public sees them.',
           why: 'To find the result or competition that needs correcting.',
-          how: 'Choose Correct beside a result to fix its placement, score, competition or a competitor\'s name, or beside a competition to fix its sport family or whether it is an overall or club ranking.',
+          how: 'Choose Correct beside a result to fix its placement, score, competition, a competitor\'s name or who it is credited to, or to remove it, or beside a competition to fix its sport family or whether it is an overall or club ranking.',
           headsUp: [
+            'Every correction names the published evidence for it. A person\'s word is not enough.',
             'A competitor\'s name is corrected on this result only. To correct a person\'s name everywhere, use Historical Records or their member record.',
             'A competition\'s sport family, and whether it is an overall or club ranking, decide whether its results count toward players\' career statistics.',
           ],
@@ -487,7 +605,7 @@ export const adminEventResultService = {
   getEntryCorrectionPage(
     eventId: string,
     entryId: string,
-    opts: { input?: EntryCorrectionInput; errorMessage?: string } = {},
+    opts: { input?: EntryCorrectionInput; reason?: string; pick?: EntryPick; errorMessage?: string } = {},
   ): PageViewModel<AdminEntryCorrectionContent> {
     const { event, entry, participants } = readEntry(eventId, entryId);
     const input = opts.input;
@@ -499,19 +617,23 @@ export const adminEventResultService = {
       page: {
         sectionKey: '', pageKey: 'admin_event_result_entry', title,
         instructions: {
-          what: 'Corrects one result: its placement, its score, the competition it is filed under, and each competitor\'s name as shown.',
-          why: 'To put right a wrong placement, a misspelled name, or results filed under the wrong competition.',
-          how: 'Change what is wrong, give a reason, and review the correction before it is written.',
+          what: 'Corrects one result: its placement, its score, the competition it is filed under, each competitor\'s name as shown, and the person each is credited to. Or removes it.',
+          why: 'To put right a wrong placement, a misspelled name, a result credited to the wrong person, or an entry that should not be there.',
+          how: 'Change what is wrong, name the published evidence, and review the correction before it is written.',
           headsUp: [
             'Tied competitors share a placement, so two results may hold the same place.',
             'A result moves only to another competition of this event that is also singles or also doubles.',
+            'Changing who is credited does not change the name shown. Correct both where both are wrong.',
           ],
         },
       },
       content: {
         eventTitle: event.title,
         divisionName: entry.discipline_name ?? 'General Ranking',
+        formId: ENTRY_FORM_ID,
+        evidenceHelp: EVIDENCE_HELP,
         form: {
+          reason: opts.reason ?? '',
           placement: input?.placement ?? String(entry.placement),
           scoreText: input?.scoreText ?? entry.score_text ?? '',
           names: participants.map((p) => ({
@@ -519,6 +641,10 @@ export const adminEventResultService = {
             inputId: `er_name_${p.participant_order}`,
             label: participants.length === 1 ? 'Competitor name' : `Competitor ${p.participant_order} name`,
             value: input?.names.get(p.participant_row_id) ?? p.display_name,
+            creditPicker: creditPicker(
+              p, entryHref(eventId, entryId), input?.credits.get(p.participant_row_id),
+              opts.pick ?? null, participants.length === 1,
+            ),
           })),
         },
         divisionOptions: divisions.map((d) => ({
@@ -526,6 +652,7 @@ export const adminEventResultService = {
         })),
         canMoveDivision: divisions.length > 1,
         previewAction: entryHref(eventId, entryId),
+        removeAction: `${entryHref(eventId, entryId)}/remove`,
         cancelHref: resultsHref(eventId),
         ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
       },
@@ -540,7 +667,7 @@ export const adminEventResultService = {
     rawReason: string,
   ): PageViewModel<AdminEventResultConfirmContent> {
     const { event, entry, participants } = readEntry(eventId, entryId);
-    const reason = requireReason(rawReason);
+    const reason = requireEvidence(rawReason);
     const facts = validateEntry(eventId, entry, participants, input);
     const diff = diffEntry(eventId, entry, participants, facts);
     const title = 'Confirm: Correct the Result';
@@ -557,7 +684,9 @@ export const adminEventResultService = {
         hasChanges: diff.changes.length > 0,
         noChangeMessage: diff.changes.length > 0 ? null : 'Those are the values the result already holds. Nothing would change.',
         reason,
-        summary: 'Nobody is emailed. The competitor links to member and historical records are not changed.',
+        summary: diff.credits.length > 0
+          ? 'Nobody is emailed. The result moves to the credited person\'s history and statistics, and leaves the other\'s.'
+          : 'Nobody is emailed. Who the result is credited to does not change.',
         hiddenFields: entryHiddenFields(input, reason),
         confirmAction: `${entryHref(eventId, entryId)}/confirm`,
         confirmLabel: 'Yes, Correct the Result',
@@ -574,7 +703,7 @@ export const adminEventResultService = {
     input: EntryCorrectionInput,
     rawReason: string,
   ): Outcome {
-    const reason = requireReason(rawReason);
+    const reason = requireEvidence(rawReason);
     let changed = false;
 
     transaction(() => {
@@ -584,15 +713,18 @@ export const adminEventResultService = {
       if (diff.fields.length === 0) return;
 
       const now = new Date().toISOString();
-      if (diff.fields.some((f) => !f.startsWith('display_name:'))) {
+      if (['placement', 'score_text', 'discipline_id'].some((f) => diff.fields.includes(f))) {
         eventResultCorrection.updateEntry.run(
           facts.placement, facts.scoreText, facts.disciplineId, now, actorId, entryId,
         );
       }
       for (const p of participants) {
         const name = facts.names.get(p.participant_row_id)!;
-        if (name !== p.display_name) {
-          eventResultCorrection.updateParticipantName.run(name, now, actorId, p.participant_row_id);
+        const credit = facts.credits.get(p.participant_row_id)!;
+        if (name !== p.display_name || !sameCredit(credit, currentCredit(p))) {
+          eventResultCorrection.updateParticipant.run(
+            name, credit.personId, credit.memberId, now, actorId, p.participant_row_id,
+          );
         }
       }
       appendAuditEntry({
@@ -602,7 +734,10 @@ export const adminEventResultService = {
         entityType:    'event_result_entry',
         entityId:      entryId,
         reasonText:    reason,
-        metadata:      { event_id: eventId, fields: diff.fields, before: diff.before, after: diff.after },
+        metadata: {
+          event_id: eventId, fields: diff.fields, before: diff.before, after: diff.after,
+          ...(diff.credits.length > 0 ? { credits: diff.credits } : {}),
+        },
       });
       changed = true;
     });
@@ -615,11 +750,85 @@ export const adminEventResultService = {
     return { ending: 'already_held', text: 'Those are the values the result already holds, so nothing changed.' };
   },
 
+  /** Preview removing an entry. Nothing is written. */
+  previewEntryRemoval(
+    eventId: string, entryId: string, rawReason: string,
+  ): PageViewModel<AdminEventResultConfirmContent> {
+    const { event, entry, participants } = readEntry(eventId, entryId);
+    const reason = requireEvidence(rawReason);
+    const title = 'Confirm: Remove the Result';
+    return {
+      seo:  { title, noindex: true },
+      page: {
+        sectionKey: '', pageKey: 'admin_event_result_confirm', title,
+        instructions: { what: 'Review what is removed before it is written.' },
+      },
+      content: {
+        eventTitle: event.title,
+        subject: `${entry.discipline_name ?? 'General Ranking'}, placement ${entry.placement}`,
+        changes: [
+          { label: participants.length === 1 ? 'Competitor' : 'Competitors',
+            before: participants.map((p) => p.display_name).join(' and '), after: '(none)' },
+          ...(entry.score_text ? [{ label: 'Score', before: entry.score_text, after: '(none)' }] : []),
+        ],
+        hasChanges: true,
+        noChangeMessage: null,
+        reason,
+        caution: 'This takes the result off the event page and out of each competitor\'s history. It cannot be put back here.',
+        summary: 'Nobody is emailed. The other results keep their placements. The audit log keeps the whole result.',
+        hiddenFields: [{ name: 'reason', value: reason }],
+        confirmAction: `${entryHref(eventId, entryId)}/remove/confirm`,
+        confirmLabel: 'Yes, Remove the Result',
+        cancelHref: entryHref(eventId, entryId),
+      },
+    };
+  },
+
+  /** Remove an entry and its competitors, and say how it ended. */
+  applyEntryRemoval(actorId: string, eventId: string, entryId: string, rawReason: string): Outcome {
+    const reason = requireEvidence(rawReason);
+    const removedText = 'The result has been removed, and the audit log keeps what it said.';
+    readCorrectableEvent(eventId);
+    return transaction((): Outcome => {
+      // The entry itself is gone after the first submit, so its audit row is
+      // what tells a repeat from an id that never named a result here.
+      if (!eventResultCorrection.findEntry.get(entryId, eventId)) {
+        if (findStandingOwnAct(actorId, ENTRY_REMOVED, ENTRY_REMOVED, 'event_result_entry', entryId,
+          { metadataKey: 'event_id', id: eventId })) {
+          return { ending: 'own_repeat', text: removedText };
+        }
+        return { ending: 'already_held', text: 'That result is no longer there, so nothing changed.' };
+      }
+      const { entry, participants } = readEntry(eventId, entryId);
+      eventResultCorrection.deleteEntryParticipants.run(entryId);
+      eventResultCorrection.deleteEntry.run(entryId);
+      appendAuditEntry({
+        actionType:    ENTRY_REMOVED,
+        actorType:     'admin',
+        actorMemberId: actorId,
+        entityType:    'event_result_entry',
+        entityId:      entryId,
+        reasonText:    reason,
+        metadata: {
+          event_id: eventId,
+          discipline_id: entry.discipline_id,
+          placement: entry.placement,
+          score_text: entry.score_text,
+          competitors: participants.map((p) => ({
+            order: p.participant_order, display_name: p.display_name,
+            historical_person_id: p.historical_person_id, member_id: p.member_id,
+          })),
+        },
+      });
+      return { ending: 'advance', text: removedText };
+    });
+  },
+
   /** The division correction form. */
   getDisciplineCorrectionPage(
     eventId: string,
     disciplineId: string,
-    opts: { input?: DisciplineCorrectionInput; errorMessage?: string } = {},
+    opts: { input?: DisciplineCorrectionInput; reason?: string; errorMessage?: string } = {},
   ): PageViewModel<AdminDisciplineCorrectionContent> {
     const { event, discipline } = readDiscipline(eventId, disciplineId);
     const family = opts.input ? opts.input.sportFamily : (discipline.discipline_category ?? '');
@@ -632,7 +841,7 @@ export const adminEventResultService = {
         instructions: {
           what: 'Corrects a competition\'s sport family and whether it is an overall or club ranking.',
           why: 'An overall or club ranking across several of the event\'s contests does not count toward players\' career statistics and partnerships, and a single contest does. A competition filed the wrong way miscounts them.',
-          how: 'Choose the sport family and the kind of competition, give a reason, and review the correction before it is written.',
+          how: 'Choose the sport family and the kind of competition, name the published evidence, and review the correction before it is written.',
           headsUp: ['Only a standing across several sports may have no sport family.'],
         },
       },
@@ -644,6 +853,8 @@ export const adminEventResultService = {
           { value: '', label: NO_FAMILY_LABEL, selected: family === '' },
         ],
         isAggregateStanding: aggregate,
+        reason: opts.reason ?? '',
+        evidenceHelp: EVIDENCE_HELP,
         previewAction: disciplineHref(eventId, disciplineId),
         cancelHref: resultsHref(eventId),
         ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
@@ -659,7 +870,7 @@ export const adminEventResultService = {
     rawReason: string,
   ): PageViewModel<AdminEventResultConfirmContent> {
     const { event, discipline } = readDiscipline(eventId, disciplineId);
-    const reason = requireReason(rawReason);
+    const reason = requireEvidence(rawReason);
     const facts = validateDiscipline(input);
     const changes: ChangeView[] = [];
     if (facts.category !== discipline.discipline_category) {
@@ -703,7 +914,7 @@ export const adminEventResultService = {
     input: DisciplineCorrectionInput,
     rawReason: string,
   ): Outcome {
-    const reason = requireReason(rawReason);
+    const reason = requireEvidence(rawReason);
     let changed = false;
 
     transaction(() => {

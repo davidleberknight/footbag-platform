@@ -23,13 +23,17 @@
         <select name="status">
           <option value="">Any</option>
           {{#each content.statusOptions}}
-            <option value="{{this}}"{{#if (eq this ../content.filters.status)}} selected{{/if}}>{{this}}</option>
+            <option value="{{this.value}}"{{#if (eq this.value ../content.filters.status)}} selected{{/if}}>{{this.label}}</option>
           {{/each}}
         </select>
       </label>
       <label>From <input type="date" name="from" value="{{content.filters.fromDate}}"></label>
       <label>To <input type="date" name="to" value="{{content.filters.toDate}}"></label>
     </p>
+    {{!-- Which dates the page filled in itself, so a recipient typed next is
+          looked up across every date rather than in that window. --}}
+    {{#if content.filters.filledFrom}}<input type="hidden" name="filled_from" value="{{content.filters.filledFrom}}">{{/if}}
+    {{#if content.filters.filledTo}}<input type="hidden" name="filled_to" value="{{content.filters.filledTo}}">{{/if}}
     <p>
       <button type="submit" class="btn btn-primary">Apply Filters</button>
       <a href="/admin/email-log" class="btn btn-outline">Clear</a>
@@ -63,11 +67,16 @@
           <input type="hidden" name="status" value="{{@root.content.filters.status}}" />
           <input type="hidden" name="recipient" value="{{@root.content.filters.recipient}}" />
           <input type="hidden" name="template" value="{{@root.content.filters.templateKey}}" />
+          <input type="hidden" name="from" value="{{@root.content.filters.fromDate}}" />
+          <input type="hidden" name="to" value="{{@root.content.filters.toDate}}" />
+          <input type="hidden" name="filled_from" value="{{@root.content.filters.filledFrom}}" />
+          <input type="hidden" name="filled_to" value="{{@root.content.filters.filledTo}}" />
+          <input type="hidden" name="page" value="{{@root.content.page}}" />
           <div class="form-field">
             <label for="review-note-{{id}}">What you did about it</label>
-            <textarea id="review-note-{{id}}" name="note" rows="2" maxlength="{{@root.content.reviewNoteMaxLength}}" required placeholder="Internal note; the message is not resent"></textarea>
+            <textarea id="review-note-{{id}}" name="note" rows="2" maxlength="{{@root.content.reviewNoteMaxLength}}" required placeholder="Internal note; the message is not resent">{{submittedNote}}</textarea>
           </div>
-          <p class="card-meta fs-sm">This message will never be delivered. Marking it reviewed records that you looked and settles it; it does not resend anything, and the failure stays on the health page.</p>
+          <p class="card-meta fs-sm">This message will not be sent again. Marking it reviewed records that you looked and settles it; it does not resend anything, and the failure stays on the health page.</p>
           <button type="submit" class="btn btn-outline btn-sm">Mark Reviewed</button>
         </form>
       {{/if}}

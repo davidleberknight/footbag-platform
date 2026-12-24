@@ -113,6 +113,9 @@ export const TEMPLATE_VARIANTS = {
   // Sent to an address an expulsion barred when someone tries to register with
   // it; like the account-exists notice it carries no link.
   registration_refused_barred:     v('restricted',   []),
+  // To the old address and the new one when an administrator replaces a login
+  // email. It names neither address, because either mailbox may be a stranger's.
+  login_email_changed:             v('restricted',   ['memberName']),
   password_reset_confirm:         v('internal',     []),
   password_changed:                v('internal',     []),
   // Carries nothing about the question it announces: the question itself may
@@ -294,6 +297,10 @@ const SHAPERS = {
   registration_refused_barred: (_p: Empty): ShapedEmail => ({
     variant: 'registration_refused_barred',
     merge: {},
+  }),
+  login_email_changed: (p: { memberName: string }): ShapedEmail => ({
+    variant: 'login_email_changed',
+    merge: { memberName: p.memberName },
   }),
   password_reset_confirm: (_p: Empty): ShapedEmail => ({
     variant: 'password_reset_confirm',

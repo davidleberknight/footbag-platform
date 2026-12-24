@@ -930,6 +930,7 @@ describe('POST/GET /admin/freestyle/tricks/:slug/edit — curator page and brows
   // named in the audit row, so the next rebuild loses it or nobody can tell who
   // changed it.
   it('saves every fact, names each in the audit row, and writes each to the save file', async () => {
+    const factsBefore = factsRow('facts_save');
     const res = await post('/admin/freestyle/tricks/facts_save/edit', admin(), validBody({
       canonicalName: 'Facts Save',
       aboutDerivatives: 'New derivatives.', aboutNamingNote: 'New naming.',
@@ -949,12 +950,18 @@ describe('POST/GET /admin/freestyle/tricks/:slug/edit — curator page and brows
     expect(audits).toHaveLength(1);
     const changed = JSON.parse(audits[0]!.metadata_json).changedFields as string[];
     for (const column of FACT_COLUMNS) expect(changed, column).toContain(column);
+    const values = JSON.parse(audits[0]!.metadata_json).changes as Record<string, unknown>;
+    const stored = factsBefore as Record<string, unknown>;
+    for (const [column, after] of Object.entries(expected)) {
+      expect(values[column], column).toEqual({ before: stored[column], after });
+    }
     expect(saveBodyOf('facts_save').fields).toMatchObject(expected);
   });
 
   // Defect caught: an emptied field leaving the old fact on the page, or a clear
   // lost at the next rebuild because the save file does not record it.
   it('clears every fact to null when submitted empty, and records the clears', async () => {
+    const held = factsRow('facts_host') as Record<string, unknown>;
     const res = await post('/admin/freestyle/tricks/facts_host/edit', admin(), validBody({
       canonicalName: 'Facts Host',
       aboutDerivatives: '', aboutNamingNote: '', reversePairBase: '', familyOverride: '',
@@ -963,6 +970,8 @@ describe('POST/GET /admin/freestyle/tricks/:slug/edit — curator page and brows
     expect(res.status).toBe(303);
     const cleared = Object.fromEntries(FACT_COLUMNS.map((c) => [c, null]));
     expect(factsRow('facts_host')).toEqual(cleared);
+    const values = JSON.parse(auditRows('facts_host')[0]!.metadata_json).changes as Record<string, unknown>;
+    for (const column of FACT_COLUMNS) expect(values[column], column).toEqual({ before: held[column], after: null });
     expect(saveBodyOf('facts_host').fields).toMatchObject(cleared);
   });
 

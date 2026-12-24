@@ -131,9 +131,21 @@ describe('evaluateBulkFeedbackHalt', () => {
     expect(halt.bouncePer10k).toBe(5000);
   });
 
+  // Defect caught: one recipient marks one message as spam on a day with little
+  // mail, and every member's bulk mail is held until the next day.
+  it('does not halt a small list on its first complaint', () => {
+    sentInWindow(400);
+    feedback('complaint', 1);
+
+    const halt = evaluateBulkFeedbackHalt();
+
+    expect(halt.complaintPer10k).toBe(25);
+    expect(halt.halted).toBe(false);
+  });
+
   it('halts once the bounce rate reaches the threshold over a real sample', () => {
-    sentInWindow(100);
-    feedback('bounce', 5);
+    sentInWindow(500);
+    feedback('bounce', 25);
 
     const halt = evaluateBulkFeedbackHalt();
 
@@ -143,15 +155,15 @@ describe('evaluateBulkFeedbackHalt', () => {
   });
 
   it('does not halt just below the bounce threshold', () => {
-    sentInWindow(100);
-    feedback('bounce', 4);
+    sentInWindow(500);
+    feedback('bounce', 24);
 
     expect(evaluateBulkFeedbackHalt().halted).toBe(false);
   });
 
   it('halts on complaints at a far lower rate than bounces', () => {
-    sentInWindow(400);
-    feedback('complaint', 1);
+    sentInWindow(800);
+    feedback('complaint', 2);
 
     const halt = evaluateBulkFeedbackHalt();
 
@@ -161,9 +173,9 @@ describe('evaluateBulkFeedbackHalt', () => {
   });
 
   it('names complaints as the reason when both rates are over', () => {
-    sentInWindow(100);
-    feedback('bounce', 20);
-    feedback('complaint', 20);
+    sentInWindow(500);
+    feedback('bounce', 100);
+    feedback('complaint', 100);
 
     expect(evaluateBulkFeedbackHalt().reason).toBe('complaint_rate');
   });
@@ -182,14 +194,14 @@ describe('evaluateBulkFeedbackHalt', () => {
   });
 
   it('counts a multi-recipient notification by the addresses it named', () => {
-    sentInWindow(100);
+    sentInWindow(500);
     const db = new BetterSqlite3(dbPath);
-    insertSesEvent(db, { event_type: 'bounce', created_at: isoHoursAgo(1), recipient_count: 5 });
+    insertSesEvent(db, { event_type: 'bounce', created_at: isoHoursAgo(1), recipient_count: 25 });
     db.close();
 
     const halt = evaluateBulkFeedbackHalt();
 
-    expect(halt.bounceCount).toBe(5);
+    expect(halt.bounceCount).toBe(25);
     expect(halt.halted).toBe(true);
   });
 

@@ -131,7 +131,8 @@
  * Persistence:
  *   members, members_active, members_all, members_searchable,
  *   member_membership_status_current (read-only; the tier and Active Player
- *   badges on a search result row), member_links,
+ *   badges on a search result row),
+ *   member_links (deleted on PII purge, an honoree's included; kept by the deceased scrub with the rest of the profile),
  *   member_declared_anchors (deleted on PII purge and deceased scrub),
  *   legacy_members (claim-state columns cleared on PII purge),
  *   mailing_list_subscriptions (deleted on PII purge, bounce and complaint state included),
@@ -145,8 +146,10 @@
  *   member_onboarding_tasks (answers still held from an unfinished wizard cleared on PII purge and deceased scrub),
  *   outbox (recipient address, subject and rendered body scrubbed on PII purge and deceased scrub),
  *   email_archives (the sender's member id cleared on PII purge only; the subject, the body and the identity it was sent under are the record of what went out in IFPA's name and are never touched, and a deceased member's account still exists so the deceased scrub leaves the link alone),
- *   historical_persons (read-only; surfaced in member search via the public-player
- *   name index, so search spans both live members and imported historical identities),
+ *   historical_persons (surfaced in member search via the public-player name index,
+ *   so search spans both live members and imported historical identities; written
+ *   only by an administrator's profile correction, which brings the country of the
+ *   record the member holds into line),
  *   registrations, events, event_organizers_current (read-only; the owner's
  *   upcoming events they hold a confirmed registration for, drawn as every
  *   listed event is, and the events they organize).
@@ -167,7 +170,7 @@
  * The profile Media section is delegated to `mediaService.getMemberProfileMedia`.
  */
 import { randomUUID } from 'crypto';
-import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
+import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, historicalRecordCorrection, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
 import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
 import { toEventDatedItem, type EventListingRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
@@ -1169,6 +1172,8 @@ const ANNOUNCEMENT_ERASED_NOTE = 'Closed on account erasure; the announcement wa
  *     name and their competition results, and releasing the claim would offer an
  *     honoree's old-site identity to somebody else
  *   - every declared identity anchor deleted
+ *   - every external link on their profile deleted, an honoree's included: a
+ *     link is personal data and no part of the record the honor keeps
  *   - one member.pii_purged audit row recording what was cleared
  *   - member-authored free text redacted wherever it lives outside the audit
  *     ledger: contact-request text, and the club insight notes left in the
@@ -1232,6 +1237,9 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
       legacyMembers.clearClaim.run(row.legacy_member_id);
     }
     const anchors = declaredAnchors.deleteAllForMember.run(memberId);
+    // Their own sites and social profiles lead straight back to the person. An
+    // honoree's go too, because their page is still shown after the erasure.
+    const links = memberLinks.deleteAllForMember.run(memberId);
     // Their mailing-list subscriptions, bounce and complaint state included, are
     // personal data with nothing a record needs to keep, so the rows go.
     mailingListSubscriptions.deleteAllForMember.run(memberId);
@@ -1289,6 +1297,7 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
         cleared_legacy_member_id:     honorsPreserved ? null : row.legacy_member_id,
         cleared_historical_person_id: honorsPreserved ? null : row.historical_person_id,
         anchors_deleted:              anchors.changes,
+        links_deleted:                links.changes,
         club_insight_notes_cleared:   insightNotes.changes,
         club_report_notes_cleared:    reportNotes.changes,
         outbox_rows_scrubbed:         outboxRows.changes,
@@ -1954,6 +1963,17 @@ export const memberService = {
       links: validatedLinks,
     };
     const changes = profileFieldChanges(row, priorLinks, writeValues);
+    // One person has one country: an administrator's correction also brings the
+    // competition record the member holds into line, even when only the record
+    // differs. A member's own edit never reaches the published record.
+    const heldRecord = actor.kind === 'administrator' && row.historical_person_id !== null
+      ? historicalRecordCorrection.findRecord.get(row.historical_person_id) as { country: string | null } | undefined
+      : undefined;
+    const recordCountryMoves = heldRecord !== undefined && Boolean(location.country)
+      && heldRecord.country !== location.country;
+    if (recordCountryMoves) {
+      changes.push({ field: 'recordCountry', before: heldRecord!.country, after: location.country });
+    }
     const changedFields = changes.map((c) => c.field);
     // A save that moves nothing writes nothing: no version bump, no rewritten
     // links, no audit row and, for a member, no throttle slot.
@@ -2012,6 +2032,9 @@ export const memberService = {
         // A correction that moves nothing writes nothing, rather than recording
         // a change that did not happen. An administrator re-confirming the
         // values already on file is not an event.
+        if (recordCountryMoves) {
+          historicalRecordCorrection.updateRecordCountry.run(location.country, row.historical_person_id);
+        }
         const correctionAuditId = appendAuditEntry({
           actionType:    'member.profile_corrected',
           actorType:     'admin',
@@ -2023,6 +2046,7 @@ export const memberService = {
             fields: changedFields,
             before: Object.fromEntries(changes.map((c) => [c.field, c.before])),
             after:  Object.fromEntries(changes.map((c) => [c.field, c.after])),
+            ...(recordCountryMoves ? { historical_person_id: row.historical_person_id } : {}),
           },
         });
         // Only when something moved. A correction is a past event on somebody's
@@ -2801,6 +2825,7 @@ const PROFILE_CHANGE_PHRASE: Record<string, string> = {
   city: 'your city',
   region: 'your region',
   country: 'your country',
+  recordCountry: 'the country on your competition record',
   phone: 'your phone number',
   whatsapp: 'your WhatsApp number',
   birthDate: 'your date of birth',

@@ -61,7 +61,9 @@ nothing contradicts it, or when the purpose leaves only one reasonable reading.
    ("Every GET Is Read-only").
 6. Two phases around go-live: "two source-of-truth phases tied to the platform lifecycle"
    ("Curator Content Source of Truth"; also "Migrations and Non-production Databases with a Live
-   Production Database" and "Legacy Independence at Go-Live").
+   Production Database" and "Legacy Independence at Go-Live"). Before production is live, data is
+   corrected at its source and rebuilt; once it is live its database is the only source of truth,
+   corrected on an admin page or by migration.
 7. Established practice: "Each technology is used the way its own current guidance says"
    (PROJECT_SUMMARY "Design Philosophy"). This is looked up, not found in the documents: where a
    passage is silent or unclear on a technical point, fetch the current authoritative source in

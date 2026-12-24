@@ -197,7 +197,8 @@
  * freestyle.trick_source.created, freestyle.family.updated,
  * freestyle.set.created/updated, freestyle.glossary_term.created/updated/removed,
  * freestyle.operator.created/updated and freestyle.adjudication_notation.authored
- * to audit_entries. A trick edit also goes through the curated-authoring adapter,
+ * to audit_entries, an edit with each changed field's value before and after and
+ * a removal with what was removed. A trick edit also goes through the curated-authoring adapter,
  * which writes the committed save file first on a developer machine before go-live
  * and writes nothing elsewhere; a file that cannot be written refuses the save.
  */
@@ -217,6 +218,7 @@ import {
   transaction,
 } from '../db/db';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
+import { auditChangesBetween } from '../lib/auditChanges';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -2697,6 +2699,7 @@ export const freestyleCurationService = {
             entityId:      slug,
             metadata:      {
               changedFields,
+              changes: auditChangesBetween({ ...current }, submitted, changedFields).forAudit(),
               published: publishing,
               // Present only when a ruling was resolved, so the trail says which
               // record moved rather than only that a publication happened.
@@ -2902,6 +2905,7 @@ export const freestyleCurationService = {
           // standing reason, while the log keeps the one given at the time.
           divergesFromClass:    diverges,
           divergenceReason:     displayReason,
+          previousDivergenceReason: existing.display_reason,
           // Provenance and ownership travel on the entry too, because this edit
           // is what moves the row out of committed authority and the trail should
           // say so rather than leaving it to be inferred from a later refresh.
@@ -2945,8 +2949,13 @@ export const freestyleCurationService = {
         metadata:      {
           trickSlug,
           aliasSlug,
-          aliasText: existing.alias_text,
-          aliasType: existing.alias_type,
+          aliasText:        existing.alias_text,
+          aliasType:        existing.alias_type,
+          aliasDisplay:     existing.alias_display,
+          divergenceReason: existing.display_reason,
+          sourceId:         existing.source_id,
+          provenanceNote:   existing.provenance_note,
+          owner:            existing.alias_origin_producer,
         },
       });
     }));
@@ -3451,9 +3460,10 @@ export const freestyleCurationService = {
           actorMemberId,
           entityType:    'freestyle_modifier',
           entityId:      slug,
-          metadata:      addChanged
-            ? { slug, changedFields: changed, addBefore: current.add_bonus, addAfter: fields.addBonus }
-            : { slug, changedFields: changed },
+          metadata:      {
+            slug, changedFields: changed,
+            changes: auditChangesBetween({ ...current }, modifierSaveBody(slug, fields), changed).forAudit(),
+          },
         });
       }),
     );
@@ -3609,7 +3619,12 @@ export const freestyleCurationService = {
           actorMemberId,
           entityType:    'freestyle_family',
           entityId:      slug,
-          metadata:      { slug, changedFields: changed },
+          metadata:      {
+            slug, changedFields: changed,
+            changes: auditChangesBetween(
+              familySaveBody(slug, current), familySaveBody(slug, fields), changed,
+            ).forAudit(),
+          },
         });
       }),
     );
@@ -3791,7 +3806,17 @@ export const freestyleCurationService = {
           actorMemberId,
           entityType:    'freestyle_set',
           entityId:      slug,
-          metadata:      { slug, changedFields: changed },
+          metadata:      {
+            slug, changedFields: changed,
+            changes: auditChangesBetween(
+              setSaveBody(slug, current.sortOrder, {
+                displayName: current.displayName, setGroup: current.subtype, formula: current.formula,
+                explanation: current.movementExplanation, relatedSets: current.storedRelatedSets,
+                heldFromList: current.heldFromEncyclopediaList,
+              }),
+              setSaveBody(slug, current.sortOrder, fields), changed,
+            ).forAudit(),
+          },
         });
       }),
     );
@@ -3986,7 +4011,12 @@ export const freestyleCurationService = {
           actorMemberId,
           entityType:    'freestyle_glossary_term',
           entityId:      slug,
-          metadata:      { slug, changedFields: changed },
+          metadata:      {
+            slug, changedFields: changed,
+            changes: auditChangesBetween(
+              glossarySaveBody(slug, current), glossarySaveBody(slug, fields), changed,
+            ).forAudit(),
+          },
         });
       }),
     );
@@ -4010,7 +4040,10 @@ export const freestyleCurationService = {
           actorMemberId,
           entityType:    'freestyle_glossary_term',
           entityId:      slug,
-          metadata:      { slug, changedFields: [...GLOSSARY_FIELD_NAMES] },
+          metadata:      {
+            slug, changedFields: [...GLOSSARY_FIELD_NAMES],
+            changes: auditChangesBetween(glossarySaveBody(slug, current), null, GLOSSARY_FIELD_NAMES).forAudit(),
+          },
         });
       }),
     );
@@ -4184,7 +4217,12 @@ export const freestyleCurationService = {
           actorMemberId,
           entityType:    'freestyle_operator',
           entityId:      slug,
-          metadata:      { slug, changedFields: changed },
+          metadata:      {
+            slug, changedFields: changed,
+            changes: auditChangesBetween(
+              operatorSaveBody(slug, current), operatorSaveBody(slug, fields), changed,
+            ).forAudit(),
+          },
         });
       }),
     );
@@ -4253,7 +4291,7 @@ interface OperatorFields {
   definition:          string;
   decomposition:       string | null;
   decompositionNote:   string | null;
-  workedExamples:      string[];
+  workedExamples:      readonly string[];
   sourceNote:          string | null;
   confirmationPending: boolean;
   pageGroup:           string | null;
@@ -4447,7 +4485,7 @@ export type UpdateGlossaryTermResult = { status: 'saved' } | { status: 'unchange
 interface GlossaryFields {
   term:       string;
   definition: string;
-  aliases:    string[];
+  aliases:    readonly string[];
   moreHref:   string | null;
   moreLabel:  string | null;
 }
@@ -4630,7 +4668,7 @@ interface SetFields {
   setGroup:     string;
   formula:      string;
   explanation:  string;
-  relatedSets:  { slug: string; label: string }[];
+  relatedSets:  readonly { slug: string; label: string }[];
   heldFromList: boolean;
 }
 
@@ -4794,11 +4832,11 @@ interface FamilyFields {
   description:          string | null;
   plainLanguageReading: string | null;
   importance:           string | null;
-  howToRecognize:       string[];
-  relatedFamilySlugs:   string[];
+  howToRecognize:       readonly string[];
+  relatedFamilySlugs:   readonly string[];
   sharedStructure:      string | null;
   trickPageNote:        string | null;
-  foldedLabels:         string[];
+  foldedLabels:         readonly string[];
 }
 
 /** A family save refused for one or more reasons, each shown to the editor. */

@@ -181,12 +181,12 @@ describe('reaching the form', () => {
   });
 
   // Defect: the member is told the confirmation goes to an address that is not
-  // their login email, or the link to correct it leads somewhere else; or the
-  // form posts anywhere but its own handler.
-  it('shows where the confirmation goes and how to correct it, on a form that posts to its own handler', async () => {
+  // their login email, or is sent to correct it on their profile form, which
+  // cannot change it; or the form posts anywhere but its own handler.
+  it('shows where the confirmation goes, on a form that posts to its own handler', async () => {
     const res = await request(createApp()).get('/report-problem').set('Cookie', memberCookie());
     expect(res.text).toContain(MEMBER_EMAIL);
-    expect(res.text).toContain(`href="/members/${MEMBER_SLUG}/edit"`);
+    expect(res.text).not.toContain(`href="/members/${MEMBER_SLUG}/edit"`);
     const forms = res.text.match(/<form [^>]*method="POST"[^>]*>/g) ?? [];
     expect(forms.filter((f) => f.includes('action="/report-problem"'))).toHaveLength(1);
     expect(res.text).toMatch(/<textarea[^>]*name="summary"[^>]*required/);

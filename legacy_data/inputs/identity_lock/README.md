@@ -1,6 +1,7 @@
 # Identity Lock
 
-This directory contains the identity resolution tables consumed by the canonical pipeline.
+This directory records how player identities were resolved. No loader reads it, so a change here
+reaches no database: correct a person in `event_results/canonical_input/persons.csv`.
 
 ## Active files
 
@@ -12,7 +13,8 @@ This directory contains the identity resolution tables consumed by the canonical
 | `Person_Display_Names_v1.csv` | Append-only display name registry |
 | `member_id_supplement.csv` | Supplementary IFPA member ID lookups |
 
-These are the files referenced by `run_pipeline.sh` and other pipeline consumers. Do not modify them by hand.
+The QC gate and the name-variant builder read them. Do not modify them by hand, except to append
+a row to `Person_Display_Names_v1.csv`.
 
 When a person has changed their surname, the record carries the current name, and the name their
 results were published under is kept as an alias, so both find the same person.

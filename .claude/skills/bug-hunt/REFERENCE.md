@@ -220,7 +220,7 @@ Clubs and groups/committees are distinct; a member may belong to three current c
 
 #### 4.4.37 Legacy migration and archive-boundary bugs
 
-The `legacy_data/` pipeline is out of scope (it is hunted by its own subagent), but migrated data as surfaced by deployed routes is in scope: legacy records are shaped through privacy and governance rules; archive links are never write paths or auth bypasses; migrated IDs are never trusted as member IDs; confidence tiers drive the intended claim behavior; archive-only media is never treated as mutable; redirect and archive assumptions match the documented cutover.
+The `legacy_data/` pipeline is out of scope, but migrated data as surfaced by deployed routes is in scope: legacy records are shaped through privacy and governance rules; archive links are never write paths or auth bypasses; migrated IDs are never trusted as member IDs; confidence tiers drive the intended claim behavior; archive-only media is never treated as mutable; redirect and archive assumptions match the documented cutover.
 
 #### 4.4.40 Script credential-handling violations
 

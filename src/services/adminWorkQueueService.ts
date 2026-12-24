@@ -410,7 +410,6 @@ export interface ReportProblemContent {
   limits: typeof PROBLEM_REPORT_LIMITS;
   /** The login email the confirmation goes to; null hides the line. */
   confirmationEmail: string | null;
-  profileEditHref: string | null;
   errorMessage: string | null;
   successMessage: string | null;
 }
@@ -2128,7 +2127,6 @@ export const adminWorkQueueService = {
         values,
         limits:            PROBLEM_REPORT_LIMITS,
         confirmationEmail: member?.login_email ?? null,
-        profileEditHref:   member?.slug ? `/members/${member.slug}/edit` : null,
         errorMessage:      opts.errorMessage ?? null,
         successMessage:    opts.submitted ? PROBLEM_REPORT_CONFIRMATION : null,
       },

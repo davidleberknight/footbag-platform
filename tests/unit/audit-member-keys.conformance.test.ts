@@ -8,11 +8,8 @@
  * member's history with nothing to show that it is.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import ts from 'typescript';
 import { AUDIT_MEMBER_KEYS } from '../../src/lib/auditMemberKeys';
-import { REPO_ROOT, scanSource } from '../fixtures/sourceTree';
+import { metadataKeys, writtenMetadataKeys } from '../fixtures/auditMetadataKeys';
 
 const NAMES_NO_MEMBER: Record<string, string> = {
   actorMemberId: 'the row’s own actor column, which the history reads for itself',
@@ -23,50 +20,9 @@ const NAMES_NO_MEMBER: Record<string, string> = {
 
 const MEMBER_KEY = /member_?ids?$/i;
 
-/** Every key written into audit metadata in one source file, with its line. */
-function metadataKeys(file: string, text: string): Array<{ key: string; at: string }> {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const declared = new Map<string, ts.Node[]>();
-  const roots: ts.Node[] = [];
-  const collect = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      declared.set(node.name.text, [...(declared.get(node.name.text) ?? []), node.initializer]);
-    }
-    if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'metadata') roots.push(node.initializer);
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'audit') {
-      roots.push(...node.arguments);
-    }
-    ts.forEachChild(node, collect);
-  };
-  collect(source);
-
-  const keys: Array<{ key: string; at: string }> = [];
-  const seen = new Set<ts.Node>();
-  const walk = (node: ts.Node): void => {
-    if (seen.has(node)) return;
-    seen.add(node);
-    if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node))) {
-      const key = node.name.getText(source).replace(/['"]/g, '');
-      keys.push({ key, at: `${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}` });
-    }
-    // A value built just above the call is followed to where it is built.
-    if (ts.isIdentifier(node)) for (const value of declared.get(node.text) ?? []) {
-      if (ts.isObjectLiteralExpression(value)) walk(value);
-    }
-    ts.forEachChild(node, walk);
-  };
-  roots.forEach(walk);
-  return keys;
-}
-
 describe('audit metadata keys that name a member', () => {
   it('are all found by the member history, or excluded with a reason', () => {
-    const files = scanSource('metadata', {
-      roots: ['src/services', 'src/controllers', 'src/middleware', 'src/lib'], exts: ['.ts'],
-    });
-    const written = files
-      .flatMap((file) => metadataKeys(file, readFileSync(path.join(REPO_ROOT, file), 'utf8')))
-      .filter(({ key }) => MEMBER_KEY.test(key));
+    const written = writtenMetadataKeys().filter(({ key }) => MEMBER_KEY.test(key));
     // The scan reads what it claims to: the keys in everyday use are among them.
     expect(written.map((w) => w.key)).toEqual(expect.arrayContaining(['member_id', 'memberId', 'organizer_member_id']));
 

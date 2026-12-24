@@ -1,6 +1,7 @@
 import { SqliteDatabase, openDatabase } from './openDatabase';
 import { config } from '../config/env';
 import { AUDIT_MEMBER_KEYS } from '../lib/auditMemberKeys';
+import { auditEntityKeys } from '../lib/auditEntityKeys';
 
 /**
  * DATABASE MODULE
@@ -1848,9 +1849,12 @@ export const clubContent = {
   `); },
 
   // URL must already be validated + normalized by externalUrlValidator at
-  // the service boundary; this statement does no validation of its own.
+  // the service boundary; this statement does no validation of its own. An
+  // address that has just passed replaces the withheld one, so the reason for
+  // withholding goes with it.
   get updateClubExternalUrl() { return db.prepare(`
     UPDATE clubs SET external_url = ?, external_url_validated_at = ?,
+        external_url_quarantine_reason = NULL,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ?
   `); },
@@ -4640,6 +4644,20 @@ export const account = {
     WHERE id = ?
   `); },
 
+  // Replace a member's login email. The new address has bounced nothing, so the
+  // delivery state starts afresh, and the version bump ends every session.
+  get updateLoginEmail() { return db.prepare(`
+    UPDATE members
+    SET login_email            = ?,
+        login_email_normalized = ?,
+        email_status           = 'ok',
+        password_version       = password_version + 1,
+        updated_at             = ?,
+        updated_by             = ?,
+        version                = version + 1
+    WHERE id = ?
+  `); },
+
   // The member's uploader tag, which every upload of theirs carries and every
   // gallery of theirs keys its criteria on.
   get findUploaderTag() { return db.prepare(`
@@ -5622,15 +5640,16 @@ export const auditEntries = {
 // pattern) rather than as a fixed prepared statement.
 export interface AuditLogFilters {
   memberIds?: string[] | null;   // any of these: actor, member-entity, or a row naming the member in metadata
-  entityType?: string | null;    // with entityId: rows on that entity or naming it in metadata
-  entityId?: string | null;
+  actorIds?: string[] | null;    // any of these as the acting member, and nothing done to them
+  entityType?: string | null;    // alone: rows on that type; with entityId: rows on that entity or naming it in metadata
+  entityId?: string | null;      // alone: rows on any entity with that id, or naming it in metadata
   liveOnly?: boolean;            // real business only, no rehearsal or unknown-origin rows
   actionType?: string | null;
   category?: string | null;
   actorType?: string | null;
   fromDate?: string | null;      // occurred_at >= (inclusive)
   toDate?: string | null;        // occurred_at <= (inclusive)
-  selfActionOnly?: boolean;      // actor is the affected member (self-dealing lens)
+  selfActionOnly?: boolean;      // the acting administrator is the affected member (self-dealing lens)
 }
 
 export interface AuditLogQueryRow {
@@ -5660,6 +5679,37 @@ function auditNamesMember(metadataColumn: string, idPlaceholders: string): strin
       AND named.atom IN (${idPlaceholders}))`;
 }
 
+// True for a row whose metadata names one entity: under any of the given keys,
+// at any depth, as the key's own value, an item of its list, or its value before
+// or after an edit; or as the entityType and entityId pair a news item carries,
+// whose edit records a type only when the type changed too. The keys, the id and
+// the type are all bound, because the type can be text somebody typed.
+function auditNamesEntity(
+  metadataColumn: string, entityType: string | null, entityId: string,
+): { sql: string; params: unknown[] } {
+  const keys = auditEntityKeys(entityType);
+  const ph = keys.map(() => '?').join(', ');
+  const typeParams = entityType === null ? [] : [entityType];
+  const pair = `(json_extract(${metadataColumn}, '$.entityId') = ?${
+    entityType === null ? '' : ` AND json_extract(${metadataColumn}, '$.entityType') = ?`})`;
+  const editedPair = (side: 'before' | 'after') => `(json_extract(${metadataColumn}, '$.changes.entityId.${side}') = ?${
+    entityType === null ? '' : ` AND (json_type(${metadataColumn}, '$.changes.entityType') IS NULL
+        OR json_extract(${metadataColumn}, '$.changes.entityType.${side}') = ?)`})`;
+  return {
+    sql: `(EXISTS (SELECT 1 FROM json_tree(${metadataColumn}) named
+        WHERE named.key IN (${ph}) AND named.atom = ?)
+      OR EXISTS (SELECT 1 FROM json_tree(${metadataColumn}) held,
+          json_each(CASE WHEN held.type IN ('array', 'object') THEN held.value ELSE '[]' END) item
+        WHERE held.key IN (${ph}) AND item.atom = ?
+          AND (held.type = 'array' OR item.key IN ('before', 'after')))
+      OR ${pair} OR ${editedPair('before')} OR ${editedPair('after')})`,
+    params: [
+      ...keys, entityId, ...keys, entityId,
+      entityId, ...typeParams, entityId, ...typeParams, entityId, ...typeParams,
+    ],
+  };
+}
+
 function buildAuditLogWhere(f: AuditLogFilters): { sql: string; params: unknown[] } {
   const clauses: string[] = [];
   const params: unknown[] = [];
@@ -5673,11 +5723,22 @@ function buildAuditLogWhere(f: AuditLogFilters): { sql: string; params: unknown[
       OR ${auditNamesMember('a.metadata_json', ph)})`);
     params.push(...ids, ...ids, ...ids);
   }
+  if (f.actorIds && f.actorIds.length > 0) {
+    clauses.push(`a.actor_member_id IN (${f.actorIds.map(() => '?').join(', ')})`);
+    params.push(...f.actorIds);
+  }
   // An entity's history: the rows on it, and the rows on related entities that
-  // name it in metadata the same way (a club's affiliations carry club_id).
-  if (f.entityType && f.entityId && /^[a-z_]+$/.test(f.entityType)) {
-    clauses.push('((a.entity_type = ? AND a.entity_id = ?) OR json_extract(a.metadata_json, ?) = ?)');
-    params.push(f.entityType, f.entityId, `$.${f.entityType}_id`, f.entityId);
+  // name it in metadata the same way (a club's affiliations carry club_id). A
+  // type or an id given alone narrows by itself, so half a filter is never
+  // dropped unnoticed, and a type nothing is filed under matches nothing.
+  if (f.entityId) {
+    const named = auditNamesEntity('a.metadata_json', f.entityType ?? null, f.entityId);
+    const own = f.entityType ? '(a.entity_type = ? AND a.entity_id = ?)' : 'a.entity_id = ?';
+    clauses.push(`(${own} OR ${named.sql})`);
+    params.push(...(f.entityType ? [f.entityType] : []), f.entityId, ...named.params);
+  } else if (f.entityType) {
+    clauses.push('a.entity_type = ?');
+    params.push(f.entityType);
   }
   if (f.liveOnly) { clauses.push("a.data_origin = 'live'"); }
   if (f.actionType) { clauses.push('a.action_type = ?'); params.push(f.actionType); }
@@ -5686,7 +5747,7 @@ function buildAuditLogWhere(f: AuditLogFilters): { sql: string; params: unknown[
   if (f.fromDate)   { clauses.push('a.occurred_at >= ?'); params.push(f.fromDate); }
   if (f.toDate)     { clauses.push('a.occurred_at <= ?'); params.push(f.toDate); }
   if (f.selfActionOnly) {
-    clauses.push("a.actor_member_id IS NOT NULL AND a.entity_type = 'member' AND a.actor_member_id = a.entity_id");
+    clauses.push("a.actor_type = 'admin' AND a.entity_type = 'member' AND a.actor_member_id = a.entity_id");
   }
   return { sql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
 }
@@ -5768,6 +5829,7 @@ export function listAuditLogCategories(): string[] {
 }
 
 export interface OutboxLogFilters {
+  id?: string | null;          // one message, whatever else it matches
   recipient?: string | null;   // substring match on recipient_email
   templateKey?: string | null;
   status?: string | null;
@@ -5798,6 +5860,7 @@ export interface OutboxLogQueryRow {
 function buildOutboxLogWhere(f: OutboxLogFilters): { sql: string; params: unknown[] } {
   const clauses: string[] = [];
   const params: unknown[] = [];
+  if (f.id)          { clauses.push('o.id = ?');           params.push(f.id); }
   if (f.recipient)   { clauses.push("o.recipient_email LIKE '%' || ? || '%'"); params.push(f.recipient); }
   if (f.templateKey) { clauses.push('o.template_key = ?'); params.push(f.templateKey); }
   if (f.status)      { clauses.push('o.status = ?');       params.push(f.status); }
@@ -5915,7 +5978,8 @@ export const outbox = {
   // or in trouble is a backlog figure counted over all time: a message pending
   // since before the window is exactly what the page exists to surface, and
   // windowing it reports an idle queue during the outage it should be shouting
-  // about.
+  // about. Each unsent count carries the date of its oldest message, so a link
+  // from the count can cover every message it counted.
   get countSentInWindow() { return db.prepare(`
     SELECT COUNT(*) AS n
     FROM outbox_emails
@@ -5923,7 +5987,7 @@ export const outbox = {
   `); },
 
   get countByUnsentStatus() { return db.prepare(`
-    SELECT status, COUNT(*) AS n
+    SELECT status, COUNT(*) AS n, MIN(created_at) AS oldest
     FROM outbox_emails
     WHERE status <> 'sent'
     GROUP BY status
@@ -5951,6 +6015,13 @@ export const outbox = {
   get countDeadLetterUnreviewed() { return db.prepare(`
     SELECT COUNT(*) AS n FROM outbox_emails
     WHERE status = 'dead_letter' AND reviewed_at IS NULL
+  `); },
+
+  // The other terminal failure: held because nobody can say whether it was
+  // delivered, so it waits for an administrator in the same way.
+  get countManualReviewUnreviewed() { return db.prepare(`
+    SELECT COUNT(*) AS n FROM outbox_emails
+    WHERE status = 'manual_review' AND reviewed_at IS NULL
   `); },
 
   get countDeadLetterReviewed() { return db.prepare(`
@@ -7889,6 +7960,18 @@ export const tagRetirement = {
      WHERE t.tag_normalized = ?
   `); },
 
+  // What carries a tag, read before it is stripped or moved so the audit entry
+  // can name it.
+  get listMediaIdsByTagId() { return db.prepare(
+    'SELECT media_id AS id FROM media_tags WHERE tag_id = ? ORDER BY media_id',
+  ); },
+  get listGalleryIdsIncludingTag() { return db.prepare(
+    'SELECT gallery_id AS id FROM member_gallery_tags WHERE tag_id = ? ORDER BY gallery_id',
+  ); },
+  get listGalleryIdsExcludingTag() { return db.prepare(
+    'SELECT gallery_id AS id FROM member_gallery_exclude_tags WHERE tag_id = ? ORDER BY gallery_id',
+  ); },
+
   get deleteMediaTagsByTagId() { return db.prepare(`
     DELETE FROM media_tags WHERE tag_id = ?
   `); },
@@ -9016,6 +9099,36 @@ export const legacyMembers = {
     WHERE id = ?
   `); },
 
+  // The results naming both a member and the record a reverted claim linked to
+  // them. The member's own place in one is known by their registration for the
+  // event; anywhere else they are named only because they held the record.
+  // Params: (memberId, personId).
+  get listResultsCreditingBoth() { return db.prepare(`
+    SELECT p.id,
+           EXISTS (
+             SELECT 1 FROM registrations r
+              WHERE r.event_id = e.event_id AND r.member_id = p.member_id AND r.status = 'confirmed'
+           ) AS is_members_own
+      FROM event_result_entry_participants p
+      JOIN event_result_entries e ON e.id = p.result_entry_id
+     WHERE p.member_id = ? AND p.historical_person_id = ?
+     ORDER BY p.id
+  `); },
+
+  // Params: (now, updatedBy, participantId).
+  get takeMemberOffResult() { return db.prepare(`
+    UPDATE event_result_entry_participants
+       SET member_id = NULL, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE id = ?
+  `); },
+
+  // Params: (now, updatedBy, participantId).
+  get takeRecordOffResult() { return db.prepare(`
+    UPDATE event_result_entry_participants
+       SET historical_person_id = NULL, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE id = ?
+  `); },
+
   // Put back the year the member gave when the record whose older year replaced
   // it is unlinked. A save that changes the year drops the set-aside one, so one
   // still held means the member has not changed it. The record's year is not
@@ -9671,8 +9784,8 @@ export const erasureLog = {
   `); },
 };
 
-// Read-only name lookups for the claim step's name key. Rows in `name_variants` are loaded
-// pre-normalized (NFKC+lower+trim+collapse), by contract of the loader.
+// Name lookups for the claim step's name key. Rows in `name_variants` are written
+// pre-normalized (NFKC+lower+trim+collapse), by the loader and by a name correction.
 // Symmetric table: a lookup must check both columns and return the opposite.
 // `person_name` is stored unnormalized and folded in the service, so both sides
 // of a comparison go through the same Unicode rule.
@@ -9681,6 +9794,12 @@ export const nameVariants = {
     SELECT canonical_normalized, variant_normalized
     FROM name_variants
     WHERE canonical_normalized = ? OR variant_normalized = ?
+  `); },
+
+  // An administrator's name correction ties the old name to the new one.
+  get insertAdminVariant() { return db.prepare(`
+    INSERT INTO name_variants (canonical_normalized, variant_normalized, source, created_at)
+    VALUES (?, ?, 'admin_added', ?)
   `); },
 
   // Every record's name, for name matching. The comparison happens in the
@@ -9893,7 +10012,7 @@ export const memberTier = {
   // The honor ledger alone is not enough, because a claim merge sets the badge
   // from the claimed record and writes no ledger row at all.
   get getHonorState() { return db.prepare(`
-    SELECT m.is_hof, m.is_bap, m.historical_person_id,
+    SELECT m.is_hof, m.is_bap, m.hof_inducted_year, m.bap_inducted_year, m.historical_person_id,
            hp.hof_member AS record_hof, hp.bap_member AS record_bap
     FROM members AS m
     LEFT JOIN historical_persons AS hp ON hp.person_id = m.historical_person_id
@@ -11782,18 +11901,21 @@ export const deceasedMarking = {
   `); },
 };
 
-// An administrator's correction of the imported facts on a historical record
-// nobody holds. The table carries no stamp columns: it is an imported
-// catalogue, and the audit row is the record of who changed what.
+// An administrator's correction of the imported facts on a historical record.
+// The table carries no stamp columns: it is an imported catalogue, and the
+// audit row is the record of who changed what.
 export const historicalRecordCorrection = {
   // The correctable facts, plus whoever holds the record. A soft-deleted
   // claimant still counts, as it does for the deceased marking: their member
-  // row still holds the link.
+  // row still holds the link. An erased one does not: nobody can correct a
+  // name through that account any more, so the record is corrected itself.
   get findRecord() { return db.prepare(`
     SELECT hp.person_id, hp.person_name, hp.country, hp.first_year, hp.last_year,
-           m.id AS claimed_by_member_id
+           m.id AS claimed_by_member_id,
+           ${notPendingSql('m')} AS claimed_by_is_nameable
     FROM historical_persons AS hp
     LEFT JOIN members AS m ON m.historical_person_id = hp.person_id
+      AND m.personal_data_purged_at IS NULL
     WHERE hp.person_id = ?
   `); },
 
@@ -11801,6 +11923,46 @@ export const historicalRecordCorrection = {
     UPDATE historical_persons
        SET person_name = ?, country = ?, first_year = ?, last_year = ?
      WHERE person_id = ?
+  `); },
+
+  // A correction made on the member who holds the record.
+  get updateRecordName() { return db.prepare(`
+    UPDATE historical_persons SET person_name = ? WHERE person_id = ?
+  `); },
+
+  get updateRecordCountry() { return db.prepare(`
+    UPDATE historical_persons SET country = ? WHERE person_id = ?
+  `); },
+};
+
+// Carrying a corrected name to the copies of the old one. A result credits a
+// person by record or by member, and either is enough.
+export const personRename = {
+  get countOtherRecordsNamed() { return db.prepare(`
+    SELECT COUNT(*) AS n FROM historical_persons WHERE person_name = ? AND person_id <> ?
+  `); },
+
+  get countResultNames() { return db.prepare(`
+    SELECT COUNT(*) AS n FROM event_result_entry_participants
+    WHERE display_name = ? AND (historical_person_id = ? OR member_id = ?)
+  `); },
+
+  get updateResultNames() { return db.prepare(`
+    UPDATE event_result_entry_participants
+       SET display_name = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE display_name = ? AND (historical_person_id = ? OR member_id = ?)
+  `); },
+
+  get countHolderNames() { return db.prepare(`
+    SELECT COUNT(*) AS n FROM consecutive_kicks_records WHERE player_1 = ? OR player_2 = ?
+  `); },
+
+  get updateHolderNames() { return db.prepare(`
+    UPDATE consecutive_kicks_records
+       SET player_1 = CASE WHEN player_1 = ? THEN ? ELSE player_1 END,
+           player_2 = CASE WHEN player_2 = ? THEN ? ELSE player_2 END,
+           updated_at = ?
+     WHERE player_1 = ? OR player_2 = ?
   `); },
 };
 
@@ -11846,6 +12008,10 @@ export interface EventResultParticipantRow {
   participant_row_id: string;
   participant_order: number;
   display_name: string;
+  historical_person_id: string | null;
+  member_id: string | null;
+  /** The credited person's own name, or null when nobody is credited. */
+  credited_name: string | null;
 }
 
 export interface EventResultDisciplineRow {
@@ -11888,10 +12054,14 @@ export const eventResultCorrection = {
   `); },
 
   get listEntryParticipants() { return db.prepare(`
-    SELECT id AS participant_row_id, participant_order, display_name
-    FROM event_result_entry_participants
-    WHERE result_entry_id = ?
-    ORDER BY participant_order ASC, id ASC
+    SELECT p.id AS participant_row_id, p.participant_order, p.display_name,
+           p.historical_person_id, p.member_id,
+           COALESCE(hp.person_name, m.display_name) AS credited_name
+    FROM event_result_entry_participants AS p
+    LEFT JOIN historical_persons AS hp ON hp.person_id = p.historical_person_id
+    LEFT JOIN members AS m ON m.id = p.member_id
+    WHERE p.result_entry_id = ?
+    ORDER BY p.participant_order ASC, p.id ASC
   `); },
 
   get findDiscipline() { return db.prepare(`
@@ -11916,11 +12086,18 @@ export const eventResultCorrection = {
      WHERE id = ?
   `); },
 
-  get updateParticipantName() { return db.prepare(`
+  get updateParticipant() { return db.prepare(`
     UPDATE event_result_entry_participants
-       SET display_name = ?, updated_at = ?, updated_by = ?, version = version + 1
+       SET display_name = ?, historical_person_id = ?, member_id = ?,
+           updated_at = ?, updated_by = ?, version = version + 1
      WHERE id = ?
   `); },
+
+  // An entry's competitors go before the entry they belong to.
+  get deleteEntryParticipants() { return db.prepare(
+    'DELETE FROM event_result_entry_participants WHERE result_entry_id = ?',
+  ); },
+  get deleteEntry() { return db.prepare('DELETE FROM event_result_entries WHERE id = ?'); },
 
   get updateDiscipline() { return db.prepare(`
     UPDATE event_disciplines
@@ -12150,6 +12327,25 @@ export const systemAlarms = {
         updated_by   = 'system',
         version      = version + 1
     WHERE id = ?
+  `); },
+
+  // The same refresh for a record an administrator acknowledged as a lost-data
+  // warning, when the alarm itself then fires: nobody has answered that alarm,
+  // so the record is active again and free to take its own acknowledgment. The
+  // earlier one stays on the audit log.
+  get reactivateAsAlarm() { return db.prepare(`
+    UPDATE system_alarm_events
+    SET severity                  = ?,
+        raised_at                 = ?,
+        details_json              = ?,
+        status                    = 'active',
+        acknowledged_by_member_id = NULL,
+        acknowledged_at           = NULL,
+        acknowledgment_note       = NULL,
+        updated_at                = ?,
+        updated_by                = 'system',
+        version                   = version + 1
+    WHERE id = ? AND status = 'acknowledged'
   `); },
 
   // The open record of a one-off notice, found by the key of the event or
@@ -12400,6 +12596,21 @@ export const clubCombine = {
        SET club_id = ?, updated_at = ?, updated_by = ?, version = version + 1
      WHERE id = ?
   `); },
+
+  // What hangs off a record about to be combined away, read first so the audit
+  // entry can name it.
+  get listHostedEventIds() { return db.prepare(
+    'SELECT id FROM events WHERE host_club_id = ? ORDER BY id',
+  ); },
+  get listRecordEventIds() { return db.prepare(
+    'SELECT id FROM events WHERE host_legacy_club_candidate_id = ? ORDER BY id',
+  ); },
+  get listOldRecordIds() { return db.prepare(
+    'SELECT id FROM legacy_club_candidates WHERE mapped_club_id = ? ORDER BY id',
+  ); },
+  get listRecordRosterIds() { return db.prepare(
+    'SELECT id FROM legacy_person_club_affiliations WHERE legacy_club_candidate_id = ? ORDER BY id',
+  ); },
 
   get moveHostedEvents() { return db.prepare(`
     UPDATE events
@@ -13180,6 +13391,10 @@ export const eventWrites = {
            offers_prize_money = ?,
            updated_at = ?, updated_by = ?, version = version + 1
      WHERE id = ? AND event_id = ?
+  `); },
+
+  get countDivisionResults() { return db.prepare(`
+    SELECT COUNT(*) AS n FROM event_result_entries WHERE discipline_id = ?
   `); },
 
   // Divisions are removed outright: the service refuses once a confirmed

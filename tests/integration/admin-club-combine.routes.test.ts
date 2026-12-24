@@ -109,7 +109,7 @@ describe('everything that names the extra club', () => {
     const person = member('every-person');
     insertMemberClubAffiliation(db, person, extra.id);
     insertClubLeader(db, { club_id: extra.id, member_id: person });
-    insertEvent(db, { host_club_id: extra.id });
+    const hosted = insertEvent(db, { host_club_id: extra.id });
     insertClubViabilitySignal(db, { club_id: extra.id, member_id: person });
     insertClubInsightNote(db, { club_id: extra.id, member_id: person });
     const reportId = insertClubMemberReport(db, { club_id: extra.id, member_id: person });
@@ -141,6 +141,11 @@ describe('everything that names the extra club', () => {
       kept_id: kept.id,
       counts: { members: 1, coLeaders: 1, coLeadersSteppedDown: 0, events: 1, photos: 0, oldRecords: 1 },
     });
+    // Two different clubs folded together can be told apart again only by id.
+    const moved = JSON.parse(rows[0].metadata_json) as Record<string, string[]>;
+    expect(moved.moved_event_ids).toEqual([hosted]);
+    expect(moved.moved_old_record_ids).toEqual([record]);
+    expect(rows[0].metadata_json).toContain(person);
   });
 });
 

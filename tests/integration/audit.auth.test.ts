@@ -204,7 +204,7 @@ describe('audit_entries — password change', () => {
 });
 
 describe('audit_entries — password reset', () => {
-  it('successful POST /password/reset/:token → auth.password_reset, actor_type=system', async () => {
+  it('successful POST /password/reset/:token → auth.password_reset, actor is the member', async () => {
     const app = createApp();
     // On a dev or staging host the forgot-sent page renders the reset link in
     // the simulated-email card, so read the token from the response HTML (the
@@ -222,8 +222,9 @@ describe('audit_entries — password reset', () => {
     expect(rows).toHaveLength(1);
     const r = rows[0];
     expect(r.category).toBe('auth');
-    expect(r.actor_type).toBe('system');
-    expect(r.actor_member_id).toBeNull();
+    // Whoever really acted: the member, who proved the account by its emailed link.
+    expect(r.actor_type).toBe('member');
+    expect(r.actor_member_id).toBe(OWN_ID);
     expect(r.entity_type).toBe('member');
     expect(r.entity_id).toBe(OWN_ID);
     expect(JSON.parse(r.metadata_json)).toEqual({});

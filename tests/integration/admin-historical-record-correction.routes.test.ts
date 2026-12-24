@@ -1,11 +1,12 @@
 /**
- * Correcting the imported facts on a historical competition record nobody has
- * claimed: the name, the country and the first and last competition years.
+ * Correcting the imported facts on a historical competition record: the name,
+ * the country and the first and last competition years while nobody holds it,
+ * and the years alone once a member does.
  *
  * Covers the form, the preview that writes nothing, the write with its reason
  * and before-and-after audit row, the refusals (no reason, impossible years, a
- * country that names no country, a record a member holds, a hashtag already in
- * use), a submission that changes nothing, a repeated submit, and the player
+ * country that names no country, a held record's name or country, a hashtag
+ * already in use), a submission that changes nothing, a repeated submit, and the player
  * hashtag that moves with a corrected name so the media crediting the person
  * keep crediting them.
  */
@@ -230,27 +231,35 @@ describe('refusals', () => {
     expect(corrections(id)).toHaveLength(0);
   });
 
-  it('refuses a record a member holds, on the form and on the write', async () => {
+  it('takes only the years on a record a member holds, and links to the member for the rest', async () => {
     // Defect caught: the record and the member who holds it carry two names
-    // that can disagree, when the member record is the one home for theirs.
-    const id = seedPerson({ person_name: 'Held Person' });
+    // that can disagree, or years nobody can correct once the record is claimed.
+    const id = seedPerson({ person_name: 'Held Person', country: 'United States', first_year: 1990, last_year: 1995 });
     db((conn) => insertMember(conn, {
       id: HOLDER_ID, slug: HOLDER_ID, display_name: 'Held Person', real_name: 'Held Person',
       login_email: 'hc-holder@example.com', historical_person_id: id,
     }));
     const form = await request(createApp())
       .get(`/admin/historical-records/${id}/correction`).set('Cookie', cookieFor(ADMIN_ID));
-    expect(form.status).toBe(422);
-    expect(form.text).toContain('corrected through their member record');
+    expect(form.status).toBe(200);
+    expect(form.text).toContain(`href="/admin/members/${HOLDER_ID}"`);
+    expect(form.text).not.toMatch(/name="(name|country)"/);
 
-    const body = { name: 'Changed Name', country: 'United States', first_year: '', last_year: '', reason: 'x' };
-    for (const path of [`/admin/historical-records/${id}/correction`, `/admin/historical-records/${id}/correction/confirm`]) {
-      const res = await post(path, body);
-      expect(res.status, path).toBe(422);
-      expect(res.text, path).toContain('corrected through their member record');
+    for (const changed of [{ name: 'Changed Name', country: '' }, { name: '', country: 'Canada' }]) {
+      const body = { ...changed, first_year: '1991', last_year: '1995', reason: 'x' };
+      for (const path of [`/admin/historical-records/${id}/correction`, `/admin/historical-records/${id}/correction/confirm`]) {
+        expect((await post(path, body)).status, path).toBe(422);
+      }
     }
-    expect(person(id).person_name).toBe('Held Person');
+    expect(person(id)).toMatchObject({ person_name: 'Held Person', country: 'United States', first_year: 1990 });
     expect(corrections(id)).toHaveLength(0);
+
+    const years = { first_year: '1988', last_year: '1996', reason: 'Results sheet.' };
+    expect((await post(`/admin/historical-records/${id}/correction/confirm`, years)).status).toBe(303);
+    expect(person(id)).toMatchObject({
+      person_name: 'Held Person', country: 'United States', first_year: 1988, last_year: 1996,
+    });
+    expect(corrections(id)).toHaveLength(1);
   });
 
   it('still refuses a record whose holder deleted their account, which can be restored', async () => {
@@ -274,9 +283,9 @@ describe('refusals', () => {
     expect(res.status).toBe(404);
   });
 
-  it('offers the correction on an unclaimed record in the lookup, and not on a claimed one', async () => {
-    // Defect caught: the lookup gives no way to reach the correction, or offers
-    // it on a record the write would refuse.
+  it('offers the correction in the lookup, on a claimed record beside its holder', async () => {
+    // Defect caught: the lookup gives no way to reach the correction, or no way
+    // from a claimed record to the member whose name and country it carries.
     const free = seedPerson({ person_name: 'Lookup Free' });
     const res = await request(createApp())
       .get('/admin/historical-records?q=Lookup').set('Cookie', cookieFor(ADMIN_ID));
@@ -284,7 +293,8 @@ describe('refusals', () => {
     const held = await request(createApp())
       .get('/admin/historical-records?q=Held Person').set('Cookie', cookieFor(ADMIN_ID));
     expect(held.text).toContain('Held Person');
-    expect(held.text).not.toMatch(/historical-records\/[^/"]+\/correction"/);
+    expect(held.text).toMatch(/href="\/admin\/historical-records\/[^/"]+\/correction"/);
+    expect(held.text).toContain(`href="/admin/members/${HOLDER_ID}"`);
   });
 
   // Defect caught: an administrator holding only someone's old footbag.org

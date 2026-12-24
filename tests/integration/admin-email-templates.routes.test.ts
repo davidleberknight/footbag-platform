@@ -205,6 +205,8 @@ describe('POST /admin/email-templates/:key/edit', () => {
     expect(audits[0]!.action_type).toBe('email_template.updated');
     expect(audits[0]!.actor_member_id).toBe(ADMIN_ID);
     expect(JSON.parse(audits[0]!.metadata_json).changedFields).toContain('subject_template');
+    expect(JSON.parse(audits[0]!.metadata_json).changes.subject_template)
+      .toEqual({ before: before.subject_template, after: 'Co-lead {clubName}?' });
   });
 
   it('the very next send renders the edited wording', async () => {

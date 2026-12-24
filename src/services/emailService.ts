@@ -221,6 +221,8 @@ export const emailService = {
      *  notices, because the row records what they reached, the id that row
      *  records for the act. */
     actId: string;
+    /** The address the act just took off the account, to tell its holder too. */
+    formerAddress?: string;
   }): boolean {
     if (!inTransaction()) {
       throw new Error(`${input.template} notice must be queued inside its act's transaction`);
@@ -238,9 +240,10 @@ export const emailService = {
       const sent = emailService.send({
         template: input.template,
         params: input.params,
-        recipientEmail: row.login_email,
+        recipientEmail: input.formerAddress ?? row.login_email,
         recipientMemberId: input.memberId,
-        idempotencyKey: actNoticeKey(input.template, input.actId, input.memberId),
+        idempotencyKey: actNoticeKey(input.template, input.actId, input.memberId)
+          + (input.formerAddress ? ':former' : ''),
       });
       return sent.status !== 'suppressed';
     } catch (err) {

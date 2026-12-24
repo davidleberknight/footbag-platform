@@ -156,7 +156,7 @@ Named-gallery membership is computed at request time by **tag-AND match** agains
 | `curated/freestyle_tricks/*.meta.json` | Promotion and backfill via `promote_snippet_candidates.py` and one-shot backfill scripts. Never rerun a sidecar-producing tool that does not preserve canonical `title` and `tags`; check its output against `curated/freestyle_media/tt_roster.csv` and `curated/freestyle_media/video_snippet_candidates.csv`. |
 | `scripts/promote_snippet_candidates.py` | Promotion script for snippet candidates. |
 | `scripts/_trick_tag_invariant.py` | The tag-shape check and the active-trick lookup. |
-| `freestyle/loaders/{24,25}_qc_*.py` + `legacy_data/event_results/scripts/28_qc_bap_coverage.py` | QC checks; run after a load. |
+| `freestyle/loaders/{24,25}_qc_*.py` | QC checks; run after a load. |
 
 When in doubt about whether a change reaches the application-code or schema layer rather than the data files, pause and confirm first. The cost of pausing is low; reverting an unwanted change is high.
 

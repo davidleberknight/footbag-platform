@@ -18,10 +18,11 @@ cd ~/projects/footbag-platform/legacy_data
 ./run_pipeline.sh venv           # build or refresh the Python environment, then stop
 ```
 
-`csv_only` is the rebuild command. It builds from the committed, hand-edited
+`csv_only` loads into an existing database; `./run_dev.sh --from-csv`, from the
+repository root, drops the database and rebuilds it. Both build from the committed, hand-edited
 CSVs: `event_results/canonical_input/*.csv` (the source of truth for results and
 players, corrected by hand and never regenerated), `seed/clubs.csv` and
-`seed/club_members.csv`. It copies `canonical_input/` to `out/canonical/`, runs
+`seed/club_members.csv`. `csv_only` copies `canonical_input/` to `out/canonical/`, runs
 the QC gate, loads the database and runs the enrichment phases. With no mode, or
 any other mode, the script prints its usage and exits 2.
 
@@ -51,7 +52,7 @@ environment and stops; it is the only builder of it, and `run_dev.sh` calls it. 
 For exact stage order, script paths, and arguments, read `run_pipeline.sh` — it
 is the source of truth.
 
-Refer to docs/DEV_ONBOARDING.md for runnning hello world without these files. 
+Refer to docs/DEV_ONBOARDING.md for running hello world without these files.
 
 ---
 
@@ -67,8 +68,7 @@ persons, `legacy_email` empty) plus the committed mirror-derived seed CSVs
 competitor and club names and results, treated as public for practical purposes
 pre-go-live, with no emails, contact details, or membership status.
 `bash scripts/reset-local-db.sh` builds entirely from these; no maintainer-only
-archive is needed. The synthetic fixtures under `legacy_data/tests/fixtures/` are
-a fallback the reset stages only if `canonical_input/` is absent.
+archive is needed.
 
 **Tier 2 — gitignored, maintainer-only, full data path.**
 - the **mirror** (`legacy_mirror/mirror_footbag_org/`, read via the `footbag_legacy_mirror` repo-root symlink) — the final footbag.org HTML crawl,
@@ -97,8 +97,8 @@ are `clubs/snapshots/` and `legacy_data/snapshots/` — do not re-add point-in-t
 pipeline snapshots (they have carried member emails). The operational pre-cutover DB
 snapshot lives under `database/snapshots/` instead.
 
-**Testing.** CI's `db-load-smoke` gate and `npm test` run against committed Tier-1
-data only. A small set of tests needs Tier-2 data — the persona-crawl gate needs the
+**Testing.** The `db-load-smoke` gate, which runs locally and not in CI, and `npm test`
+need no Tier-2 data. A small set of tests needs Tier-2 data — the persona-crawl gate needs the
 roster and skips on a clone without it; a tester who must run those gets access
 to the maintainers' private repository, which holds the roster.
 
@@ -113,7 +113,7 @@ not script inputs, and are never committed. The final, useful results are
 committed as the curated, seed, and identity inputs below.
 
 **Two kinds of script input are never committed: the membership roster below, and the member
-load's four recorded-human-decision CSVs, which live together in the maintainers' private
+load's five recorded-human-decision CSVs, which live together in the maintainers' private
 checkout at `private_data/stage_a_overrides/`, reached through the git-ignored repo-root
 `footbag_private_repo` symlink. No environment variable names that location and no operator
 command carries a path: a run resolves it and reports what it found there.** Every other CSV a
@@ -123,26 +123,24 @@ into the same private checkout and the published member CSV the legacy publish w
 | CSV (path / glob) | Git | Read by | What it is |
 |---|---|---|---|
 | `membership/inputs/membership_input_normalized.csv` | **gitignored** | `membership/scripts/01_build_membership_enrichment.py` (phase C) | IFPA member roster (names and membership status, no contact data); lives in the maintainers' private repository; not regenerable |
-| `stage_a_adjudication.csv`, `entitlement_dispositions.csv` (in `private_data/stage_a_overrides/`) | **private checkout, never committed here** | `member_data_scripts/run_legacy_members.sh` (which resolves them by canonical path and passes them to the reconciler's final merge) | recorded human rulings about which duplicate legacy accounts are the same person, and the entitlement disposition per merged set; fingerprinted, failing closed against an extract they were not adjudicated on |
+| `stage_a_adjudication.csv`, `entitlement_dispositions.csv`, `member_row_dispositions.csv` (in `private_data/stage_a_overrides/`) | **private checkout, never committed here** | `member_data_scripts/run_legacy_members.sh` (which resolves them by canonical path and passes them to the reconciler's final merge) | recorded human rulings about which duplicate legacy accounts are the same person, and the entitlement disposition per merged set; fingerprinted, failing closed against an extract they were not adjudicated on |
 | `legacy-publish/legacy_members.csv` (private checkout) | **private checkout, never committed here** | `member_data_scripts/run_legacy_members.sh` | the published member CSV, written by `legacy_data/scripts/publish_legacy_repo_data.py`: tier flags measured at the cutover date, repaired names, the admin flag, and the board flag, set only when the delivery's Board of Directors roster carries the CTO record |
 | `person_link_holds.csv`, `review_resolutions.csv` (same private directory) | **private checkout, never committed here** | `member_data_scripts/run_legacy_members.sh`, which passes them to the reconciler's Stage B so a held link never reaches the proposed links | recorded holds on historical-person links, and review-outcome rulings |
 | `event_results/canonical_input/*.csv` (5 files) | committed | `reset-local-db.sh`, `run_pipeline.sh` canonical loaders | real committed competitor event data (event results and historical persons, `legacy_email` empty); the source of truth, corrected by hand and never regenerated |
 | `seed/clubs.csv`, `seed/club_members.csv`, `seed/clubs_url_verdicts.csv` | committed | `load_clubs_seed.py`, `load_club_members_seed.py`, `load_legacy_members_seed.py` | mirror-derived club seed (names and locations) |
 | `inputs/name_variants.csv` | committed | `load_name_variants_seed.py` | name-variant pairs (generated; only HIGH rows load) |
-| `inputs/identity_lock/*.csv` | committed (the version-free files, plus the two oldest numbered snapshots; every later `Persons_Truth_Final_v*` / `Placements_ByPerson_v*` snapshot is gitignored, so a patch tool reads the version-free file rather than its numbered predecessor) | `pipeline/identity/build_name_variants.py` | frozen identity lock (patch-toolchain only) |
+| `inputs/identity_lock/*.csv` | committed (the version-free files, plus the two oldest numbered snapshots; every later `Persons_Truth_Final_v*` / `Placements_ByPerson_v*` snapshot is gitignored, so a patch tool reads the version-free file rather than its numbered predecessor) | the QC gate (`check_character_loss_pairs.py`) and `pipeline/identity/build_name_variants.py`; no loader | frozen identity lock (patch-toolchain only) |
 | `inputs/bap_data_updated.csv` | committed | `build_name_variants.py` | Big-Add-Posse honor names |
 | `inputs/hof.csv`, `inputs/fbhof_data_updated.csv`, `inputs/hof_site_year_evidence.csv` | committed | `export_historical_csvs.py`, `extract_legacy_honors.py`, `26_qc_hof_coverage.py` | Hall of Fame roster with resolved person ids and induction years, the live-roster name snapshot, and the years read from the Hall of Fame site with the sentence each came from |
-| `inputs/canonical_discipline_fixes.csv` | committed | canonical pipeline | discipline-name corrections |
 | `inputs/division_structure.csv` | committed | `08_load_mvfp_seed_full_to_sqlite.py` | the game, gender and class of every historical net, freestyle, golf and sideline division name, keyed by discipline and name, and the qualifier that tells apart two different contests one event ran under the same parts; the load names each division from those parts, as a new division is named, refuses a name it does not list or one an event would hold twice, and leaves out whole any division marked withhold, one the schema cannot yet record truthfully |
-| `inputs/consecutives_records.csv`, `inputs/curated/**/*.csv` | committed | workbook, canonical | curated pre-1997 sources and records |
-| `overrides/*.csv` | committed | `build_name_variants.py`, canonical pipeline | curated person and event overrides |
+| `inputs/curated/given_name_variants.csv`, `inputs/curated/media/media_sources.csv` | committed | `load_given_name_variants_to_sqlite.py`, `scripts/seed_fh_curator.py` | given-name equivalents, and the sources curated media is credited to |
+| `overrides/*.csv` | committed | see "Overrides" in the curated CSV register below | curated person and club overrides |
 
 **Missing-input handling.** The gitignored member roster fails loudly with
 guidance, never silently: `run_pipeline.sh` preflights it and aborts with a
 how-to-obtain message, and `01_build_membership_enrichment.py` raises a clear
-error before reading. `canonical_input` is committed, so it is present on every
-clone; the `reset-local-db.sh` fallback stages the synthetic fixtures only if it
-is somehow absent. The committed seed and name-variant loaders also error on a
+error before reading. `canonical_input` is committed, and a missing file
+stops both `run_pipeline.sh` and `reset-local-db.sh`. The committed seed and name-variant loaders also error on a
 missing or malformed file rather than crashing opaquely.
 
 The member load's private inputs degrade by design rather than by accident. The
@@ -175,6 +173,8 @@ authoritative for what each input changes.
 | E | Provisional persons | `persons/provisional/out/` |
 | F | Persons master | `persons/out/persons_master.csv` |
 | G | Enrichment DB load | `historical_persons` (PROVISIONAL), `legacy_club_candidates`, `legacy_person_club_affiliations` |
+| H | Club cutover, bootstrap leaders, event host links | `clubs`, `club_bootstrap_leaders`, `events` |
+| V | Name variants load | `name_variants` |
 
 A preflight check runs first; if a required committed CSV or the roster is
 missing, the mode exits early.
@@ -183,7 +183,7 @@ missing, the mode exits early.
 
 Copies the committed `canonical_input/` into `out/canonical/`, runs the QC gate
 (fails fast on a hard failure), loads the canonical seed into the DB, then runs
-the enrichment phases. Does not build the workbook and does not run phase NET.
+the enrichment phases. Does not build the workbook.
 
 ---
 
@@ -210,7 +210,7 @@ in one of the two modes listed above.
 Single orchestrator for local SQLite DB preparation. Wraps
 `legacy_data/run_pipeline.sh` and `scripts/reset-local-db.sh` into one
 entry point with explicit modes and preflight checks. Does NOT push to
-AWS.
+AWS. It refuses to run directly: `./run_dev.sh` and `deploy_to_aws.sh` call it.
 
 Modes (see `scripts/deploy-local-data.sh --help` for full detail):
 - `--from-csv` delegates to `reset-local-db.sh` then
@@ -231,8 +231,8 @@ AWS staging deploy orchestrator. Composes `deploy-local-data.sh`,
 `deploy-code.sh`, and `deploy-rebuild.sh`. Default with no flags is
 code-only: it ships code and leaves the staging DB untouched (`-k` is the
 explicit equivalent). A DB rebuild + staging replace is opt-in via
-`--from-csv`, `--all-data` or `--public-data`. Each destructive step prompts before
-acting (rebuild local DB, replace staging DB, wipe S3).
+`--from-csv`, `--all-data` or `--public-data`. The mode flags decide directly, with no
+prompt per step; replacing the production database asks for a typed confirmation.
 
 Modes (mutually exclusive; default = no flag = code-only):
 - `-r, --reuse-local-db` ships current `database/footbag.db` as-is
@@ -242,40 +242,40 @@ Modes (mutually exclusive; default = no flag = code-only):
   the full migration-load shape, and the only mode that runs the member load
 
 Modifiers:
-- `-y, --yes` accepts every destructive prompt as default-yes (CI)
+- `-y, --yes` is accepted and ignored
 - `-W, --no-s3-wipe` skips the S3 wipe; still rsync new media bytes
-- `-m, --sync-media` builds and pushes curated media to S3 (default off)
+- `-m, --sync-media` builds and pushes curated media to S3 (already on when a rebuild replaces the staging DB)
 - `-n, --dry-run` prints planned actions; runs nothing
 - `-h, --help` shows full usage
 
-Combinations work: `-ryW` = reuse local DB, accept defaults, skip wipe.
+Combinations work: `-rW` = reuse local DB, skip wipe.
 
 #### `scripts/reset-local-db.sh`
 Fastest path to a fresh `database/footbag.db`. Mirror-free: loads the
 committed real canonical event data plus clubs and members from the
-committed seed CSVs (falling back to the synthetic canonical-input
-fixtures only if `canonical_input/` is somehow absent). Underlies
+committed seed CSVs. Underlies
 `deploy-local-data.sh --db-only` and the default path of
 `deploy-rebuild.sh`.
 - Mirror required: no — reads the committed `seed/clubs.csv` /
   `seed/club_members.csv` via `load_clubs_seed.py` and
   `load_club_members_seed.py`
 - Mutates DB: yes; fully destructive each run
-- Does NOT run the phase C/D/E/F/G enrichment pipeline. Clubs and club
-  members are seeded from the committed seed CSVs, which populate
-  `legacy_club_candidates` and `legacy_person_club_affiliations`
-  directly. Phase NET (scripts 12, 13) and phase V
-  (`load_name_variants_seed.py --apply`) DO run. Provisional
-  `historical_persons` rows are not populated. Use `run_pipeline.sh
-  csv_only` or `deploy-local-data.sh --from-csv` when you need the full
-  enrichment.
+- Links each event to its host club, or to the host's old record, after the
+  last step that writes old club records, and fails if any event's host then
+  differs from the one recorded (`clubs/scripts/check_event_host_links.py`)
+- Does NOT run phases C to F. It loads whatever `out/` files an earlier
+  `csv_only` run left (enrichment, bootstrap leaders), so those tables depend
+  on the machine; name variants always load. Use `./run_dev.sh --from-csv`
+  when you need the full, current enrichment.
 
 ### Level 3, QC and diagnostics
 
 #### `legacy_data/pipeline/qc/run_qc.py`
 Canonical QC gate. Exits 1 on any hard failure, which stops the pipeline.
-Runs inside `csv_only`; run it standalone after a hand correction to
-`event_results/canonical_input/`, before committing it.
+Runs inside `csv_only`. After a hand correction, before committing it, run it from
+`legacy_data/` with `--canonical-dir event_results/canonical_input`: its default
+directory, `out/canonical/`, is a copy only `csv_only` refreshes, and from any other
+directory it needs `--root legacy_data` or it skips checks and still passes.
 
 #### `legacy_data/pipeline/qc/check_alias_registry.py`
 Alias registry validator. `--mode preflight` reports; `--mode gate` exits
@@ -326,9 +326,8 @@ standalone after a `csv_only` run has passed QC. Rules and column mapping:
 `runbooks/workbook-v22.md`.
 
 #### `legacy_data/pipeline/platform/export_canonical_platform.py`
-Exports canonical CSVs to platform format
-(`event_results/canonical_input/`). No pipeline mode runs it; it is kept
-for QC and tests.
+Retired generator. Never run it without `--out-dir`: it overwrites the
+hand-corrected `event_results/canonical_input/`.
 
 #### `legacy_data/pipeline/identity/build_name_variants.py`
 Builds `inputs/name_variants.csv` deterministically from canonical plus
@@ -352,7 +351,8 @@ during identity debugging per `runbooks/rebuild-identity-pipeline.md`.
 
 ### Level 6, enrichment DB loaders
 
-Inside `run_pipeline.sh` phase G; standalone use for targeted reload.
+Inside `run_pipeline.sh` phase G. Run alone, it clears the event links to old club
+records; run `clubs/scripts/08_resolve_event_host_clubs.py --apply` after it.
 
 | Script | Purpose |
 |--------|---------|
@@ -469,16 +469,20 @@ blindly.
 - `inputs/identity_lock/Person_Display_Names_v1.csv` (add new person rows
   by hand)
 
-### Curated source data
+### Curated source data (evidence only; no build reads it)
 - `inputs/curated/events/structured/*.csv` (pre-1997 structured event
   CSVs)
 - `inputs/canonical_discipline_fixes.csv` (discipline name corrections)
 
 ### Overrides (all files in `overrides/` are curated)
-- `overrides/person_aliases.csv`
-- `overrides/event_rename.csv`
-- `overrides/results_file_overrides.csv`
-- `overrides/*.yaml` (per-person corrections)
+A build or the member publish still reads these:
+- `person_aliases.csv`, `person_merges.csv`, `provisional_person_duplicates.csv`
+- `club_duplicates.csv`, `club_classification_overrides.csv`, `club_hashtags.csv`
+- `member_name_encodings.csv`
+- `identity_review_queue.csv`, `event_equivalence.csv` (the QC gate only)
+
+Editing any other file there changes nothing in the database: correct results and
+players in `event_results/canonical_input/`, and clubs in `seed/`.
 
 ### Generated but human-reviewable
 - `seed/clubs.csv` (the mirror's club pages with the curated club
@@ -495,14 +499,8 @@ blindly.
 
 ### Rebuild from CSVs (pipeline work)
 ```
-cd legacy_data && . footbag_venv/bin/activate
-./run_pipeline.sh csv_only
-```
-
-### Local DB prep for AWS staging (operator)
-```
-bash scripts/deploy-local-data.sh --from-csv       # build DB from the committed CSVs
-bash scripts/deploy-local-data.sh --db-only        # fast; skip phase C/D/E/F/G
+./run_dev.sh --from-csv       # drop and rebuild the database from the committed CSVs
+./run_dev.sh --reset          # fast; skip phase C/D/E/F/G
 ```
 
 ### Identity-pipeline rebuild
@@ -515,15 +513,14 @@ bash deploy_to_aws.sh -k                            # explicit code-only; stagin
 bash deploy_to_aws.sh -r                            # ship current local DB as-is
 bash deploy_to_aws.sh --from-csv                    # rebuild local DB from committed CSVs (+ operator roster), replace staging
 bash deploy_to_aws.sh --all-data                    # the same as --from-csv, plus the member intake applied
-bash deploy_to_aws.sh -y                            # accept defaults non-interactively (CI)
 bash deploy_to_aws.sh -n                            # dry run
-bash deploy_to_aws.sh -ryW                          # combined: reuse, yes, no S3 wipe
+bash deploy_to_aws.sh -rW                           # combined: reuse, no S3 wipe
 ```
 The root `deploy_to_aws.sh` wrapper handles preflight (tools, SSH alias,
 disk, DB lock, schema drift, credential file) and forwards args to
 `scripts/deploy-to-aws.sh`. With no flags the deploy is code-only (the
 staging DB is untouched); `--from-csv` / `--all-data` opt into a DB
-rebuild + staging replace, prompting before each destructive step.
+rebuild + staging replace.
 A hand edit to `seed/clubs.csv` can add a club
 website with no safety verdict, which the public club page then hides, so
 before committing re-run the URL verifier (`AWS_PROFILE=footbag-operator
@@ -540,12 +537,11 @@ fails any push that skips it.
 Two conclusions from validating the delivered legacy data that nothing else records.
 
 **The club universe.** The club list is the clubs whose page the legacy site still served, as
-captured by the mirror, with the curated corrections in `overrides/club_text_corrections.csv`
-applied. The dump's `clubs` table supplies none: a club the live site had stopped serving,
+captured by the mirror, with the curated corrections already written into `seed/clubs.csv`. The dump's `clubs` table supplies none: a club the live site had stopped serving,
 unapproved or with a lapsed re-validation, was deleted in effect, and the dump's club data is too
 unreliable to restore it. The refresh still captures the `clubs` and `clubcontacts` tables as
 private record. Cross-validating `clubcontacts.ContactPriority` against the confidence-scored
-leadership inference in `legacy_data/seed/club_members.csv` remains a separate future quality pass.
+leadership inference in `clubs/scripts/04_build_club_bootstrap_leaders.py` remains a separate future quality pass.
 
 **No ban state exists to carry over.** The delivered data carries no ban field: no banned, blocked,
 suspended, or inactive column anywhere in the dump, re-confirmed against the final export at load.
@@ -562,8 +558,8 @@ member discipline is handled by the platform's own tools.
 - `scripts/deploy-local-data.sh`, local DB prep orchestrator
 - `scripts/deploy-to-aws.sh`, two-step AWS staging deploy orchestrator
 - `scripts/deploy-code.sh`, code-only deploy (used by `deploy-to-aws.sh -k` / `--keep-staging-db`)
-- `scripts/deploy-rebuild.sh`, code + DB replacement deploy (used by `deploy-to-aws.sh` default mode and `-r` / `--reuse-local-db`)
-- `scripts/deploy-migrate.sh`, future preserve-data migration deploy (stub)
+- `scripts/deploy-rebuild.sh`, code + DB replacement deploy (used by the `deploy-to-aws.sh` modes that replace the database)
+- `scripts/deploy-migrate.sh`, preserve-data migration deploy
 - `scripts/smoke-local.sh`, HTTP smoke check (called by deploy scripts)
 - `scripts/*.ts`, TS audit tools (auto-link, provenance, email collision, unresolved cohort)
 

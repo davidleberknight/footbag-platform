@@ -285,6 +285,18 @@ else
   echo "  → Skipping mapped_club_id stamping (legacy_data/seed/clubs.csv absent)."
 fi
 
+# Event hosts: link each imported event to its host club, or to the host's old
+# record when no listed club was made from it. On a full build the pipeline has
+# linked them once already, but the enrichment load above replaces every old
+# record, and deleting a record clears the link of each event that names it. So
+# the links are made here, after the last step that writes old records.
+echo "  → Linking events to their host clubs..."
+load legacy_data/clubs/scripts/08_resolve_event_host_clubs.py \
+  --db "${DB_FILE}" \
+  --apply \
+  --audit-out legacy_data/clubs/out/event_host_clubs_audit.csv \
+  --rollback-out legacy_data/clubs/out/event_host_clubs_rollback.sql
+
 # Club bootstrap leaders: load from
 # legacy_data/clubs/out/club_bootstrap_leaders.csv (~51 rows). Depends on
 # legacy_club_candidates and historical_persons being loaded by earlier
@@ -409,6 +421,13 @@ con.commit()
 con.close()
 print(f"    tag_stats rows: {len(rows)}")
 PYEOF
+
+# Every event still holds the host it was linked to. Last of the loaders, so a
+# step added after the linking that clears or changes a link fails the build.
+echo "  → Checking that every event kept its host..."
+load legacy_data/clubs/scripts/check_event_host_links.py \
+  --db "${DB_FILE}" \
+  --audit legacy_data/clubs/out/event_host_clubs_audit.csv
 
 # Sanity check
 EVENT_COUNT=$(sqlite3 "${DB_FILE}" "SELECT COUNT(*) FROM events;")

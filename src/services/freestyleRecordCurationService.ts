@@ -42,11 +42,13 @@
  *
  * Persistence: reads and writes freestyle_records; reads historical_persons to
  * validate and name a linked person. Appends freestyle.record.updated and
- * freestyle.record.created to audit_entries.
+ * freestyle.record.created to audit_entries, an update with each changed field's
+ * value before and after.
  */
 import { randomUUID } from 'node:crypto';
 import { freestyleRecords, historicalPersonLookup, transaction } from '../db/db';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
+import { auditChangesBetween } from '../lib/auditChanges';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { parseVideoLink } from '../lib/videoPlatforms';
 import { recordTypeLabel } from './freestyleRecordShaping';
@@ -542,7 +544,10 @@ export const freestyleRecordCurationService = {
         actorMemberId,
         entityType:    'freestyle_record',
         entityId:      id,
-        metadata:      { changedFields },
+        metadata:      {
+          changedFields,
+          changes: auditChangesBetween<string>({ ...current }, recordColumns(v), changedFields).forAudit(),
+        },
       });
     }));
   },
@@ -581,15 +586,19 @@ export const freestyleRecordCurationService = {
 };
 
 /** A record's save is the whole row, since a rebuild cannot rebuild every column. */
-function saveRecordFile(id: string, v: ValidatedRecord): () => CuratedSaveReceipt {
-  return () => getCuratedAuthoringAdapter().saveItem('records', id, {
-    id, record_type: v.recordType, person_id: v.personId, display_name: v.displayName,
+function recordColumns(v: ValidatedRecord) {
+  return {
+    record_type: v.recordType, person_id: v.personId, display_name: v.displayName,
     trick_name: v.trickName, sort_name: v.sortName, adds_count: v.addsCount,
     value_numeric: v.valueNumeric, value_text: v.valueText, achieved_date: v.achievedDate,
     date_precision: v.datePrecision, source: v.source, confidence: v.confidence,
     video_url: v.videoUrl, video_timecode: v.videoTimecode, notes: v.notes,
     curator_review_note: v.curatorReviewNote, superseded_by: v.supersededBy,
-  });
+  };
+}
+
+function saveRecordFile(id: string, v: ValidatedRecord): () => CuratedSaveReceipt {
+  return () => getCuratedAuthoringAdapter().saveItem('records', id, { id, ...recordColumns(v) });
 }
 
 /** The id of a record this actor created whose stored values equal every field of

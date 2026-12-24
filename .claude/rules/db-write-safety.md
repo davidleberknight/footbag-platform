@@ -1,6 +1,7 @@
 ---
 paths:
   - "scripts/**"
+  - "database/**"
   - "legacy_data/**/*.py"
   - "legacy_data/**/*.sh"
   - "freestyle/loaders/**"
@@ -47,8 +48,16 @@ reconciliation, a backfill, any write to staging or production data):
 - makes all its writes in one transaction.
 
 `legacy_data/member_data_scripts/apply_reconciled_links.py` is the model. Such data is never
-changed by hand-typed SQL; write the script.
+changed by hand-typed SQL; write the script. This section applies to production only while it is
+not live.
 
 A migration carrying a `-- DATA CHANGE:` line writes no audit CSV or rollback SQL: its rollback
 is the pre-migration snapshot the migrating deploy pins off the host under
 `pre-migration/<migration>/`, kept thirty days.
+
+## Once production is live
+
+Its database is the only source of truth, and a committed CSV, sidecar or seeder corrects nothing
+there. Correct it on the admin page that owns the record. Where none does, write a committed
+migration with a `-- DATA CHANGE:` line, rehearsed on a fresh staging copy (`src/db/CLAUDE.md`) and
+holding no private data. A historical result needs published evidence either way.

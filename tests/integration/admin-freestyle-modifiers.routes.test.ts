@@ -291,6 +291,7 @@ describe('a modifier\'s place in the browse-by-modifier view', () => {
     const latest = query<{ metadata_json: string }>(
       "SELECT metadata_json FROM audit_entries WHERE entity_id = 'browse_mod' AND action_type = 'freestyle.modifier.updated' ORDER BY rowid DESC LIMIT 1")!;
     expect(JSON.parse(latest.metadata_json).changedFields).toEqual(['browse_full_section']);
+    expect(JSON.parse(latest.metadata_json).changes).toEqual({ browse_full_section: { before: 1, after: 0 } });
     // With no section of its own, the modifier has no page in the view.
     expect((await browsePage()).status).toBe(404);
   });

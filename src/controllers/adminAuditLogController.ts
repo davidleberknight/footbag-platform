@@ -12,6 +12,9 @@ function parseQuery(req: Request): AuditLogQuery {
   const pageRaw = parseInt(String(req.query.page ?? '1'), 10);
   return {
     memberId: str(req.query.member),
+    // Named q because the actor can be typed as a name or login email, and every
+    // log layer withholds the value of q.
+    actorId: str(req.query.q),
     entityType: str(req.query.entityType),
     entityId: str(req.query.entityId),
     actionType: str(req.query.actionType),
@@ -19,6 +22,8 @@ function parseQuery(req: Request): AuditLogQuery {
     actorType: str(req.query.actorType),
     fromDate: str(req.query.from),
     toDate: str(req.query.to),
+    filledFrom: str(req.query.filled_from),
+    filledTo: str(req.query.filled_to),
     selfActionOnly: req.query.self === '1',
     page: Number.isFinite(pageRaw) && pageRaw > 0 ? pageRaw : 1,
   };

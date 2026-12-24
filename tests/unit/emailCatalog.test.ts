@@ -76,6 +76,11 @@ const CATALOG: CatalogEntry[] = [
   { template: 'registration_refused_barred', services: ['identityAccessService'], samples: [
     { params: {}, variant: 'registration_refused_barred' },
   ] },
+  // identityAccessService — an administrator replaced a member's login email,
+  // sent to the old address and the new one.
+  { template: 'login_email_changed', services: ['identityAccessService'], samples: [
+    { params: { memberName: 'M' }, variant: 'login_email_changed' },
+  ] },
   // Admin-alerts fan-out, sent from the single work-queue enqueue path.
   { template: 'admin_loss_recruitment', services: ['workQueueService'], samples: [
     { params: { itemUrl: 'https://x/admin/work-queue/wq_1' }, variant: 'admin_loss_recruitment' },

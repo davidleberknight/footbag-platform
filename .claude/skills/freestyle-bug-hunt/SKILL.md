@@ -84,8 +84,7 @@ The hunt cannot prove anything about the site unless it inspects a fresh build a
 pages a visitor sees. The maintainer supplies both, and the orchestrator checks them first:
 
 1. **A fresh build from a clean, recorded HEAD.** The local database rebuilt from a clean
-   working tree (`./run_dev.sh --reset`, or the reset then `deploy-local-data.sh --from-csv`;
-   the freestyle loader alone is not enough). The orchestrator records the HEAD SHA, the
+   working tree (`./run_dev.sh --reset` or `./run_dev.sh --from-csv`; the freestyle loader alone is not enough). The orchestrator records the HEAD SHA, the
    database file's modification time, the build mode, and the row count of every freestyle
    table, and stops if `git status --porcelain` is not empty, or if the database is older
    than the latest commit touching `database/schema.sql`, `database/migrations`,

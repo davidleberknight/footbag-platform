@@ -32,7 +32,8 @@
  *   - The media items themselves are untouched. Only the tag comes off.
  *
  * Transaction discipline: the detaches, the usage-record delete, the stamp and
- * the audit row are one transaction(() => ...).
+ * the audit row are one transaction(() => ...). The audit row lists by id the
+ * items and galleries the tag came off, the only way to put it back.
  *
  * Persistence: tags, media_tags, member_gallery_tags,
  * member_gallery_exclude_tags, tag_stats, audit_entries.
@@ -316,7 +317,12 @@ export const adminTagService = {
     const row = resolveRetirableTag(rawTag);
     const now = new Date().toISOString();
 
+    const ids = (rows: unknown[]): string[] => (rows as Array<{ id: string }>).map((r) => r.id);
     transaction(() => {
+      // Read before the detaches, which leave no other trace of what carried it.
+      const mediaIds = ids(tagRetirement.listMediaIdsByTagId.all(row.id));
+      const criteriaGalleryIds = ids(tagRetirement.listGalleryIdsIncludingTag.all(row.id));
+      const excludeGalleryIds = ids(tagRetirement.listGalleryIdsExcludingTag.all(row.id));
       tagRetirement.deleteMediaTagsByTagId.run(row.id);
       tagRetirement.deleteGalleryCriteriaByTagId.run(row.id);
       tagRetirement.deleteGalleryExcludesByTagId.run(row.id);
@@ -343,6 +349,9 @@ export const adminTagService = {
           mediaDetached:        row.media_count,
           galleryCriteriaRemoved: row.gallery_criteria_count,
           galleryExcludesRemoved: row.gallery_exclude_count,
+          mediaIds,
+          criteriaGalleryIds,
+          excludeGalleryIds,
         },
       });
     });

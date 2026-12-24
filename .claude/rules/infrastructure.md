@@ -150,9 +150,9 @@ then an init and `terraform validate` in every tree, cut off from AWS. Never ini
 tree by hand to validate it: `-backend=false` alone does not make an init offline.
 Applying, planning against
 real state, and any state mutation are human-run operator actions, not agent
-actions. Before go-live no state holds anything that must survive, so moving,
-rebuilding or discarding it is the cheap option to recommend, never a reason to
-call the work hard or operator-only; this sentence retires at go-live.
+actions. While production is not live no state holds anything that must survive, so
+moving, rebuilding or discarding it is the cheap option to recommend, never a reason to
+call the work hard or operator-only.
 
 ## Check how the thing is actually reached before adding a resource for it
 

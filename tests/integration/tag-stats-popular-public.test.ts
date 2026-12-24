@@ -90,3 +90,16 @@ describe('hashtagDiscoveryService.getPopularTags (public usage incl. curated)', 
     expect(normalized.indexOf('#passback_records')).toBeLessThan(normalized.indexOf('#community_combo'));
   });
 });
+
+describe('hashtagDiscoveryService.getCommunityHashtagSummary', () => {
+  // Defect caught: a member with no gallery is told curator-only tags are in
+  // community use, and is shown one of them as the community's favourite.
+  it('counts only tags two members share, and names the most used of those', () => {
+    hashtagDiscoveryService.rebuildTagStats();
+    const summary = hashtagDiscoveryService.getCommunityHashtagSummary();
+    // The curated tag is the most used overall, so it would lead if it counted.
+    expect(summary.communityTagCount).toBe(1);
+    expect(summary.topTag?.normalized).toBe('#community_combo');
+    expect(summary.hasCommunityTags).toBe(true);
+  });
+});

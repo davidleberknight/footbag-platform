@@ -674,12 +674,26 @@ describe('curatorMediaService.editMedia', () => {
     expect(rows()).toEqual([{
       mediaId, captionChanged: true, tagsChanged: false, externalUrlChanged: false,
       sourceIdChanged: false, clipRangeChanged: false, thumbnailUrlChanged: false,
+      changes: { caption: { before: null, after: 'now captioned' } },
     }]);
 
     // A corrected capital is a change, never a save quietly dropped.
     await svc.editMedia({ ...form, caption: 'now captioned', tags: ['#kept_two', '#kept_one'] });
     expect(rows()).toHaveLength(2);
-    expect(rows()[1]).toMatchObject({ captionChanged: false, tagsChanged: true, tags: ['#kept_two', '#kept_one'] });
+    expect(rows()[1]).toMatchObject({ captionChanged: false, tagsChanged: true });
+    expect(rows()[1].changes).toEqual({
+      tags: { before: ['#Kept_one', '#curated', '#kept_two'], after: ['#curated', '#kept_one', '#kept_two'] },
+    });
+
+    // Defect caught: a deleted item leaves nothing saying what it showed.
+    await svc.deleteMedia({ adminMemberId: ADMIN_ID, mediaId });
+    const db = openDb();
+    const gone = db.prepare("SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'media.curated_deleted'").all(mediaId) as { metadata_json: string }[];
+    db.close();
+    expect(gone.map((r) => JSON.parse(r.metadata_json).changes)).toEqual([{
+      caption: { before: 'now captioned', after: null },
+      tags: { before: ['#curated', '#kept_one', '#kept_two'], after: null },
+    }]);
   });
 
   it('writes audit entry with media.curated_edited action_type', async () => {

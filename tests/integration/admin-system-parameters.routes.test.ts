@@ -99,7 +99,7 @@ function dayOffset(days: number): string {
 // still sends the rest at their current settings.
 function saveBody(overrides: Record<string, string> = {}): Record<string, string> {
   return {
-    outbox_max_retry_attempts: '5',
+    outbox_max_retry_attempts: '12',
     outbox_poll_interval_seconds: '30',
     active_player_expiry_reminder_days_1: '30',
     active_player_expiry_reminder_days_2: '7',
@@ -254,7 +254,7 @@ describe('POST /admin/system-parameters', () => {
     expect(entry.category).toBe('configuration');
     expect(entry.actor_member_id).toBe(ADMIN_ID);
     expect(entry.reason_text).toBe('Provider throttling us more than usual.');
-    expect(JSON.parse(entry.metadata_json)).toMatchObject({ previousValue: 5, newValue: 7 });
+    expect(JSON.parse(entry.metadata_json)).toMatchObject({ previousValue: 12, newValue: 7 });
   });
 
   it('writes nothing when no value differs from what is already stored', async () => {
@@ -880,6 +880,71 @@ describe('the payment comparison settings', () => {
 
     // Equal is long enough.
     expect((await save({ reconciliation_summary_interval_days: '60' })).status).toBe(303);
+  });
+});
+
+describe('the sign-in and abuse limits', () => {
+  const limits: Array<[key: string, seeded: string, above: string]> = [
+    ['jwt_expiry_hours', '24', '169'],
+    ['login_rate_limit_max_attempts', '10', '101'],
+    ['login_rate_limit_window_minutes', '15', '1441'],
+    ['login_cooldown_minutes', '30', '1441'],
+    ['login_account_rate_limit_max_attempts', '30', '1001'],
+    ['login_account_rate_limit_window_minutes', '60', '1441'],
+    ['register_rate_limit_max_attempts', '10', '1001'],
+    ['register_rate_limit_window_minutes', '15', '1441'],
+    ['verify_resend_rate_limit_max_attempts', '3', '101'],
+    ['verify_resend_rate_limit_window_minutes', '60', '1441'],
+    ['email_verify_expiry_hours', '24', '169'],
+    ['password_reset_rate_limit_max_attempts', '5', '101'],
+    ['password_reset_rate_limit_window_minutes', '60', '1441'],
+    ['password_reset_expiry_hours', '1', '25'],
+    ['password_change_rate_limit_max_attempts', '10', '101'],
+    ['password_change_rate_limit_window_minutes', '15', '1441'],
+    ['hp_claim_rate_limit_max_per_member', '5', '101'],
+    ['hp_claim_rate_limit_max_per_ip', '30', '1001'],
+    ['hp_claim_view_rate_limit_max_per_member', '60', '1001'],
+    ['hp_claim_view_rate_limit_max_per_ip', '60', '1001'],
+    ['hp_claim_rate_limit_window_minutes', '60', '1441'],
+    ['declared_anchor_rate_limit_max_per_member', '10', '101'],
+    ['declared_anchor_rate_limit_window_minutes', '60', '10081'],
+    ['link_help_request_rate_limit_max_per_member', '3', '101'],
+    ['link_help_request_rate_limit_window_minutes', '1440', '10081'],
+    ['member_search_rate_limit_max_per_member', '30', '1001'],
+    ['member_search_rate_limit_max_per_ip', '60', '1001'],
+    ['member_search_rate_limit_window_minutes', '1', '1441'],
+    ['vouch_rate_limit_max_per_hour', '5', '101'],
+    ['vouch_rate_limit_window_minutes', '60', '1441'],
+    ['curator_write_rate_limit_per_hour', '60', '1001'],
+  ];
+
+  // Defect caught: a limit cannot be loosened while it is stopping real
+  // members, or a zero locks out everybody, the administrator included.
+  it('are each offered at the seeded value and refuse zero or a value past the maximum', async () => {
+    const form = renderedForm(await parametersPage());
+    expect(Object.fromEntries(limits.map(([key]) => [key, form[key]])))
+      .toEqual(Object.fromEntries(limits.map(([key, seeded]) => [key, seeded])));
+    for (const edge of [() => '0', (above: string) => above]) {
+      const refused = await postParameters({
+        ...form, ...Object.fromEntries(limits.map(([key, , above]) => [key, edge(above)])), reason: 'Out of range.',
+      });
+      expect(refused.status).toBe(422);
+      expect(refused.text.match(/class="form-field-error"/g)).toHaveLength(limits.length);
+    }
+    expect(limits.filter(([key]) => configRows(key).length !== 1)).toEqual([]);
+  });
+
+  // Defect caught: a changed limit is stored and the sign-in it governs keeps
+  // using the old one.
+  it('take effect on the next sign-in', async () => {
+    const form = renderedForm(await parametersPage());
+    expect((await postParameters({ ...form, login_rate_limit_max_attempts: '2', reason: 'Somebody is guessing.' })).status)
+      .toBe(303);
+    const guess = () => request(createApp()).post('/login').type('form')
+      .send({ email: 'nobody-here@example.com', password: 'not-the-password' });
+    const statuses = [(await guess()).status, (await guess()).status, (await guess()).status];
+    expect(statuses.slice(0, 2)).not.toContain(429);
+    expect(statuses[2]).toBe(429);
   });
 });
 

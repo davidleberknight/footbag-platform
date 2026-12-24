@@ -6,7 +6,8 @@
  *   - Readiness composition for GET /health/ready (database probe + container
  *     memory pressure)
  *   - The system_job_runs lifecycle wrapper (`recordJobRun`): insert on start,
- *     succeeded/failed on completion, stale-running reap for crash recovery
+ *     succeeded/failed on completion, stale-running reap for crash recovery,
+ *     logged at error because a killed run could not log its own failure
  *   - The continuous pollers' entry points and intervals: outbox drain and
  *     notification-feed drain (the bounce/complaint and alarm queues)
  *   - The scheduled jobs' entry points, each one run through `recordJobRun`:
@@ -363,7 +364,10 @@ export class OperationsPlatformService {
     // would still believe it was running.
     const STALE_RUNNING_THRESHOLD_MS = 60 * 60 * 1000;
     const reapCutoffIso = new Date(Date.parse(startedAt) - STALE_RUNNING_THRESHOLD_MS).toISOString();
-    systemJobRuns.reapStaleRunning.run(startedAt, startedAt, jobName, reapCutoffIso);
+    const cutOff = systemJobRuns.reapStaleRunning.run(startedAt, startedAt, jobName, reapCutoffIso).changes;
+    // A run that was killed is a failure like any other, and could not log its
+    // own: the error alarm hears of it here.
+    if (cutOff > 0) logger.error(`${jobName}: an earlier run was cut off before it finished`, { runs: cutOff });
 
     const jobRunId  = `jr_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
     systemJobRuns.insertRun.run(

@@ -185,7 +185,7 @@ const DECISIONS: Record<string, Decision> = {
   },
   'member_links.member_id': {
     export: { exported: 'memberLinks.listByMember' },
-    erasure: { unruled: NO_ERASURE_RULE },
+    erasure: { cleared: 'memberLinks.deleteAllForMember', on: 'purge' },
   },
   'member_messages.recipient_member_id': {
     export: { exported: 'memberExport.messagesReceived' },

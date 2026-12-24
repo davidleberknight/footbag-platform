@@ -355,6 +355,11 @@ describe('retirement takes the tag off everything and leaves the items alone', (
       galleryCriteriaRemoved: 1,
       galleryExcludesRemoved: 1,
     });
+    // Counts alone cannot put a wrongly retired hashtag back where it was.
+    const ids = JSON.parse(row.metadata_json) as Record<string, string[]>;
+    const carried = conn.prepare('SELECT id FROM media_items WHERE uploader_member_id = ?').all(MEMBER_ID) as Array<{ id: string }>;
+    expect([...ids.mediaIds!].sort()).toEqual(carried.map((m) => m.id).sort());
+    expect([ids.criteriaGalleryIds, ids.excludeGalleryIds]).toEqual([[GALLERY_ID], [GALLERY_ID]]);
   });
 
   it('tells the administrator what happened, on the page they land on', async () => {

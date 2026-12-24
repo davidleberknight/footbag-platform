@@ -385,6 +385,16 @@ describe('deleting an event', () => {
     expect(count('SELECT COUNT(*) c FROM event_organizers WHERE event_id = ?', ev.id)).toBe(0);
     expect(count('SELECT COUNT(*) c FROM tags WHERE tag_normalized = ?', `#${ev.key}`)).toBe(1);
     expect(auditCount(ev.id, 'event.deleted')).toBe(1);
+    // The event is gone for good, so the log is the only place that says what it was.
+    const log = new BetterSqlite3(dbPath);
+    const kept = JSON.parse((log.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.deleted'",
+    ).get(ev.id) as { metadata_json: string }).metadata_json);
+    log.close();
+    expect(kept.changes.start_date.before).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(kept.divisions.length).toBeGreaterThan(0);
+    expect(kept.divisions[0].name).toBeTruthy();
+    expect(kept.organizers.map((o: { member_id: string }) => o.member_id).sort()).toEqual([olive, otto].sort());
 
     const again = await post(olive, `${ev.base}/delete`, { confirmed: '1', reason: 'Created twice by mistake' });
     expect(again.status).toBe(303);

@@ -22,7 +22,11 @@
  *     thing from offering the toggle.
  *   - Dead-lettered messages are counted over all time while everything else is
  *     counted over the configured window, because a message that exhausted its
- *     retries still needs attention after the window closes.
+ *     retries still needs attention after the window closes. It, and a message
+ *     held for manual review, stays urgent until an administrator reviews it.
+ *   - A count of waiting or failed mail links to the email log with dates that
+ *     run from the oldest message counted to today, because the log's own
+ *     default covers only the last week and would hide the oldest ones.
  *   - The window is read at request time from the administrator-configurable
  *     setting, floor-clamped so a bad value cannot produce an empty page.
  *   - The release rate and the bulk-stream halt are read from the same
@@ -33,7 +37,8 @@
  * Jobs: a job is reported overdue by the same rule, and from the same job
  * registry, that the worker's missed-run heartbeat uses, so the page and the
  * alarm cannot disagree about which job is late. Every registered job is listed,
- * one that has never run included.
+ * one that has never run included. The banner asks a different question, whether
+ * the worker runs at all, so there a failed run counts as a run.
  *
  * Persistence: reads outbox_emails, system_job_runs, system_alarm_events and
  * system_config_current directly, and reaches ses_events only through the
@@ -153,6 +158,7 @@ export interface SystemHealthContent {
 
 export interface SystemHealthBadges {
   deadLetterCount: number;
+  manualReviewCount: number;
   activeAlarmCount: number;
   sendingPaused: boolean;
   hasUrgent: boolean;
@@ -166,7 +172,7 @@ export interface SystemHealthBadges {
   attentionNotes: string[];
 }
 
-interface StatusCountRow { status: string; n: number }
+interface StatusCountRow { status: string; n: number; oldest: string }
 interface StreamCountRow { stream: string; n: number }
 
 interface JobSummaryRow {
@@ -226,6 +232,17 @@ function per10kLabel(value: number): string {
   return `${value / 100}%`;
 }
 
+/** The email log listing one status: from the oldest message counted to today
+ *  where there is one, and otherwise the log's ordinary browse. */
+function emailLogHref(status: string, oldest: string | undefined, nowMs: number): string {
+  const p = new URLSearchParams({ status });
+  if (oldest) {
+    p.set('from', oldest.slice(0, 10));
+    p.set('to', new Date(nowMs).toISOString().slice(0, 10));
+  }
+  return `/admin/email-log?${p.toString()}`;
+}
+
 function windowLabelFor(hours: number): string {
   return `the last ${hours} hour${hours === 1 ? '' : 's'}`;
 }
@@ -271,6 +288,25 @@ function isRowOverdue(row: JobSummaryRow, nowMs: number): boolean {
   );
 }
 
+/** Whether the worker has stopped running its jobs, judged over the jobs it runs
+ *  most often. A run that failed still shows the worker running, so each job is
+ *  measured from its last run, successful or not, by the overdue rule's own
+ *  limit, and one job still running is enough to clear the worker. A job that
+ *  has never run says nothing while another has; when none ever has, they are
+ *  measured from this process's own start, as a never-run job is above. */
+function hasWorkerStopped(rows: JobSummaryRow[], nowMs: number): boolean {
+  const watched = new Set(listHighFrequencyJobNames());
+  const frequent = rows.filter((row) => watched.has(row.job_name));
+  const haveRun = frequent.filter((row) => row.last_started_at !== null);
+  const judged = haveRun.length > 0 ? haveRun : frequent;
+  return judged.length > 0 && judged.every((row) => {
+    const started = row.last_started_at;
+    const succeeded = row.last_success_at;
+    const lastRunAt = succeeded !== null && (started === null || succeeded > started) ? succeeded : started;
+    return isRowOverdue({ ...row, last_success_at: lastRunAt }, nowMs);
+  });
+}
+
 /** Whether to warn that a job has never succeeded: it has run and not
  *  succeeded, or its first run is overdue. */
 function hasNeverSucceeded(row: JobSummaryRow, nowMs: number): boolean {
@@ -294,9 +330,11 @@ export const systemHealthService = {
    * The admin-wide alarm banner. Alarms reach this application only through the
    * worker, which reads them from their queue, so a stopped worker is also the
    * one failure the alarm list itself can never show. The web process therefore
-   * judges the worker from the database by the same overdue rule the missed-run
-   * alarm uses, over the jobs the worker runs most often: when any of them is
-   * overdue, the banner says alarms are not reaching the console. That line
+   * judges the worker from the database, over the jobs the worker runs most
+   * often: when none of them has run within its cadence plus grace, the banner
+   * says alarms are not reaching the console. A failed run counts as a run,
+   * because a job that runs and fails shows the worker is running; the failure
+   * itself is the health page's and the missed-run alarm's to report. The line
    * appears only where the alarm feed is configured, since an environment with
    * no feed receives no alarms here in any case.
    */
@@ -305,11 +343,8 @@ export const systemHealthService = {
       const active = systemAlarmService.countActiveUnacknowledged();
       let feedStalled = false;
       if (config.alarmQueueUrl && config.alarmTopicArns.length > 0) {
-        const watched = new Set(listHighFrequencyJobNames());
-        const since = windowStartIso(readHealthWindowHours(), Date.now());
         const nowMs = Date.now();
-        feedStalled = readJobSummaries(since)
-          .some((row) => watched.has(row.job_name) && isRowOverdue(row, nowMs));
+        feedStalled = hasWorkerStopped(readJobSummaries(windowStartIso(readHealthWindowHours(), nowMs)), nowMs);
       }
       if (active === 0 && !feedStalled) return null;
       return {
@@ -336,12 +371,13 @@ export const systemHealthService = {
   },
 
   readHealthBadges(): SystemHealthBadges {
-    // Unreviewed, not all-time. A dead-lettered message an administrator has
+    // Unreviewed, not all-time. A dead-lettered or held message an administrator has
     // already read and dispositioned is a fact the health page keeps reporting;
     // it is not work waiting today, and leaving it in the urgent signal would
     // hold that signal open for the ninety days the row survives, with nothing
     // anyone could do about it.
     const deadLetterCount = (outbox.countDeadLetterUnreviewed.get() as { n: number }).n;
+    const manualReviewCount = (outbox.countManualReviewUnreviewed.get() as { n: number }).n;
     const activeAlarmCount = systemAlarmService.countActiveUnacknowledged();
     const sendingPaused = readIntConfig('email_outbox_paused', 0) === 1;
     const attentionNotes: string[] = [];
@@ -350,6 +386,11 @@ export const systemHealthService = {
       attentionNotes.push(deadLetterCount === 1
         ? 'One message was dead-lettered.'
         : `${deadLetterCount} messages were dead-lettered.`);
+    }
+    if (manualReviewCount > 0) {
+      attentionNotes.push(manualReviewCount === 1
+        ? 'One message is held for manual review.'
+        : `${manualReviewCount} messages are held for manual review.`);
     }
     // The scheduled jobs are half of what the health page reports, so the badge
     // reads them too: a job failing, stuck mid-run, or that has never once
@@ -396,6 +437,7 @@ export const systemHealthService = {
     }
     return {
       deadLetterCount,
+      manualReviewCount,
       activeAlarmCount,
       sendingPaused,
       hasUrgent: attentionNotes.length > 0,
@@ -416,8 +458,10 @@ export const systemHealthService = {
     // trouble is a backlog figure and is counted over all time, so a queue stuck
     // since before the window reads as stuck rather than as empty.
     const statusCounts = new Map<string, number>();
+    const oldestByStatus = new Map<string, string>();
     for (const row of outbox.countByUnsentStatus.all() as StatusCountRow[]) {
       statusCounts.set(row.status, row.n);
+      oldestByStatus.set(row.status, row.oldest);
     }
     const backlogCount = (statusCounts.get('pending') ?? 0) + (statusCounts.get('sending') ?? 0);
     const deadLetterCount = (outbox.countDeadLetterAllTime.get() as { n: number }).n;
@@ -489,13 +533,13 @@ export const systemHealthService = {
           statuses: OUTBOX_STATUSES.map((status) => ({
             statusLabel: titleize(status),
             count: statusCounts.get(status) ?? 0,
-            href: `/admin/email-log?status=${status}`,
+            href: emailLogHref(status, oldestByStatus.get(status), nowMs),
           })),
           backlogCount,
           hasBacklog: backlogCount > 0,
           deadLetterCount,
           hasDeadLetter: deadLetterCount > 0,
-          deadLetterHref: '/admin/email-log?status=dead_letter',
+          deadLetterHref: emailLogHref('dead_letter', oldestByStatus.get('dead_letter'), nowMs),
           deadLetterReviewedLabel: deadLetterCount > 0
             ? `${(outbox.countDeadLetterReviewed.get() as { n: number }).n} of ${deadLetterCount} reviewed`
             : null,

@@ -92,11 +92,11 @@ let watcher: BetterSqlite3.Database | null = null;
 
 // Hard bound per persona so a link explosion fails fast instead of hanging the
 // suite. The widest run (the administrator, who sees every member record) sits
-// just over 1,000 pages with the full persona catalog and the canaries seeded,
+// just over 1,300 pages with the full persona catalog and the canaries seeded,
 // most of them the freestyle editor; the bound keeps headroom so a persona or
 // two costs nothing while a genuine link explosion still trips it. Raise it
 // when the crawl reports the cap, never lower it to make a run fit.
-const MAX_PAGES = 1300;
+const MAX_PAGES = 1500;
 
 /**
  * Ceiling for the case that runs the crawls, derived from the crawls' own

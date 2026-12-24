@@ -193,6 +193,11 @@ describe('taking back a grant made in error', () => {
     const row = honourRow(UNDO_ID);
     expect(row.is_hof).toBe(0);
     expect(row.hof_inducted_year).toBeNull();
+    // The year is gone from the member, so the log is where it can be read back.
+    const removal = db((conn) => conn.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'tier.hof_grant_removed' AND entity_id = ?",
+    ).get(UNDO_ID)) as { metadata_json: string };
+    expect(JSON.parse(removal.metadata_json).changes).toEqual({ induction_year: { before: 2020, after: null } });
     // The member may hold this tier for reasons unconnected to the honour, so a
     // correction to the honour does not reach into it.
     expect(tierOf(UNDO_ID)).toBe('tier2');

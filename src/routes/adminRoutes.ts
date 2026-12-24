@@ -70,6 +70,10 @@ adminRouter.post('/members/:memberId/name',                adminMemberController
 adminRouter.post('/members/:memberId/name/confirm',        adminMemberController.confirmName);
 adminRouter.post('/members/:memberId/slug',                adminMemberController.previewSlug);
 adminRouter.post('/members/:memberId/slug/confirm',        adminMemberController.confirmSlug);
+adminRouter.post('/members/:memberId/login-email',         adminMemberController.previewLoginEmail);
+adminRouter.post('/members/:memberId/login-email/confirm', adminMemberController.confirmLoginEmail);
+adminRouter.post('/members/:memberId/claim/undo',          adminMemberController.previewClaimUndo);
+adminRouter.post('/members/:memberId/claim/undo/confirm',  adminMemberController.confirmClaimUndo);
 adminRouter.post('/members/:memberId/tier',                adminMemberController.previewTier);
 adminRouter.post('/members/:memberId/tier/confirm',        adminMemberController.confirmTier);
 adminRouter.post('/members/:memberId/active-player',         adminMemberController.previewActivePlayer);
@@ -97,8 +101,9 @@ adminRouter.post('/members/:memberId/restrict/lift/confirm',   adminMemberContro
 adminRouter.post('/members/:memberId/discipline',              adminMemberController.previewDiscipline);
 adminRouter.post('/members/:memberId/discipline/confirm',      adminMemberController.confirmDiscipline);
 adminRouter.get('/historical-records',                                adminHistoricalRecordController.index);
-// Correcting the imported facts on a competition record nobody has claimed:
-// the form, its preview, and the write on confirm, longer path first.
+// Correcting the imported facts on a competition record (the years alone once
+// a member holds it): the form, its preview, and the write on confirm, longer
+// path first.
 adminRouter.get('/historical-records/:personId/correction',           adminHistoricalRecordController.correction);
 adminRouter.post('/historical-records/:personId/correction/confirm',  adminHistoricalRecordController.confirmCorrection);
 adminRouter.post('/historical-records/:personId/correction',          adminHistoricalRecordController.previewCorrection);
@@ -200,6 +205,8 @@ adminRouter.post('/events/:eventId/sanction-award',    adminEventSanctionControl
 adminRouter.get('/events/results',                    adminEventResultController.index);
 adminRouter.get('/events/:eventId/results',           adminEventResultController.event);
 adminRouter.get('/events/:eventId/results/entries/:entryId',          adminEventResultController.entry);
+adminRouter.post('/events/:eventId/results/entries/:entryId/remove/confirm', adminEventResultController.confirmEntryRemoval);
+adminRouter.post('/events/:eventId/results/entries/:entryId/remove',  adminEventResultController.previewEntryRemoval);
 adminRouter.post('/events/:eventId/results/entries/:entryId/confirm', adminEventResultController.confirmEntry);
 adminRouter.post('/events/:eventId/results/entries/:entryId',         adminEventResultController.previewEntry);
 adminRouter.get('/events/:eventId/results/disciplines/:disciplineId',          adminEventResultController.discipline);

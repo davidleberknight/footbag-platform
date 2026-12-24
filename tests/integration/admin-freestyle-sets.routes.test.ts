@@ -260,6 +260,9 @@ describe('editing a set', () => {
     });
     expect(audits('fairy', 'freestyle.set.updated')).toBe(1);
     expect(onlyAuditFields('fairy', 'freestyle.set.updated').sort()).toEqual(['display_name', 'formula', 'related_sets']);
+    const kept = query<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = 'fairy' AND action_type = 'freestyle.set.updated'")!;
+    expect(JSON.parse(kept.metadata_json).changes.formula).toEqual({ before: before.formula, after: 'TOE > SAME OUT [DEX] > ?' });
 
     const page = await get('/freestyle/sets/fairy');
     expect(page.text).toContain('Fairy Edited');

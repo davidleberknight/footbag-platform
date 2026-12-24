@@ -260,6 +260,9 @@ describe('editing a term', () => {
     });
     expect(audits('mods', 'freestyle.glossary_term.updated')).toBe(1);
     expect(onlyAuditFields('mods', 'freestyle.glossary_term.updated').sort()).toEqual(['aliases', 'definition']);
+    const kept = query<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = 'mods' AND action_type = 'freestyle.glossary_term.updated'")!;
+    expect(JSON.parse(kept.metadata_json).changes.definition).toEqual({ before: before.definition, after: 'Edited definition of mods.' });
 
     const page = await get('/freestyle/glossary');
     const at = page.text.indexOf('id="term-mods"');
@@ -335,6 +338,7 @@ describe('removing a term', () => {
   it('removes the term, records the removal in its save file, audits it once, and takes it off the glossary', async () => {
     expect((await get('/freestyle/glossary')).text).toContain('id="term-fill"');
     const before = termCount();
+    const definition = termRow('fill')!.definition;
     const res = await postRemove('fill');
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/admin/freestyle/glossary');
@@ -342,6 +346,9 @@ describe('removing a term', () => {
     expect(termCount()).toBe(before - 1);
     expect(JSON.parse(fs.readFileSync(saveFile('fill'), 'utf8'))).toEqual({ slug: 'fill', removed: true });
     expect(audits('fill', 'freestyle.glossary_term.removed')).toBe(1);
+    const kept = query<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = 'fill' AND action_type = 'freestyle.glossary_term.removed'")!;
+    expect(JSON.parse(kept.metadata_json).changes.definition).toEqual({ before: definition, after: null });
     expect((await get('/freestyle/glossary')).text).not.toContain('id="term-fill"');
     expect((await get('/admin/freestyle/glossary/fill/edit', admin())).status).toBe(404);
 

@@ -7,7 +7,8 @@
  *     2+ distinct members OR carried by curator/system-uploaded content. A single
  *     non-system member's personal tags stay out so they never leak into discovery.
  *   - Suggestion tags composed in two tiers (real community-popular tags, then
- *     curator-published backfill) and the hashtag summary. Both tiers come from
+ *     curator-published backfill) and the hashtag summary, which counts the
+ *     community-popular tags alone. Both tiers come from
  *     recorded usage, so every suggested tag carries media; when neither tier
  *     has anything the list is empty and the caller shows nothing rather than a
  *     tag that leads to an empty gallery
@@ -299,12 +300,14 @@ export const hashtagDiscoveryService = {
     });
   },
 
-  // Aggregated hashtag statistics for the teaching empty state. The count is
-  // capped at the read limit; a teaching surface does not need an exact total.
-  // At cold start every value is empty/false, so the caller hides the stats
-  // block.
+  // Aggregated hashtag statistics for the teaching empty state, over the tags
+  // at least two members share: a tag only the curator uses is not one the
+  // community does. The count is capped at the read limit; a teaching surface
+  // does not need an exact total. Until members share one, every value is
+  // empty/false, so the caller hides the stats block.
   getCommunityHashtagSummary(): HashtagStatsSummary {
-    const top = hashtagDiscoveryService.getPopularTags(50);
+    const top = runSqliteRead('hashtagDiscoveryService.getCommunityHashtagSummary', () =>
+      (tagStats.listMemberCommunityPopularTags.all(50) as PopularTagRow[]).map(rowToChip));
     return {
       communityTagCount: top.length,
       topTag: top[0] ?? null,

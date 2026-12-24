@@ -91,13 +91,16 @@ beforeAll(async () => {
     is_admin: 1, last_login_at: new Date().toISOString(),
   });
   db.close();
-  // The state every running stack is in: the worker already ran its jobs, the
-  // nightly report and the Treasurer digest included, two days ago.
+  // The state every running stack is in: the worker last ran its jobs two days
+  // ago, and the Treasurer digest, which has its own interval, last went out a
+  // full interval ago, so the next one covers a whole period.
   const { runDueJobs } = await import('../../src/services/jobRegistry');
-  await runDueJobs({
-    now: new Date(Date.now() - 2 * 86_400_000),
-    reapExpiredMediaJobs: async () => ({ reclaimedIds: [] }),
-  });
+  for (const daysAgo of [30, 2]) {
+    await runDueJobs({
+      now: new Date(Date.now() - daysAgo * 86_400_000),
+      reapExpiredMediaJobs: async () => ({ reclaimedIds: [] }),
+    });
+  }
   // And its outbox drain delivered that digest, as the worker's loop does.
   const { operationsPlatformService } = await import('../../src/services/operationsPlatformService');
   await operationsPlatformService.runEmailWorker();

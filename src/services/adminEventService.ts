@@ -95,6 +95,10 @@ export interface AdminEventRecordContent {
   detailsAction: string;
   values: EventFormValues;
   countryOptions: Array<{ value: string; label: string; selected: boolean }>;
+  /** The event was imported with no city, so the form may leave it blank. */
+  cityOptional: boolean;
+  /** The event was imported with only its year, which a date box cannot show. */
+  yearOnlyDates: boolean;
   timeZoneOptions: Array<{ value: string; label: string; selected: boolean }>;
   /** Offered once the event has opened: grant or revoke its sanction. */
   sanctionOptions: Array<{ value: string; label: string; selected: boolean }> | null;
@@ -300,7 +304,16 @@ export const adminEventService = {
         hasOrganizers: organizers.length > 0,
         detailsAction: `${base}/details`,
         values,
-        countryOptions: locationPickers(values.country, '').countryOptions,
+        // An imported country the list lacks stays choosable, so another field
+        // can be corrected without inventing one.
+        countryOptions: [
+          ...(row.country !== '' && canonicalCountryName(row.country) === null
+            ? [{ value: row.country, label: row.country, selected: values.country === row.country }]
+            : []),
+          ...locationPickers(values.country, '').countryOptions,
+        ],
+        cityOptional: row.city === '',
+        yearOnlyDates: /^\d{4}$/.test(row.start_date),
         timeZoneOptions: timeZoneOptions(values.timeZone),
         sanctionOptions: isOpen
           ? [

@@ -9,10 +9,11 @@
  * exercises that path against a freshly-built schema and a pre-seeded stale
  * 'running' row.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
 import { insertSystemJobRun } from '../fixtures/factories';
+import { expectLoggedError } from '../setup-env';
 
 const { dbPath } = setTestEnv('3092');
 
@@ -76,8 +77,18 @@ describe('the job lifecycle wrapper reaps stale running rows to aborted', () => 
     const staleId = 'sjr_stale_test_002';
     insertStaleRunning(staleId, 'SYS_Rebuild_Hashtag_Stats', staleStarted);
     expect(readById(staleId)?.status).toBe('running');
+    // A killed run is a failure like any other, and only an error line raises
+    // the alarm that tells an operator so.
+    expectLoggedError(/SYS_Rebuild_Hashtag_Stats: an earlier run was cut off/);
+    const { logger } = await import('../../src/config/logger');
+    const cutOffLines = (): unknown[][] => vi.mocked(logger.error).mock.calls
+      .filter(([message]) => String(message).includes('cut off'));
 
     await ops.operationsPlatformService.runHashtagStatsRebuild();
+    expect(cutOffLines()).toHaveLength(1);
+    // The next run finds nothing cut off, and raises nothing.
+    await ops.operationsPlatformService.runHashtagStatsRebuild();
+    expect(cutOffLines()).toHaveLength(1);
 
     const after = readById(staleId);
     expect(after?.status).toBe('aborted');

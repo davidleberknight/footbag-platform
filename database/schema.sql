@@ -4043,9 +4043,9 @@ VALUES
   (
    'seed-outbox-max-retry-attempts',
    '2000-01-01T00:00:00.000Z',
-   'outbox_max_retry_attempts', '5',
+   'outbox_max_retry_attempts', '12',
    '2000-01-01T00:00:00.000Z',
-   'Maximum email send retry attempts before moving to dead-letter queue (default: 5).',
+   'Maximum email send retry attempts before moving to dead-letter queue (default: 12, three to six hours of trying).',
    NULL
   ),
 
@@ -4106,9 +4106,9 @@ VALUES
   (
    'seed-bulk-halt-min-sent-in-window',
    '2000-01-01T00:00:00.000Z',
-   'bulk_halt_min_sent_in_window', '50',
+   'bulk_halt_min_sent_in_window', '500',
    '2000-01-01T00:00:00.000Z',
-   'Messages that must have been sent inside the health window before the bounce and complaint rates are judged at all, so one bounce against an idle sender cannot stop a run (default: 50).',
+   'Messages that must have been sent inside the health window before the bounce and complaint rates are judged at all, so one bounce or complaint against a small number of sends cannot stop a run (default: 500).',
    NULL
   ),
 
@@ -4428,9 +4428,9 @@ VALUES
   (
    'seed-video-submission-rate-limit-per-hour',
    '2000-01-01T00:00:00.000Z',
-   'video_submission_rate_limit_per_hour', '5',
+   'video_submission_rate_limit_per_hour', '20',
    '2000-01-01T00:00:00.000Z',
-   'Max video link submissions per member per hour (default: 5).',
+   'Max video link submissions per member per hour (default: 20).',
    NULL
   ),
 
@@ -4645,9 +4645,9 @@ VALUES
   (
    'seed-media-edit-rate-limit-per-hour',
    '2000-01-01T00:00:00.000Z',
-   'media_edit_rate_limit_per_hour', '15',
+   'media_edit_rate_limit_per_hour', '60',
    '2000-01-01T00:00:00.000Z',
-   'Maximum edits a member may make to their own media per hour (default: 15).',
+   'Maximum edits a member may make to their own media per hour (default: 60).',
    NULL
   ),
 

@@ -27,6 +27,11 @@ const slugForm = z.object({
   reason: formText('Reason'),
 });
 
+const loginEmailForm = z.object({
+  login_email: formText('New login email'),
+  reason: formText('Reason'),
+});
+
 const tierForm = z.object({
   tier: formText('Membership tier'),
   reason: formText('Reason'),
@@ -279,6 +284,68 @@ export const adminMemberController = {
       res.redirect(303, `/admin/members/${memberId}`);
     } catch (err) {
       if (isHandled(err)) { renderRecordError(res, memberId, err, next, refusalOf('slug', parsed)); return; }
+      handleControllerError(err, res, next, CONTEXT);
+    }
+  },
+
+  /** POST /admin/members/:memberId/login-email */
+  previewLoginEmail(req: Request, res: Response, next: NextFunction): void {
+    const memberId = req.params['memberId'] ?? '';
+    const parsed = parseFormBody(loginEmailForm, req.body);
+    try {
+      const f = accepted(parsed);
+      res.render('admin/members/confirm', adminMemberService.previewLoginEmailChange(
+        req.user!.userId, memberId, f.login_email, f.reason,
+      ));
+    } catch (err) {
+      if (isHandled(err)) { renderRecordError(res, memberId, err, next, refusalOf('loginEmail', parsed)); return; }
+      handleControllerError(err, res, next, CONTEXT);
+    }
+  },
+
+  /** POST /admin/members/:memberId/login-email/confirm */
+  confirmLoginEmail(req: Request, res: Response, next: NextFunction): void {
+    const memberId = req.params['memberId'] ?? '';
+    const parsed = parseFormBody(loginEmailForm, req.body);
+    try {
+      const f = accepted(parsed);
+      const outcome = adminMemberService.applyLoginEmailChange(
+        req.user!.userId, memberId, f.login_email, f.reason,
+      );
+      writeFlash(res, req, FLASH_KIND.MEMBER_RECORD_CORRECTED, outcome);
+      res.redirect(303, `/admin/members/${memberId}`);
+    } catch (err) {
+      if (isHandled(err)) { renderRecordError(res, memberId, err, next, refusalOf('loginEmail', parsed)); return; }
+      handleControllerError(err, res, next, CONTEXT);
+    }
+  },
+
+  /** POST /admin/members/:memberId/claim/undo */
+  previewClaimUndo(req: Request, res: Response, next: NextFunction): void {
+    const memberId = req.params['memberId'] ?? '';
+    const parsed = parseFormBody(reasonForm, req.body);
+    try {
+      const f = accepted(parsed);
+      res.render('admin/members/confirm', adminMemberService.previewClaimUndo(
+        req.user!.userId, memberId, f.reason,
+      ));
+    } catch (err) {
+      if (isHandled(err)) { renderRecordError(res, memberId, err, next, refusalOf('claimUndo', parsed)); return; }
+      handleControllerError(err, res, next, CONTEXT);
+    }
+  },
+
+  /** POST /admin/members/:memberId/claim/undo/confirm */
+  confirmClaimUndo(req: Request, res: Response, next: NextFunction): void {
+    const memberId = req.params['memberId'] ?? '';
+    const parsed = parseFormBody(reasonForm, req.body);
+    try {
+      const f = accepted(parsed);
+      const outcome = adminMemberService.applyClaimUndo(req.user!.userId, memberId, f.reason);
+      writeFlash(res, req, FLASH_KIND.MEMBER_RECORD_CORRECTED, outcome);
+      res.redirect(303, `/admin/members/${memberId}`);
+    } catch (err) {
+      if (isHandled(err)) { renderRecordError(res, memberId, err, next, refusalOf('claimUndo', parsed)); return; }
       handleControllerError(err, res, next, CONTEXT);
     }
   },

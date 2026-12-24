@@ -69,7 +69,7 @@ Every background job the platform runs. A scheduled job runs from the job regist
 | SYS_Purge_Reconciliation_Issues | Deletes resolved reconciliation issues past their expiry | Daily | 2 hours | Error alarm | Heartbeat alarm | None (each issue's expiry is kept on the issue) | Job-run row |
 | SYS_Purge_Audit_Entries | Deletes audit rows past the audit retention period | Daily | 2 hours | Error alarm | Heartbeat alarm | `audit_retention_days` | Job-run row |
 | SYS_Reclaim_Expired_Media_Jobs | Reclaims media processing jobs whose lease expired | A quarter of the media-job lease, run on the five-minute tick | 15 minutes | Error alarm | Heartbeat alarm | The media-job lease (deploy-time setting) | Job-run row, kept 30 days |
-| SYS_Send_Email | Drains the email outbox | Continuous | Not applicable | Error alarm | Outbox backlog alarm | `outbox_poll_interval_seconds` and the outbox pacing keys | None (continuous) |
+| SYS_Send_Email | Drains the email outbox | Continuous | Not applicable | Error alarm | Outbox backlog alarm, heartbeat alarm | `outbox_poll_interval_seconds` and the outbox pacing keys | None (continuous) |
 | SYS_Handle_SES_Bounce_And_Complaint_Feed | Reads the bounce, complaint and platform-alarm feeds | Continuous | Not applicable | Error alarm; dead-letter alarms on both queues | Unread-feed alarm on the bounce and complaint queue; the heartbeat alarm for a dead worker | None | None (continuous) |
 | SYS_Handle_Stripe_Webhooks | Validates and processes payment-provider events | On each event | Not applicable | Webhook delivery failure alarm | None (the provider redelivers) | None | Processed-event record |
 | SYS_Process_One_Time_Payments | Settles one-time payments from provider events | On each event | Not applicable | Webhook delivery failure alarm | None (the provider redelivers) | None | Processed-event record |
@@ -496,7 +496,6 @@ Success Criteria:
 
 - The job deletes audit rows older than `audit_retention_days` (default 2555 days), never less than 2555 days whatever the setting.
 - The database refuses any delete inside that window, so a wrong cutoff fails rather than erasing recent history.
-- A row an account token still references is kept until the token is gone.
 
 Operation:
 
@@ -625,7 +624,7 @@ Success Criteria:
 - All emails are sent via SES with deliverability tracking. Transactional mail carries no unsubscribe control: it answers an action the member took, and offering to switch it off would let a member turn off their own security mail. The one-click unsubscribe headers belong to bulk mail, per `A_Send_Mailing_List_Email`.
 - Worker respects the pause-sending switch (set by operator script, shown read-only to admins): when enabled, the worker does not attempt new sends, but enqueued items remain pending.
 - Emails are sent only via the outbox pattern: request-time controllers enqueue outbox entries and never call SES directly; a background worker polls the outbox, sends via SES, and records sent/failed status.
-- Failed email deliveries are retried up to 5 times with exponential backoff; after the maximum retry count the outbox item is moved to a dead-letter queue/folder for admin review.
+- Failed email deliveries are retried up to 12 times with exponential backoff; after the maximum retry count the outbox item is moved to a dead-letter queue/folder for admin review.
 - Email templates are stored as plain text in the database and are editable by Administrators through the email-template editor (`A_Manage_Email_Templates`). Template changes are audit-logged.
 - Different mailing lists can have different from addresses configured and this job will use them. No list from-identity is a monitored inbox: every one is either the no-reply sender or a role address that sends without accepting replies, and a reply to platform mail is rejected rather than delivered. The route to a person is the in-platform request flow for members, and the contact address published on the legal page for everyone else. A from-identity configured here must also appear in the environment's permitted-sender list, or the send is refused at the outbox drain after appearing to succeed at compose.
 - Each send is logged with template ID, member ID, outbox message ID, timestamp, and delivery result (never a raw email address or a full subject line). Production does not keep the log line of a successful send; there the outbox row is the record of it.
@@ -633,11 +632,11 @@ Success Criteria:
 Operation:
 
 - Cadence: continuous, polling every `outbox_poll_interval_seconds`.
-- Configuration: `outbox_poll_interval_seconds` (default 30), `outbox_batch_limit` (10), `outbox_bulk_batch_limit` (5), `outbox_max_retry_attempts` (5), `outbox_retry_base_seconds` (60), `outbox_throttle_retry_seconds` (120), `outbox_sending_lease_seconds` (600), and the pause switches `email_outbox_paused` and `bulk_send_paused`.
+- Configuration: `outbox_poll_interval_seconds` (default 30), `outbox_batch_limit` (10), `outbox_bulk_batch_limit` (5), `outbox_max_retry_attempts` (12), `outbox_retry_base_seconds` (60), `outbox_throttle_retry_seconds` (120), `outbox_sending_lease_seconds` (600), and the pause switches `email_outbox_paused` and `bulk_send_paused`.
 - Catch-up: pending messages wait in the outbox and go on the next poll after a restart.
 - Run record: none; each message's outbox row records its own delivery.
 - Failure alarm: the error alarm.
-- Missed-run alarm: the outbox backlog alarm, which fires when the backlog stays high because the worker is down or SES is failing.
+- Missed-run alarm: the outbox backlog alarm, which fires when the backlog stays high because SES is failing; a stopped worker raises the heartbeat alarm.
 - Audit trail: none about sending; template changes are audit-logged by the editor.
 - Retention: not applicable.
 

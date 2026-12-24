@@ -32,7 +32,10 @@
         <p class="m-0 text-muted fs-sm">{{#each facts}}{{this}} &middot; {{/each}}</p>
         {{#if isClaimed}}
           <p class="m-0 mt-1 fs-sm">{{claimedNote}}</p>
-          <p class="m-0 mt-1"><a href="{{claimedHref}}">Open That Member Record</a></p>
+          <div class="card-actions">
+            {{#if claimedHref}}<a href="{{claimedHref}}" class="btn btn-outline btn-sm">Open That Member Record</a>{{/if}}
+            <a href="{{correctHref}}" class="btn btn-outline btn-sm">Correct the Years</a>
+          </div>
         {{else}}
           <div class="card-actions">
             <a href="{{correctHref}}" class="btn btn-outline btn-sm">Correct the Record</a>

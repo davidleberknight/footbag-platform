@@ -129,6 +129,40 @@ describe('admin alarm banner', () => {
     }
   });
 
+  it('does not call the worker stopped while any of its frequent jobs still runs, even one that fails', async () => {
+    // Defect caught: one broken hourly job makes every admin page claim the
+    // worker has stopped and alarms are not arriving, when both are untrue.
+    const { listHighFrequencyJobNames } = await import('../../src/services/jobRegistry');
+    const [first, second] = listHighFrequencyJobNames();
+    const LONG_AGO = isoDaysFromNow(-2);
+    const JUST_NOW = isoDaysFromNow(-1 / 1440);
+    type Run = Parameters<typeof insertSystemJobRun>[1];
+    const cases: Array<{ name: string; runs: Run[]; stopped: boolean }> = [
+      { name: 'one fails, the other succeeds', stopped: false, runs: [
+        { job_name: first, started_at: LONG_AGO }, { job_name: first, started_at: JUST_NOW, status: 'failed' },
+        { job_name: second, started_at: JUST_NOW },
+      ] },
+      { name: 'one is long overdue, the other succeeds', stopped: false, runs: [
+        { job_name: first, started_at: LONG_AGO }, { job_name: second, started_at: JUST_NOW },
+      ] },
+      { name: 'both only ever fail, and just did', stopped: false, runs: [
+        { job_name: first, started_at: JUST_NOW, status: 'failed' }, { job_name: second, started_at: JUST_NOW, status: 'failed' },
+      ] },
+      { name: 'both last ran long ago', stopped: true, runs: [
+        { job_name: first, started_at: LONG_AGO }, { job_name: second, started_at: LONG_AGO, status: 'failed' },
+      ] },
+    ];
+    for (const c of cases) {
+      withDb((db) => {
+        db.prepare('DELETE FROM system_job_runs').run();
+        for (const run of c.runs) insertSystemJobRun(db, run);
+      });
+      const res = await request(createApp()).get('/admin').set('Cookie', adminCookie());
+      expect(res.status, c.name).toBe(200);
+      expect(banner(res.text)?.includes('the background worker has stopped running its jobs') ?? false, c.name).toBe(c.stopped);
+    }
+  });
+
   it('is shown to administrators on admin pages only', async () => {
     // Defect caught: alarm counts leaking to members, or the banner cluttering
     // the public site for an administrator browsing it.

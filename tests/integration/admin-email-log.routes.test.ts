@@ -168,6 +168,63 @@ describe('GET /admin/email-log', () => {
     expect(lookup.text).toContain('Sent last month');
   });
 
+  // Defect caught: somebody types a recipient into the page as it opens, the
+  // week it filled in goes with it, and an older message reads as never sent.
+  it('a recipient typed into the page as it opened, or after paging or a review, reaches every date; chosen dates still narrow', async () => {
+    const day = (n: number): string => new Date(Date.now() - n * 86_400_000).toISOString();
+    withDb((db) => {
+      insertOutboxEmail(db, { id: 'el_span_new', subject: 'Sent this week', recipient_email: 'span@example.com', status: 'dead_letter', created_at: day(2) });
+      insertOutboxEmail(db, { id: 'el_span_old', subject: 'Sent last month', recipient_email: 'span@example.com', status: 'sent', created_at: day(30) });
+      for (let i = 0; i < 50; i += 1) {
+        insertOutboxEmail(db, { subject: 'Filler', recipient_email: 'filler@example.com', status: 'sent', created_at: day(1) });
+      }
+    });
+    const app = createApp();
+    const get = (path: string) => request(app).get(path).set('Cookie', adminCookie());
+    const filterForm = (html: string): string => {
+      const start = html.indexOf('action="/admin/email-log"');
+      return html.slice(start, html.indexOf('</form>', start));
+    };
+    const fields = (html: string): Record<string, string> => Object.fromEntries(
+      [...html.matchAll(/<input[^>]* name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+    const lookUp = (html: string, extra: Record<string, string> = {}) =>
+      get(`/admin/email-log?${new URLSearchParams({ ...fields(filterForm(html)), recipient: 'span@', ...extra })}`);
+
+    const opened = await get('/admin/email-log');
+    expect(opened.text).not.toContain('Sent last month');
+    expect((await lookUp(opened.text)).text).toContain('Sent last month');
+
+    const next = /href="([^"]*page(?:=|&#x3D;)2)"/.exec(opened.text)![1].replaceAll('&amp;', '&').replaceAll('&#x3D;', '=');
+    const second = await get(next);
+    expect((await lookUp(second.text)).text).toContain('Sent last month');
+
+    const reviewForm = second.text.slice(second.text.indexOf('/admin/email-log/el_span_new/review'));
+    const reviewed = await request(app).post('/admin/email-log/el_span_new/review').set('Cookie', adminCookie())
+      .type('form').send({ ...fields(reviewForm.slice(0, reviewForm.indexOf('</form>'))), note: 'Seen.' });
+    expect(reviewed.status).toBe(303);
+    expect((await lookUp((await get(reviewed.headers.location)).text)).text).toContain('Sent last month');
+
+    // Dates the administrator changed are their own, and narrow the lookup.
+    expect((await lookUp(opened.text, { from: day(3).slice(0, 10) })).text).not.toContain('Sent last month');
+  });
+
+  // Defect caught: a message held because nobody knows whether it was delivered
+  // tells the administrator it never will be, so they act on something untrue.
+  it('claims nothing about delivery on a message held for manual review', async () => {
+    withDb((db) => insertOutboxEmail(db, { id: 'el_held', status: 'manual_review' }));
+    const res = await request(createApp()).get('/admin/email-log').set('Cookie', adminCookie());
+    expect(res.text).toContain('/admin/email-log/el_held/review');
+    expect(res.text).not.toMatch(/never be delivered/);
+  });
+
+  it('names each status in the filter as the rows name it, and still filters by it', async () => {
+    withDb((db) => insertOutboxEmail(db, { subject: 'Held one', status: 'manual_review' }));
+    const res = await request(createApp()).get('/admin/email-log?status=manual_review').set('Cookie', adminCookie());
+    expect(res.text).toContain('<option value="manual_review" selected>manual review</option>');
+    expect(res.text).toContain('<span class="badge">manual review</span>');
+    expect(res.text).toContain('Held one');
+  });
+
   it('status filter narrows to matching rows', async () => {
     withDb((db) => {
       insertOutboxEmail(db, { recipient_email: 'a@example.com', subject: 'Sent one', template_key: 'payment_receipt_succeeded', status: 'sent' });
@@ -462,6 +519,104 @@ describe('POST /admin/email-log/:id/review', () => {
     withDb((db) => insertOutboxEmail(db, { id: 'el_rev_manual', status: 'manual_review' }));
     const page = await request(createApp()).get('/admin/email-log').set('Cookie', adminCookie());
     expect(page.text).toContain('/admin/email-log/el_rev_manual/review');
+  });
+
+  /** The review form for one message as the page renders it: where it posts,
+   *  its hidden fields, and the note box's contents. */
+  function reviewForm(html: string, id: string): { fields: Record<string, string>; note: string } | null {
+    const form = new RegExp(`<form method="POST" action="/admin/email-log/${id}/review"[^>]*>([\\s\\S]*?)</form>`).exec(html);
+    if (!form) return null;
+    const fields: Record<string, string> = {};
+    for (const m of form[1].matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)) fields[m[1]] = m[2];
+    return { fields, note: /<textarea[^>]*>([\s\S]*?)<\/textarea>/.exec(form[1])![1] };
+  }
+
+  // Defect caught: working through a filtered list of failures, the
+  // administrator is thrown back to the last week of all mail after each one.
+  it('returns to the listing the review was made from, its filters, dates and page included', async () => {
+    const old = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    withDb((db) => {
+      for (let i = 0; i < 51; i += 1) {
+        insertOutboxEmail(db, {
+          id: `el_ret_${String(i).padStart(2, '0')}`, status: 'dead_letter', template_key: 'account_verify',
+          recipient_email: 'who+tag@example.com', created_at: old,
+        });
+      }
+    });
+    const from = old.slice(0, 10);
+    const listing = `/admin/email-log?recipient=who%2Btag&template=account_verify&status=dead_letter&from=${from}&to=${from}&page=2`;
+    const page = await request(createApp()).get(listing).set('Cookie', adminCookie());
+    // One message lies past the first page of fifty: the lowest id, as all share a time.
+    const form = reviewForm(page.text, 'el_ret_00')!;
+    const res = await request(createApp()).post('/admin/email-log/el_ret_00/review')
+      .set('Cookie', adminCookie()).type('form').send({ ...form.fields, note: 'Seen.' });
+    expect(res.status).toBe(303);
+    expect(res.headers['location']).toBe(listing);
+    expect(outboxRow('el_ret_00').review_note).toBe('Seen.');
+  });
+
+  // Defect caught: a refused review throws away what the administrator typed,
+  // and an older message vanishes from the page that refuses it.
+  it('gives a refused note back in that message’s own form, on the same listing, ready to correct', async () => {
+    const old = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    withDb((db) => {
+      insertOutboxEmail(db, { id: 'el_ref_a', status: 'dead_letter', recipient_email: 'late@example.com', created_at: old });
+      insertOutboxEmail(db, { id: 'el_ref_b', status: 'dead_letter', recipient_email: 'late@example.com', created_at: old });
+      insertOutboxEmail(db, { id: 'el_ref_other', status: 'dead_letter', recipient_email: 'else@example.com' });
+    });
+    const listing = await request(createApp()).get('/admin/email-log?recipient=late').set('Cookie', adminCookie());
+    const typed = `<b>Phoned</b> ${'x'.repeat(320)}`;
+    const refused = await request(createApp()).post('/admin/email-log/el_ref_a/review')
+      .set('Cookie', adminCookie()).type('form').send({ ...reviewForm(listing.text, 'el_ref_a')!.fields, note: typed });
+
+    expect(refused.status).toBe(422);
+    const again = reviewForm(refused.text, 'el_ref_a')!;
+    expect(again.note).toBe(`&lt;b&gt;Phoned&lt;/b&gt; ${'x'.repeat(320)}`);
+    expect(reviewForm(refused.text, 'el_ref_b')!.note).toBe('');
+    expect(reviewForm(refused.text, 'el_ref_other')).toBeNull();
+    expect(outboxRow('el_ref_a').reviewed_at).toBeNull();
+
+    const corrected = await request(createApp()).post('/admin/email-log/el_ref_a/review')
+      .set('Cookie', adminCookie()).type('form').send({ ...again.fields, note: 'Phoned.' });
+    expect(corrected.status).toBe(303);
+    expect(corrected.headers['location']).toBe('/admin/email-log?recipient=late');
+    expect(outboxRow('el_ref_a').review_note).toBe('Phoned.');
+  });
+
+  // Defect caught: a review refused from a stale page, whose filters no longer
+  // match the message, comes back with neither the message nor the note.
+  it('shows a refused message once, whatever the listing holds', async () => {
+    withDb((db) => {
+      insertOutboxEmail(db, { id: 'el_ref_hidden', status: 'dead_letter', created_at: '2026-01-02T00:00:00.000Z' });
+      insertOutboxEmail(db, { id: 'el_ref_shown', status: 'dead_letter' });
+    });
+    for (const [id, body] of [
+      ['el_ref_hidden', {}],
+      ['el_ref_hidden', { status: 'pending', recipient: 'nobody', page: '9' }],
+      ['el_ref_shown', {}],
+    ] as const) {
+      const res = await request(createApp()).post(`/admin/email-log/${id}/review`)
+        .set('Cookie', adminCookie()).type('form').send({ ...body, note: 'y'.repeat(301) });
+      expect(res.status).toBe(422);
+      expect(res.text.split(`action="/admin/email-log/${id}/review"`)).toHaveLength(2);
+      expect(reviewForm(res.text, id)!.note).toBe('y'.repeat(301));
+    }
+  });
+
+  // Defect caught: a repeated or unknown field crashing the page instead of
+  // being refused as the form's own error.
+  it('refuses a repeated filter or an unknown message without failing', async () => {
+    withDb((db) => insertOutboxEmail(db, { id: 'el_ref_twice', status: 'dead_letter' }));
+    const twice = await request(createApp()).post('/admin/email-log/el_ref_twice/review')
+      .set('Cookie', adminCookie()).type('form').send('status=failed&status=sent&note=Kept');
+    expect(twice.status).toBe(422);
+    expect(reviewForm(twice.text, 'el_ref_twice')!.note).toBe('Kept');
+    expect(outboxRow('el_ref_twice').reviewed_at).toBeNull();
+
+    const unknown = await request(createApp()).post('/admin/email-log/el_no_such/review')
+      .set('Cookie', adminCookie()).type('form').send({ note: '' });
+    expect(unknown.status).toBe(422);
+    expect(unknown.text).not.toContain('el_no_such');
   });
 
   it('persists only the review fields when the body carries extras', async () => {

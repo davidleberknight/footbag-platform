@@ -1,0 +1,7 @@
+{
+  "templateKey": "login_email_changed",
+  "subjectTemplate": "The login email for your footbag.org account has changed",
+  "bodyTemplate": "Hi {memberName},\n\nAn IFPA administrator has changed the login email for your footbag.org account at your request. You have been logged out everywhere.\n\nTo log in, use the new address with your password. If you do not remember your password, choose Forgot Password on the login page.\n\nIf you did not ask for this, write to admin@footbag.org straight away.\n\nInternational Footbag Players Association",
+  "piiClassification": "restricted",
+  "isEnabled": true
+}

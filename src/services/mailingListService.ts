@@ -23,7 +23,8 @@
  *
  * Required patterns:
  *   - Every write appends one audit row inside the same transaction, so a list
- *     cannot change without the ledger saying who changed it.
+ *     cannot change without the ledger saying who changed it, and, on an edit,
+ *     each changed field's value before and after.
  *   - A write that moves nothing writes no audit row: archiving an already
  *     archived list, or setting a subscription to the status it already holds,
  *     reports the no-op rather than recording a change that did not happen.
@@ -59,6 +60,7 @@ import { adminMemberService } from './adminMemberService';
 import { personLocation } from './countryUtils';
 import { PICKER_LIMIT, buildMemberPicker, type MemberPickerView, type PickIntent } from './memberPicker';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
+import { auditChangesBetween } from '../lib/auditChanges';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
 import {
   INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText, type TextShape,
@@ -802,7 +804,14 @@ export const mailingListService = {
           actorMemberId,
           entityType: 'mailing_list',
           entityId: slug,
-          metadata: { changedFields },
+          metadata: {
+            changedFields,
+            changes: auditChangesBetween<string>({ ...current }, {
+              name: fields.name, description: fields.description,
+              is_member_manageable: fields.isMemberManageable, from_identity: fields.fromIdentity,
+              subject_prefix: fields.subjectPrefix, restricted_sending: fields.restrictedSending,
+            }, changedFields).forAudit(),
+          },
         });
       });
     } catch (err) {

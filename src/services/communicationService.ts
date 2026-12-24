@@ -352,7 +352,7 @@ export function evaluateBulkFeedbackHalt(nowMs: number = Date.now()): BulkFeedba
     sentInWindow, bounceCount, complaintCount, bouncePer10k, complaintPer10k, windowHours,
   };
 
-  const minSample = readIntConfig('bulk_halt_min_sent_in_window', 50);
+  const minSample = readIntConfig('bulk_halt_min_sent_in_window', 500);
   if (sentInWindow < minSample) return { halted: false, reason: null, ...base };
 
   const bounceLimit = readIntConfig('bounce_rate_alarm_threshold_per_10k', 500);
@@ -880,7 +880,7 @@ export function createCommunicationService(
         return result;
       }
 
-      const maxRetries = readIntConfig('outbox_max_retry_attempts', 5);
+      const maxRetries = readIntConfig('outbox_max_retry_attempts', 12);
       // Floored at zero because the arguments bypass readIntConfig's own
       // positive-only guard, and SQLite reads a negative LIMIT as unlimited:
       // one negative number would turn a bounded pass into "send everything

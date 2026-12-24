@@ -50,9 +50,9 @@ export async function submitForm(page: Page, submit: FormSubmit): Promise<Respon
     else await field.fill(value);
   }
 
-  // A picker's own controls are submit buttons of the form too; the form's
-  // submit is the one that is not.
-  const button = form.locator('[type="submit"]:not([name="pick"])');
+  // A picker's own controls, and a button that posts the form somewhere else,
+  // are submit buttons of the form too; the form's submit is the one that is not.
+  const button = form.locator('[type="submit"]:not([name="pick"]):not([formaction])');
   const buttons = await button.count();
   if (buttons !== 1) throw new Error(`form posting to ${submit.action} has ${buttons} submit buttons, expected one`);
 

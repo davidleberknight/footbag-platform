@@ -516,6 +516,8 @@ describe('POST /admin/freestyle/records — typed text is cleaned before it is s
     const changed = (JSON.parse(auditRows('rec_legacy_text')[0].metadata_json) as { changedFields: string[] }).changedFields;
     expect(changed).toContain('trick_name');
     expect(changed).not.toContain('notes');
+    expect(JSON.parse(auditRows('rec_legacy_text')[0].metadata_json).changes.trick_name)
+      .toEqual({ before: 'Legacy Trick', after: 'Legacy Trick Renamed' });
   });
 
   // Defect caught: the own-repeat check compares the raw submission, so resending

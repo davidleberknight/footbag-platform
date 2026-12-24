@@ -165,7 +165,43 @@ describe('GET /admin/system-health', () => {
     // assertion targets that anchor with its number rather than the bare
     // number, which the per-status table also renders. The template escapes the
     // equals sign in the query string, which browsers decode back.
-    expect(html).toContain('<a href="/admin/email-log?status&#x3D;dead_letter" class="fw-600">1</a>');
+    expect(html).toMatch(/<a href="\/admin\/email-log\?status&#x3D;dead_letter[^"]*" class="fw-600">1<\/a>/);
+  });
+
+  // Defect caught: the page counts a message stuck for weeks, and the link
+  // beside the count opens a log that says there is no such message.
+  it('links each count of waiting or failed mail to a log listing every message it counted', async () => {
+    const unsent = ['pending', 'sending', 'failed', 'dead_letter', 'manual_review'] as const;
+    withDb((db) => {
+      for (const status of unsent) {
+        insertOutboxEmail(db, { status, subject: `Old ${status}`, created_at: isoHoursAgo(24 * 40) });
+        insertOutboxEmail(db, { status, subject: `New ${status}` });
+      }
+      insertOutboxEmail(db, { status: 'sent', subject: 'Old sent', created_at: isoHoursAgo(24 * 40) });
+    });
+    const links = [...(await healthPage()).matchAll(/href="(\/admin\/email-log\?[^"]*)"/g)]
+      .map((m) => new URL(m[1].replace(/&#x3D;/g, '=').replace(/&amp;/g, '&'), 'http://x'));
+
+    for (const status of unsent) {
+      const forStatus = links.filter((l) => l.searchParams.get('status') === status);
+      // The dead letters are linked twice: from the table and from the summary line.
+      expect(forStatus, status).toHaveLength(status === 'dead_letter' ? 2 : 1);
+      for (const link of forStatus) {
+        expect(link.searchParams.get('from'), status).toBe(isoHoursAgo(24 * 40).slice(0, 10));
+        const log = await request(createApp()).get(link.pathname + link.search).set('Cookie', adminCookie());
+        expect(log.text, status).toContain(`Old ${status}`);
+        expect(log.text, status).toContain(`New ${status}`);
+        expect(log.text, status).toContain('Showing 1 to 2 of 2 emails.');
+      }
+    }
+    // What was sent is counted over the recent window, so its link stays an
+    // ordinary browse.
+    expect(links.filter((l) => l.searchParams.get('status') === 'sent').map((l) => l.search)).toEqual(['?status=sent']);
+  });
+
+  it('gives a status with no messages a plain link', async () => {
+    const html = await healthPage();
+    expect(html).toContain('href="/admin/email-log?status&#x3D;failed"');
   });
 
   it('reports whether sending is paused, and says so prominently when it is', async () => {
@@ -340,8 +376,23 @@ describe('the admin dashboard surfaces the same health signals', () => {
     expect(dash.text).not.toContain('One message was dead-lettered.');
 
     const html = await healthPage();
-    expect(html).toContain('<a href="/admin/email-log?status&#x3D;dead_letter" class="fw-600">1</a>');
+    expect(html).toMatch(/<a href="\/admin\/email-log\?status&#x3D;dead_letter[^"]*" class="fw-600">1<\/a>/);
     expect(html).toContain('1 of 1 reviewed');
+  });
+
+  // Defect caught: a message held because its outcome is unknown waits for an
+  // administrator while the dashboard says all is clear.
+  it('holds a message in manual review in the urgent block until it is reviewed', async () => {
+    withDb((db) => insertOutboxEmail(db, { id: 'sh_held', status: 'manual_review', created_at: isoHoursAgo(300) }));
+    const open = await request(createApp()).get('/admin').set('Cookie', adminCookie());
+    expect(open.text.match(/badge-warn/g)?.length).toBe(1);
+    expect(open.text).toContain('One message is held for manual review.');
+    expect(open.text).toContain('<strong>Mail held for manual review:</strong> 1');
+
+    await request(createApp()).post('/admin/email-log/sh_held/review').set('Cookie', adminCookie())
+      .type('form').send({ note: 'It did arrive.' });
+    const after = await request(createApp()).get('/admin').set('Cookie', adminCookie());
+    expect(after.text).not.toContain('badge-warn');
   });
 
   it('keeps an unreviewed dead letter in the urgent block', async () => {
@@ -498,12 +549,12 @@ describe('release rate and the bulk stream', () => {
 
   it('explains the stop, and which rate caused it, when bulk is halted', async () => {
     withDb((db) => {
-      for (let i = 0; i < 100; i += 1) {
+      for (let i = 0; i < 500; i += 1) {
         insertOutboxEmail(db, {
           status: 'sent', sent_at: isoHoursAgo(1), recipient_email: `sent-${i}@example.test`,
         });
       }
-      insertSesEvent(db, { event_type: 'complaint', created_at: isoHoursAgo(1) });
+      insertSesEvent(db, { event_type: 'complaint', created_at: isoHoursAgo(1), recipient_count: 2 });
     });
     const html = await healthPage();
     expect(html).toMatch(/bulk stream:\s*<span class="fw-600">Stopped on feedback<\/span>/);
@@ -531,12 +582,12 @@ describe('release rate and the bulk stream', () => {
     // told which fact they are looking at: clearing the rates will not restart
     // it, because a person stopped it.
     withDb((db) => {
-      for (let i = 0; i < 100; i += 1) {
+      for (let i = 0; i < 500; i += 1) {
         insertOutboxEmail(db, {
           status: 'sent', sent_at: isoHoursAgo(1), recipient_email: `sent-${i}@example.test`,
         });
       }
-      insertSesEvent(db, { event_type: 'complaint', created_at: isoHoursAgo(1) });
+      insertSesEvent(db, { event_type: 'complaint', created_at: isoHoursAgo(1), recipient_count: 2 });
       insertSystemConfig(db, {
         config_key: 'bulk_send_paused',
         value_json: '1',
@@ -549,18 +600,18 @@ describe('release rate and the bulk stream', () => {
   });
 
   it('states a rate that agrees with the limit it is being compared against', async () => {
-    // One complaint in 401 sent is exactly 25 ten-thousandths, so it halts at
+    // Two complaints in 801 sent round to 25 ten-thousandths, so it halts at
     // the limit. Rendering the observed rate to one decimal of percent while
     // rendering the limit to two produced "is 0.2% ... at or above the 0.25%
     // limit", which is arithmetic nonsense to the operator reading it during
     // the low-volume early send this feature exists to protect.
     withDb((db) => {
-      for (let i = 0; i < 401; i += 1) {
+      for (let i = 0; i < 801; i += 1) {
         insertOutboxEmail(db, {
           status: 'sent', sent_at: isoHoursAgo(1), recipient_email: `sent-${i}@example.test`,
         });
       }
-      insertSesEvent(db, { event_type: 'complaint', created_at: isoHoursAgo(1) });
+      insertSesEvent(db, { event_type: 'complaint', created_at: isoHoursAgo(1), recipient_count: 2 });
     });
     const html = await healthPage();
     expect(html).toContain('Bulk sending is stopped: the complaint rate');
@@ -570,12 +621,12 @@ describe('release rate and the bulk stream', () => {
 
   it('names the bounce rate when that is what crossed the line', async () => {
     withDb((db) => {
-      for (let i = 0; i < 100; i += 1) {
+      for (let i = 0; i < 500; i += 1) {
         insertOutboxEmail(db, {
           status: 'sent', sent_at: isoHoursAgo(1), recipient_email: `sent-${i}@example.test`,
         });
       }
-      insertSesEvent(db, { event_type: 'bounce', created_at: isoHoursAgo(1), recipient_count: 6 });
+      insertSesEvent(db, { event_type: 'bounce', created_at: isoHoursAgo(1), recipient_count: 30 });
     });
     const html = await healthPage();
     expect(html).toContain('Bulk sending is stopped: the bounce rate over the last 24 hours');

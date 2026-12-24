@@ -218,6 +218,7 @@ describe('editing a mailing list', () => {
     const rows = auditFor(slug, 'mailing_list.updated');
     expect(rows).toHaveLength(1);
     expect(JSON.parse(rows[0]!.metadata_json).changedFields).toEqual(['description']);
+    expect(JSON.parse(rows[0]!.metadata_json).changes).toEqual({ description: { before: 'before', after: 'after' } });
     expect(listRow(slug)!.description).toBe('after');
   });
 

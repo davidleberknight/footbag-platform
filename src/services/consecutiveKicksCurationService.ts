@@ -26,11 +26,14 @@
  * production the guard is a no-op and the admin remains the audit actor.
  *
  * Persistence: reads and writes consecutive_kicks_records. Appends
- * freestyle.consecutive_record.created, .updated and .deleted to audit_entries.
+ * freestyle.consecutive_record.created, .updated and .deleted to audit_entries, an
+ * update with each changed field's value before and after and a deletion with the
+ * whole row.
  */
 import { randomUUID } from 'node:crypto';
 import { consecutiveKicksRecords, transaction } from '../db/db';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
+import { auditChangesBetween } from '../lib/auditChanges';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -401,7 +404,10 @@ export const consecutiveKicksCurationService = {
         actorMemberId,
         entityType:    'freestyle_consecutive_record',
         entityId:      id,
-        metadata:      { changedFields },
+        metadata:      {
+          changedFields,
+          changes: auditChangesBetween<string>({ ...current }, rowColumns(v), changedFields).forAudit(),
+        },
       });
     }));
   },
@@ -446,9 +452,8 @@ export const consecutiveKicksCurationService = {
   },
 
   // Hard delete one row by its stable id, then append one audit entry, in a single
-  // transaction. The audit metadata carries the row's section, record type, and
-  // display position so the removal is recoverable. Throws NotFoundError for an
-  // unknown id.
+  // transaction. The audit metadata carries the whole row, both players included,
+  // so the removal is recoverable. Throws NotFoundError for an unknown id.
   deleteRow(id: string, actorMemberId: string): { ending: 'advance'; text: string } {
     assertActorMayCurateFreestyle(actorMemberId);
     const current = consecutiveKicksRecords.getForCurationById.get(id) as ConsecutiveCurationDbRow | undefined;
@@ -463,13 +468,7 @@ export const consecutiveKicksCurationService = {
         actorMemberId,
         entityType:    'freestyle_consecutive_record',
         entityId:      id,
-        metadata:      {
-          sortOrder: current.sort_order,
-          section:   current.section,
-          discipline:  current.discipline,
-          player1:   current.player_1,
-          score:     current.score,
-        },
+        metadata:      { changes: auditChangesBetween(current, null, ROW_COLUMNS).forAudit() },
       });
     }));
     // The browse the delete returns to reports it, so the curator sees it took.
@@ -477,14 +476,23 @@ export const consecutiveKicksCurationService = {
   },
 };
 
-/** A row's save is the whole row, keyed by the id the loader derives for a base row. */
-function saveRowFile(id: string, v: ReturnType<typeof validateConsecutiveInput>): () => CuratedSaveReceipt {
-  return () => getCuratedAuthoringAdapter().saveItem('consecutive_records', id, {
-    id, sort_order: v.sortOrder, section: v.section, subsection: v.subsection,
+const ROW_COLUMNS = [
+  'sort_order', 'section', 'subsection', 'discipline', 'year', 'rank', 'player_1',
+  'player_2', 'score', 'note', 'event_date', 'event_name', 'location',
+] as const;
+
+function rowColumns(v: ReturnType<typeof validateConsecutiveInput>) {
+  return {
+    sort_order: v.sortOrder, section: v.section, subsection: v.subsection,
     discipline: v.discipline, year: v.year, rank: v.rank, player_1: v.player1,
     player_2: v.player2, score: v.score, note: v.note, event_date: v.eventDate,
     event_name: v.eventName, location: v.location,
-  });
+  };
+}
+
+/** A row's save is the whole row, keyed by the id the loader derives for a base row. */
+function saveRowFile(id: string, v: ReturnType<typeof validateConsecutiveInput>): () => CuratedSaveReceipt {
+  return () => getCuratedAuthoringAdapter().saveItem('consecutive_records', id, { id, ...rowColumns(v) });
 }
 
 /**

@@ -5,6 +5,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember, insertAuditEntry, createTestSessionJwt } from '../fixtures/factories';
 import { DAY_MS, dateOnly, inMonthsAgo } from '../fixtures/clock';
+import { redactTokenPaths } from '../../src/lib/redactTokenPaths';
 
 const { dbPath } = setTestEnv('3134');
 
@@ -240,8 +241,221 @@ describe('entity and member history', () => {
     const labels = auditLogService.getAuditLogPage({ memberId: MEMBER_ID }).content.entries.map((e) => e.entityLabel);
     expect(labels.sort()).toEqual(Object.keys(naming).map((k) => `thing:${k}`).sort());
   });
+
+  // Defect caught: a recurring gift's history without its charges, or a
+  // picture's without the pages it was the cover of, because the entry names
+  // it under a key that is not simply its type.
+  it('an entity history holds the rows naming it under any key of its type, nested or in a list, and no other entity’s', () => {
+    const cases: Array<{ type: string; metadata: Record<string, unknown> }> = [
+      { type: 'recurring_donation_subscription', metadata: { recurring_subscription_id: 'x-1' } },
+      { type: 'media_item', metadata: { media_id: 'x-1', previous_media_id: null } },
+      { type: 'media_item', metadata: { media_id: null, previous_media_id: 'x-1' } },
+      { type: 'media_item', metadata: { mediaId: 'x-1' } },
+      { type: 'club', metadata: { old_primary_club_id: 'x-1', new_primary_club_id: 'other' } },
+      { type: 'member', metadata: { ownerMemberId: 'x-1' } },
+      { type: 'registration', metadata: { entries: [{ registration_id: 'other' }, { registration_id: 'x-1' }] } },
+      { type: 'historical_person', metadata: { disputed_historical_person_ids: ['other', 'x-1'] } },
+      { type: 'event', metadata: { entityType: 'event', entityId: 'x-1' } },
+      // An edit records the entity as its values before and after.
+      { type: 'event', metadata: { changes: { entityType: { before: null, after: 'event' }, entityId: { before: null, after: 'x-1' } } } },
+      { type: 'club', metadata: { changes: { entityType: { before: 'club', after: null }, entityId: { before: 'x-1', after: null } } } },
+      { type: 'event', metadata: { changes: { entityId: { before: 'x-1', after: 'other' } } } },
+      { type: 'club', metadata: { changes: { club_id: { before: 'other', after: 'x-1' } } } },
+    ];
+    for (const { type, metadata } of cases) {
+      withDb((db) => {
+        db.prepare('DELETE FROM audit_entries').run();
+        insertAuditEntry(db, { action_type: 'club.marked_inactive', entity_type: 'thing', entity_id: 'names-it', metadata });
+        // The same value under a key that names something else.
+        insertAuditEntry(db, { action_type: 'club.marked_inactive', entity_type: 'thing', entity_id: 'mentions-it', metadata: { note: 'x-1', list: ['x-1'] } });
+        insertAuditEntry(db, { action_type: 'club.marked_inactive', entity_type: 'thing', entity_id: 'elsewhere', metadata: { venue_id: 'x-1', entityType: 'venue', entityId: 'x-1' } });
+        insertAuditEntry(db, { action_type: 'club.marked_inactive', entity_type: 'thing', entity_id: 'moved-elsewhere', metadata: { changes: { entityType: { before: null, after: 'venue' }, entityId: { before: null, after: 'x-1' } } } });
+      });
+      const found = auditLogService.getAuditLogPage({ entityType: type, entityId: 'x-1' }).content.entries;
+      expect(found.map((e) => e.entityLabel), `${type} ${JSON.stringify(metadata)}`).toEqual(['thing:names-it']);
+    }
+  });
 });
 
+describe('narrowing the log to one actor, to self-actions, or by half an entity', () => {
+  const LONG_AGO = new Date(Date.now() - 200 * DAY_MS).toISOString();
+
+  /** The entity ids a listing holds, across the page, and the ids the export link it offers returns. */
+  function listed(html: string): string[] {
+    return [...html.matchAll(/&middot; on [^<]*?thing:([a-z-]+)/g)].map((m) => m[1]).sort();
+  }
+
+  function seedActors(): void {
+    withDb((db) => {
+      const row = (entity_id: string, o: Partial<Parameters<typeof insertAuditEntry>[1]>) => insertAuditEntry(db, {
+        action_type: 'club.marked_inactive', entity_type: 'thing', entity_id, data_origin: 'live', ...o,
+      });
+      row('done-by-member', { actor_type: 'member', actor_member_id: MEMBER_ID });
+      row('done-by-member-long-ago', { actor_type: 'member', actor_member_id: MEMBER_ID, occurred_at: LONG_AGO });
+      row('done-to-member', { actor_type: 'admin', actor_member_id: ADMIN_ID, metadata: { member_id: MEMBER_ID } });
+      row('done-to-somebody-else', { actor_type: 'admin', actor_member_id: ADMIN_ID, metadata: { member_id: OTHER_ID } });
+      row('done-by-system', { actor_type: 'system', actor_member_id: null });
+    });
+  }
+
+  // Defect caught: an administrator looking into what one person did cannot
+  // separate it from what other people did to them.
+  it('the actor filter finds what a person did, by name, login email or id, and nothing done to them', async () => {
+    seedActors();
+    for (const text of ['AL Mem', 'al-member@example.com', MEMBER_ID]) {
+      const res = await request(createApp()).get(`/admin/audit-log?q=${encodeURIComponent(text)}`).set('Cookie', adminCookie());
+      expect(res.status, text).toBe(200);
+      // With no dates chosen it covers everything they did, however old.
+      expect(listed(res.text), text).toEqual(['done-by-member', 'done-by-member-long-ago']);
+      expect(res.text, text).toContain(`<input type="text" name="q" value="${text}">`);
+    }
+    const both = await request(createApp()).get(`/admin/audit-log?q=${ADMIN_ID}&member=${MEMBER_ID}`).set('Cookie', adminCookie());
+    expect(listed(both.text)).toEqual(['done-to-member']);
+    // A percent sign is part of the name looked for, not a wildcard that finds AL Member.
+    const nobody = await request(createApp()).get('/admin/audit-log?q=al%25member').set('Cookie', adminCookie());
+    expect(nobody.text).toContain('No matching audit entries.');
+  });
+
+  // Defect caught: somebody types a person into the page as it opens, the 90
+  // days it filled in go with them, and what they did before that is missing.
+  it('a person or entity typed into the page as it opened, or after paging, reaches every date; chosen dates still narrow', async () => {
+    seedActors();
+    withDb((db) => {
+      for (let i = 0; i < 51; i += 1) {
+        insertAuditEntry(db, { action_type: 'admin.role_granted', actor_type: 'admin', actor_member_id: ADMIN_ID, entity_id: OTHER_ID, data_origin: 'live' });
+      }
+    });
+    const get = (path: string) => request(createApp()).get(path).set('Cookie', adminCookie());
+    const fields = (html: string): Record<string, string> => Object.fromEntries(
+      [...html.slice(0, html.indexOf('</form>', html.indexOf('action="/admin/audit-log"'))).matchAll(/<input[^>]* name="([^"]+)" value="([^"]*)"/g)]
+        .filter((m) => m[1] !== 'self').map((m) => [m[1], m[2]]));
+    const lookUp = (html: string, extra: Record<string, string>) =>
+      get(`/admin/audit-log?${new URLSearchParams({ ...fields(html), ...extra })}`);
+
+    const opened = await get('/admin/audit-log');
+    const second = await get(auditLogService.getAuditLogPage({}).content.nextPageHref!);
+    for (const page of [opened, second]) {
+      expect(page.text).not.toContain('done-by-member-long-ago');
+      const lookups: Record<string, string>[] = [{ q: MEMBER_ID }, { member: MEMBER_ID }, { entityId: 'done-by-member-long-ago' }];
+      for (const typed of lookups) {
+        expect((await lookUp(page.text, typed)).text, JSON.stringify(typed)).toContain('done-by-member-long-ago');
+      }
+    }
+    // Dates the administrator changed are their own, and narrow the lookup.
+    const chosen = await lookUp(opened.text, { q: MEMBER_ID, from: dateOnly(Date.now() - 30 * DAY_MS) });
+    expect(listed(chosen.text)).toEqual(['done-by-member']);
+  });
+
+  // Defect caught: a person's name or login email typed into a filter is
+  // written to the request logs, because its query name is not a withheld one.
+  it('a person typed into either filter is withheld from the logged address of every link', () => {
+    seedActors();
+    const vm = auditLogService.getAuditLogPage({
+      actorId: 'al-member@example.com', memberId: 'al-member@example.com', fromDate: TODAY, toDate: TODAY,
+    }).content;
+    for (const href of [vm.summaryHref, vm.exportCsvHref!]) {
+      expect(decodeURIComponent(href)).toContain('al-member@example.com');
+      expect(decodeURIComponent(redactTokenPaths(href))).not.toContain('al-member');
+    }
+  });
+
+  // Defect caught: the filter applies to the first page only, so the export
+  // handed over for an incident, the summary or page two holds everybody.
+  it('the actor filter carries through paging, the summary and the export', async () => {
+    seedActors();
+    withDb((db) => {
+      for (let i = 0; i < 51; i += 1) {
+        insertAuditEntry(db, { action_type: 'admin.role_granted', actor_type: 'member', actor_member_id: MEMBER_ID, entity_id: OTHER_ID, data_origin: 'live' });
+      }
+    });
+    const vm = auditLogService.getAuditLogPage({ actorId: MEMBER_ID, fromDate: dateOnly(Date.now() - DAY_MS), toDate: TODAY }).content;
+    expect(vm.total).toBe(52);
+    const next = await request(createApp()).get(vm.nextPageHref!).set('Cookie', adminCookie());
+    expect(next.text).toContain('Showing 51 to 52 of 52 entries.');
+
+    const csv = await request(createApp()).get(vm.exportCsvHref!).set('Cookie', adminCookie());
+    expect(csv.text).toContain('done-by-member');
+    expect(csv.text).not.toContain('done-to-member');
+    expect(csv.text).not.toContain('done-by-system');
+
+    const summary = await request(createApp()).get(vm.summaryHref).set('Cookie', adminCookie());
+    const counted = [...summary.text.matchAll(/<td>(\d+)<\/td>/g)].reduce((sum, m) => sum + Number(m[1]), 0);
+    expect(counted).toBe(52);
+  });
+
+  // Defect caught: an administrator acting on their own record is buried among
+  // every member's ordinary purchases and profile edits.
+  it('self-actions are administrators acting on themselves, not members on their own record', async () => {
+    withDb((db) => {
+      insertAuditEntry(db, { actor_type: 'admin', actor_member_id: ADMIN_ID, action_type: 'tier.admin_override', entity_id: ADMIN_ID, data_origin: 'live' });
+      insertAuditEntry(db, { actor_type: 'admin', actor_member_id: ADMIN_ID, action_type: 'admin.role_granted', entity_id: MEMBER_ID, data_origin: 'live' });
+      insertAuditEntry(db, { actor_type: 'member', actor_member_id: MEMBER_ID, action_type: 'tier.purchase_grant', entity_id: MEMBER_ID, data_origin: 'live' });
+    });
+    const res = await request(createApp()).get('/admin/audit-log?self=1').set('Cookie', adminCookie());
+    expect(res.text).toContain('tier.admin_override');
+    expect(res.text).not.toContain('admin.role_granted');
+    expect(res.text).not.toContain('tier.purchase_grant');
+
+    // The export and the summary the filtered page offers hold the same rows.
+    const vm = auditLogService.getAuditLogPage({ selfActionOnly: true }).content;
+    const csv = await request(createApp()).get(vm.exportCsvHref!).set('Cookie', adminCookie());
+    expect(csv.text).toContain('tier.admin_override');
+    expect(csv.text).not.toContain('admin.role_granted');
+    expect(csv.text).not.toContain('tier.purchase_grant');
+    const summary = await request(createApp()).get(vm.summaryHref).set('Cookie', adminCookie());
+    expect([...summary.text.matchAll(/<td>(\d+)<\/td>/g)].map((m) => m[1])).toEqual(['1']);
+  });
+
+  // Defect caught: one box of the entity filter filled in, or a capital in the
+  // type, is ignored without a word, so an unfiltered log reads as filtered.
+  it('narrows by whichever of the entity type and id is given, whatever its capitals, in the page, summary and export', async () => {
+    withDb((db) => {
+      const row = (entity_type: string, entity_id: string, o: Partial<Parameters<typeof insertAuditEntry>[1]> = {}) => insertAuditEntry(db, {
+        action_type: 'club.marked_inactive', entity_type, entity_id, data_origin: 'live', ...o,
+      });
+      row('event', 'ev-a');
+      row('event', 'ev-b');
+      row('event', 'ev-a', { occurred_at: LONG_AGO });
+      row('thing', 'about-ev-a', { metadata: { event_id: 'ev-a' } });
+      row('thing', 'mentions-ev-a', { metadata: { note: 'ev-a' } });
+    });
+    const labels = (q: Parameters<typeof auditLogService.getAuditLogPage>[0]) =>
+      auditLogService.getAuditLogPage(q).content.entries.map((e) => e.entityLabel).sort();
+
+    // A type alone is a browse and keeps the recent window.
+    expect(labels({ entityType: 'event' })).toEqual(['event:ev-a', 'event:ev-b']);
+    // An id alone is a lookup and keeps its whole span.
+    const history = ['event:ev-a', 'event:ev-a', 'thing:about-ev-a'];
+    expect(labels({ entityId: 'ev-a' })).toEqual(history);
+    expect(labels({ entityType: 'Event', entityId: 'ev-a' })).toEqual(history);
+
+    const vm = auditLogService.getAuditLogPage({ entityType: 'EVENT' }).content;
+    const csv = await request(createApp()).get(vm.exportCsvHref!).set('Cookie', adminCookie());
+    expect(csv.text.trim().split('\r\n')).toHaveLength(3);
+    expect(csv.text).not.toContain('about-ev-a');
+
+    const byId = auditLogService.getAuditLogPage({ entityId: 'ev-b', fromDate: TODAY, toDate: TODAY }).content;
+    const byIdCsv = await request(createApp()).get(byId.exportCsvHref!).set('Cookie', adminCookie());
+    expect(byIdCsv.text.trim().split('\r\n')).toHaveLength(2);
+    const summary = await request(createApp()).get(byId.summaryHref).set('Cookie', adminCookie());
+    expect(summary.text).toMatch(/<td>1<\/td>/);
+  });
+
+  // Defect caught: a mistyped type drops the filter and shows the whole log,
+  // or text typed into it reaches the query as part of the query.
+  it('shows no entries for a type nothing is filed under, however it is spelled', async () => {
+    withDb((db) => insertAuditEntry(db, { action_type: 'club.marked_inactive', entity_type: 'club', entity_id: 'c-1', metadata: { event_id: 'ev-a' } }));
+    for (const type of ['clubb', 'club-x', "club' OR '1'='1", '%', 'constructor', '$.event_id']) {
+      for (const id of ['', '&entityId=c-1', '&entityId=ev-a']) {
+        const res = await request(createApp()).get(`/admin/audit-log?entityType=${encodeURIComponent(type)}${id}`).set('Cookie', adminCookie());
+        expect(res.status, type + id).toBe(200);
+        expect(res.text, type + id).toContain('No matching audit entries.');
+      }
+    }
+    const sql = await request(createApp()).get(`/admin/audit-log?entityId=${encodeURIComponent("c-1' OR '1'='1")}`).set('Cookie', adminCookie());
+    expect(sql.text).toContain('No matching audit entries.');
+  });
+});
 
 describe('GET /admin/audit-log/export', () => {
   it('non-admin → 403', async () => {

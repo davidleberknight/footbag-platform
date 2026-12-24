@@ -64,11 +64,11 @@ Before tagging a curated sidecar to a trick slug (a pre-go-live step), classify 
 Helpers in `src/services/freestyleRelatedTricks.ts`. All exclude `category='modifier'`
 and the current trick.
 
-### `buildRelatedTricks` (broad navigation, cap = 8)
+### `buildClosestRelatives` (the Related Tricks section)
 
-The ranking rules, their gates and the cap are specified in the doc comment on
-`buildRelatedTricks` in `src/services/freestyleRelatedTricks.ts`; read them there rather
-than from a copy.
+The rules and the cap are specified in its doc comment in
+`src/services/freestyleRelatedTricks.ts`; read them there rather than from a copy. The
+trick page takes only its movement neighbours from `buildRelatedTricks`.
 
 ### Adding a new navigation surface
 

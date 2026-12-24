@@ -524,6 +524,9 @@ describe('the administrator\'s decision', () => {
     expect(eventRow(event.id)).toMatchObject({ status: 'pending_approval', sanction_status: 'pending', sanction_requested_by_member_id: oscar, sanction_decision_reason: null, sanction_expected_players: 55 });
     expect(queueItems(event.id).map((i) => i.status)).toEqual(['resolved', 'open']);
     expect(JSON.parse(audits(event.id, 'event.sanction_requested')[1].metadata_json).resubmission).toBe(true);
+    // Only the changed answer is listed, with the one the Board turned down.
+    expect(JSON.parse(audits(event.id, 'event.sanction_requested')[1].metadata_json).changes)
+      .toEqual({ sanction_expected_players: { before: 40, after: 55 } });
   });
 
   // Defect caught: a member who is not an administrator decides a request.

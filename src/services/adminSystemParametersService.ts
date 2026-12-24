@@ -4,8 +4,8 @@
  * Owns: shaping and validation for the one admin view over the runtime-mutable
  * configuration store, and the audited writes that change a value. Covers the
  * membership prices, the outbox and reminder settings, the payment comparison
- * and Treasurer's summary settings, the media upload limits, the retention
- * windows, and each work-queue area's digest switch (0 or 1, unset reading as
+ * and Treasurer's summary settings, the media upload limits, the sign-in, claim,
+ * search and vouching limits, the retention windows, and each work-queue area's digest switch (0 or 1, unset reading as
  * off; a bounce from the area's address also sets it to 0, from the SES
  * feedback service). Does not own the values' meaning at read time: each consuming
  * service still reads its own key through `configReader`, so a change here
@@ -193,7 +193,7 @@ const SECTIONS: SectionSpec[] = [
         unit: 'attempts',
         min: 1,
         max: 20,
-        defaultValue: 5,
+        defaultValue: 12,
         helpText: 'How many times the sender retries one message before setting it aside for an administrator to look at. The wait between attempts grows each time, so raising this delays that hand-off by more than it looks.',
       },
       {
@@ -282,6 +282,138 @@ const SECTIONS: SectionSpec[] = [
         max: 250,
         defaultValue: 50,
         helpText: 'The most that all the photos in one submit may come to together. It bounds how much one submit holds on the server while it is processed.',
+      },
+    ],
+  },
+  {
+    title: 'Sign-In and Abuse Limits',
+    intro: 'How often one person may try something before they are asked to wait, how long a sign-in and an emailed link last, and how far one address may go. Each limit counts attempts within a time window. Loosen one when real members are being stopped, and tighten one when somebody is abusing it.',
+    // Every attempt limit starts at 1, never 0, because a zero would refuse
+    // everybody, the administrator who set it included.
+    parameters: [
+      {
+        key: 'jwt_expiry_hours', label: 'Session length', unit: 'hours', min: 1, max: 168, defaultValue: 24,
+        helpText: 'How long a member stays logged in before they have to log in again. It applies to sessions that start after the change.',
+      },
+      {
+        key: 'login_rate_limit_max_attempts', label: 'Login attempts', unit: 'attempts', min: 1, max: 100, defaultValue: 10,
+        helpText: 'How many times one email address may be tried from one internet address before both have to wait. No account is locked.',
+      },
+      {
+        key: 'login_rate_limit_window_minutes', label: 'Login attempt window', unit: 'minutes', min: 1, max: 1440, defaultValue: 15,
+        helpText: 'The time over which those login attempts are counted.',
+      },
+      {
+        key: 'login_cooldown_minutes', label: 'Wait after too many logins', unit: 'minutes', min: 1, max: 1440, defaultValue: 30,
+        helpText: 'How long somebody who reaches the login limit has to wait before trying again.',
+      },
+      {
+        key: 'login_account_rate_limit_max_attempts', label: 'Login attempts per account', unit: 'attempts', min: 1, max: 1000, defaultValue: 30,
+        helpText: 'How many times one account may be tried from everywhere together. It stops a guesser who keeps changing internet address.',
+      },
+      {
+        key: 'login_account_rate_limit_window_minutes', label: 'Login attempts per account window', unit: 'minutes', min: 1, max: 1440, defaultValue: 60,
+        helpText: 'The time over which attempts on one account are counted.',
+      },
+      {
+        key: 'register_rate_limit_max_attempts', label: 'Registrations', unit: 'attempts', min: 1, max: 1000, defaultValue: 10,
+        helpText: 'How many registrations one internet address may try. Raise it for a day when many people register on the same connection, such as at an event.',
+      },
+      {
+        key: 'register_rate_limit_window_minutes', label: 'Registration window', unit: 'minutes', min: 1, max: 1440, defaultValue: 15,
+        helpText: 'The time over which registrations are counted.',
+      },
+      {
+        key: 'verify_resend_rate_limit_max_attempts', label: 'Verification email requests', unit: 'requests', min: 1, max: 100, defaultValue: 3,
+        helpText: 'How many times somebody may ask for their verification email to be sent again.',
+      },
+      {
+        key: 'verify_resend_rate_limit_window_minutes', label: 'Verification email window', unit: 'minutes', min: 1, max: 1440, defaultValue: 60,
+        helpText: 'The time over which those requests are counted.',
+      },
+      {
+        key: 'email_verify_expiry_hours', label: 'Verification link lifetime', unit: 'hours', min: 1, max: 168, defaultValue: 24,
+        helpText: 'How long a verification link works after it is sent. An expired one is replaced by asking for a new one.',
+      },
+      {
+        key: 'password_reset_rate_limit_max_attempts', label: 'Password reset requests', unit: 'requests', min: 1, max: 100, defaultValue: 5,
+        helpText: 'How many times somebody may ask for a password reset email.',
+      },
+      {
+        key: 'password_reset_rate_limit_window_minutes', label: 'Password reset window', unit: 'minutes', min: 1, max: 1440, defaultValue: 60,
+        helpText: 'The time over which password reset requests are counted.',
+      },
+      {
+        key: 'password_reset_expiry_hours', label: 'Password reset link lifetime', unit: 'hours', min: 1, max: 24, defaultValue: 1,
+        helpText: 'How long a password reset link works after it is sent. Anybody who can read the email can use the link, so keep it short.',
+      },
+      {
+        key: 'password_change_rate_limit_max_attempts', label: 'Password change attempts', unit: 'attempts', min: 1, max: 100, defaultValue: 10,
+        helpText: 'How many times a logged-in member may try to change their password.',
+      },
+      {
+        key: 'password_change_rate_limit_window_minutes', label: 'Password change window', unit: 'minutes', min: 1, max: 1440, defaultValue: 15,
+        helpText: 'The time over which password change attempts are counted.',
+      },
+      {
+        key: 'hp_claim_rate_limit_max_per_member', label: 'Record claims per member', unit: 'claims', min: 1, max: 100, defaultValue: 5,
+        helpText: 'How many old accounts or competition records one member may try to claim.',
+      },
+      {
+        key: 'hp_claim_rate_limit_max_per_ip', label: 'Record claims per internet address', unit: 'claims', min: 1, max: 1000, defaultValue: 30,
+        helpText: 'How many claims may be tried from one internet address, whoever makes them.',
+      },
+      {
+        key: 'hp_claim_view_rate_limit_max_per_member', label: 'Claim pages opened per member', unit: 'pages', min: 1, max: 1000, defaultValue: 60,
+        helpText: 'How many records a member may open to look at before claiming one. Looking does not count as a claim.',
+      },
+      {
+        key: 'hp_claim_view_rate_limit_max_per_ip', label: 'Claim pages opened per internet address', unit: 'pages', min: 1, max: 1000, defaultValue: 60,
+        helpText: 'How many of those pages may be opened from one internet address, whoever opens them.',
+      },
+      {
+        key: 'hp_claim_rate_limit_window_minutes', label: 'Record claim window', unit: 'minutes', min: 1, max: 1440, defaultValue: 60,
+        helpText: 'The time over which claims, and claim pages opened, are counted.',
+      },
+      {
+        key: 'declared_anchor_rate_limit_max_per_member', label: 'Old emails and surnames', unit: 'entries', min: 1, max: 100, defaultValue: 10,
+        helpText: 'How many old email addresses and former surnames a member may add while looking for their old records.',
+      },
+      {
+        key: 'declared_anchor_rate_limit_window_minutes', label: 'Old emails and surnames window', unit: 'minutes', min: 1, max: 10080, defaultValue: 60,
+        helpText: 'The time over which those entries are counted.',
+      },
+      {
+        key: 'link_help_request_rate_limit_max_per_member', label: 'Requests for help linking a record', unit: 'requests', min: 1, max: 100, defaultValue: 3,
+        helpText: 'How many times a member may ask an administrator to link an old record for them.',
+      },
+      {
+        key: 'link_help_request_rate_limit_window_minutes', label: 'Help request window', unit: 'minutes', min: 1, max: 10080, defaultValue: 1440,
+        helpText: 'The time over which those requests are counted. One day is 1440 minutes.',
+      },
+      {
+        key: 'member_search_rate_limit_max_per_member', label: 'Member searches per member', unit: 'searches', min: 1, max: 1000, defaultValue: 30,
+        helpText: 'How many member searches one member may run. It stops somebody copying the member list.',
+      },
+      {
+        key: 'member_search_rate_limit_max_per_ip', label: 'Member searches per internet address', unit: 'searches', min: 1, max: 1000, defaultValue: 60,
+        helpText: 'How many member searches may run from one internet address, whoever runs them.',
+      },
+      {
+        key: 'member_search_rate_limit_window_minutes', label: 'Member search window', unit: 'minutes', min: 1, max: 1440, defaultValue: 1,
+        helpText: 'The time over which member searches are counted.',
+      },
+      {
+        key: 'vouch_rate_limit_max_per_hour', label: 'Vouches', unit: 'vouches', min: 1, max: 100, defaultValue: 5,
+        helpText: 'How many members one person may vouch for.',
+      },
+      {
+        key: 'vouch_rate_limit_window_minutes', label: 'Vouching window', unit: 'minutes', min: 1, max: 1440, defaultValue: 60,
+        helpText: 'The time over which vouches are counted.',
+      },
+      {
+        key: 'curator_write_rate_limit_per_hour', label: 'Curator media saves', unit: 'saves per hour', min: 1, max: 1000, defaultValue: 60,
+        helpText: 'How many times an hour one administrator may save curated media. Raise it for a large sitting of new clips.',
       },
     ],
   },

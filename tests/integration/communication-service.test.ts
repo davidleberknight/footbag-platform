@@ -547,7 +547,7 @@ describe('processSendQueue', () => {
 
   it('moves to dead_letter when a definitive failure exhausts the attempt budget', async () => {
     expectLoggedError('outbox dead-letter');
-    // outbox_max_retry_attempts default is 5; seed the row at the last
+    // outbox_max_retry_attempts default is 12; seed the row at the last
     // allowed attempt so one more definitive failure dead-letters it.
     const stub = createStubSesAdapter();
     const svc = createCommunicationService(stub);
@@ -555,14 +555,14 @@ describe('processSendQueue', () => {
       recipientEmail: 'a@example.com', recipientMemberId: RECIPIENT_ID, subject: 'Hi', bodyText: 'b',
     });
     const db = new BetterSqlite3(dbPath);
-    db.prepare('UPDATE outbox_emails SET retry_count = 4 WHERE id = ?').run(id!);
+    db.prepare('UPDATE outbox_emails SET retry_count = 11 WHERE id = ?').run(id!);
     db.close();
     stub.failNext(new Error('final-attempt'));
     const res = await svc.processSendQueue();
     expect(res.deadLettered).toBe(1);
     const row = readRow(id!);
     expect(row.status).toBe('dead_letter');
-    expect(row.retry_count).toBe(5);
+    expect(row.retry_count).toBe(12);
     // Dead-letter scrubs the body, exactly as a successful send does. A
     // rendered body can hold a live reset or verification token, and this
     // ending has no resend behind it: nothing in the platform re-sends a
@@ -570,6 +570,31 @@ describe('processSendQueue', () => {
     // manual-review endings are the ones that keep theirs, because an
     // operator reads those to decide whether to resend.
     expect(row.body_text).toBeNull();
+  });
+
+  // Defect caught: the mail provider is down for an hour, and everyone who
+  // registered during it never receives a verification email.
+  it('keeps retrying through a provider outage of three hours', async () => {
+    const stub = createStubSesAdapter();
+    const svc = createCommunicationService(stub);
+    const { id } = callOne(svc, {
+      recipientEmail: 'a@example.com', recipientMemberId: RECIPIENT_ID, subject: 'Hi', bodyText: 'b',
+    });
+    let outageMs = 0;
+    while (outageMs < 3 * 60 * 60 * 1000) {
+      const from = Date.now();
+      stub.failNext(new Error('ServiceUnavailable'));
+      await svc.processSendQueue();
+      const row = readRow(id!);
+      expect(row.status, `after ${Math.round(outageMs / 60000)} minutes`).toBe('pending');
+      outageMs += Date.parse(String(row.scheduled_for)) - from;
+      // The wait is over: the row is due again.
+      const db = new BetterSqlite3(dbPath);
+      db.prepare('UPDATE outbox_emails SET scheduled_for = NULL WHERE id = ?').run(id!);
+      db.close();
+    }
+    expect((await svc.processSendQueue()).sent).toBe(1);
+    expect(readRow(id!).status).toBe('sent');
   });
 
   it('provider throttling waits out a delay without consuming an attempt', async () => {

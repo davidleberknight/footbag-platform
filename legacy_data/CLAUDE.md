@@ -5,7 +5,8 @@
 This subtree prepares canonical historical data and loads it into the platform DB.
 It is pre-go-live data-load tooling: at cutover the production database becomes the
 source of truth, and the subtree, its Python and its CSV inputs are deleted once the
-final production load is signed off.
+final production load is signed off. Correct a CSV only until the release tag. After the
+final load, correct it in the running application.
 
 Stay in this lane:
 - Do not modify repo-root code, repo-root docs, `.claude/skills/`, or `.claude/rules/`.
@@ -30,10 +31,10 @@ upstream only, QC before done) and this file does not restate them.
   is the mirror's club pages with the curated corrections applied, and the dump supplies no clubs,
   because a club the live site no longer served was deleted in effect.
 - **A correction to results or players is made by hand in `event_results/canonical_input/`, the
-  source of truth, which is never regenerated; any other correction belongs upstream, never in a
-  regenerated artifact.** No stage of
-  any pipeline mode writes into the curated or overrides trees. Those files are
-  changed by hand or by the dedicated curation tools, never by a run.
+  source of truth, and to clubs or club members in `seed/`; neither is ever regenerated.** A build
+  reads only some of the files in `overrides/`; `README.md`, "Overrides", lists them, and editing
+  any other changes nothing in the database. No stage of any pipeline mode writes into the curated
+  or overrides trees. Those files are changed by hand or by the dedicated curation tools, never by a run.
 - When correcting `canonical_input` by hand, the mirror's result pages are the highest-priority
   evidence for 1997-present results, and structured curated CSVs for pre-1997. The workbook is
   derived only.
@@ -116,9 +117,7 @@ records and their loaders belong to the freestyle subtree, not this one: see `fr
   names ever become person entities; honor overrides are secondary to `AliasResolver`.
 - A federation may act as host club for an early event.
 - The workbook's EVENT INDEX must match `canonical_input/events.csv` row-for-row. If it diverges,
-  debug `build_event_index` or the population of the `events` dict. `out/canonical/events.csv`
-  deliberately has fewer events than `event_results/canonical_input/events.csv`:
-  `export_canonical_platform.py` drops sparse disciplines, then drops events left with none. Build
+  debug `build_event_index` or the population of the `events` dict. Build
   steps and the input contract are in `runbooks/workbook-v22.md`.
 
 ## Loader contract

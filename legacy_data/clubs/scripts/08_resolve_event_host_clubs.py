@@ -33,6 +33,11 @@ Writes:
 Idempotent: re-running produces no further changes after the first
 successful application. All writes land in a single transaction.
 
+Must run after the last step that replaces `legacy_club_candidates`: deleting an
+old record clears the link of every event that names it. The local rebuild
+reloads those records after the pipeline, so it runs this script again, and
+check_event_host_links.py then compares the database with the audit file.
+
 Preflight failures exit non-zero with operator-actionable messages:
   - events.csv missing → name the producer script
   - clubs table empty  → name Phase H step 06

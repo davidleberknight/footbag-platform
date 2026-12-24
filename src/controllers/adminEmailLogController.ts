@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { emailLogService, type EmailLogQuery } from '../services/emailLogService';
+import { emailLogService, emailLogListingHref, type EmailLogQuery } from '../services/emailLogService';
 import { ValidationError } from '../services/serviceErrors';
 import { handleControllerError } from '../lib/controllerErrors';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
@@ -7,37 +7,38 @@ import type { OutcomeTone } from '../lib/outcomeNotice';
 import { z } from 'zod';
 import { parseFormBody, formOptionalText } from '../lib/parseFormBody';
 
-const reviewForm = z.object({ note: formOptionalText('Note') });
+// The review's own field, then the listing it was made from, which the form
+// carries under the names the listing's address uses.
+const reviewForm = z.object({
+  note: formOptionalText('Note'),
+  recipient: formOptionalText('Recipient'),
+  template: formOptionalText('Template'),
+  status: formOptionalText('Status'),
+  from: formOptionalText('From'),
+  to: formOptionalText('To'),
+  filled_from: formOptionalText('From'),
+  filled_to: formOptionalText('To'),
+  page: formOptionalText('Page'),
+});
 
 /** Trim a query value to a non-empty string, or undefined. */
 function str(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 }
 
-function parseQuery(req: Request): EmailLogQuery {
-  const pageRaw = parseInt(String(req.query.page ?? '1'), 10);
+/** The listing named by an address's query or by a review form's fields. */
+function parseListing(source: Record<string, unknown>): EmailLogQuery {
+  const pageRaw = parseInt(String(source.page ?? '1'), 10);
   return {
-    recipient: str(req.query.recipient),
-    templateKey: str(req.query.template),
-    status: str(req.query.status),
-    fromDate: str(req.query.from),
-    toDate: str(req.query.to),
+    recipient: str(source.recipient),
+    templateKey: str(source.template),
+    status: str(source.status),
+    fromDate: str(source.from),
+    toDate: str(source.to),
+    filledFrom: str(source.filled_from),
+    filledTo: str(source.filled_to),
     page: Number.isFinite(pageRaw) && pageRaw > 0 ? pageRaw : 1,
   };
-}
-
-/** Where a review returns to: the same filtered listing, page included. */
-function returnPath(req: Request): string {
-  const q = parseQuery(req);
-  const p = new URLSearchParams();
-  if (q.recipient) p.set('recipient', q.recipient);
-  if (q.templateKey) p.set('template', q.templateKey);
-  if (q.status) p.set('status', q.status);
-  if (q.fromDate) p.set('from', q.fromDate);
-  if (q.toDate) p.set('to', q.toDate);
-  if (q.page && q.page > 1) p.set('page', String(q.page));
-  const qs = p.toString();
-  return qs ? `/admin/email-log?${qs}` : '/admin/email-log';
 }
 
 /**
@@ -61,7 +62,7 @@ export const adminEmailLogController = {
         ? REVIEW_NOTICES[String(flash.payload)] ?? undefined
         : undefined;
       if (flash) clearFlash(res, req);
-      res.render('admin/email-log/index', emailLogService.getEmailLogPage(parseQuery(req), notice));
+      res.render('admin/email-log/index', emailLogService.getEmailLogPage(parseListing(req.query), notice));
     } catch (err) {
       handleControllerError(err, res, next, 'admin email-log controller');
     }
@@ -73,16 +74,19 @@ export const adminEmailLogController = {
    *  through the dead-letter filter does not throw them back to the whole log
    *  after every item. */
   review(req: Request, res: Response, next: NextFunction): void {
+    const outboxId = req.params['id'] ?? '';
+    const parsed = parseFormBody(reviewForm, req.body);
+    const fields = parsed.ok ? parsed.data : parsed.submitted;
+    const listing = parseListing(fields);
     try {
-      const parsed = parseFormBody(reviewForm, req.body);
       if (!parsed.ok) throw new ValidationError(parsed.message);
       const result = emailLogService.markReviewed({
-        outboxId:      req.params['id'] ?? '',
+        outboxId,
         adminMemberId: req.user!.userId,
         note:          parsed.data.note,
       });
       writeFlash(res, req, FLASH_KIND.EMAIL_LOG_REVIEWED, result.status);
-      res.redirect(303, returnPath(req));
+      res.redirect(303, emailLogListingHref(listing, listing.page ?? 1));
     } catch (err) {
       if (err instanceof ValidationError) {
         // The refusal has to say itself. Re-rendering the listing bare left the
@@ -91,7 +95,7 @@ export const adminEmailLogController = {
         // nothing.
         res.status(422).render(
           'admin/email-log/index',
-          emailLogService.getEmailLogPage(parseQuery(req), ['no', err.message]),
+          emailLogService.getEmailLogPage(listing, ['no', err.message], { outboxId, note: fields.note ?? '' }),
         );
         return;
       }

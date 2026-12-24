@@ -213,8 +213,8 @@
  *   through CuratorMediaService).
  *
  * Side effects:
- *   - audit_entries append (including club.cover_photo_set and
- *     club.cover_photo_removed; media.member_uploaded through CuratorMediaService)
+ *   - audit_entries append (a combine lists by id what it moved or dropped;
+ *     including club.cover_photo_set and club.cover_photo_removed; media.member_uploaded through CuratorMediaService)
  *   - object storage put of a cover photo's renditions, through
  *     CuratorMediaService's storage adapter
  *   - outbox_emails enqueue (join/leave notifications to the member and
@@ -4369,6 +4369,7 @@ export class ClubService {
           ...(kept.kind === 'club' ? { club_id: kept.id } : { legacy_club_candidate_id: kept.id }),
           counts: moved.counts,
           kept_reactivated: moved.reactivated,
+          ...moved.trace,
         },
       });
       if (!opts.preview) {
@@ -4436,11 +4437,17 @@ function readCombineSide(ref: ClubRecordRef): { name: string; open: boolean } {
   };
 }
 
+/** What a combine moved or dropped, by id, so its audit entry can be undone by hand. */
+type CombineTrace = Record<string, ReadonlyArray<string | object>>;
+
+const idsOf = (rows: unknown[]): string[] => (rows as Array<{ id: string }>).map((r) => r.id);
+
 /** Repoints everything naming one listed club at another, then archives it. */
 function moveClubInto(extraId: string, keptId: string, now: string, by: string): {
   counts: CombineCounts;
   people: Array<{ memberId: string; displayName: string; leadership: 'co_leader' | 'stepped_down' | 'none' }>;
   reactivated: boolean;
+  trace: CombineTrace;
 } {
   const extra = clubs.findByIdWithHashtag.get(extraId) as { hashtag_tag_id: string };
   const kept = clubs.findByIdWithHashtag.get(keptId) as { hashtag_tag_id: string; tag_normalized: string };
@@ -4482,6 +4489,8 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
     );
   }
 
+  const movedEventIds = idsOf(clubCombine.listHostedEventIds.all(extraId));
+  const movedOldRecordIds = idsOf(clubCombine.listOldRecordIds.all(extraId));
   const events = clubCombine.moveHostedEvents.run(keptId, now, by, extraId).changes;
   clubCombine.moveActivityAnswers.run(keptId, extraId);
   clubCombine.moveNotes.run(keptId, extraId);
@@ -4494,6 +4503,9 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
   // The extra club keeps its own tag row, so its old hashtag stays reserved.
   const photos = (clubCombine.readTagUse.get(extra.hashtag_tag_id) as { usage_count: number }).usage_count;
   const tags = [extra.hashtag_tag_id, kept.hashtag_tag_id] as const;
+  const [extraMedia, keptMedia] = tags.map((t) => idsOf(tagRetirement.listMediaIdsByTagId.all(t)));
+  const galleryIds = idsOf(tagRetirement.listGalleryIdsIncludingTag.all(extra.hashtag_tag_id));
+  const excluding = new Set(tags.flatMap((t) => idsOf(tagRetirement.listGalleryIdsExcludingTag.all(t))));
   clubCombine.dropMediaTagsAlreadyHeld.run(...tags);
   clubCombine.dropGalleryCriteriaAlreadyHeld.run(...tags);
   clubCombine.dropGalleryExcludesAlreadyHeld.run(...tags);
@@ -4501,6 +4513,7 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
   mediaTags.moveGalleryCriteriaToTag.run(kept.hashtag_tag_id, extra.hashtag_tag_id);
   mediaTags.moveGalleryExcludesToTag.run(kept.hashtag_tag_id, extra.hashtag_tag_id);
   clubCombine.dropContradictingExcludes.run(kept.hashtag_tag_id, kept.hashtag_tag_id);
+  for (const id of idsOf(tagRetirement.listGalleryIdsExcludingTag.all(kept.hashtag_tag_id))) excluding.delete(id);
   tagRetirement.deleteTagStat.run(extra.hashtag_tag_id);
   const use = clubCombine.readTagUse.get(kept.hashtag_tag_id) as {
     usage_count: number; distinct_member_count: number; last_used_at: string | null;
@@ -4532,6 +4545,18 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
       memberId: p.member_id, displayName: p.display_name, leadership: leadership.get(p.member_id) ?? 'none',
     })),
     reactivated,
+    trace: {
+      people: people.map((p) => ({
+        member_id: p.member_id, was_primary: p.is_primary === 1,
+        already_in_kept: p.kept_is_current === 1, leadership: leadership.get(p.member_id) ?? 'none',
+      })),
+      moved_event_ids: movedEventIds,
+      moved_old_record_ids: movedOldRecordIds,
+      moved_media_ids: extraMedia.filter((id) => !keptMedia.includes(id)),
+      media_ids_already_held: extraMedia.filter((id) => keptMedia.includes(id)),
+      gallery_ids: galleryIds,
+      galleries_no_longer_excluding: [...excluding],
+    },
   };
 }
 
@@ -4542,10 +4567,14 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
  */
 function moveOldRecordInto(
   extraId: string, kept: ClubRecordRef, now: string, by: string,
-): { counts: CombineCounts } {
+): { counts: CombineCounts; trace: CombineTrace } {
+  const trace = {
+    moved_event_ids: idsOf(clubCombine.listRecordEventIds.all(extraId)),
+    roster_row_ids: idsOf(clubCombine.listRecordRosterIds.all(extraId)),
+  };
   if (kept.kind === 'club') {
     const { answersApplied, eventsLinked } = attachCandidateToClub(extraId, kept.id, now);
-    return { counts: { ...NOTHING_MOVED, members: answersApplied, events: eventsLinked, oldRecords: 1 } };
+    return { counts: { ...NOTHING_MOVED, members: answersApplied, events: eventsLinked, oldRecords: 1 }, trace };
   }
   clubCombine.carryAwaitingAnswers.run(now, by, kept.id, extraId);
   clubCombine.closeRepeatedRosterRows.run(now, by, extraId, kept.id);
@@ -4554,7 +4583,7 @@ function moveOldRecordInto(
   clubCombine.moveRecordNotes.run(kept.id, extraId);
   const events = clubCombine.moveRecordEvents.run(kept.id, now, by, extraId).changes;
   legacyClubCandidates.archiveCandidate.run(now, by, extraId);
-  return { counts: { ...NOTHING_MOVED, events, oldRecords: 1 } };
+  return { counts: { ...NOTHING_MOVED, events, oldRecords: 1 }, trace };
 }
 
 export const clubService = new ClubService();

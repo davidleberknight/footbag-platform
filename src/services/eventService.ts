@@ -149,11 +149,15 @@
  *     unconfirmed.
  *   - Own partner changes: while registration is open, a confirmed competitor
  *     chooses or changes the partner on their own doubles entries, at no
- *     charge and with no audit row, as registering writes none.
+ *     charge. The audit row names the field and no value.
  *   - A partner left behind: when a member's entry stops naming a partner (by
  *     withdrawal, registering again or a partner change), that partner's
  *     standing entry naming the member is cleared to looking for a partner and
- *     they are emailed.
+ *     they are emailed. The audit row says which entries changed and whom they
+ *     named.
+ *   - What is deleted stays readable in the audit log: a removed division with
+ *     the entries it took, and a deleted event with its divisions and
+ *     organizers. A sanction request sent again records each changed answer.
  *   - Withdrawal: the member cancels their own registration up to the same cutoff;
  *     the canceled row keeps its entries, and every current organizer is emailed.
  *     A registration waiting at checkout ends that checkout first.
@@ -362,6 +366,7 @@ import {
 } from './mediaService';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct } from './auditService';
+import { auditChangesBetween } from '../lib/auditChanges';
 import { hasTier1Benefits, isTier2Plus } from './tierPredicates';
 import { checkTypedSlug, stripStandardPrefix } from './typedTokenRules';
 import { slugifyForTag } from './slugify';
@@ -1579,6 +1584,27 @@ interface DivisionRow {
   confirmed_count: number;
 }
 
+/** What a removed division held, kept on its audit entry. */
+const DIVISION_COLUMNS = [
+  'name', 'discipline_category', 'game_id', 'custom_game_name', 'team_type',
+  'gender_eligibility', 'division_class', 'offers_prize_money', 'sort_order',
+] as const;
+
+/** The sanction answers, as the event row stores them. */
+const SANCTION_COLUMNS = [
+  'sanction_justification', 'sanction_deviations', 'sanction_entry_fee_includes', 'sanction_event_frequency',
+  'sanction_years_held', 'sanction_expected_players', 'sanction_expected_spectators', 'sanction_permits',
+  'sanction_insurance', 'prize_money_total_cents', 'prize_money_currency',
+] as const;
+
+/** What a deleted event held, kept on its audit entry. */
+const EVENT_COLUMNS = [
+  'title', 'description', 'start_date', 'end_date', 'start_time', 'end_time', 'time_zone', 'city', 'region',
+  'country', 'registration_deadline', 'is_tshirt_size_collected', 'is_attendee_registration_open', 'status',
+  'registration_status', 'sanction_status', 'payment_enabled', 'currency', 'competitor_fee_cents',
+  'attendee_fee_cents', 'sanction_decision_reason', ...SANCTION_COLUMNS, 'cancel_reason', 'reg_opened_at',
+] as const;
+
 interface GameRow {
   id: string;
   discipline_category: string;
@@ -1788,14 +1814,23 @@ function readFee(raw: string, field: string, fieldErrors: Record<string, string>
   return cents;
 }
 
-/** Clean and check the shared event fields, recording each refusal by field. */
-function readEventDetails(values: EventFormValues, isSanctioned: boolean, fieldErrors: Record<string, string>): EventDetails {
+/**
+ * Clean and check the shared event fields, recording each refusal by field.
+ * An administrator's correction passes the stored row: an imported event can
+ * hold a blank city, a country the list lacks or a year in place of each day,
+ * and leaving that as it is must not block the correction of another field.
+ */
+function readEventDetails(
+  values: EventFormValues, isSanctioned: boolean, fieldErrors: Record<string, string>,
+  stored: { city: string; country: string; start_date: string; end_date: string } | null = null,
+): EventDetails {
   const title = cleanText(values.title, 'single_line', 'title', fieldErrors);
   const description = cleanText(values.description, 'multi_line', 'description', fieldErrors);
   const city = cleanText(values.city, 'single_line', 'city', fieldErrors);
   const region = cleanText(values.region, 'single_line', 'region', fieldErrors);
   const submittedCountry = values.country.trim();
-  const country = canonicalCountryName(submittedCountry) ?? '';
+  const country = canonicalCountryName(submittedCountry)
+    ?? (submittedCountry === stored?.country ? submittedCountry : '');
 
   if (!fieldErrors.title) {
     if (!title) fieldErrors.title = 'Event title is required.';
@@ -1804,15 +1839,17 @@ function readEventDetails(values: EventFormValues, isSanctioned: boolean, fieldE
   if (!fieldErrors.description && description.length > EVENT_DESCRIPTION_MAX) {
     fieldErrors.description = `Description must be ${EVENT_DESCRIPTION_MAX} characters or fewer.`;
   }
-  if (!fieldErrors.city && !city) fieldErrors.city = 'City is required.';
+  if (!fieldErrors.city && !city && stored?.city !== '') fieldErrors.city = 'City is required.';
   if (!submittedCountry) fieldErrors.country = 'Country is required.';
   else if (!country) fieldErrors.country = COUNTRY_CHOICE_MESSAGE;
 
   const startDate = values.startDate.trim();
   const endDate = values.endDate.trim() || startDate;
   const deadline = values.registrationDeadline.trim();
-  if (!isIsoDate(startDate)) fieldErrors.start_date = 'Enter the first day of the event.';
-  if (!isIsoDate(endDate)) fieldErrors.end_date = 'Enter the last day of the event.';
+  const keepsYear = stored !== null && !isIsoDate(stored.start_date)
+    && startDate === stored.start_date && endDate === stored.end_date;
+  if (!keepsYear && !isIsoDate(startDate)) fieldErrors.start_date = 'Enter the first day of the event.';
+  if (!keepsYear && !isIsoDate(endDate)) fieldErrors.end_date = 'Enter the last day of the event.';
   else if (isIsoDate(startDate) && endDate < startDate) fieldErrors.end_date = 'The last day cannot be before the first day.';
   if (deadline && !isIsoDate(deadline)) fieldErrors.registration_deadline = 'Enter a date, or leave it blank.';
   else if (deadline && isIsoDate(endDate) && deadline > endDate) {
@@ -4024,11 +4061,13 @@ export class EventService {
     after: ReadonlyMap<string, string | null>, now: string,
   ): void {
     let entrantName: string | null = null;
+    const cleared: Array<{ registration_id: string; division_id: string; member_id: string }> = [];
     for (const s of before) {
       if (s.partner_member_id === null || (after.get(s.discipline_id) ?? null) === s.partner_member_id) continue;
       const theirs = eventRegistrations.findForMember.get(event.id, s.partner_member_id) as OwnRegistrationRow | undefined;
       if (!theirs || theirs.status === 'canceled') continue;
       if (eventRegistrations.clearPartnerOnEntry.run(now, memberId, theirs.id, s.discipline_id, memberId).changes === 0) continue;
+      cleared.push({ registration_id: theirs.id, division_id: s.discipline_id, member_id: s.partner_member_id });
       const partner = eventRegistrations.findMemberById.get(s.partner_member_id) as MemberRow | undefined;
       if (!partner) continue;
       entrantName ??= (eventRegistrations.findMemberById.get(memberId) as MemberRow | undefined)?.display_name ?? 'Your partner';
@@ -4043,6 +4082,22 @@ export class EventService {
         },
         memberId: partner.id,
         idempotencyKey: `event-partner-left:${theirs.id}:${s.discipline_id}:${memberId}:${now}`,
+      });
+    }
+    // These entries are other members' own, so what each one said is kept.
+    if (cleared.length > 0) {
+      appendAuditEntry({
+        actionType: 'event.registration_partner_changed',
+        actorType: 'member',
+        actorMemberId: memberId,
+        entityType: 'event',
+        entityId: event.id,
+        metadata: {
+          fields: ['partner'],
+          entries: cleared.map((c) => ({
+            ...c, changes: { partner_member_id: { before: memberId, after: null } },
+          })),
+        },
       });
     }
   }
@@ -4708,6 +4763,9 @@ export class EventService {
     }
     if (!confirmed) return { branch: 'needs_confirmation', eventTitle: event.title, divisionName: division.name };
     transaction(() => {
+      const entries = (eventRegistrations.listSelectionsForDivision.all(division.id) as Array<{
+        registration_id: string; member_id: string; status: string;
+      }>).filter((e) => e.status !== 'confirmed');
       eventRegistrations.deleteUnconfirmedSelectionsForDivision.run(division.id);
       eventWrites.deleteDivision.run(division.id, event.id);
       appendAuditEntry({
@@ -4716,7 +4774,11 @@ export class EventService {
         actorMemberId,
         entityType: 'event',
         entityId: event.id,
-        metadata: { division_id: division.id, name: division.name },
+        metadata: {
+          division_id: division.id, name: division.name,
+          changes: auditChangesBetween(division, null, DIVISION_COLUMNS).forAudit(),
+          entries: entries.map((e) => ({ registration_id: e.registration_id, member_id: e.member_id, status: e.status })),
+        },
       });
     });
     return { branch: 'removed' };
@@ -5205,7 +5267,26 @@ export class EventService {
         actorMemberId: memberId,
         entityType: 'event',
         entityId: event.id,
-        metadata: { work_queue_item_id: item.id, resubmission: event.sanction_status === 'rejected' },
+        metadata: {
+          work_queue_item_id: item.id,
+          resubmission: event.sanction_status === 'rejected',
+          // Sent again, the new answers replace the ones that were turned down.
+          ...(event.sanction_status === 'rejected' ? {
+            changes: auditChangesBetween(event, {
+              sanction_justification: answers.justification,
+              sanction_deviations: answers.deviations,
+              sanction_entry_fee_includes: answers.entryFeeIncludes,
+              sanction_event_frequency: answers.frequency,
+              sanction_years_held: answers.yearsHeld,
+              sanction_expected_players: answers.expectedPlayers,
+              sanction_expected_spectators: answers.expectedSpectators,
+              sanction_permits: answers.permits,
+              sanction_insurance: answers.insurance,
+              prize_money_total_cents: answers.prizeTotalCents,
+              prize_money_currency: answers.prizeCurrency,
+            }, SANCTION_COLUMNS).forAudit(),
+          } : {}),
+        },
       });
       for (const o of organizers) {
         emailService.sendToMember({
@@ -5650,6 +5731,8 @@ export class EventService {
       // Read again inside the transaction: a registration that landed since
       // the check above keeps the event.
       if (this.deletionBlockedText(event)) return;
+      const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
+      const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string }>;
       eventWrites.deleteDivisionsForEvent.run(event.id);
       eventWrites.deleteOrganizersForEvent.run(event.id);
       newsService.deleteItemsForEntity('event', event.id);
@@ -5662,7 +5745,14 @@ export class EventService {
         entityType: 'event',
         entityId: event.id,
         reasonText: reason,
-        metadata: { tag_normalized: event.tag_normalized, title: event.title, before_status: event.status },
+        metadata: {
+          tag_normalized: event.tag_normalized, title: event.title, before_status: event.status,
+          changes: auditChangesBetween(event, null, EVENT_COLUMNS).forAudit(),
+          divisions: divisions.map((d) => Object.fromEntries(
+            (['id', ...DIVISION_COLUMNS] as const).map((column) => [column, d[column]]),
+          )),
+          organizers: organizers.map((o) => ({ member_id: o.member_id })),
+        },
       });
     });
     if (!deleted) throw new ValidationError(DELETE_HAS_REGISTRATIONS);
@@ -7230,7 +7320,7 @@ export class EventService {
       : event.sanction_status;
     const isSanctioned = sanctionEditable ? nextSanction === 'approved' : !isFreeEvent(event);
     const fieldErrors: Record<string, string> = {};
-    const details = readEventDetails(values, isSanctioned, fieldErrors);
+    const details = readEventDetails(values, isSanctioned, fieldErrors, event);
     if (Object.keys(fieldErrors).length > 0) throw new ValidationError('Please fix the errors below.', { fieldErrors });
     const paymentEnabled = sanctionEditable
       ? (nextSanction === 'approved' && (details.competitorFeeCents !== null || details.attendeeFeeCents !== null) ? 1 : 0)
@@ -7370,6 +7460,14 @@ export class EventService {
     const division = (eventWrites.listDivisions.all(event.id) as DivisionRow[]).find((d) => d.id === divisionId);
     const changes = new CorrectionChanges(event.currency);
     if (!division) return changes.result(opts.preview);
+    // Published results are corrected or removed one by one, each on its own
+    // evidence, never swept away with the division they are filed under.
+    const { n: resultCount } = eventWrites.countDivisionResults.get(division.id) as { n: number };
+    if (resultCount > 0) {
+      throw new ValidationError(resultCount === 1
+        ? 'This competition has 1 result. Correct or remove it first.'
+        : `This competition has ${resultCount} results. Correct or remove them first.`);
+    }
     const entries = eventRegistrations.listSelectionsForDivision.all(division.id) as Array<{
       id: string; registration_id: string; member_id: string; status: string;
     }>;
@@ -7389,7 +7487,7 @@ export class EventService {
         metadata: {
           division_id: division.id,
           removed: true,
-          changes: changes.forAudit(),
+          changes: { ...changes.forAudit(), ...auditChangesBetween(division, null, DIVISION_COLUMNS).forAudit() },
           entries: entries.map((e) => ({ registration_id: e.registration_id, member_id: e.member_id, status: e.status })),
         },
       });

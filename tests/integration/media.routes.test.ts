@@ -1334,14 +1334,6 @@ describe('GET /media/:galleryId/:mediaId (item detail) + grid linking', () => {
   });
 });
 
-describe('GET /gallery (removed)', () => {
-  it('returns 404 — the route was replaced by /media', async () => {
-    const app = createApp();
-    const res = await request(app).get('/gallery');
-    expect(res.status).toBe(404);
-  });
-});
-
 // ---------------------------------------------------------------------------
 describe('GET /media/:galleryId — browse-all handoff', () => {
   // Dedicated FH-owned galleries and tags so the handoff href is exact and

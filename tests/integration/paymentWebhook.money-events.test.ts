@@ -679,6 +679,13 @@ describe('a settlement paid in the buyer\'s own currency', () => {
       db.close();
     }
     expect(receiptOf(paymentId)).toContain('$25.00 USD (converted if another currency was chosen at checkout)');
+
+    // Defect caught: an administrator looking into a yearly gift finds its
+    // audit history without the charges it has collected.
+    const { auditLogService } = await import('../../src/services/auditLogService');
+    const history = auditLogService
+      .getAuditLogPage({ entityType: 'recurring_donation_subscription', entityId: subId }).content.entries;
+    expect(history.map((e) => e.entityLabel)).toContain(`payment:${paymentId}`);
   });
 });
 

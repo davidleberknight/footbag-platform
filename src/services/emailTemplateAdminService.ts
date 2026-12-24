@@ -10,8 +10,8 @@
  * seeding (`scripts/seed_email_templates.py`).
  *
  * Required patterns: every save that changes the template appends one
- * `audit_entries` row (`email_template.updated`) in the same transaction as the
- * update; a save that changes nothing writes nothing, neither the row, its
+ * `audit_entries` row (`email_template.updated`, each changed field's value
+ * before and after) in the same transaction as the update; a save that changes nothing writes nothing, neither the row, its
  * version, the audit log nor the sidecar, and reports `unchanged`. Where the
  * authoring tree is written (the curated authoring adapter declares
  * `writesAuthoringFiles`: a developer machine before go-live), a save also writes the template's committed sidecar,
@@ -41,6 +41,7 @@ import { getCuratedAuthoringAdapter } from '../adapters/curatedAuthoringAdapter'
 import { writeFileThenCommit } from './curatedSaveFlow';
 import { resolveCuratedRootDir } from './curatorMediaService';
 import { appendAuditEntry } from './auditService';
+import { auditChangesBetween } from '../lib/auditChanges';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { isSeededTestPersonaMemberId } from '../lib/personaGuards';
 import {
@@ -341,7 +342,13 @@ export const emailTemplateAdminService = {
         actorMemberId,
         entityType: 'email_template',
         entityId: templateKey,
-        metadata: { changedFields },
+        metadata: {
+          changedFields,
+          changes: auditChangesBetween<string>({ ...current }, {
+            subject_template: subject, body_template: body,
+            is_enabled: isEnabled ? 1 : 0, pii_classification: classification,
+          }, changedFields).forAudit(),
+        },
       });
     }));
     return { status: 'saved' };

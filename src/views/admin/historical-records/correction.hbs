@@ -14,6 +14,13 @@
     </div>
 
     <form method="POST" action="{{content.previewAction}}" class="form-block">
+      {{#if content.isHeld}}
+      {{#if content.holderHref}}
+      <p>A member has claimed this record. Its name and country are corrected on <a href="{{content.holderHref}}">that member's record</a>, which changes both together.</p>
+      {{else}}
+      <p>A member has claimed this record. Its name and country are corrected on that member's record, once they have finished registering, which changes both together.</p>
+      {{/if}}
+      {{else}}
       <div class="form-field">
         <label for="hp_name">Name</label>
         <input type="text" id="hp_name" name="name" value="{{content.form.name}}" maxlength="200" required />
@@ -27,6 +34,7 @@
           {{/each}}
         </select>
       </div>
+      {{/if}}
       <div class="form-field">
         <label for="hp_first_year">First competition year</label>
         <input type="text" id="hp_first_year" name="first_year" value="{{content.form.firstYear}}" inputmode="numeric" maxlength="4" />

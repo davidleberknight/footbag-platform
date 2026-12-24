@@ -1200,7 +1200,7 @@ The audit log (`audit_entries`) is the accountability record of governance- and 
 
 - Fields: when it happened, actor type and actor member id, action type, entity type and id, a category derived from the action type through one map, an optional reason, and metadata. The actor is whoever really acted: a tier a member bought, and the Active Player period it ended, name the buyer, although the system writes them when the payment settles. A row for something no person did names no member as its actor.
 
-- Values: a change to another person's record, or to a record several people edit (a club, an event, a news item), keeps each changed field's value before and after, because it is reviewable and reversible only from what the value was. A member's edit of their own record, and an edit of freestyle content, names the changed fields only.
+- Values: a change to any existing record keeps each changed field's value before and after, and a removal keeps what was removed, because a change is reviewable and reversible only from what the value was. The one exception is a member's edit of their own profile, registration, media or posts, which names the changed fields only: those values are the member's own, and the log outlives an erasure.
 
 - Personal data: people are named by member or entity id. No row holds an IP address, a user agent, a name, a raw or masked email address, a secret, or free text a member typed while acting on their own record. The deliberate exceptions: the values above, which include a member's words an administrator removed; account-claim evidence, which names an email address only as a keyed hash; and a curated record's competitor names, which are already public and which a deleted record leaves nowhere else. An administrator's stated reason for an act is kept as the row's reason. An operational-failure row records the error's class, never its message.
 
@@ -1225,7 +1225,7 @@ Trade-offs:
 
 - Immutability is enforced by database triggers that refuse every update and every delete except the retention purge. Off-host, the log is preserved inside the encrypted database snapshot backups, which the cross-region disaster-recovery bucket protects with S3 Object Lock in governance mode, which no ordinary credential can lift.
 
-- Values kept under the correction exception outlive an erasure for up to seven years: the accepted cost of a reviewable correction.
+- Values an administrator's correction keeps outlive an erasure for up to seven years: the accepted cost of a reviewable correction.
 
 Impact:
 
@@ -1528,9 +1528,9 @@ Impact:
 
 Decision:
 
-An administrator can correct any member-generated record that the person who wrote it cannot put right themselves. The purpose-built surface is the remedy wherever one exists: a member edits their own profile, a co-leader edits their own club, an organizer edits their own event, and an administrator does not duplicate those. Being all-powerful is not the same as holding an edit box for every column, and a field whose only administrative case is that somebody might mistype it does not get one.
+An administrator can correct any member-generated record that the person who wrote it cannot put right themselves. The purpose-built surface is the first remedy wherever one exists: a member edits their own profile, a co-leader edits their own club, an organizer edits their own event. Once production is live an administrator can put right any wrong fact in the application, except in the four classes below.
 
-An administrator path is owed where one of six things is true, and not otherwise:
+An administrator path matters most where one of six things is true:
 
 - The member cannot act. They have died, they cannot reach their own account, or the role that would act is vacant. A club with no co-leader is the worked example: the leaderless state is tolerated by design, the club still lists publicly with its details, and there is nobody left to correct them.
 - The member is not permitted to act. The field is locked because its consequences reach past the person holding it. A display name and a profile URL are permanent after registration, a membership tier is a grant rather than a preference, Active Player standing is conferred by other people's vouches and attendance, and honours, director standing and the administrator role itself are never self-served.
@@ -1543,6 +1543,8 @@ Every administrative write onto somebody else's record carries an audit row reco
 
 Two limits on administrative action are specified in the administrative stories, each of which names the decisions and fields it covers: no administrator decides a case they are the subject of, and a member's own words are removed or redacted, never rewritten under their name. A small administrative team makes the first more necessary rather than less, because the alternative is a privileged role with no check on it at all.
 
+A historical result is corrected only on published evidence, which the correction names; a person's word is not evidence.
+
 Four classes sit outside this decision for structural reasons rather than as limits on administrative authority:
 
 - Append-only ledgers, whose immutability is enforced by trigger pairs at the database: the audit log, the erasure log, the payment and subscription status transitions, and the Active Player vouch. A ledger records what happened, so the remedy for a wrong entry is a later entry, and where the entry had an effect, that effect is corrected on the record it landed on.
@@ -1552,18 +1554,17 @@ Four classes sit outside this decision for structural reasons rather than as lim
 
 Rationale:
 
-- The administrative team is small and has no database access as an operating assumption. Every data problem arising from ordinary use must have a remedy inside the application, or it has no remedy at all. The member's own surface is that remedy wherever they can reach it, and an administrator path covers only the cases they cannot.
-- A correction made on someone else's behalf is reviewable and reversible only from a trail that says what the value actually was. That is why administrative corrections record values, not just field names, departing from the ordinary audit rule.
+- The administrative team is small and has no database access as an operating assumption. Every data problem must have a remedy inside the application, or it has no remedy at all.
+- A correction made on someone else's behalf is reviewable and reversible only from a trail that says what the value actually was. That is why administrative corrections record values, not just field names.
 - The stories' authorship limit is what keeps the trail honest. A record that has been corrected says so; a sentence rewritten under its author's name does not.
 
 Trade-offs:
 
-- On a field the member can reach, an administrator has no answer to an ordinary mistake except to tell the member. That is accepted. The alternative costs a second write path and its tests on every column, to fix something the person who wrote it can fix in a minute.
-- Recording a member's former value in an immutable ledger means it outlives an erasure that clears it everywhere else. That is the accepted cost of accountability for administrative action, and it is why the exception stays with administrative corrections rather than widening to a member's own edits of their own record.
+- Recording a member's former value in an immutable ledger means it outlives an erasure that clears it everywhere else. That is the accepted cost of accountability for administrative action, and it is why a member's own edits of their own record keep no values.
 
 Impact:
 
-- A feature that gives a member, leader, or organizer a new field is complete when that person can maintain it themselves. It owes an administrator surface only where one of the six tests applies, and where one does, the feature carries that surface rather than deferring it.
+- A feature that gives a member, leader, or organizer a new field is complete when that person can maintain it themselves. Where one of the six tests applies, the feature carries its administrator surface rather than deferring it.
 - Correction surfaces live in the ordinary trees under the established admin naming, behind the admin gate, per the internal-only subtree decision.
 
 # 3. Security, Authentication, and Sessions
@@ -2986,7 +2987,7 @@ Decision:
 
 Every admin page that lists time-stamped rows opens on the latest data. With no dates chosen, a browse covers a default span that ends now (today included, so the newest row is always in it) and runs back a span set for the topic: the audit log the last 90 days, its monthly summary the last 12 months, payments the month to date, alarms the last 30 days, the email log the last 7 days. The span is filled into the page's From and To fields, so the reader sees what they are looking at. Results are sorted most recent first.
 
-- A lookup is not a browse: a member's or an entity's history, a payment found by reference or member, and a message found by recipient keep their whole span unless the reader narrows it.
+- A lookup is not a browse: a member's, an actor's or an entity's history, a payment found by reference or member, and a message found by recipient keep their whole span unless the reader narrows it.
 - A page with no date inputs pages its whole history newest first rather than dropping older rows, so nothing becomes unreachable.
 - A still-active alarm is shown above the window whatever its age.
 

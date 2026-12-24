@@ -1572,16 +1572,16 @@ describe('POST /members/:memberKey/media/upload (video)', () => {
     expect(ownerVideoRows('987654321')).toHaveLength(1);
   });
 
-  it('6th video submission in the hour -> 429 with Retry-After', async () => {
-    // M3: parity regression at the configured default of 5/hr.
+  it('21st video submission in the hour -> 429 with Retry-After', async () => {
+    // At the configured default of 20 an hour.
     const app = createApp();
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 20; i++) {
       const ok = await request(app)
         .post(`/members/${OWNER_SLUG}/media/upload`)
         .set('Cookie', ownerCookie())
         .field('mediaType', 'video')
         .field('videoPlatform', 'youtube')
-        .field('videoUrl', `https://www.youtube.com/watch?v=videovid${i}xx`);
+        .field('videoUrl', `https://www.youtube.com/watch?v=videovi${String(i).padStart(2, '0')}xx`);
       expect(ok.status).toBe(303);
     }
     const blocked = await request(app)
@@ -1589,7 +1589,7 @@ describe('POST /members/:memberKey/media/upload (video)', () => {
       .set('Cookie', ownerCookie())
       .field('mediaType', 'video')
       .field('videoPlatform', 'youtube')
-      .field('videoUrl', 'https://www.youtube.com/watch?v=videovid6xx');
+      .field('videoUrl', 'https://www.youtube.com/watch?v=videovi20xx');
     expect(blocked.status).toBe(429);
     expect(blocked.headers['retry-after']).toBeDefined();
   });
@@ -1597,13 +1597,13 @@ describe('POST /members/:memberKey/media/upload (video)', () => {
   it('admin submitting more than the video limit is not rate-limited', async () => {
     // M3: admins bypass the per-DD rate limit at the controller seam.
     const app = createApp();
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 21; i++) {
       const res = await request(app)
         .post(`/members/${ADMIN_SLUG}/media/upload`)
         .set('Cookie', adminCookie())
         .field('mediaType', 'video')
         .field('videoPlatform', 'youtube')
-        .field('videoUrl', `https://www.youtube.com/watch?v=adminvid${i}xx`);
+        .field('videoUrl', `https://www.youtube.com/watch?v=adminvi${String(i).padStart(2, '0')}xx`);
       expect(res.status).toBe(303);
     }
   });
@@ -1639,7 +1639,7 @@ describe('POST /members/:memberKey/media/upload (video)', () => {
       const restoreDb = new BetterSqlite3(TEST_DB_PATH);
       insertSystemConfig(restoreDb, {
         config_key: 'video_submission_rate_limit_per_hour',
-        value_json: '5',
+        value_json: '20',
         created_at: '2026-05-16T00:00:01.000Z',
         reason_text: 'Test restore',
       });
@@ -1692,7 +1692,7 @@ describe('POST /members/:memberKey/media/upload (video)', () => {
       const restoreDb = new BetterSqlite3(TEST_DB_PATH);
       insertSystemConfig(restoreDb, {
         config_key: 'video_submission_rate_limit_per_hour',
-        value_json: '5',
+        value_json: '20',
         created_at: '2026-05-17T00:00:01.000Z',
         reason_text: 'Test restore',
       });

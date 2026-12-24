@@ -36,7 +36,9 @@
  *     nothing.
  *   - An edit records each changed field's value before and after, because it
  *     may land on another administrator's item or on one the platform wrote.
- *     An edit that changes nothing writes nothing.
+ *     An edit that changes nothing writes nothing. A deletion records the
+ *     item's title and body, except a member's post, whose words never enter
+ *     the log.
  *   - Hiding an item already hidden, or restoring one already public, changes
  *     nothing and writes nothing; the item's page shows the state it holds.
  *   - A written item records its administrator as its author.
@@ -635,6 +637,8 @@ export const adminNewsService = {
           entityType: row.entity_type,
           entityId: row.entity_id,
           authorMemberId: row.author_member_id,
+          // A member's post is the member's own words, which the log never holds.
+          ...(isMemberPost(row.news_type) ? {} : { title: row.title, body: row.body }),
         },
       });
       noticeCommunityMember(row, 'deleted', reason, auditId);

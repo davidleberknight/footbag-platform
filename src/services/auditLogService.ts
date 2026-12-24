@@ -9,17 +9,24 @@
  * `audit_entries` (the table is append-only; only the retention purge, owned by
  * the operations platform service, deletes rows past the seven-year window).
  *
- * A browse with no dates shows the last 90 days ending today; a member's or an
- * entity's history keeps its whole span. The member filter takes part of a
+ * A browse with no dates shows the last 90 days ending today; a member's, an
+ * actor's or an entity's history keeps its whole span, dropping the dates the
+ * page filled in but keeping any the reader chose. The member filter finds
+ * what a member did, what was done to them and what names them; the actor
+ * filter finds only what they did. Both take part of a
  * name or a login email, resolved through the administrator's member lookup,
- * and still takes the exact member id the member record's link carries. The export takes a required window of
+ * and still take the exact member id the member record's link carries. The
+ * entity type and id each narrow the log alone as well as together, in any
+ * letter case for the type: a type alone is a browse of that type, and an id
+ * alone is that id's history. The export takes a required window of
  * at most 90 days and streams every row in it. The summary counts live rows.
  *
  * Audience: admin only (Sensitivity 4). The page is read-only; it never edits
  * or deletes entries. Content is shown as logged: domain rows already exclude
  * secrets and personal data at write time (people are named by id; claim
  * evidence names an email only as a keyed hash), so the viewer needs no
- * read-time redaction.
+ * read-time redaction. Nothing recorded is shortened: each changed field's old
+ * and new value, and every other detail, is shown in full.
  *
  * Side effects: none. Every method is a read; reading or exporting the log
  * records nothing, because a GET changes no stored state.
@@ -37,6 +44,7 @@ import {
 import { runSqliteRead } from './sqliteRetry';
 import { ValidationError } from './serviceErrors';
 import { csvCell } from '../lib/csv';
+import { setFilledParams, withFilledDates, type FilledDates } from '../lib/filledDates';
 import type { PageViewModel } from '../types/page';
 
 const PAGE_SIZE = 50;
@@ -50,15 +58,14 @@ const ACTOR_TYPES = ['admin', 'member', 'system'] as const;
 const EXPORT_MAX_WINDOW_DAYS = 90;
 const EXPORT_WINDOW_RULE = 'To export, choose From and To dates no more than 90 days apart.';
 
-export interface AuditLogQuery {
+export interface AuditLogQuery extends FilledDates {
   memberId?: string | null;
+  actorId?: string | null;
   entityType?: string | null;
   entityId?: string | null;
   actionType?: string | null;
   category?: string | null;
   actorType?: string | null;
-  fromDate?: string | null;
-  toDate?: string | null;
   selfActionOnly?: boolean;
   page?: number;
 }
@@ -73,7 +80,11 @@ interface AuditEntryViewModel {
   entityLabel: string;
   entityHref: string | null;
   reasonText: string | null;
-  metadataPreview: string | null;
+  /** Everything the entry records beside its values, in full. */
+  detailsText: string | null;
+  /** Each changed field's old and new value, in full. */
+  valueChanges: Array<{ field: string; before: string; after: string }>;
+  hasValueChanges: boolean;
   dataOriginLabel: string | null;
 }
 
@@ -87,6 +98,7 @@ export interface AuditLogContent {
   nextPageHref: string | null;
   filters: {
     member: string;
+    actor: string;
     entityType: string;
     entityId: string;
     actionType: string;
@@ -94,6 +106,9 @@ export interface AuditLogContent {
     actorType: string;
     fromDate: string;
     toDate: string;
+    /** The dates the page filled in itself, sent back so a lookup drops them. */
+    filledFrom: string;
+    filledTo: string;
     selfActionOnly: boolean;
   };
   categoryOptions: string[];
@@ -166,7 +181,9 @@ function normalize(q: AuditLogQuery): { filters: AuditLogFilters; page: number }
     page,
     filters: {
       memberIds: resolveMemberIds(q.memberId),
-      entityType: q.entityType || null,
+      actorIds: resolveMemberIds(q.actorId),
+      // Every type is stored in lower case.
+      entityType: q.entityType?.toLowerCase() || null,
       entityId: q.entityId || null,
       actionType: q.actionType || null,
       category: q.category || null,
@@ -181,10 +198,9 @@ function normalize(q: AuditLogQuery): { filters: AuditLogFilters; page: number }
 function filterParams(q: AuditLogQuery): URLSearchParams {
   const p = new URLSearchParams();
   if (q.memberId) p.set('member', q.memberId);
-  if (q.entityType && q.entityId) {
-    p.set('entityType', q.entityType);
-    p.set('entityId', q.entityId);
-  }
+  if (q.actorId) p.set('q', q.actorId);
+  if (q.entityType) p.set('entityType', q.entityType);
+  if (q.entityId) p.set('entityId', q.entityId);
   if (q.actionType) p.set('actionType', q.actionType);
   if (q.category) p.set('category', q.category);
   if (q.actorType) p.set('actorType', q.actorType);
@@ -196,6 +212,7 @@ function filterParams(q: AuditLogQuery): URLSearchParams {
 
 function hrefFor(q: AuditLogQuery, page: number): string {
   const p = filterParams(q);
+  setFilledParams(p, q);
   if (page > 1) p.set('page', String(page));
   const qs = p.toString();
   return qs ? `/admin/audit-log?${qs}` : '/admin/audit-log';
@@ -204,13 +221,14 @@ function hrefFor(q: AuditLogQuery, page: number): string {
 // A browse of the log with no dates chosen shows the most recent window, ending
 // today so the latest rows are always in it, with the dates filled into the
 // form so the reader sees what they are looking at; it is also the window the
-// export takes. A member's or an entity's history is a lookup, not a browse,
-// and keeps its whole span unless the reader narrows it.
+// export takes. A member's, an actor's or an entity's history is a lookup, not a
+// browse, and keeps its whole span unless the reader narrows it. An entity type
+// with no id names no one entity, so it is still a browse.
 function withDefaultWindow(q: AuditLogQuery, nowMs: number): AuditLogQuery {
-  if (q.fromDate || q.toDate || q.memberId || (q.entityType && q.entityId)) return q;
-  const to = new Date(nowMs).toISOString().slice(0, 10);
-  const from = new Date(nowMs - EXPORT_MAX_WINDOW_DAYS * DAY_MS).toISOString().slice(0, 10);
-  return { ...q, fromDate: from, toDate: to };
+  return withFilledDates(q, Boolean(q.memberId || q.actorId || q.entityId), {
+    from: new Date(nowMs - EXPORT_MAX_WINDOW_DAYS * DAY_MS).toISOString().slice(0, 10),
+    to: new Date(nowMs).toISOString().slice(0, 10),
+  });
 }
 
 function exportHref(q: AuditLogQuery, format: 'csv' | 'json'): string | null {
@@ -289,22 +307,58 @@ function entityLabel(row: AuditLogQueryRow): string {
   return `${row.entity_type}:${row.entity_id}`;
 }
 
-function metadataPreview(json: string): string | null {
-  if (!json || json === '{}') return null;
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function shownValue(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '(none)';
+  return typeof v === 'object' ? JSON.stringify(v) : String(v);
+}
+
+/**
+ * An entry's metadata split into the values it changed and everything else.
+ * Values are written in two shapes: one object per field holding its before
+ * and after, or a before object and an after object keyed by field. Neither is
+ * ever shortened: an administrator restores a wrong edit from what is shown.
+ */
+function shapeMetadata(json: string): Pick<AuditEntryViewModel, 'detailsText' | 'valueChanges'> {
+  let parsed: unknown;
   try {
-    const obj = JSON.parse(json) as Record<string, unknown>;
-    const keys = Object.keys(obj);
-    if (keys.length === 0) return null;
-    const s = keys
-      .map((k) => `${k}=${typeof obj[k] === 'object' ? JSON.stringify(obj[k]) : String(obj[k])}`)
-      .join(' ');
-    return s.length > 240 ? `${s.slice(0, 240)}...` : s;
+    parsed = JSON.parse(json || '{}');
   } catch {
-    return null;
+    return { detailsText: null, valueChanges: [] };
   }
+  if (!isRecord(parsed)) return { detailsText: null, valueChanges: [] };
+  const { changes, before, after, fields, ...rest } = parsed;
+  const valueChanges: AuditEntryViewModel['valueChanges'] = [];
+  const add = (field: string, was: unknown, now: unknown): void => {
+    valueChanges.push({ field, before: shownValue(was), after: shownValue(now) });
+  };
+
+  if (isRecord(changes)
+    && Object.values(changes).every((c) => isRecord(c) && 'before' in c && 'after' in c)) {
+    for (const [field, c] of Object.entries(changes as Record<string, { before: unknown; after: unknown }>)) {
+      add(field, c.before, c.after);
+    }
+  } else if (changes !== undefined) {
+    rest.changes = changes;
+  }
+  if (isRecord(before) && isRecord(after)) {
+    // The list of changed fields that comes with this shape repeats the keys.
+    for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) add(field, before[field], after[field]);
+  } else {
+    for (const [key, value] of Object.entries({ fields, before, after })) if (value !== undefined) rest[key] = value;
+  }
+
+  const details = Object.entries(rest)
+    .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+    .join(' ');
+  return { detailsText: details === '' ? null : details, valueChanges };
 }
 
 function shapeRow(row: AuditLogQueryRow): AuditEntryViewModel {
+  const metadata = shapeMetadata(row.metadata_json);
   return {
     // Stored timestamps are UTC. The ledger's purpose is establishing a
     // sequence, so the zone is on the face of the figure rather than assumed.
@@ -317,7 +371,8 @@ function shapeRow(row: AuditLogQueryRow): AuditEntryViewModel {
     entityLabel: entityLabel(row),
     entityHref: row.entity_type === 'member' && row.entity_slug ? `/members/${row.entity_slug}` : null,
     reasonText: row.reason_text,
-    metadataPreview: metadataPreview(row.metadata_json),
+    ...metadata,
+    hasValueChanges: metadata.valueChanges.length > 0,
     dataOriginLabel: dataOriginLabel(row.data_origin),
   };
 }
@@ -351,7 +406,7 @@ export const auditLogService = {
         instructions: {
           what: 'Searches the record of every significant change on the platform: who did what, when, and why.',
           why: 'To investigate a member\'s complaint, or to confirm an action was recorded as it should be.',
-          how: 'Filter by category, action, member or dates. With no dates and no member filter it shows the last 90 days. A member\'s history shows all of it. Export a window of up to 90 days as a CSV or JSON file, or open the monthly summary.',
+          how: 'Filter by category, action, member or dates. With no dates and no member, actor or entity id filter it shows the last 90 days. The history of a member, an actor or an entity shows all of it. Export a window of up to 90 days as a CSV or JSON file, or open the monthly summary.',
           headsUp: ['Entries cannot be edited or deleted here. The platform removes them only after seven years.'],
         },
       },
@@ -365,6 +420,7 @@ export const auditLogService = {
         nextPageHref: page < totalPages ? hrefFor(q, page + 1) : null,
         filters: {
           member: q.memberId ?? '',
+          actor: q.actorId ?? '',
           entityType: q.entityType ?? '',
           entityId: q.entityId ?? '',
           actionType: q.actionType ?? '',
@@ -372,6 +428,8 @@ export const auditLogService = {
           actorType: q.actorType ?? '',
           fromDate: q.fromDate ?? '',
           toDate: q.toDate ?? '',
+          filledFrom: q.filledFrom ?? '',
+          filledTo: q.filledTo ?? '',
           selfActionOnly: Boolean(q.selfActionOnly),
         },
         categoryOptions: listAuditLogCategories(),

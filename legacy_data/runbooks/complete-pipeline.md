@@ -15,14 +15,16 @@ Do NOT use this runbook for:
 ## Source of truth
 `event_results/canonical_input/*.csv`, `seed/clubs.csv` and `seed/club_members.csv`
 are the source of truth, corrected by hand and never regenerated. The canonical
-generators under `pipeline/` stay for QC and tests; nothing runs them.
+generators under `pipeline/` are retired: never run them, because one overwrites
+`event_results/canonical_input/`.
 
 ## The One Command
 ```bash
 cd legacy_data
-./run_pipeline.sh csv_only      # or ./run_dev.sh --from-csv from the repo root
+./run_pipeline.sh csv_only      # loads into an existing database
 ```
-It copies `canonical_input/` to `out/canonical/`, runs the QC gate, and **fails fast
+From the repository root, `./run_dev.sh --from-csv` drops the database and rebuilds it
+whole. `csv_only` copies `canonical_input/` to `out/canonical/`, runs the QC gate, and **fails fast
 on a QC hard failure**: the seed build and DB load never run if QC fails.
 
 ## Pipeline Modes

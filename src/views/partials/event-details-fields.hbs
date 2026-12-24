@@ -16,13 +16,18 @@
 
 <div class="form-field">
   <label for="start_date">First day</label>
-  <input type="date" id="start_date" name="start_date" value="{{values.startDate}}" required />
+  {{#if yearOnlyDates}}
+    <input type="text" id="start_date" name="start_date" value="{{values.startDate}}" maxlength="10" required aria-describedby="start_date_hint" />
+    <small class="form-hint" id="start_date_hint">Only the year is on record. Leave both days as they are, or enter both in full, such as 1980-06-14.</small>
+  {{else}}
+    <input type="date" id="start_date" name="start_date" value="{{values.startDate}}" required />
+  {{/if}}
   {{#if fieldErrors.start_date}}<p class="form-field-error" role="alert">{{fieldErrors.start_date}}</p>{{/if}}
 </div>
 
 <div class="form-field">
   <label for="end_date">Last day</label>
-  <input type="date" id="end_date" name="end_date" value="{{values.endDate}}" />
+  <input type="{{#if yearOnlyDates}}text{{else}}date{{/if}}" id="end_date" name="end_date" value="{{values.endDate}}"{{#if yearOnlyDates}} maxlength="10"{{/if}} />
   <small class="form-hint">Leave it blank for a one-day event.</small>
   {{#if fieldErrors.end_date}}<p class="form-field-error" role="alert">{{fieldErrors.end_date}}</p>{{/if}}
 </div>
@@ -53,7 +58,7 @@
 
 <div class="form-field">
   <label for="city">City</label>
-  <input type="text" id="city" name="city" value="{{values.city}}" required />
+  <input type="text" id="city" name="city" value="{{values.city}}" {{#unless cityOptional}}required{{/unless}} />
   {{#if fieldErrors.city}}<p class="form-field-error" role="alert">{{fieldErrors.city}}</p>{{/if}}
 </div>
 

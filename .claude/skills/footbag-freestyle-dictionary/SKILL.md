@@ -191,7 +191,7 @@ The unified `media_items` + `media_tags` model is authoritative (fed by curated 
 
 ## 5c. Navigation Layer (trick detail page)
 
-The trick detail page ships one relationship section, Related Tricks, driven by the active dictionary alone: at most six closest relatives a curator related to the trick (curated movement neighbours, curated structural relatives, the stored reverse pair), then links to the family's view and its page. It never lists the trick's whole family and never computes a relative from a shared base, family label or shared operators. Helpers live in `src/services/freestyleRelatedTricks.ts`; all exclude modifier, set, operator and under-review rows and the current trick. Helper internals (the buildRelatedTricks specification) are in `REFERENCE.md`.
+The trick detail page ships one relationship section, Related Tricks, driven by the active dictionary alone: at most six closest relatives a curator related to the trick (curated movement neighbours, curated structural relatives, the stored reverse pair), then links to the family's view and its page. It never lists the trick's whole family and never computes a relative from a shared base, family label or shared operators. Helpers live in `src/services/freestyleRelatedTricks.ts`; all exclude modifier, set, operator and under-review rows and the current trick. Helper internals (which function builds what) are in `REFERENCE.md`.
 
 ### Hashtag, trick name, and family navigation (load-bearing UX rule)
 

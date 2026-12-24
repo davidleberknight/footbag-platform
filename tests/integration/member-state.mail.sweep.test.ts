@@ -357,6 +357,7 @@ const POLICY: Record<EmailTemplateKey, Route> = {
   account_restriction_lifted:             { via: 'act' },
   membership_discipline_decided:          { via: 'act' },
   registration_refused_barred:            { via: 'nonmember' },
+  login_email_changed:                    { via: 'act' },
   contact_request_resolution:             { via: 'act' },
   link_help_request_resolution:           { via: 'act' },
   announce_approved:                      { via: 'act' },

@@ -181,6 +181,9 @@ describe('POST /admin/freestyle/consecutive-records/:id/edit — successful save
     expect(audits).toHaveLength(1);
     expect(audits[0].metadata_json).toContain('player_1');
     expect(audits[0].metadata_json).toContain('score');
+    expect(JSON.parse(audits[0].metadata_json).changes).toMatchObject({
+      player_1: { before: 'Save Player', after: 'Save Player Edited' }, score: { before: 30000, after: 31000 },
+    });
   });
 
   it('shows the saved banner on the follow-up GET, and only with the save cookie', async () => {
@@ -445,5 +448,6 @@ describe('POST /admin/freestyle/consecutive-records/:id/delete — remove', () =
     expect(audits).toHaveLength(1);
     expect(audits[0].metadata_json).toContain('Delete Player'); // recoverable metadata
     expect(audits[0].metadata_json).toContain('Milestone Firsts');
+    expect(JSON.parse(audits[0].metadata_json).changes.score).toEqual({ before: 15000, after: null });
   });
 });

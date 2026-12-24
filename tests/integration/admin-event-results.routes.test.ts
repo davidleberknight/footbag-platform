@@ -277,7 +277,7 @@ describe('correcting a result', () => {
   });
 
   it.each([
-    ['no reason', { reason: '  ' }, 'Enter the reason for this correction.'],
+    ['no evidence', { reason: '  ' }, 'Name the published evidence for this correction.'],
     ['a placement that is not a whole number', { placement: 'first' }, 'Enter the placement as a whole number.'],
     ['a placement of zero', { placement: '0' }, 'The placement must be between 1 and 1000.'],
     ['a blank competitor name', { name_blank: '1' }, 'Enter every competitor&#x27;s name.'],

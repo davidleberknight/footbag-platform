@@ -253,6 +253,7 @@ import { PUBLIC_EVENT_DETAIL_VISIBLE_STATUSES } from './eventVisibility';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { cleanUserText } from '../lib/textSanitizer';
 import { describeCharge } from '../lib/money';
+import { withFilledDates } from '../lib/filledDates';
 import { emailService } from './emailService';
 import { workQueueService } from './workQueueService';
 import { runSqliteRead } from './sqliteRetry';
@@ -2309,29 +2310,16 @@ function parseDetails(json: string): Record<string, unknown> {
 // A browse of the payments with no dates chosen covers the current month up to
 // today, so its rows and totals are current takings and the latest payment is
 // always in it; the dates are filled into the form so the reader sees the
-// window. A lookup by reference or member keeps its whole span.
-//
-// The filled-in dates come back with whatever the reader does next, so the page
-// also sends which dates it filled in, and a date still equal to its mark was
-// not chosen. A lookup drops such a date and a browse is given the window
-// afresh. Comparing with the mark rather than with today's window is what still
-// holds when the page was opened before midnight. A changed date is the
-// reader's own and is always kept.
+// window. A lookup by reference or member keeps its whole span unless the reader
+// narrows it, by the rule every log with default dates shares.
 function withMonthToDate(q: AdminPaymentQuery, nowMs: number): AdminPaymentQuery {
-  const unchosenFrom = q.createdFrom && q.createdFrom === q.filledFrom ? q.createdFrom : undefined;
-  const unchosenTo = q.createdTo && q.createdTo === q.filledTo ? q.createdTo : undefined;
-  const chosenFrom = unchosenFrom ? undefined : q.createdFrom;
-  const chosenTo = unchosenTo ? undefined : q.createdTo;
-  if (q.reference || q.memberId) {
-    return { ...q, createdFrom: chosenFrom, createdTo: chosenTo, filledFrom: undefined, filledTo: undefined };
-  }
-  const halfCleared = (unchosenFrom && !q.createdTo) || (unchosenTo && !q.createdFrom);
-  if (chosenFrom || chosenTo || halfCleared) {
-    return { ...q, filledFrom: unchosenFrom, filledTo: unchosenTo };
-  }
   const today = new Date(nowMs).toISOString().slice(0, 10);
-  const monthStart = `${today.slice(0, 8)}01`;
-  return { ...q, createdFrom: monthStart, createdTo: today, filledFrom: monthStart, filledTo: today };
+  const { fromDate, toDate, filledFrom, filledTo } = withFilledDates(
+    { fromDate: q.createdFrom, toDate: q.createdTo, filledFrom: q.filledFrom, filledTo: q.filledTo },
+    Boolean(q.reference || q.memberId),
+    { from: `${today.slice(0, 8)}01`, to: today },
+  );
+  return { ...q, createdFrom: fromDate, createdTo: toDate, filledFrom, filledTo };
 }
 
 // A payment's created_at is a full timestamp, so an admin's `to=YYYY-MM-DD` must

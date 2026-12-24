@@ -1193,7 +1193,7 @@ Success Criteria:
 - Avatar upload: JPEG or PNG up to 5 MB, with the same size limits as M_Upload_Photo (at least 200×200, at most 16.8 megapixels (4096×4096 pixels)) and an aspect within 4:1, since an avatar is cropped square. A rejected image re-renders the profile-edit form with a clear inline error.
 - **Name display:** Display name is set at registration and the member cannot change it. The surname constraint is enforced at registration: the display name must end with the member's recorded family name. Contact IFPA admin for corrections.
 - **Date of birth:** editable, entered as three labelled parts (day, a month chosen by name, and a four-digit year). It is owner-and-admin private and never appears on any other surface. It is editable because it is the private matching anchor that ties a member to their old footbag.org account and their competition records, so a member who registered with a wrong one must be able to put it right. A change is audit-logged, naming the field but never the value, and raises nothing for an administrator: the member owns this field, so putting it right is an ordinary profile edit.
-- City, country, and email are mandatory fields; phone is optional.
+- City and country are mandatory fields; phone is optional.
 - **Contact fields and per-field visibility:** `phone` and `whatsapp` are optional, both editable here (`whatsapp` format-validated, rendered as a chat link). Each contact field (contact email, phone, WhatsApp) has its own visibility toggle, default off. When toggled on, the field is shown to authenticated members only (Sensitivity 2), never on public surfaces. Holding a club co-leader or event organizer role forces that member's contact email visible to authenticated members and locks its toggle on while the role is held (see DATA_GOVERNANCE §3). Changes are audit-logged.
 - **Gender (competition eligibility):** editable (Male / Female / Prefer not to say; stored `male` / `female` / `undisclosed`). Owner-and-admin by default; a member may opt in via a "Show my gender on my public profile" toggle (default off) to make it visible to signed-in members on the member profile, in member search, and on club rosters. Only Male / Female render when opted in (Prefer not to say stays hidden), and it is never shown to an unauthenticated visitor. Used only for gender-based division eligibility (see M_Register_For_Event). The value and the visibility toggle are both editable here; changes are audit-logged.
 - **Discoverable in member search** (`searchable`, default on): a self-service toggle labeled "Allow other members to find me in member search." When off, the member is excluded from `M_Search_Members` results (enforced by the `members_searchable` view), but their profile remains reachable by direct link and they still appear to club co-members on rosters; the toggle governs search inclusion only. Changes are audit-logged.
@@ -1252,7 +1252,7 @@ Success Criteria:
 - A link from the footer carries the page the member was on, and the form prefills the affected page address with it. The member can edit or clear it. Only an address on this site is prefilled.
 - The form explains that the site is run by volunteers and asks for courtesy and detail, and shows the shared volunteer notice above its submit button.
 - Fields: a problem summary (required, up to 2000 characters), the affected page address (optional, up to 500), the exact error message (optional, up to 2000) and the steps to reproduce it (optional, up to 4000). The steps hint says the field may be left blank when the problem cannot be repeated or only affects the member's own account, and asks a member reporting for someone else to name that member.
-- The form shows the member's login email, says a confirmation will be sent there, and links to the profile edit page to correct it.
+- The form shows the member's login email, says a confirmation will be sent there, and says an administrator can correct it.
 - Submitting writes one `work_queue_items` row with `task_type='website_problem_report'`, `entity_type='member'`, `entity_id=<reporting_member_id>`, `status='open'`, `reason_text=Website problem: <first 200 chars of the summary>`, and `detail_text` holding every field the member entered plus the browser's own description of itself (its user-agent string). It writes no `audit_entries` row, and the browser description is never written to the audit ledger or the logs. Account erasure and the deceased contact scrub redact the row's free text with the other member requests.
 - The report counts toward the member's limit of open requests (`M_Contact_IFPA_Admin`). Submitting the same report again while the first is open returns the item already on file rather than opening a second, and the page's double-submit guard applies.
 - On submit the member sees a confirmation banner and is sent a confirmation email that does not echo the report back. A failed submission redisplays the form with everything the member entered.
@@ -1792,7 +1792,7 @@ Success Criteria:
 - Video thumbnails fetched from YouTube/Vimeo APIs for preview; a TikTok or Instagram item shows its platform name in place of a thumbnail.
 - Members submit video as links only; binary video upload (MP4/WebM/MOV) is the admin/curator path (see A_Upload_Curated_Media). The member video path rejects a binary-upload submission at the service boundary (see DD §6.8).
 - Hashtag matching is case-insensitive for video hashtag operations (example: Tutorial and tutorial match identically).
-- Video link submissions are rate-limited per member to prevent abuse (for example, up to 5 submissions per hour).
+- Video link submissions are rate-limited per member to prevent abuse (for example, up to 20 submissions per hour).
 - Hashtag suggestions follow the §3.8 popular-hashtag rule; clicking a suggested hashtag inserts it into the field, and the field suggests matching hashtags already in use as the member types.
 - Videos and photos can be mixed in named galleries.
 - Video link submission controls are rendered for members with Tier 1 benefits. A Tier 0 member without current Active Player status sees the benefit text in their place rather than the control.
@@ -2922,7 +2922,7 @@ Success Criteria:
 - Owner can set `subject_prefix` (string, max 32 chars, may be empty). When non-empty, prepended to outgoing subjects in the form `[prefix] subject`.
 - Owner cannot enable or disable the group's mail. That is Admin-only via `A_Edit_Group_Properties`.
 - The group's list sends from a no-reply identity and the owner cannot change it, because a reachable reply address would take part of the group's record off the platform.
-- All configuration changes are audit-logged with actor identity, group ID, field changed, and timestamp; a `restricted_sending` change also records its old and new value, and a `subject_prefix` change records only that the field changed.
+- All configuration changes are audit-logged with actor identity, group ID, timestamp, and each changed field's old and new value.
 
 ### GO_Leave_Group
 
@@ -3005,9 +3005,12 @@ Success Criteria:
 - For an administrator the lookup also searches every old footbag.org account, claimed or not, and every historical-person record, and shows each kind in a group of its own, labelled member accounts, old footbag.org accounts and historical records, so it is always clear which is which. A name also matches its common nickname forms (Dave for David), from the curated given-name variants the claim matching uses. An old account is found by a fragment of its name, its username, its old account id or an exact email address; a historical record by a fragment of its name or its person id. A claimed account or record links to the member who holds it.
 - The member detail view is admin-only and may show the member's owner-and-admin-private fields, including birth date, gender, and contact fields, because it sits at the internal-and-admin-only sensitivity level. It shows the member's identity, membership standing, account state, and identity links, and links to their public profile.
 - Admin can correct a member's display name from the member detail view. The corrected name passes the same validation a name passes at registration, so a correction is not a way to take a name registration would refuse. The correction requires a mandatory reason, is audit-logged with the old and the new value, and leaves the member's profile URL unchanged, since a profile URL correction is a separate request.
-- The correction covers the member's recorded legal name as well as the display name, in one action with one reason and one audit row carrying every before-and-after value. The recorded family name is the anchor the display-name rule and every claim path match on, and the member's own surfaces leave it to an administrator to correct, so correcting the display name alone would leave the two drifting apart and hold the member to a name they no longer carry. The correction rewrites the recorded name and nothing else: it re-runs no identity matcher, and it neither creates nor unwinds an identity link the member already holds.
+- The correction covers the member's recorded legal name as well as the display name, in one action with one reason and one audit row carrying every before-and-after value. The recorded family name is the anchor the display-name rule and every claim path match on, and the member's own surfaces leave it to an administrator to correct, so correcting the display name alone would leave the two drifting apart and hold the member to a name they no longer carry. The correction re-runs no identity matcher, and it neither creates nor unwinds an identity link the member already holds.
+- A name or country correction also corrects the competition record the member holds, and the results and records that carried the old name: one person has one name. The record takes the display name, never the legal name.
+- Admin can replace a member's login email, after confirming who is asking, with a reason and a preview. It takes effect at once, ends the member's sessions and unused links, and tells both addresses. The member gets back in through the password reset.
+- Admin can undo the claims a member confirmed, with a reason and a preview of what is removed, without a dispute. An administrator cannot undo their own.
 - Admin can correct a member's profile URL from the member detail view, as a separate action from the name correction. The corrected URL passes the same rules a profile URL passes at registration. The member's uploader hashtag moves with them, so their uploaded media and the galleries built on that hashtag keep resolving; gallery identifiers, which were fixed when each gallery was created, keep the spelling they were created with. The correction requires a mandatory reason and is audit-logged with the old and the new value. The old URL stops resolving and nothing redirects from it, so a link the member has already shared leads nowhere, and the surface says so before the correction is made.
-- The system member account is reached and corrected through this surface like any other member. It is exempt from the reserved-word rule that refuses a name claiming an official IFPA or site role, because that rule refuses a name asserting a position its holder does not hold, and the platform's own account is the one holder of that position. Every other name rule applies to it unchanged.
+- The system member account is reached and corrected through this surface like any other member. It is exempt from the reserved-word rule that refuses a name claiming an official IFPA or site role, because that rule refuses a name asserting a position its holder does not hold, and the platform's own account is the one holder of that position. Every other name rule applies to it unchanged. Its login email is never set here, because nobody logs in to it.
 - Auditing on this surface records the writes: every correction appends an audit row naming the administrator, the member, the reason, and each value before and after. Opening the member record is an administrator surface read and is treated as every other administrator surface read is.
 - Admin can change membership tier from the member detail view to any of the three membership tiers: `tier0`, `tier1`, `tier2` (using canonical database string values). Director standing (`tier3`) is not set here: it is governance standing rather than a membership tier, and it is conferred in one place, through `A_Grant_HoF_BAP_Board_Status`, which also records the tier the member returns to and sets the board badge. Active Player status is managed separately from membership tier.
 - Admin can correct the Active Player expiry date when needed for exceptional remediation, with mandatory reason and audit logging.
@@ -3183,8 +3186,9 @@ Success Criteria:
 
 - Admins can open a specific event and view its official results (for example competition categories and divisions, placements, scores, and medalists) and other key event metadata that are treated as official records.
 - Admins can make limited corrections to official event results and metadata (for example fixing a misspelled competitor name, wrong placement, or swapped divisions) without editing free-form content such as news posts or arbitrary descriptions.
-- Every correction requires a mandatory “reason for correction” note entered by the admin.
-- Each correction is recorded in an audit log that includes before/after values, admin identity, timestamp, and the reason for correction.
+- Every correction names the published evidence for it.
+- Admin can credit a result to a different historical person or to nobody, and remove an entry that should not be there. Adding results is not part of this story.
+- Each correction is recorded in an audit log that includes before/after values, admin identity, timestamp, and the evidence named.
 - Participants and organizers see the corrected results in all normal views; where appropriate.
 - Corrections do not bypass normal publishing or sanctioning rules: only events that are otherwise valid (for example sanctioned where required) can have their official results corrected. Historical events migrated from the legacy site are valid official records for this purpose, so their results are corrected here too once the migrated data is live.
 
@@ -3235,11 +3239,11 @@ Success Criteria:
 
 Access: Only admins can correct a historical-person record.
 
-Story: As an administrator, I can correct the name, country and competition years on a historical-person record that no member has claimed, so that a mistake in the imported competition record can be fixed in the app after go-live.
+Story: As an administrator, I can correct the name, country and competition years on a historical-person record, so that a mistake in the imported competition record can be fixed in the app after go-live.
 
 Success Criteria:
 
-- Admin reaches the correction from the historical-record lookup, on a record no member has claimed. A claimed record is corrected through its member, under `A_Override_Member_Data`.
+- Admin reaches the correction from the historical-record lookup. On a record a member has claimed, the years are corrected here, and the name and country through the member, under `A_Override_Member_Data`, which corrects both together.
 - Admin can correct the person's name, country, first competition year and last competition year. The name is required; a year is a four-digit year no later than the current year, and the first year is not later than the last.
 - Every correction requires a reason entered by the admin, previews before it writes, and writes an audit row carrying the before and after values, the admin's identity, the timestamp, and the reason. A submission that would change nothing writes nothing and says so.
 - A corrected name is what claim matching reads from the next time the onboarding wizard renders. The correction creates and removes no identity link.
@@ -3620,7 +3624,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every create and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.modifier.created` or `freestyle.modifier.updated`), the modifier slug and the changed field names, with the old and new ADD for an ADD change.
+- Every create and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.modifier.created` or `freestyle.modifier.updated`), the modifier slug and each changed field's value before and after.
 
 ### A_Edit_Freestyle_Operator
 
@@ -3646,7 +3650,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every add and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.operator.created` or `freestyle.operator.updated`), the operator slug and the changed field names.
+- Every add and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.operator.created` or `freestyle.operator.updated`), the operator slug and each changed field's value before and after.
 
 ### A_Edit_Freestyle_Family
 
@@ -3678,7 +3682,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every edit appends one audit_entries row recording the admin actor, timestamp, the action type `freestyle.family.updated`, the family slug and the changed field names.
+- Every edit appends one audit_entries row recording the admin actor, timestamp, the action type `freestyle.family.updated`, the family slug and each changed field's value before and after.
 
 ### A_Edit_Freestyle_Set
 
@@ -3707,7 +3711,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every create and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.set.created` or `freestyle.set.updated`), the set slug and the changed field names.
+- Every create and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.set.created` or `freestyle.set.updated`), the set slug and each changed field's value before and after.
 
 ### A_Edit_Freestyle_Glossary
 
@@ -3734,7 +3738,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every add, edit and removal appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.glossary_term.created`, `.updated` or `.removed`), the term slug and the changed field names.
+- Every add, edit and removal appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.glossary_term.created`, `.updated` or `.removed`), the term slug and each changed field's value before and after.
 
 ### A_Register_Freestyle_Source
 
@@ -4014,7 +4018,7 @@ Success Criteria:
 - The Membership and Pricing section allows an admin to view and adjust: Tier 1 IFPA Member price (USD). Tier 2 IFPA Organizer Member price (USD).
 - The Donations and Payments section shows the "Pause payments" emergency switch (default: off) read-only, alongside the operator procedure that changes it. When set, new membership purchases, donations and paid event registrations are refused before any Stripe Checkout session is started, while existing payments and webhooks continue to process. An admin cannot toggle it: the application has no write path to the flag and none is planned, because halting live payments is a System Administrator action run by script. The same read-only treatment applies wherever this screen shows a flag the application does not own.
 - << V2 SCOPE >> The same switch refuses new PayPal checkouts before any PayPal call is made, while PayPal webhooks keep processing so money already in flight settles.
-- The Email and Notifications section allows an admin to view and adjust: Maximum email retry attempts for the outbox / notification sender (default: 5 attempts with exponential backoff; after max attempts the item is moved to a dead-letter queue/folder visible to admins). Time between outbox scans / notification runs (configurable; default 30 seconds via `outbox_poll_interval_seconds`) for SYS_Send_Email. The "pause sending" switch (default: off), which stops the worker from sending new outbox items while keeping newly enqueued items pending, is shown read-only here: it is set by operator script, never from the browser. Days-before-event for registration reminder emails in M_Register_For_Event (default: 7 days before event start). Two administrator-configurable days-before-Active-Player-expiry reminder offsets (defaults: 30 and 7 days). Day-of Active Player expiry notification (T+0) is built in and not separately configurable.
+- The Email and Notifications section allows an admin to view and adjust: Maximum email retry attempts for the outbox / notification sender (default: 12 attempts with exponential backoff; after max attempts the item is moved to a dead-letter queue/folder visible to admins). Time between outbox scans / notification runs (configurable; default 30 seconds via `outbox_poll_interval_seconds`) for SYS_Send_Email. The "pause sending" switch (default: off), which stops the worker from sending new outbox items while keeping newly enqueued items pending, is shown read-only here: it is set by operator script, never from the browser. Days-before-event for registration reminder emails in M_Register_For_Event (default: 7 days before event start). Two administrator-configurable days-before-Active-Player-expiry reminder offsets (defaults: 30 and 7 days). Day-of Active Player expiry notification (T+0) is built in and not separately configurable.
 - All parameters on this screen: Show current values and defaults, with short helper text explaining how each value is used (for example “Used by recurring donations job; do not set below X days without CTO approval”). Enforce safe ranges and validation so that admins cannot set obviously invalid values (for example negative days, zero retry count, or unparseable expressions). Are audit-logged when changed, including old value, new value, admin ID, and timestamp, and these changes appear in A_View_Audit_Logs / A_View_System_Health where appropriate.
 - Changing any of these parameters does not require code deployment: the updated values are read from the SystemConfig data store and automatically picked up by the relevant jobs, flows, and admin views the next time they run.
 - The Data Retention Configuration section allows an admin to view and adjust entity-specific retention periods, and states for each one what the period actually does, because "retention" means three different things across this screen and a single label for all of them misleads. The governing principle is that personal data ages out while the record does not:
@@ -4103,7 +4107,7 @@ Seed these defaults into the database-backed configuration store during initial 
 
 ### Email / Notifications / Outbox
 
-- `outbox_max_retry_attempts = 5`
+- `outbox_max_retry_attempts = 12` (three to six hours of trying with the backoff below, so a mail provider outage of a few hours loses no mail)
 - `outbox_poll_interval_seconds = 30 seconds`
 - `outbox_sending_lease_seconds = 600 seconds` (lease before a stranded sending outbox row is reaped back to pending for retry)
 - `outbox_retry_base_seconds = 60 seconds` (base interval for the exponential backoff applied after a definitive send failure)
@@ -4112,7 +4116,7 @@ Seed these defaults into the database-backed configuration store during initial 
 - `outbox_bulk_batch_limit = 5` (most of one polling pass bulk mail may take. Transactional mail fills each pass first, so a bulk run can never delay a password reset behind it; this caps how fast the bulk run itself goes)
 - `bounce_rate_alarm_threshold_per_10k = 500` (bulk sending stops at or above this bounce rate, in ten-thousandths of messages sent, so 500 is five per cent, the rate at which the mail provider places an account under review. Transactional mail is unaffected)
 - `complaint_rate_alarm_threshold_per_10k = 25` (bulk sending stops at or above this complaint rate, in ten-thousandths of messages sent, so 25 is a quarter of one per cent. The provider places an account under review at a tenth of one per cent and may pause sending at half of one per cent, so this sits between the two: late enough that a small list's first complaint does not stop a run, early enough to act well before sending is paused)
-- `bulk_halt_min_sent_in_window = 50` (messages that must have been sent inside the health window before those two rates are judged at all, so one bounce against an idle sender cannot stop a run)
+- `bulk_halt_min_sent_in_window = 500` (messages that must have been sent inside the health window before those two rates are judged at all, so one bounce or complaint against a small number of sends cannot stop a run)
 - `bulk_send_paused = 0` (read-only on this screen, like the outbox and payments switches. Stops the bulk stream only: a send can be called off while verification, password reset and receipt mail keeps going out, so an operator never has to reach for the whole-outbox pause to stop a newsletter. Unlike the automatic feedback halt, it does not clear itself. Set by operator script, never from the browser. DB literal `0/1`)
 - `email_outbox_paused = 0` (read-only on this screen, like the payments switch: the outbox worker halts on it and loses no queued rows, so a pause is recoverable in a way that disarming the sender is not. It is set by operator script, the sibling of the payments pause, never from the browser. DB literal `0/1`)
 - `event_registration_reminder_days = 7 days`
@@ -4138,13 +4142,13 @@ Seed these defaults into the database-backed configuration store during initial 
 - `photo_upload_max_file_mb = 25` (maximum size of one photo in megabytes; code maximum 25)
 - `photo_upload_max_submit_mb = 50` (maximum total size of the photos in one submit in megabytes, for every uploader, administrators and the curator included; code maximum 250)
 - `avatar_upload_rate_limit_per_hour = 10` (maximum avatar uploads per member per hour)
-- `video_submission_rate_limit_per_hour = 5` (maximum video link submissions per member per hour)
+- `video_submission_rate_limit_per_hour = 20` (maximum video link submissions per member per hour)
 - `media_flag_rate_limit_per_hour = 10` (maximum media flags per member per hour to prevent abuse)
 - `club_report_rate_limit_per_hour = 10` (maximum reports that a club is no longer active per member per hour to prevent abuse)
 - `curator_write_rate_limit_per_hour = 60` (maximum curated-media writes per curator per hour)
 - `group_email_rate_limit_per_hour = 30` (v2, ships with native groups; maximum messages one member may post to one group per hour; an abuse ceiling, set well above what a live debate needs)
 - `announce_send_rate_limit_per_day = 1` (maximum community announcements of one organizer member sent per day, counted when one is published: on an administrator's approval, or on submit for a post only on the blog)
-- `media_edit_rate_limit_per_hour = 15` (maximum edits to a member's own media per hour)
+- `media_edit_rate_limit_per_hour = 60` (maximum edits to a member's own media per hour)
 - `gallery_write_rate_limit_per_hour = 30` (maximum gallery creates, renames and deletes per member per hour)
 - `profile_edit_rate_limit_per_hour = 20` (maximum profile edits per member per hour)
 - `purchase_tier_rate_limit_per_hour = 20` (maximum tier-purchase attempts per member per hour)
@@ -4286,7 +4290,7 @@ Story: As an admin, I can view and filter audit logs and periodic summaries so t
 Success Criteria:
 
 - Audit log view lists entries with at least: timestamp, actor (admin, system, or member), action type, affected entity (such as member, event, media, payment, election), and a short description or reason where available.
-- Entries are sorted by timestamp, newest first. With no dates chosen, a browse shows the last 90 days ending today; a member's or an entity's history shows its whole span.
+- Entries are sorted by timestamp, newest first. With no dates chosen, a browse shows the last 90 days ending today; a member's, an actor's or an entity's history shows its whole span.
 - Admin can filter logs by: date range (from/to); topic/category (for example: membership changes, pricing changes, elections, content moderation, payments, system alarms, configuration changes); actor type (admin vs system vs member); a specific member (matching rows where that member is the actor or the affected entity, or is named in the row's metadata); a specific actor; a specific affected entity (matching rows on that entity or naming it in their metadata); and action type. A self-action filter surfaces rows where the acting admin is the affected member.
 - Filtering uses the structured filters above; the app does not provide free-text search over reason or metadata content, which is done with an external tool when needed.
 - Audit coverage includes at least: membership tier changes, pricing updates, event sanction approvals, media takedown decisions, freestyle content edits (trick rows, aliases, sources, and modifier links), election operations (create, publish, decrypt), admin role changes, alarm acknowledgments, club cleanup decisions, and reconciliation issues raised and resolved. A scheduled job's runs are recorded on its job-run record.

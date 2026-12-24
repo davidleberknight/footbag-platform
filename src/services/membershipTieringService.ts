@@ -100,7 +100,8 @@
  *     changes the tier, board standing set or cleared, an honor grant, an
  *     admin-role grant or revoke) queues that notice best-effort inside the
  *     act's transaction, keyed on the act's audit row. Removing an honor
- *     granted in error leaves the tier alone, so it sends nothing.
+ *     granted in error leaves the tier alone, so it sends nothing; its audit
+ *     row keeps the induction year it cleared.
  *   - An automatic tier write never leaves a sitting administrator below
  *     Tier 2: a Tier 3 removal or auto-link revert that would do so is followed
  *     in the same transaction by the role's Tier 2 grant, recorded on that
@@ -986,6 +987,7 @@ function holdsHonorNow(memberId: string, honor: 'hof' | 'bap'): boolean {
 
 interface HonorState {
   carriesBadge: boolean;
+  inductedYear: number | null;
   backedByRecord: boolean;
 }
 
@@ -1002,13 +1004,14 @@ function honorState(memberId: string, honor: 'hof' | 'bap'): HonorState {
   const row = memberTier.getHonorState.get(memberId) as
     | {
         is_hof: number; is_bap: number;
+        hof_inducted_year: number | null; bap_inducted_year: number | null;
         record_hof: number | null; record_bap: number | null;
       }
     | undefined;
-  if (!row) return { carriesBadge: false, backedByRecord: false };
+  if (!row) return { carriesBadge: false, inductedYear: null, backedByRecord: false };
   return honor === 'hof'
-    ? { carriesBadge: row.is_hof === 1, backedByRecord: row.record_hof === 1 }
-    : { carriesBadge: row.is_bap === 1, backedByRecord: row.record_bap === 1 };
+    ? { carriesBadge: row.is_hof === 1, inductedYear: row.hof_inducted_year, backedByRecord: row.record_hof === 1 }
+    : { carriesBadge: row.is_bap === 1, inductedYear: row.bap_inducted_year, backedByRecord: row.record_bap === 1 };
 }
 
 /**
@@ -1257,6 +1260,9 @@ export function removeHonorGrant(
         tier_unchanged: current.tier_status,
         badge_cleared: clearBadge,
         badge_kept_from_claimed_record: !clearBadge,
+        ...(clearBadge
+          ? { changes: { induction_year: { before: state.inductedYear, after: null } } }
+          : {}),
       },
     });
 

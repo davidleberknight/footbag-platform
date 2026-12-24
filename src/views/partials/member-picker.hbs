@@ -11,7 +11,7 @@
         {{#if chosen}}
           <button type="submit" form="{{formId}}" name="pick" value="{{changeValue}}" formaction="{{intentAction}}" formnovalidate aria-label="Change {{label}}, {{chosen.displayName}}" class="btn btn-outline btn-sm">Change</button>
           {{#if canRemove}}
-            <button type="submit" form="{{formId}}" name="pick" value="{{removeValue}}" formaction="{{intentAction}}" formnovalidate class="btn btn-outline btn-sm">Remove</button>
+            <button type="submit" form="{{formId}}" name="pick" value="{{removeValue}}" formaction="{{intentAction}}" formnovalidate class="btn btn-outline btn-sm">{{removeLabel}}</button>
           {{/if}}
         {{else}}
           <button type="submit" form="{{formId}}" name="pick" value="{{openValue}}" formaction="{{intentAction}}" formnovalidate class="btn btn-outline btn-sm">{{openLabel}}</button>

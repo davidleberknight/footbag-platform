@@ -318,6 +318,9 @@ describe('divisions', () => {
     const again = await post(olive, `${base}/divisions/${division.id}/remove`, { confirmed: '1' });
     expect(again.status).toBe(303);
     expect(auditRows(event.id, 'event.division_removed')).toHaveLength(1);
+    expect(JSON.parse(auditRows(event.id, 'event.division_removed')[0].metadata_json).changes).toMatchObject({
+      gender_eligibility: { before: 'women', after: null }, division_class: { before: 'masters', after: null },
+    });
   });
 
   // Defect caught: a division someone has a confirmed entry in is renamed or

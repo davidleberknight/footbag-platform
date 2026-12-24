@@ -120,6 +120,41 @@
       </form>
     </details>
 
+    {{#if content.canChangeLoginEmail}}
+      <details class="admin-action-disclosure" {{#if content.openForm.loginEmail}}open{{/if}}>
+        <summary>Change the Login Email</summary>
+        <p class="fs-sm">Whoever controls this address controls the account, so confirm who is asking first. The change takes effect at once, and the member is logged out everywhere.</p>
+        <form method="POST" action="{{content.loginEmailAction}}" class="form-block">
+          <div class="form-field">
+            <label for="login_email">New login email</label>
+            <input type="email" id="login_email" name="login_email" value="{{content.form.loginEmail}}" autocomplete="off" required />
+            {{#if content.fieldErrors.loginEmail.login_email}}<p class="form-field-error" role="alert">{{content.fieldErrors.loginEmail.login_email}}</p>{{/if}}
+          </div>
+          <div class="form-field">
+            <label for="login_email_reason">Reason (required)</label>
+            <input type="text" id="login_email_reason" name="reason" value="{{content.reasons.loginEmail}}" maxlength="500" required />
+            {{#if content.fieldErrors.loginEmail.reason}}<p class="form-field-error" role="alert">{{content.fieldErrors.loginEmail.reason}}</p>{{/if}}
+          </div>
+          <button type="submit" class="btn btn-primary">Review the New Email</button>
+        </form>
+      </details>
+    {{/if}}
+
+    {{#if content.hasIdentityLinks}}
+      <details class="admin-action-disclosure" {{#if content.openForm.claimUndo}}open{{/if}}>
+        <summary>Undo a Claim</summary>
+        <p class="fs-sm">Use this when a member claimed an old account or competition record that is not theirs. It removes every record they claimed, with the membership tier, honors and profile details that came from it.</p>
+        <form method="POST" action="{{content.claimUndoAction}}" class="form-block">
+          <div class="form-field">
+            <label for="claim_undo_reason">Reason (required)</label>
+            <input type="text" id="claim_undo_reason" name="reason" value="{{content.reasons.claimUndo}}" maxlength="500" required />
+            {{#if content.fieldErrors.claimUndo.reason}}<p class="form-field-error" role="alert">{{content.fieldErrors.claimUndo.reason}}</p>{{/if}}
+          </div>
+          <button type="submit" class="btn btn-outline">Review the Undo</button>
+        </form>
+      </details>
+    {{/if}}
+
     <details class="admin-action-disclosure" {{#if content.openForm.tier}}open{{/if}}>
       <summary>Change the Membership Tier</summary>
       {{#if content.isCurrentDirector}}

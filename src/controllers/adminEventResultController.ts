@@ -10,24 +10,31 @@ import { handleControllerError } from '../lib/controllerErrors';
 import { outcomeNotice, type OutcomeNoticeView } from '../lib/outcomeNotice';
 import { redirectWithOutcome } from '../lib/actionOutcome';
 import { z } from 'zod';
-import { parseFormBody, formText } from '../lib/parseFormBody';
+import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
+import { parsePickIntent } from '../services/memberPicker';
 
 const CONTEXT = 'admin event result controller';
-const NAME_FIELD = /^name_(.+)$/;
+const COMPETITOR_FIELD = /^(name|credit)_(.+)$/;
 
-// The entry form carries one name input per player, named `name_<personId>`;
-// every field beyond the fixed ones is read as text and only those are used.
+// The entry form carries, per competitor, a name input `name_<rowId>` and the
+// person credited `credit_<rowId>`; every field beyond the fixed ones is read
+// as text and only those are used. A credit picker's controls post the form
+// back under `pick`, with the search text in `pick_q`.
 const entryForm = z.object({
   placement: formText('Placement'),
   score_text: formText('Score'),
   discipline_id: formText('Competition'),
-  reason: formText('Reason'),
-}).catchall(formText('Player name'));
+  reason: formText('Published evidence'),
+  pick: formOptionalText('The person picker'),
+  pick_q: formText('Search'),
+}).catchall(formText('Competitor'));
+
+const evidenceForm = z.object({ reason: formText('Published evidence') });
 
 const disciplineForm = z.object({
   sport_family: formText('Sport'),
   aggregate_standing: formText('Overall standing'),
-  reason: formText('Reason'),
+  reason: formText('Published evidence'),
 });
 
 // A form as typed: the parsed fields, or on a refusal the ones that arrived as
@@ -52,15 +59,17 @@ function param(req: Request, name: string): string {
 function entryInputFrom(fields: Record<string, string>): EntryCorrectionInput {
   // A Map, so a posted field name is only ever a key, never a property.
   const names = new Map<string, string>();
+  const credits = new Map<string, string>();
   for (const [key, value] of Object.entries(fields)) {
-    const match = NAME_FIELD.exec(key);
-    if (match) names.set(match[1]!, value ?? '');
+    const match = COMPETITOR_FIELD.exec(key);
+    if (match) (match[1] === 'name' ? names : credits).set(match[2]!, value ?? '');
   }
   return {
     placement:    fields.placement ?? '',
     scoreText:    fields.score_text ?? '',
     disciplineId: fields.discipline_id ?? '',
     names,
+    credits,
   };
 }
 
@@ -75,9 +84,16 @@ function disciplineInputFrom(fields: Record<string, string>): DisciplineCorrecti
 function renderEntryError(req: Request, res: Response, err: unknown, next: NextFunction): void {
   if (!(err instanceof ValidationError)) { handleControllerError(err, res, next, CONTEXT); return; }
   try {
+    const fields = typed(entryForm, req);
+    // The removal's own confirm page posts the evidence alone, so the form then
+    // opens on the stored values.
     res.status(422).render('admin/event-results/entry', adminEventResultService.getEntryCorrectionPage(
       param(req, 'eventId'), param(req, 'entryId'),
-      { input: entryInputFrom(typed(entryForm, req)), errorMessage: err.message },
+      {
+        ...(fields.placement ? { input: entryInputFrom(fields) } : {}),
+        reason: fields.reason ?? '',
+        errorMessage: err.message,
+      },
     ));
   } catch (inner) {
     handleControllerError(inner, res, next, CONTEXT);
@@ -87,9 +103,10 @@ function renderEntryError(req: Request, res: Response, err: unknown, next: NextF
 function renderDisciplineError(req: Request, res: Response, err: unknown, next: NextFunction): void {
   if (!(err instanceof ValidationError)) { handleControllerError(err, res, next, CONTEXT); return; }
   try {
+    const fields = typed(disciplineForm, req);
     res.status(422).render('admin/event-results/discipline', adminEventResultService.getDisciplineCorrectionPage(
       param(req, 'eventId'), param(req, 'disciplineId'),
-      { input: disciplineInputFrom(typed(disciplineForm, req)), errorMessage: err.message },
+      { input: disciplineInputFrom(fields), reason: fields.reason ?? '', errorMessage: err.message },
     ));
   } catch (inner) {
     handleControllerError(inner, res, next, CONTEXT);
@@ -137,9 +154,49 @@ export const adminEventResultController = {
   previewEntry(req: Request, res: Response, next: NextFunction): void {
     try {
       const form = read(entryForm, req);
+      if (form.pick !== undefined) {
+        res.render('admin/event-results/entry', adminEventResultService.getEntryCorrectionPage(
+          param(req, 'eventId'), param(req, 'entryId'), {
+            input: entryInputFrom(form),
+            reason: form.reason,
+            pick: { intent: parsePickIntent(form.pick), query: form.pick_q ?? '' },
+          },
+        ));
+        return;
+      }
       res.render('admin/event-results/confirm', adminEventResultService.previewEntryCorrection(
         param(req, 'eventId'), param(req, 'entryId'), entryInputFrom(form), form.reason,
       ));
+    } catch (err) {
+      renderEntryError(req, res, err, next);
+    }
+  },
+
+  /** POST /admin/events/:eventId/results/entries/:entryId/remove */
+  previewEntryRemoval(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const form = read(entryForm, req);
+      res.render('admin/event-results/confirm', adminEventResultService.previewEntryRemoval(
+        param(req, 'eventId'), param(req, 'entryId'), form.reason,
+      ));
+    } catch (err) {
+      renderEntryError(req, res, err, next);
+    }
+  },
+
+  /** POST /admin/events/:eventId/results/entries/:entryId/remove/confirm */
+  confirmEntryRemoval(req: Request, res: Response, next: NextFunction): void {
+    const eventId = param(req, 'eventId');
+    try {
+      const outcome = adminEventResultService.applyEntryRemoval(
+        req.user!.userId, eventId, param(req, 'entryId'), read(evidenceForm, req).reason,
+      );
+      redirectWithOutcome(req, res, {
+        flash: FLASH_KIND.EVENT_RESULT_OUTCOME,
+        to: `/admin/events/${encodeURIComponent(eventId)}/results`,
+        ending: outcome.ending,
+        text: outcome.text,
+      });
     } catch (err) {
       renderEntryError(req, res, err, next);
     }

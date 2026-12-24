@@ -11,6 +11,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as path from 'node:path';
 import { runPersonaCommand } from '../fixtures/personaCommand';
+import { seedEmailTemplates } from '../fixtures/testDb';
 
 const PRIOR_FOOTBAG_ENV = process.env.FOOTBAG_ENV;
 process.env.FOOTBAG_ENV = process.env.FOOTBAG_ENV ?? 'development';
@@ -42,6 +43,7 @@ describe('persona seed runner: stale-hash self-heal', () => {
     db.pragma('journal_mode = WAL');
     db.pragma('foreign_keys = ON');
     db.exec(schema);
+    seedEmailTemplates(db);
 
     // Seed one real persona, then force its password onto a pre-argon2id
     // scheme to stand in for a row left behind by an older seed runner.

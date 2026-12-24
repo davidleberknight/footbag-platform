@@ -14,4 +14,5 @@ export const AUDIT_MEMBER_KEYS = [
   'ownerMemberId',
   'authorMemberId',
   'recipientMemberId',
+  'partner_member_id',
 ] as const;

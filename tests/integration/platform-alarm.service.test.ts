@@ -174,6 +174,50 @@ describe('an alarm that fires again before it clears', () => {
     deliver(stateChange('footbag-prod-errors', 'OK', { messageId: 'flap-3', at: at(3) }));
     expect(alarms().filter((a) => a.cleared_at === null)).toHaveLength(0);
   });
+
+  function acknowledgement(alarmName: string): Record<string, unknown> {
+    return withDb((db) => db.prepare(`
+      SELECT status, severity, acknowledged_by_member_id AS who, acknowledged_at AS at, acknowledgment_note AS note
+      FROM system_alarm_events WHERE alarm_type = ?
+    `).get(alarmName)) as Record<string, unknown>;
+  }
+
+  // Defect caught: an administrator answers a lost-data warning, the monitored
+  // thing then really fails, and no admin page says so because the record is
+  // still marked answered.
+  it('makes an acknowledged lost-data warning active again when the alarm itself fires', () => {
+    const name = 'footbag-prod-gap-then-alarm';
+    deliver(stateChange(name, 'INSUFFICIENT_DATA', { messageId: 'gap-1', at: at(1) }));
+    const { id } = alarms().find((a) => a.alarm_type === name)!;
+    alarmService.acknowledge({ alarmId: id, adminMemberId: 'aw_admin', note: 'Known metric gap' });
+    expect(alarmService.countActiveUnacknowledged()).toBe(0);
+
+    deliver(stateChange(name, 'ALARM', { messageId: 'gap-2', at: at(2) }));
+
+    expect(alarmService.countActiveUnacknowledged()).toBe(1);
+    expect(acknowledgement(name)).toEqual({ status: 'active', severity: 'critical', who: null, at: null, note: null });
+    expect(alarms().filter((a) => a.alarm_type === name)).toHaveLength(1);
+    // The earlier answer is still on record, and the new alarm takes its own.
+    expect(auditCount('alarm.acknowledged')).toBe(1);
+    expect(alarmService.acknowledge({ alarmId: id, adminMemberId: 'aw_admin', note: 'On it' }).status).toBe('acknowledged');
+  });
+
+  // Defect caught: an alarm somebody is already handling is thrown back at
+  // every administrator each time the monitor repeats itself, or drops to a
+  // lost-data warning.
+  it('leaves an acknowledged alarm acknowledged when it is reported again or loses its data', () => {
+    const name = 'footbag-prod-being-handled';
+    deliver(stateChange(name, 'ALARM', { messageId: 'handled-1', at: at(1) }));
+    const { id } = alarms().find((a) => a.alarm_type === name)!;
+    alarmService.acknowledge({ alarmId: id, adminMemberId: 'aw_admin', note: 'On it' });
+
+    for (const [n, state] of [[1, 'ALARM'], [2, 'ALARM'], [3, 'INSUFFICIENT_DATA'], [4, 'INSUFFICIENT_DATA']] as const) {
+      deliver(stateChange(name, state, { messageId: `handled-${n}`, at: at(n) }));
+      expect(acknowledgement(name), `${state} as message ${n}`)
+        .toMatchObject({ status: 'acknowledged', who: 'aw_admin', note: 'On it' });
+    }
+    expect(alarmService.countActiveUnacknowledged()).toBe(0);
+  });
 });
 
 describe('notifications that arrive out of order', () => {

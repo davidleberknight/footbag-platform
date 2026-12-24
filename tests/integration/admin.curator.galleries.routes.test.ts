@@ -312,7 +312,7 @@ describe('POST /admin/curator/galleries/:id/edit (happy path)', () => {
       .set('Cookie', adminCookie())
       .type('form')
       .send({
-        name: 'Audit Update Target',
+        name: 'Audit Update Renamed',
         description: 'changed',
         sortOrder: 'caption_asc',
         criteriaTags: '#freestyle #curated',
@@ -321,7 +321,7 @@ describe('POST /admin/curator/galleries/:id/edit (happy path)', () => {
     expect(edit.status).toBe(303);
     const db = new BetterSqlite3(TEST_DB_PATH);
     const audit = db.prepare(
-      `SELECT actor_type, actor_member_id, entity_type FROM audit_entries
+      `SELECT actor_type, actor_member_id, entity_type, metadata_json FROM audit_entries
        WHERE entity_id = ? AND action_type = 'media.curated_gallery_updated'`,
     ).get('gallery_audit_update_target') as Record<string, unknown> | undefined;
     db.close();
@@ -329,6 +329,10 @@ describe('POST /admin/curator/galleries/:id/edit (happy path)', () => {
     expect(audit!.actor_type).toBe('admin');
     expect(audit!.actor_member_id).toBe(ADMIN_ID);
     expect(audit!.entity_type).toBe('gallery');
+    // An administrator can put the old name back only if the row has it.
+    expect((JSON.parse(audit!.metadata_json as string) as { changes: Record<string, unknown> }).changes).toMatchObject({
+      name: { before: 'Audit Update Target', after: 'Audit Update Renamed' }, description: { after: 'changed' },
+    });
   });
 });
 
@@ -666,8 +670,17 @@ describe('POST /admin/curator/galleries/:id/delete', () => {
       `SELECT COUNT(*) AS n FROM audit_entries
         WHERE entity_id = ? AND action_type = 'media.curated_gallery_deleted'`,
     ).get('gallery_repeat_delete_target') as { n: number }).n;
+    const kept = db.prepare(
+      `SELECT metadata_json FROM audit_entries
+        WHERE entity_id = ? AND action_type = 'media.curated_gallery_deleted'`,
+    ).get('gallery_repeat_delete_target') as { metadata_json: string };
     db.close();
     expect(deletes).toBe(1);
+    // What the gallery was stays readable after the gallery is gone.
+    expect(JSON.parse(kept.metadata_json).changes).toMatchObject({
+      name: { before: 'Repeat Delete Target', after: null },
+      criteriaTags: { before: ['#curated', '#freestyle'], after: null },
+    });
   });
 
   it('returns 404 for an unknown gallery id', async () => {

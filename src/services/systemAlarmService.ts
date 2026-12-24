@@ -24,6 +24,10 @@
  *     A return to normal with nothing open keeps its claim, which is what marks
  *     the late raise as stale. Every message is therefore final once handled;
  *     none relies on being delivered again.
+ *   - An acknowledged alarm stays acknowledged through any further report until
+ *     it returns to normal, with one exception: when the record stands at a
+ *     lost-data warning and the alarm itself then fires, it is active again and
+ *     its acknowledgment is cleared, because what was answered was the warning.
  *   - A clear applies to the newest uncleared alarm of that name, whether it
  *     was acknowledged or not: acknowledging records that an administrator is
  *     handling the incident, and the monitored condition is what ends it.
@@ -311,9 +315,12 @@ function applyStateChange(
     const id = existing?.id
       ?? `alarm_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
     if (existing) {
-      systemAlarms.refreshUncleared.run(
-        severity, raisedAt, JSON.stringify(details), now, existing.id,
-      );
+      // An administrator who answered a lost-data warning has not answered the
+      // alarm that follows it, so that alarm needs attention of its own.
+      const answeredAsWarning = state === 'ALARM'
+        && existing.status === 'acknowledged' && existing.severity === 'warning';
+      const refresh = answeredAsWarning ? systemAlarms.reactivateAsAlarm : systemAlarms.refreshUncleared;
+      refresh.run(severity, raisedAt, JSON.stringify(details), now, existing.id);
     } else {
       systemAlarms.insertAlarm.run(
         id, now, now, alarmName, severity, raisedAt, JSON.stringify(details),

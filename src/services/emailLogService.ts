@@ -22,6 +22,10 @@
  * break-glass reveal a confidential rendered body would need is a separate
  * surface, not part of this viewer. The recipient email is admin-visible
  * operational data on this role-scoped surface.
+ *
+ * A refused review comes back on the listing it was made from, with the note in
+ * that message's own form; the message is on the page even where the listing's
+ * filters would leave it out, so the note is never lost with it.
  */
 import {
   emailTemplates,
@@ -37,6 +41,7 @@ import { emailTemplateClassification, listEmailTemplateKeys } from './emailServi
 import { appendAuditEntry } from './auditService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { cleanUserText } from '../lib/textSanitizer';
+import { setFilledParams, withFilledDates, type FilledDates } from '../lib/filledDates';
 import { runSqliteRead } from './sqliteRetry';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
@@ -53,13 +58,22 @@ export type MarkReviewedResult =
 const PAGE_SIZE = 50;
 const STATUS_OPTIONS = ['pending', 'sending', 'sent', 'failed', 'dead_letter', 'manual_review'] as const;
 
-export interface EmailLogQuery {
+/** A stored status in words, the same in the filter as on the rows. */
+function statusLabel(status: string): string {
+  return status.replace('_', ' ');
+}
+
+export interface EmailLogQuery extends FilledDates {
   recipient?: string | null;
   templateKey?: string | null;
   status?: string | null;
-  fromDate?: string | null;
-  toDate?: string | null;
   page?: number;
+}
+
+/** A refused review, carried back to the message's own form. */
+export interface RejectedReview {
+  outboxId: string;
+  note: string;
 }
 
 /** The email log's default span, ending today: a delivery problem this week is what an operator is looking for. */
@@ -67,14 +81,12 @@ const EMAIL_LOG_WINDOW_DAYS = 7;
 
 // A browse with no dates chosen covers the last week ending today, so the latest
 // message is always in it, with the dates filled into the form. A lookup by
-// recipient keeps its whole span.
+// recipient keeps its whole span unless the reader narrows it.
 function withDefaultWindow(q: EmailLogQuery, nowMs: number): EmailLogQuery {
-  if (q.fromDate || q.toDate || q.recipient) return q;
-  return {
-    ...q,
-    fromDate: new Date(nowMs - EMAIL_LOG_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10),
-    toDate: new Date(nowMs).toISOString().slice(0, 10),
-  };
+  return withFilledDates(q, Boolean(q.recipient), {
+    from: new Date(nowMs - EMAIL_LOG_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10),
+    to: new Date(nowMs).toISOString().slice(0, 10),
+  });
 }
 
 // A bare calendar date as the upper bound includes that whole day.
@@ -107,6 +119,8 @@ interface EmailLogEntryViewModel {
   reviewedLabel: string | null;
   reviewNote: string | null;
   reviewHref: string;
+  /** What the administrator typed, when their review of this message was refused. */
+  submittedNote: string;
 }
 
 export interface EmailLogContent {
@@ -123,9 +137,12 @@ export interface EmailLogContent {
     status: string;
     fromDate: string;
     toDate: string;
+    /** The dates the page filled in itself, sent back so a lookup drops them. */
+    filledFrom: string;
+    filledTo: string;
   };
   templateKeyOptions: string[];
-  statusOptions: string[];
+  statusOptions: Array<{ value: string; label: string }>;
   reviewNoteMaxLength: number;
 }
 
@@ -153,8 +170,10 @@ function filterParams(q: EmailLogQuery): URLSearchParams {
   return p;
 }
 
-function hrefFor(q: EmailLogQuery, page: number): string {
+/** The address of a filtered listing: its page links, and where a review returns to. */
+export function emailLogListingHref(q: EmailLogQuery, page: number): string {
   const p = filterParams(q);
+  setFilledParams(p, q);
   if (page > 1) p.set('page', String(page));
   const qs = p.toString();
   return qs ? `/admin/email-log?${qs}` : '/admin/email-log';
@@ -205,7 +224,7 @@ function feedbackLabel(row: OutboxLogQueryRow): string | null {
   return when ? `${verdict} ${when}` : verdict;
 }
 
-function shapeRow(row: OutboxLogQueryRow): EmailLogEntryViewModel {
+function shapeRow(row: OutboxLogQueryRow, rejected?: RejectedReview): EmailLogEntryViewModel {
   const isReviewed = row.reviewed_at !== null;
   return {
     id: row.id,
@@ -216,7 +235,7 @@ function shapeRow(row: OutboxLogQueryRow): EmailLogEntryViewModel {
     subject: row.subject,
     templateKey: row.template_key ?? '(none)',
     classificationLabel: emailTemplateClassification(row.template_key),
-    statusLabel: row.status.replace('_', ' '),
+    statusLabel: statusLabel(row.status),
     feedbackLabel: feedbackLabel(row),
     lastError: row.last_error,
     templateBodyPreview: templateBodyPreview(row.template_key),
@@ -227,6 +246,7 @@ function shapeRow(row: OutboxLogQueryRow): EmailLogEntryViewModel {
       : null,
     reviewNote: row.review_note,
     reviewHref: `/admin/email-log/${row.id}/review`,
+    submittedNote: rejected?.outboxId === row.id ? rejected.note : '',
   };
 }
 
@@ -235,17 +255,23 @@ export const emailLogService = {
    * The log listing. `notice` is the outcome of whatever action redirected or
    * re-rendered here, carried on the page envelope with its tone so the one
    * message partial draws it; the caller decides the tone because only the
-   * caller knows which of the review's endings it is reporting.
+   * caller knows which of the review's endings it is reporting. `rejected` is a
+   * review just refused: its message leads the page when the listing does not
+   * already hold it.
    */
   getEmailLogPage(
     requested: EmailLogQuery,
     notice?: [OutcomeTone, string],
+    rejected?: RejectedReview,
   ): PageViewModel<EmailLogContent> {
     const q = withDefaultWindow(requested, Date.now());
     const { filters, page } = normalize(q);
     const total = countOutboxLog(filters);
     const offset = (page - 1) * PAGE_SIZE;
     const rows = queryOutboxLog(filters, PAGE_SIZE, offset);
+    const shown = rejected?.outboxId && !rows.some((row) => row.id === rejected.outboxId)
+      ? [...queryOutboxLog({ id: rejected.outboxId }, 1, 0), ...rows]
+      : rows;
     const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
     const firstShown = total === 0 ? 0 : offset + 1;
@@ -271,22 +297,24 @@ export const emailLogService = {
         },
       },
       content: {
-        entries: rows.map(shapeRow),
-        hasEntries: rows.length > 0,
+        entries: shown.map((row) => shapeRow(row, rejected)),
+        hasEntries: shown.length > 0,
         resultSummary,
         total,
         page,
-        prevPageHref: page > 1 ? hrefFor(q, page - 1) : null,
-        nextPageHref: page < totalPages ? hrefFor(q, page + 1) : null,
+        prevPageHref: page > 1 ? emailLogListingHref(q, page - 1) : null,
+        nextPageHref: page < totalPages ? emailLogListingHref(q, page + 1) : null,
         filters: {
           recipient: q.recipient ?? '',
           templateKey: q.templateKey ?? '',
           status: q.status ?? '',
           fromDate: q.fromDate ?? '',
           toDate: q.toDate ?? '',
+          filledFrom: q.filledFrom ?? '',
+          filledTo: q.filledTo ?? '',
         },
         templateKeyOptions: listEmailTemplateKeys(),
-        statusOptions: [...STATUS_OPTIONS],
+        statusOptions: STATUS_OPTIONS.map((value) => ({ value, label: statusLabel(value) })),
         reviewNoteMaxLength: REVIEW_NOTE_MAX,
       },
     };

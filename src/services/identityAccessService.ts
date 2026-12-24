@@ -132,9 +132,19 @@
  *     record it unlinks, and only where each still holds the claimed value, so
  *     a value the member entered survives even when it equals the record's.
  *     A revert acts on a full member and never re-opens onboarding.
- *   - The dispute revert applies only behind a confirm page that rehearses the
- *     real revert in a rolled-back transaction and lists what it would remove,
- *     so the page cannot drift from what the revert does.
+ *   - The administrator's undo of a member's claims with no dispute open: the
+ *     same revert, writing the same claim.revert_applied row with no queue item,
+ *     and mailing the member. Refused on the administrator's own account.
+ *   - The dispute revert and the undo apply only behind a confirm page that
+ *     rehearses the real revert in a rolled-back transaction and lists what it
+ *     would remove, so the page cannot drift from what the revert does.
+ *   - The administrator's replacement of a member's login email, for a member
+ *     who has lost the old mailbox: the address, the version bump that ends every
+ *     session, the cancelling of unused reset and verification links, the resuming
+ *     of lists a bounce paused, and both notices, in one transaction. It takes no
+ *     address registration would refuse, none another account uses, and is refused
+ *     on the administrator's own, a deceased, a deleted and the platform's
+ *     account. No address reaches the audit row.
  *
  * Does not own:
  *   - Member profile CRUD (MemberService)
@@ -258,12 +268,20 @@
  *     fields and no others, and only where they still hold the old record's value, so a
  *     value the member entered survives, and puts back a first competition year the claim
  *     replaced (replaced_fields on the row names it); the person stays a member and no
- *     onboarding step is reopened.
+ *     onboarding step is reopened. A result naming both the member and the record is left
+ *     with the member where they were registered for the event, otherwise with the record.
  *
  * Persistence:
  *   members, members_active, legacy_members, historical_persons (read for
- *   matching; written only by a claim revert clearing a deceased flag that the
- *   member's own deceased marking cascaded onto the record),
+ *   matching; written by a claim revert clearing a deceased flag that the
+ *   member's own deceased marking cascaded onto the record, and by an
+ *   administrator's name correction, which carries the display name to the held
+ *   record, the results, the kicks records, the player hashtag and the name
+ *   variants through personRename),
+ *   mailing_list_subscriptions (a replaced login email resumes the lists a
+ *   bounce had paused),
+ *   event_result_entry_participants (a claim revert takes the member or the record off
+ *   the results naming both), registrations (read, to tell which),
  *   account_tokens,
  *   member_onboarding_tasks (the checklist rows inserted at verification),
  *   audit_entries, outbox_emails,
@@ -276,8 +294,8 @@
  *   - audit_entries append (login lockout, password change and reset, claim,
  *     claim refused, claim step answered, anchor declared, claim revert,
  *     dispute opened / revert applied, help request approved / rejected,
- *     administrator name and profile-URL corrections, address recovery
- *     requested, and the failure rows for a password notice and for a
+ *     administrator name and profile-URL corrections, login email replaced,
+ *     address recovery requested, and the failure rows for a password notice and for a
  *     recovery link)
  *   - SES suppression lift for a bounced address, on its member's request,
  *     through EmailSubscriptionService
@@ -287,7 +305,9 @@
  *     and the reply telling a
  *     member their link request was answered, which carries the decision and,
  *     on a refusal, the administrator's reason, and the notice telling a member
- *     an administrator corrected their recorded name or their profile address;
+ *     an administrator corrected their recorded name or their profile address,
+ *     undid their claims, or replaced their login email, that last one going to
+ *     the old address too;
  *     each of these administrator notices is queued best-effort inside the
  *     act's own transaction, keyed on its audit row)
  *   - work_queue_items insert (member_link_help_request intake with
@@ -312,9 +332,12 @@ import { barredEmailHash } from '../lib/barredEmailHash';
 import {
   legacyMatchingService, type Candidate, type Confidence, type DobOutcome, type MemberEvidence,
 } from './legacyMatchingService';
-import { transaction, rehearse, auditEntries } from '../db/db';
+import { transaction, rehearse, auditEntries, mailingListSubscriptions } from '../db/db';
 import { accountTokenService } from './accountTokenService';
 import { emailService } from './emailService';
+import {
+  applyMemberRenameInTx, memberRenameAudit, memberRenameLines, resolveMemberRename,
+} from './personRename';
 import { workQueueService } from './workQueueService';
 import { clearAll as rateLimitClearAll, hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
 import { readIntConfig } from './configReader';
@@ -332,7 +355,7 @@ import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError, Service
 import { createSessionJwt } from './jwtService';
 import { cleanUserText } from '../lib/textSanitizer';
 import { isUniqueConstraintError } from './sqliteRetry';
-import { appendAuditEntry, findOwnLatestAudit, isMember, type AuditAppendInput } from './auditService';
+import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct, isMember, type AuditAppendInput } from './auditService';
 
 /**
  * Where a claim-evidence row goes. A member's lands in the audit log at once.
@@ -344,7 +367,7 @@ import { logOperationalError, recordOperationalError } from './operationalErrors
 import { liftOwnAddressSuppression, recoverBouncedAddressInTx } from './emailSubscriptionService';
 import {
   applyAutoLinkRevertGrantInTx, applyLegacyClaimBoardGrantInTx, applyLegacyClaimGrantInTx,
-  hasHonorGrant,
+  hasHonorGrant, type MemberTier,
 } from './membershipTieringService';
 import { createHash } from 'crypto';
 import { logger } from '../config/logger';
@@ -1237,12 +1260,7 @@ async function registerMember(
   if (!trimmedEmail) {
     throw new ValidationError('Email address is required.');
   }
-  // The browser checks the shape only where it is the browser, so the server
-  // is what keeps an account nobody can verify from holding a profile URL.
-  if (!/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(trimmedEmail)) {
-    const message = 'Enter a complete email address, for example name@example.com.';
-    throw new ValidationError(message, { fieldErrors: { email: message } });
-  }
+  assertCompleteEmail(trimmedEmail, 'email');
   if (password.length < MIN_PASSWORD_LENGTH) {
     throw new ValidationError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
   }
@@ -3650,12 +3668,12 @@ async function completePasswordReset(
     markAddressProvenInTx(consumed.memberId, now);
 
     // An unfinished account can reset its password too; only a member's reset
-    // is audited.
+    // is audited. The member is the one who acted: nobody else holds the link.
     if (isMember(consumed.memberId)) {
       appendAuditEntry({
         actionType: 'auth.password_reset',
-        actorType: 'system',
-        actorMemberId: null,
+        actorType: 'member',
+        actorMemberId: consumed.memberId,
         entityType: 'member',
         entityId: consumed.memberId,
       });
@@ -3904,6 +3922,24 @@ function revertAutoLinkInTx(
     if (clearedHp) {
       legacyMembers.clearMemberHistoricalPersonId.run(now, actor.actorMemberId, memberId);
     }
+    // A result recorded while the claim stood names both people. Each stays with
+    // the one who earned it, or the record's real owner would share it with this
+    // member, by link and by name correction, for good.
+    const leftWithRecord: string[] = [];
+    const leftWithMember: string[] = [];
+    if (clearedRecordId) {
+      const both = legacyMembers.listResultsCreditingBoth.all(memberId, clearedRecordId) as
+        Array<{ id: string; is_members_own: number }>;
+      for (const result of both) {
+        if (result.is_members_own) {
+          legacyMembers.takeRecordOffResult.run(now, actor.actorMemberId, result.id);
+          leftWithMember.push(result.id);
+        } else {
+          legacyMembers.takeMemberOffResult.run(now, actor.actorMemberId, result.id);
+          leftWithRecord.push(result.id);
+        }
+      }
+    }
 
     // The honor flags are a denormalized cache of the claimed record(s). The
     // revert always clears the legacy link, so a HoF/BAP flag survives only if
@@ -3966,6 +4002,8 @@ function revertAutoLinkInTx(
         cleared_derived_hof:     clearHof,
         cleared_derived_bap:     clearBap,
         cleared_cascaded_deceased_flag: clearedCascadedDeceased,
+        results_left_with_record: leftWithRecord,
+        results_left_with_member: leftWithMember,
       },
     });
 
@@ -4131,59 +4169,75 @@ function findClaimAuditId(memberId: string, recordId: string): string | null {
 
 // The revert's writes, inside the caller's transaction.
 function applyDisputeRevertInTx(adminMemberId: string, r: ResolvedDisputeRevert): DisputeRevertResult {
-  const { trimmed, targetMemberId } = r;
-  const item = { id: r.itemId };
-  const originalClaim = r.originalClaimId ? { id: r.originalClaimId } : undefined;
-  {
-    const actor = { actorType: 'admin' as const, actorMemberId: adminMemberId };
-    // The revert runs before its audit row is written. The database wrapper
-    // commits whatever the callback did unless it throws, so appending the row
-    // first would leave it committed on the branch below that reverts nothing --
-    // one orphan row per resubmitted form, in a ledger that cannot be corrected.
-    // The dispute itself was recorded when it was filed, so it is not again here.
-    const held = legacyMembers.findRevertSnapshot.get(targetMemberId) as
-      | { legacy_member_id: string | null; historical_person_id: string | null }
-      | undefined;
-    const reverted = revertAutoLinkInTx(
-      targetMemberId, originalClaim?.id ?? 'unknown', actor, true,
-    );
-    if (reverted.status === 'not_found') {
-      throw new NotFoundError('Member not found.');
-    }
-    if (reverted.status === 'already_reverted') {
-      return { status: 'nothing_to_revert' as const };
-    }
-    appendAuditEntry({
-      actionType:    'claim.revert_applied',
-      actorType:     'admin',
-      actorMemberId: adminMemberId,
-      entityType:    'member',
-      entityId:      targetMemberId,
-      reasonText:    trimmed,
-      metadata: {
-        original_claim_audit_id: originalClaim?.id ?? null,
-        work_queue_item_id:      item.id,
-        // Every link the member held, all of which the revert cleared. The
-        // claim row above names only the disputed one.
-        legacy_member_id:        held?.legacy_member_id ?? null,
-        historical_person_id:    held?.historical_person_id ?? null,
-      },
-    });
-    return { status: 'reverted' as const, originalClaimAuditId: originalClaim?.id ?? null };
-  }
+  const reverted = applyClaimRevertInTx(adminMemberId, {
+    memberId: r.targetMemberId, claimAuditId: r.originalClaimId, workQueueItemId: r.itemId, reason: r.trimmed,
+  });
+  if (reverted.status === 'nothing_to_revert') return { status: 'nothing_to_revert' as const };
+  return { status: 'reverted' as const, originalClaimAuditId: r.originalClaimId };
 }
 
-export interface DisputeRevertPreview {
-  holder: { memberId: string; displayName: string };
-  record: { id: string; name: string };
+/**
+ * Take back every identity link a member claimed, on an administrator's
+ * decision, inside the caller's transaction: an upheld dispute, or a wrong
+ * claim an administrator found without one.
+ */
+function applyClaimRevertInTx(
+  adminMemberId: string,
+  r: { memberId: string; claimAuditId: string | null; workQueueItemId: string | null; reason: string },
+): { status: 'reverted'; auditId: string } | { status: 'nothing_to_revert' } {
+  // The revert runs before its audit row is written. The database wrapper
+  // commits whatever the callback did unless it throws, so appending the row
+  // first would leave it committed on the branch below that reverts nothing --
+  // one orphan row per resubmitted form, in a ledger that cannot be corrected.
+  // A dispute was recorded when it was filed, so it is not again here.
+  const held = legacyMembers.findRevertSnapshot.get(r.memberId) as
+    | { legacy_member_id: string | null; historical_person_id: string | null }
+    | undefined;
+  const reverted = revertAutoLinkInTx(
+    r.memberId, r.claimAuditId ?? 'unknown', { actorType: 'admin', actorMemberId: adminMemberId }, true,
+  );
+  if (reverted.status === 'not_found') {
+    throw new NotFoundError('Member not found.');
+  }
+  if (reverted.status === 'already_reverted') {
+    return { status: 'nothing_to_revert' as const };
+  }
+  const auditId = appendAuditEntry({
+    actionType:    'claim.revert_applied',
+    actorType:     'admin',
+    actorMemberId: adminMemberId,
+    entityType:    'member',
+    entityId:      r.memberId,
+    reasonText:    r.reason,
+    metadata: {
+      original_claim_audit_id: r.claimAuditId,
+      work_queue_item_id:      r.workQueueItemId,
+      // Every link the member held, all of which the revert cleared. The
+      // claim row above names only one of them.
+      legacy_member_id:        held?.legacy_member_id ?? null,
+      historical_person_id:    held?.historical_person_id ?? null,
+    },
+  });
+  return { status: 'reverted' as const, auditId };
+}
+
+/** What reverting a member's claims removes from them. */
+export interface ClaimRevertEffects {
   removesAccountId: string | null;
   removesRecordName: string | null;
   removesTierGrant: boolean;
+  tierBefore: MemberTier;
+  tierAfter: MemberTier;
   removesHof: boolean;
   removesBap: boolean;
   clearsRecordDeceasedMark: boolean;
   clearedFields: string[];
   restoresFirstCompetitionYear: boolean;
+}
+
+export interface DisputeRevertPreview extends ClaimRevertEffects {
+  holder: { memberId: string; displayName: string };
+  record: { id: string; name: string };
   reason: string;
 }
 
@@ -4203,12 +4257,54 @@ const REVERT_FIELD_LABELS: Record<string, string> = {
   first_competition_year: 'First competition year',
 };
 
+function recordNameOf(personId: string): string {
+  const hp = legacyClaim.findHistoricalPersonById.get(personId) as { person_name?: string } | undefined;
+  return hp?.person_name ?? personId;
+}
+
 /**
- * What an upheld dispute's revert would remove, for the page an administrator
- * confirms before it applies. The revert itself runs inside a transaction that
- * is rolled back and the holder's record is compared before and after, so the
- * page lists exactly what the revert does and can never drift from it.
+ * What a revert of this member's claims would remove, for the page an
+ * administrator confirms before it applies. The revert itself runs inside a
+ * transaction that is rolled back and the member's record is compared before
+ * and after, so the page lists exactly what the revert does and can never drift
+ * from it. Null when there was nothing to revert.
  */
+function rehearseClaimRevert(memberId: string, revertInTx: () => { status: string }): ClaimRevertEffects | null {
+  // The record the member holds now, whose deceased mark the revert may clear.
+  const heldRecordId = (legacyMembers.findRevertSnapshot.get(memberId) as
+    | { historical_person_id: string | null } | undefined)?.historical_person_id ?? null;
+  const snapshot = () => ({
+    member: legacyMembers.findRevertSnapshot.get(memberId) as Record<string, unknown> | undefined,
+    tier: (account.findTierStatusById.get(memberId) as { tier_status: MemberTier } | undefined)?.tier_status ?? 'tier0',
+    recordDeceased: heldRecordId
+      ? (legacyClaim.findHistoricalPersonById.get(heldRecordId) as { is_deceased: number } | undefined)?.is_deceased ?? 0
+      : 0,
+  });
+  const diff = rehearse(() => {
+    const before = snapshot();
+    const outcome = revertInTx();
+    return { before, after: snapshot(), outcome };
+  });
+  if (diff.outcome.status === 'nothing_to_revert') return null;
+  const was = diff.before.member ?? {};
+  const now = diff.after.member ?? {};
+  const emptied = (k: string) => was[k] !== null && was[k] !== '' && (now[k] === null || now[k] === '');
+  return {
+    removesAccountId: emptied('legacy_member_id') ? String(was['legacy_member_id']) : null,
+    removesRecordName: emptied('historical_person_id') ? recordNameOf(String(was['historical_person_id'])) : null,
+    removesTierGrant: diff.before.tier !== diff.after.tier,
+    tierBefore: diff.before.tier,
+    tierAfter: diff.after.tier,
+    removesHof: was['is_hof'] === 1 && now['is_hof'] === 0,
+    removesBap: was['is_bap'] === 1 && now['is_bap'] === 0,
+    clearsRecordDeceasedMark: diff.before.recordDeceased === 1 && diff.after.recordDeceased === 0,
+    clearedFields: Object.keys(REVERT_FIELD_LABELS).filter(emptied).map((k) => REVERT_FIELD_LABELS[k]!),
+    restoresFirstCompetitionYear: typeof was['claim_replaced_first_competition_year'] === 'number'
+      && now['first_competition_year'] === was['claim_replaced_first_competition_year'],
+  };
+}
+
+/** What upholding a dispute would remove from the member who holds the record. */
 function previewClaimDisputeRevert(
   adminMemberId: string,
   workQueueItemId: string,
@@ -4217,52 +4313,76 @@ function previewClaimDisputeRevert(
 ): DisputeRevertPreview | { status: 'nothing_to_revert' } {
   const resolved = resolveDisputeRevert(adminMemberId, workQueueItemId, target, reason);
   if (resolved.status === 'nothing_to_revert') return resolved;
-  // The record the member holds now, whose deceased mark the revert may clear.
-  const heldRecordId = (legacyMembers.findRevertSnapshot.get(resolved.targetMemberId) as
-    | { historical_person_id: string | null } | undefined)?.historical_person_id ?? null;
-  const snapshot = () => ({
-    member: legacyMembers.findRevertSnapshot.get(resolved.targetMemberId) as Record<string, unknown> | undefined,
-    tier: (account.findTierStatusById.get(resolved.targetMemberId) as { tier_status: string } | undefined)?.tier_status ?? null,
-    recordDeceased: heldRecordId
-      ? (legacyClaim.findHistoricalPersonById.get(heldRecordId) as { is_deceased: number } | undefined)?.is_deceased ?? 0
-      : 0,
-  });
-  const diff = rehearse(() => {
-    const before = snapshot();
-    const outcome = applyDisputeRevertInTx(adminMemberId, resolved);
-    const after = snapshot();
-    return { before, after, outcome };
-  });
-  if (diff.outcome.status === 'nothing_to_revert') return { status: 'nothing_to_revert' };
-  const was = diff.before.member ?? {};
-  const now = diff.after.member ?? {};
-  const emptied = (k: string) => was[k] !== null && was[k] !== '' && (now[k] === null || now[k] === '');
+  const effects = rehearseClaimRevert(
+    resolved.targetMemberId, () => applyDisputeRevertInTx(adminMemberId, resolved),
+  );
+  if (!effects) return { status: 'nothing_to_revert' };
   const holder = account.findContactInfoById.get(resolved.targetMemberId) as { display_name: string } | undefined;
-  const recordName = (id: string | null): string | null => {
-    if (!id) return null;
-    const hp = legacyClaim.findHistoricalPersonById.get(id) as { person_name?: string } | undefined;
-    return hp?.person_name ?? id;
-  };
   return {
+    ...effects,
     holder: { memberId: resolved.targetMemberId, displayName: holder?.display_name ?? resolved.targetMemberId },
     record: {
       id: resolved.disputedRecordId,
       name: resolved.personId
-        ? (recordName(resolved.personId) ?? resolved.personId)
+        ? recordNameOf(resolved.personId)
         : (legacyMembers.findByLegacyMemberId.get(resolved.disputedRecordId) as LegacyMemberRow | undefined)?.real_name
           ?? resolved.disputedRecordId,
     },
-    removesAccountId: emptied('legacy_member_id') ? String(was['legacy_member_id']) : null,
-    removesRecordName: emptied('historical_person_id') ? recordName(String(was['historical_person_id'])) : null,
-    removesTierGrant: diff.before.tier !== diff.after.tier,
-    removesHof: was['is_hof'] === 1 && now['is_hof'] === 0,
-    removesBap: was['is_bap'] === 1 && now['is_bap'] === 0,
-    clearsRecordDeceasedMark: diff.before.recordDeceased === 1 && diff.after.recordDeceased === 0,
-    clearedFields: Object.keys(REVERT_FIELD_LABELS).filter(emptied).map((k) => REVERT_FIELD_LABELS[k]!),
-    restoresFirstCompetitionYear: typeof was['claim_replaced_first_competition_year'] === 'number'
-      && now['first_competition_year'] === was['claim_replaced_first_competition_year'],
     reason: resolved.trimmed,
   };
+}
+
+/** Every check an administrator's undo of a member's claims makes. Writes nothing. */
+function resolveClaimUndo(
+  adminMemberId: string, memberId: string,
+): { displayName: string; claimAuditId: string | null } {
+  if (memberId === adminMemberId) {
+    throw new ValidationError('You cannot undo a claim on your own account. Another administrator must do it.');
+  }
+  const row = account.findMemberForAdminRecord.get(memberId) as
+    | {
+        display_name: string; personal_data_purged_at: string | null;
+        legacy_member_id: string | null; historical_person_id: string | null;
+      }
+    | undefined;
+  if (!row) throw new NotFoundError('No member with that id.');
+  assertNotErased(row.personal_data_purged_at);
+  const recordId = row.legacy_member_id ?? row.historical_person_id;
+  return { displayName: row.display_name, claimAuditId: recordId ? findClaimAuditId(memberId, recordId) : null };
+}
+
+/** What undoing this member's claims would remove; null when they hold none. */
+function previewClaimUndo(adminMemberId: string, memberId: string, reasonText: string): ClaimRevertEffects | null {
+  const { claimAuditId } = resolveClaimUndo(adminMemberId, memberId);
+  return rehearseClaimRevert(memberId, () => applyClaimRevertInTx(adminMemberId, {
+    memberId, claimAuditId, workQueueItemId: null, reason: reasonText,
+  }));
+}
+
+export type UndoClaimResult = { status: 'undone' } | { status: 'own_repeat' } | { status: 'already_held' };
+
+/**
+ * Undo the claims a member confirmed, when an administrator finds them wrong
+ * without anybody having filed a dispute. It removes exactly what an upheld
+ * dispute removes: the finding is about who the member is, so every link goes,
+ * and each record is free to be claimed or linked again.
+ */
+function undoClaim(adminMemberId: string, memberId: string, reasonText: string): UndoClaimResult {
+  const reason = cleanCorrectionReason(reasonText);
+  return transaction((): UndoClaimResult => {
+    const { displayName, claimAuditId } = resolveClaimUndo(adminMemberId, memberId);
+    const reverted = applyClaimRevertInTx(adminMemberId, {
+      memberId, claimAuditId, workQueueItemId: null, reason,
+    });
+    if (reverted.status === 'nothing_to_revert') {
+      const act = 'claim.revert_applied';
+      return findStandingOwnAct(adminMemberId, act, act, 'member', memberId)
+        ? { status: 'own_repeat' }
+        : { status: 'already_held' };
+    }
+    notifyRecordCorrected(memberId, displayName, 'the old records linked to your account', reason, reverted.auditId);
+    return { status: 'undone' };
+  });
 }
 
 /**
@@ -5014,6 +5134,16 @@ export type CorrectMemberNamesResult =
 
 const MAX_CORRECTION_REASON = 500;
 
+/** An administrator's reason as the audit row will hold it, or a refusal. */
+function cleanCorrectionReason(raw: string): string {
+  const reason = cleanUserText(raw, 'single_line', 'reason');
+  if (!reason) throw new ValidationError('Enter the reason for this correction.');
+  if (reason.length > MAX_CORRECTION_REASON) {
+    throw new ValidationError(`The reason must be ${MAX_CORRECTION_REASON} characters or fewer.`);
+  }
+  return reason;
+}
+
 /** The member row a name correction resolves and validates against. */
 function readNamesForCorrection(memberId: string): {
   family_name: string | null;
@@ -5021,6 +5151,7 @@ function readNamesForCorrection(memberId: string): {
   real_name: string;
   display_name: string;
   is_system: number;
+  historical_person_id: string | null;
 } {
   const row = account.findMemberForAdminRecord.get(memberId) as
     | {
@@ -5029,6 +5160,7 @@ function readNamesForCorrection(memberId: string): {
         real_name: string;
         display_name: string;
         is_system: number;
+        historical_person_id: string | null;
         personal_data_purged_at: string | null;
       }
     | undefined;
@@ -5063,11 +5195,19 @@ function assertNotErased(purgedAt: string | null): void {
  * shown on it are the names the commit will write, and an illegal name is
  * refused before the administrator is asked to confirm anything.
  */
-function previewMemberNames(memberId: string, input: MemberNameCorrection): MemberNames {
+function previewMemberNames(
+  memberId: string,
+  input: MemberNameCorrection,
+): MemberNames & { recordLines: Array<{ label: string; before: string; after: string }> } {
   const row = readNamesForCorrection(memberId);
   const names = normalizeMemberNames(input.givenNames, input.familyName, input.displayName);
   validateMemberNames(names, { isPlatformAccount: row.is_system === 1 });
-  return names;
+  return {
+    ...names,
+    recordLines: memberRenameLines(resolveMemberRename(
+      { memberId, personId: row.historical_person_id }, row.display_name, names.displayName,
+    )),
+  };
 }
 
 /**
@@ -5091,6 +5231,12 @@ function previewMemberNames(memberId: string, input: MemberNameCorrection): Memb
  * admin-only. The ledger is immutable, so a name recorded here outlives an
  * account erasure that clears it everywhere else.
  *
+ * One person has one name: the competition record the member holds takes the
+ * corrected display name, never the private legal name, and the results and
+ * records that carried the old name follow (personRename), in the same
+ * transaction. A record that already differs is brought into line even when no
+ * name on the account changes.
+ *
  * A correction that changes nothing writes nothing, rather than recording a
  * change that did not happen.
  */
@@ -5101,14 +5247,7 @@ function correctMemberNames(
   reasonText: string,
 ): CorrectMemberNamesResult {
   const row = readNamesForCorrection(memberId);
-
-  const reason = cleanUserText(reasonText, 'single_line', 'reason');
-  if (!reason) {
-    throw new ValidationError('Enter the reason for this correction.');
-  }
-  if (reason.length > MAX_CORRECTION_REASON) {
-    throw new ValidationError(`The reason must be ${MAX_CORRECTION_REASON} characters or fewer.`);
-  }
+  const reason = cleanCorrectionReason(reasonText);
 
   const names = normalizeMemberNames(input.givenNames, input.familyName, input.displayName);
   validateMemberNames(names, { isPlatformAccount: row.is_system === 1 });
@@ -5128,21 +5267,30 @@ function correctMemberNames(
   noteChange('family_name',  row.family_name ?? '', names.familyName);
   noteChange('display_name', row.display_name,      names.displayName);
 
+  const accountChanged = Object.keys(after).length > 0;
+  const rename = resolveMemberRename(
+    { memberId, personId: row.historical_person_id }, row.display_name, names.displayName,
+  );
+  if (rename.record) noteChange('record_name', rename.record.oldName, rename.record.newName);
+
   const changedFields = Object.keys(after);
   if (changedFields.length === 0) return { status: 'unchanged' as const };
 
   const now = new Date().toISOString();
   transaction(() => {
-    account.updateMemberNames.run(
-      names.familyName || null,
-      names.givenNames || null,
-      names.realName,
-      names.displayName,
-      names.displayName.toLowerCase(),
-      now,
-      actorId,
-      memberId,
-    );
+    if (accountChanged) {
+      account.updateMemberNames.run(
+        names.familyName || null,
+        names.givenNames || null,
+        names.realName,
+        names.displayName,
+        names.displayName.toLowerCase(),
+        now,
+        actorId,
+        memberId,
+      );
+    }
+    applyMemberRenameInTx(rename, actorId, now);
     const correctionAuditId = appendAuditEntry({
       actionType:    'member.name_corrected',
       actorType:     'admin',
@@ -5150,12 +5298,16 @@ function correctMemberNames(
       entityType:    'member',
       entityId:      memberId,
       reasonText:    reason,
-      metadata:      { fields: changedFields, before, after },
+      metadata:      { fields: changedFields, before, after, ...memberRenameAudit(rename) },
     });
     // Without the values: the recorded name is what a member is identified by,
     // so a correction to it is the case where the address on file is most
     // likely to be wrong too.
-    notifyRecordCorrected(memberId, names.displayName, 'the name on your account', reason, correctionAuditId);
+    notifyRecordCorrected(
+      memberId, names.displayName,
+      accountChanged ? 'the name on your account' : 'the name on your competition record',
+      reason, correctionAuditId,
+    );
   });
   return { status: 'corrected' as const, changedFields };
 }
@@ -5258,11 +5410,7 @@ function correctMemberSlug(
   if (!row) throw new NotFoundError('No member with that id.');
   assertNotErased(row.personal_data_purged_at);
 
-  const reason = cleanUserText(reasonText, 'single_line', 'reason');
-  if (!reason) throw new ValidationError('Enter the reason for this correction.');
-  if (reason.length > MAX_CORRECTION_REASON) {
-    throw new ValidationError(`The reason must be ${MAX_CORRECTION_REASON} characters or fewer.`);
-  }
+  const reason = cleanCorrectionReason(reasonText);
 
   // Folded the same way as the preview, so a resubmitted preview value is unchanged.
   if (!requestedSlug.trim()) throw new ValidationError('Enter the new profile URL.');
@@ -5351,6 +5499,117 @@ function correctMemberSlug(
   }
 }
 
+/** A complete email address, or a refusal beside its field. The browser checks
+ *  the shape only where it is the browser, so the server is what keeps an
+ *  account nobody can reach from being stored. */
+function assertCompleteEmail(address: string, field: string): void {
+  if (!/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(address)) {
+    const message = 'Enter a complete email address, for example name@example.com.';
+    throw new ValidationError(message, { fieldErrors: { [field]: message } });
+  }
+}
+
+/** Every check a login-email replacement makes. Writes nothing. */
+function resolveLoginEmailChange(
+  adminMemberId: string, memberId: string, requestedEmail: string,
+): { displayName: string; before: string | null; after: string; unchanged: boolean } {
+  // Whoever controls the address controls the account, so an administrator never
+  // moves their own: a stolen administrator session would otherwise keep it.
+  if (memberId === adminMemberId) {
+    throw new ValidationError('You cannot change your own login email. Another administrator must do it.');
+  }
+  const row = account.findMemberForAdminRecord.get(memberId) as
+    | {
+        display_name: string; login_email: string | null; is_system: number; is_deceased: number;
+        deleted_at: string | null; personal_data_purged_at: string | null;
+      }
+    | undefined;
+  if (!row) throw new NotFoundError('No member with that id.');
+  assertNotErased(row.personal_data_purged_at);
+  if (row.is_system === 1) throw new ValidationError("The platform's own account has no login email to change.");
+  if (row.is_deceased === 1) {
+    throw new ValidationError('This member is marked deceased, so nobody can log in to the account.');
+  }
+  if (row.deleted_at) throw new ValidationError('This account is deleted, so nobody can log in to it.');
+
+  const after = requestedEmail.trim();
+  assertCompleteEmail(after, 'login_email');
+  const normalized = normalizeEmail(after);
+  if (row.login_email && normalizeEmail(row.login_email) === normalized) {
+    return { displayName: row.display_name, before: row.login_email, after: row.login_email, unchanged: true };
+  }
+  const refuse = (message: string): never => {
+    throw new ValidationError(message, { fieldErrors: { login_email: message } });
+  };
+  if (memberDiscipline.findBarredHash.get(barredEmailHash(normalized))) {
+    refuse('This email address belongs to a membership the IFPA board ended, so it cannot be used.');
+  }
+  if (registration.checkEmailExists.get(normalized)) refuse(LOGIN_EMAIL_TAKEN);
+  return { displayName: row.display_name, before: row.login_email, after, unchanged: false };
+}
+
+const LOGIN_EMAIL_TAKEN = 'Another account already uses this email address.';
+
+export type ReplaceLoginEmailResult = { status: 'replaced' } | { status: 'own_repeat' } | { status: 'already_held' };
+
+/**
+ * Replace a member's login email at once, for a member who has lost the old
+ * mailbox and so could never answer a link sent to it. The administrator has
+ * confirmed who is asking; the member then proves the new mailbox by the
+ * password reset sent there.
+ *
+ * Everything the old address could still open closes in the same transaction:
+ * the version bump ends every session, and the unused reset and verification
+ * links stop working. Lists a bounce at the old address paused resume, because
+ * the new one has not bounced. Both addresses are told, so a member who never
+ * asked finds out at the one they still read.
+ *
+ * The audit row holds neither address, by the log's privacy rule; the notice to
+ * the old address is what tells its holder.
+ */
+function replaceLoginEmail(
+  adminMemberId: string, memberId: string, requestedEmail: string, reasonText: string,
+): ReplaceLoginEmailResult {
+  const reason = cleanCorrectionReason(reasonText);
+  try {
+    return transaction((): ReplaceLoginEmailResult => {
+      const change = resolveLoginEmailChange(adminMemberId, memberId, requestedEmail);
+      if (change.unchanged) {
+        const act = 'member.login_email_replaced';
+        return findStandingOwnAct(adminMemberId, act, act, 'member', memberId)
+          ? { status: 'own_repeat' }
+          : { status: 'already_held' };
+      }
+      const now = new Date().toISOString();
+      account.updateLoginEmail.run(change.after, normalizeEmail(change.after), now, adminMemberId, memberId);
+      mailingListSubscriptions.restoreBouncedForMember.run(now, now, adminMemberId, memberId);
+      accountTokenService.cancelUnusedInTx(memberId, 'password_reset');
+      accountTokenService.cancelUnusedInTx(memberId, 'email_verify');
+      const auditId = appendAuditEntry({
+        actionType:    'member.login_email_replaced',
+        actorType:     'admin',
+        actorMemberId: adminMemberId,
+        entityType:    'member',
+        entityId:      memberId,
+        reasonText:    reason,
+      });
+      for (const formerAddress of [undefined, ...(change.before ? [change.before] : [])]) {
+        emailService.sendActNotice({
+          template: 'login_email_changed',
+          params:   { memberName: change.displayName },
+          memberId,
+          actId:    auditId,
+          formerAddress,
+        });
+      }
+      return { status: 'replaced' };
+    });
+  } catch (err) {
+    if (isUniqueConstraintError(err)) throw new ConflictError(LOGIN_EMAIL_TAKEN);
+    throw err;
+  }
+}
+
 /**
  * Whether the human-challenge token from an entry form passes, checked before
  * the form's own service call reads anything. The answer depends only on the
@@ -5372,4 +5631,4 @@ async function verifyHumanChallenge(token: string, remoteIp?: string): Promise<b
   return result.outcome === 'passed';
 }
 
-export const identityAccessService = { verifyHumanChallenge, attemptLogin, registerMember, getCheckEmailPage, getVerifyResultPage, claimLegacyAccount, lookupHistoricalPersonForClaim, claimHistoricalPerson, claimHistoricalPersonInTx, claimCandidateInTx, claimWithFormerSurnameInTx, recordClaimRefused, recordClaimStepAnswered, changePassword, verifyEmailByToken, wasVerifiedByToken, resendVerifyEmail, requestAddressRecovery, requestPasswordReset, getPasswordForgotSentPage, getPasswordResetPage, getPasswordResetFormPage, getPasswordResetLinkDeadPage, completePasswordReset, recognisesResetRepeat, getLinkHistoryViewForWizard, revertAutoLink, revertClaimForDispute, previewClaimDisputeRevert, listClaimedLegacyIdentities, declareAnchor, listDeclaredAnchors, submitLinkHelpRequest, approveLinkHelpRequest, rejectLinkHelpRequest, enforceHistoricalPersonClaimLimit, getClaimEvidenceForMember, getLinkCandidatesForAdmin, previewLinkHelpApproval, previewMemberNames, correctMemberNames, previewMemberSlug, correctMemberSlug };
+export const identityAccessService = { verifyHumanChallenge, attemptLogin, registerMember, getCheckEmailPage, getVerifyResultPage, claimLegacyAccount, lookupHistoricalPersonForClaim, claimHistoricalPerson, claimHistoricalPersonInTx, claimCandidateInTx, claimWithFormerSurnameInTx, recordClaimRefused, recordClaimStepAnswered, changePassword, verifyEmailByToken, wasVerifiedByToken, resendVerifyEmail, requestAddressRecovery, requestPasswordReset, getPasswordForgotSentPage, getPasswordResetPage, getPasswordResetFormPage, getPasswordResetLinkDeadPage, completePasswordReset, recognisesResetRepeat, getLinkHistoryViewForWizard, revertAutoLink, revertClaimForDispute, previewClaimDisputeRevert, listClaimedLegacyIdentities, declareAnchor, listDeclaredAnchors, submitLinkHelpRequest, approveLinkHelpRequest, rejectLinkHelpRequest, enforceHistoricalPersonClaimLimit, getClaimEvidenceForMember, getLinkCandidatesForAdmin, previewLinkHelpApproval, previewMemberNames, correctMemberNames, previewMemberSlug, correctMemberSlug, previewClaimUndo, undoClaim, previewLoginEmail: resolveLoginEmailChange, replaceLoginEmail };

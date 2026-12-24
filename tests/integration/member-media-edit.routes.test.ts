@@ -419,6 +419,27 @@ describe('member per-item media edit routes', () => {
     expect(findMediaTags(mediaId)).toContain('#rulecount29');
   });
 
+  // Defect caught: a member uploads the thirty photos an hour allows, and is
+  // refused part-way through giving them captions. Runs at the default limit,
+  // so it stands before the cases that lower it.
+  it('every photo an hour of uploads allows can be captioned in that hour', async () => {
+    const rlMod = await import('../../src/services/rateLimitService');
+    rlMod.resetRateLimitForTests();
+    try {
+      const mediaId = insertOwnerMedia('owner-hour.jpg');
+      for (let i = 0; i < 30; i++) {
+        const res = await request(createApp())
+          .post(`/members/${OWNER_SLUG}/media/${mediaId}/edit`)
+          .set('Cookie', cookieFor(OWNER_ID))
+          .type('form')
+          .send({ caption: `photo ${i}`, tags: '', externalUrl: '' });
+        expect(res.status, `caption ${i + 1}`).toBe(303);
+      }
+    } finally {
+      rlMod.resetRateLimitForTests();
+    }
+  });
+
   // Per-item media edit was unlimited per session,
   // allowing Safe Browsing / DNS / HTTP reachability quota exhaustion via
   // repeated externalUrl validation.

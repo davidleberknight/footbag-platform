@@ -160,6 +160,8 @@ describe('saving', () => {
   // Defect caught: an edit reaches only the database, so the next rebuild loses
   // it; or the audit row is missing or names the wrong fields.
   it('saves every edited field and folded label, writes the save file and audits it once', async () => {
+    const before = family('swirl')!;
+    expect(before.hook).toBeTruthy();
     const res = await post('swirl', formOf('swirl', {
       displayName: 'Swirl Family', sortOrder: '175', hook: 'A new hook.',
       howToRecognize: 'First cue.\nSecond cue.', relatedFamilySlugs: 'osis\nwhirl', foldedLabels: 'whirling_swirl\nswirly_label',
@@ -181,6 +183,9 @@ describe('saving', () => {
     expect(audits('swirl')).toBe(1);
     expect(onlyAuditFields('swirl').sort()).toEqual(
       ['display_name', 'folded_labels', 'hook', 'how_to_recognize', 'related_family_slugs', 'sort_order'].sort());
+    const kept = query<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = 'swirl' AND action_type = 'freestyle.family.updated'")!;
+    expect(JSON.parse(kept.metadata_json).changes.hook).toEqual({ before: before.hook, after: 'A new hook.' });
   });
 
   // Defect caught: the saved edit never reaches the public family page.

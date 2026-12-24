@@ -317,6 +317,16 @@ describe('a partner left behind', () => {
     expect(mailCount('event_partner_left', wren, ev)).toBe(1);
     expect(partnerOf(ev, fay)).toBe(ada);
     expect(mailCount('event_partner_left', fay, ev)).toBe(0);
+    // Wren's own entry changed without Wren acting, so the log says what it held.
+    const rows = withDb((db) => db.prepare(
+      "SELECT actor_member_id, metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.registration_partner_changed'",
+    ).all(ev.id)) as Array<{ actor_member_id: string; metadata_json: string }>;
+    expect(rows.map((r) => [r.actor_member_id, JSON.parse(r.metadata_json).entries])).toEqual([[ada, [
+      expect.objectContaining({
+        registration_id: registrationOf(ev.id, wren).id, member_id: wren,
+        changes: { partner_member_id: { before: ada, after: null } },
+      }),
+    ]]]);
   });
 
   // Defect caught: a member's withdrawal wipes the choice of a partner whose

@@ -114,3 +114,38 @@ describe('every loader the reset runs goes through the helper', () => {
     expect(readFileSync(RESET, 'utf8')).toMatch(/^\s*load legacy_data\//m);
   });
 });
+
+describe('the event host links the reset builds', () => {
+  /** The scripts the reset loads, in the order it loads them. */
+  function loaders(): string[] {
+    return readFileSync(RESET, 'utf8')
+      .split('\n')
+      .map((l) => /^\s*load (\S+\.py)/.exec(l)?.[1]?.split('/').pop() ?? '')
+      .filter(Boolean);
+  }
+
+  // Defect caught: a step that replaces the old club records after the hosts are
+  // linked clears those links silently, so a club listed later never receives
+  // the events it hosted.
+  it('links the hosts after every step that writes old club records', () => {
+    const order = loaders();
+    const link = order.indexOf('08_resolve_event_host_clubs.py');
+    expect(link).toBeGreaterThan(-1);
+    for (const writer of [
+      'load_clubs_seed.py',
+      'load_club_members_seed.py',
+      '09_load_enrichment_to_sqlite.py',
+      '06_cutover_pre_populated_clubs.py',
+    ]) {
+      const at = order.indexOf(writer);
+      expect(at, `${writer} is loaded by the reset`).toBeGreaterThan(-1);
+      expect(at, `${writer} runs before the hosts are linked`).toBeLessThan(link);
+    }
+  });
+
+  // Defect caught: a loader added after the check could clear the links with
+  // the build still reporting success.
+  it('checks the links after every other loader', () => {
+    expect(loaders().at(-1)).toBe('check_event_host_links.py');
+  });
+});
