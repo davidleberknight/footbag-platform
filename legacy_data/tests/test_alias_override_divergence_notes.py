@@ -114,12 +114,12 @@ def test_the_rows_the_copy_targets_are_the_ruled_ones():
     conditional on one existing. It carried a skip that named the built
     dictionary, which meant this list went unchecked on any checkout without one.
 
-    These are the adjudicated exceptions: four community nicknames hidden by
+    These are the adjudicated exceptions: five community names hidden by
     individual ruling, and the structural names held hidden, each saying which
     question or ruling holds it. If the set changes, the change is a curator
     decision and should be visible as one.
     """
-    ruled = {"big_applesauce", "frigidosis", "infinity", "whirlwalk"}
+    ruled = {"big_applesauce", "double_legover", "frigidosis", "infinity", "whirlwalk"}
     diverging = _diverging(_rows())
     held = {r["alias_slug"] for r in diverging
             if r["alias_type"].strip() == "structural"
