@@ -105,7 +105,7 @@ const COMPONENT_CLASSES: readonly AddAnalysisComponent[] = [
   {
     componentClass: 'Stall: a catch on a recognized surface',
     contribution:   '1 ADD',
-    example:        'toe-stall, knee-stall',
+    example:        'toe stall, knee stall',
   },
   {
     componentClass: 'Dexterity (dex): one bag-foot interaction',
@@ -216,7 +216,7 @@ const COMPOSITE_NOTE =
 // accounting, not parser-truth doctrine.
 const WORKED_EXAMPLES: readonly AddAnalysisWorkedExample[] = [
   {
-    trickName:  'Toe-stall',
+    trickName:  'Toe Stall',
     trickSlug:  'toe_stall',
     addLabel:   '1 ADD',
     components: 'One stall on the top of the toe.',

@@ -1,6 +1,6 @@
 ---
 name: footbag-curated-media
-description: "Use when adding, modifying, validating, or troubleshooting curated freestyle media intake: Tricks of the Trade, PassBack Records, AnzTrikz, Shred Global, FootbagSpot, or any further tutorial / record / expert-review source added before go-live. Covers the curated-source pipeline through sidecars and tag-based galleries; the admin gallery-editor UI and schema are out of scope."
+description: "Use when adding, modifying, validating, or troubleshooting curated freestyle media intake: Tricks of the Trade, PassBack Records, Anz Trikz, Shred Global, FootbagSpot, or any further tutorial / record / expert-review source added before go-live. Covers the curated-source pipeline through sidecars and tag-based galleries; the admin gallery-editor UI and schema are out of scope."
 ---
 
 # Footbag Curated Media Skill
@@ -43,7 +43,7 @@ For record-categories that have no canonical `freestyle_tricks.slug`, see PassBa
 1. **No direct DB writes for media intake during data prep.** In the data-prep workflow, curated media enters via `seed_fh_curator.py` reading sidecars; manual `INSERT INTO media_items` is forbidden. (The admin curator UI writes `media_items` directly — the sanctioned runtime path, not data prep — per DD §1.13.)
 2. **No fake trick slugs.** A sidecar's `trick_slug` (and the `#<slug>` tag) must be an active `freestyle_tricks.slug`; a retired row or an alias is not a trick, and the promotion and acquisition scripts refuse one. If the source name has no canonical slug, route to RECORD_CATEGORY (§5): never invent a placeholder slug.
 3. **Do not drop legitimate source items silently.** Every source row gets classified into one of the 7 buckets in §5. REJECT is **not** a bucket; non-trick record categories are preserved in their own staging file.
-4. **Duplicate trick coverage is allowed.** The same `trick_slug` may have a TT tutorial sidecar AND a PassBack record sidecar AND an AnzTrikz tutorial sidecar. They are not duplicates of each other.
+4. **Duplicate trick coverage is allowed.** The same `trick_slug` may have a TT tutorial sidecar AND a PassBack record sidecar AND an Anz Trikz tutorial sidecar. They are not duplicates of each other.
 5. **Duplicate media rows are not allowed.** A "true duplicate" is `(source_id, video_url)` already present as a sidecar or already in `snippet_candidates.csv`. Skip those.
 6. **Review-needed items go to a separate queue file**, not into `snippet_candidates.csv` with empty `trick_slug`. The promote script requires `trick_slug` to be set, and the validator rejects empty / unresolved slugs.
 7. **Idempotency.** Backfill scripts (e.g., add a missing tag to existing sidecars) must produce zero changes on a second run. Always include a "pass 2" check when writing one.
@@ -240,7 +240,7 @@ A sidecar carries no separate field naming what a clip is for.
 - **Primary candidates:** a tutorial leads, then a demonstration. A record clip
   never leads while a tutorial or demonstration exists for the same trick.
 - **Family-page hero vs trick-page hero:** a family page may prefer a multi-trick
-  tutorial (AnzTrikz "Whirl and Reverse Whirl") when the broader coverage tells a
+  tutorial (Anz Trikz "Whirl and Reverse Whirl") when the broader coverage tells a
   better family story; a trick page prefers the focused single-trick clip. Both
   are curator decisions made at render time.
 - **Multi-trick tutorial promotion:** only when each target trick is explicitly

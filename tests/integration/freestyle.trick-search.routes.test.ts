@@ -147,6 +147,16 @@ describe('GET /freestyle/search — family-page results', () => {
     expect(text).toContain('href="/freestyle/families/double_leg_over"');
   });
 
+  it('matches a family name written without its word breaks only from the start of a word', async () => {
+    // A visitor searching for the trick Ego must not be offered the Double Leg
+    // Over family because "doublelegover" happens to contain "ego" across a
+    // word break, while "legover" written as one word still finds it.
+    const joined = await searchPage('legover');
+    expect(joined.text).toContain('href="/freestyle/families/double_leg_over"');
+    const midWord = await searchPage('ego');
+    expect(midWord.text).not.toContain('href="/freestyle/families/double_leg_over"');
+  });
+
   it('offers no family link for a lineage below the family-page threshold', async () => {
     // flurry is on the public roster but is not an official Family Parent, so
     // its detail page does not render and search must not link to it.

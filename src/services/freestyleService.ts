@@ -422,10 +422,20 @@ export interface FreestyleSearchContent {
 const TRICK_SEARCH_MIN_LENGTH = 2;
 
 // Space, hyphen, and underscore are interchangeable in family naming, so the
-// query and the candidate names are folded to one separator before matching
-// ("double legover" finds double_leg_over).
+// query and the candidate names are folded to one separator before matching.
 function foldSearchSeparators(s: string): string {
   return s.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+}
+
+// Family names are also written with or without a word break ("Double Leg
+// Over" and "double legover", "leg over" and "Legover"), so a query also
+// matches a name with every separator removed from both. That joined match
+// must begin where one of the name's words begins, so a short word does not
+// match across a word break inside a name ("ego" in "doublelegover").
+function matchesWithoutWordBreaks(name: string, query: string): boolean {
+  const q = foldSearchSeparators(query).replace(/ /g, '');
+  const words = foldSearchSeparators(name).split(' ');
+  return words.some((_, i) => words.slice(i).join('').startsWith(q));
 }
 
 // A trick slug is one lowercase underscore token, and the display name maps onto
@@ -443,7 +453,8 @@ function foldQueryToSlugForm(s: string): string {
  * family-detail route's own servability rule (official Family Parent with a
  * public label), so a result can never link to a page that would 404.
  * Case-insensitive substring match on the display label and the slug,
- * separator-folded; closest (shortest) label first.
+ * separator-folded, or the same name and query with their word breaks removed
+ * from the start of one of the name's words; closest (shortest) label first.
  */
 function searchPublicFamilies(query: string, limit: number): FreestyleFamilySearchResult[] {
   const q = foldSearchSeparators(query);
@@ -454,7 +465,8 @@ function searchPublicFamilies(query: string, limit: number): FreestyleFamilySear
       return href === null ? [] : [{ ...f, href }];
     })
     .filter(f =>
-      foldSearchSeparators(f.label).includes(q) || foldSearchSeparators(f.slug).includes(q))
+      foldSearchSeparators(f.label).includes(q) || foldSearchSeparators(f.slug).includes(q)
+      || matchesWithoutWordBreaks(f.label, query) || matchesWithoutWordBreaks(f.slug, query))
     .sort((a, b) => a.label.length - b.label.length || a.label.localeCompare(b.label))
     .slice(0, limit)
     .map(f => ({
@@ -4389,7 +4401,7 @@ function buildFamilyGroup(
   // underline at render time).
   const cards   = sorted.map((r, i) => shapeDictionaryTrickCard(r, members[i]!));
   // Display name resolution: the curated public-family label wins
-  // (e.g. 'double-leg-over' → 'Double Legover'); otherwise default capitalize.
+  // (e.g. 'double_leg_over' → 'Double Leg Over'); otherwise default capitalize.
   const familyName =
     familyLabels().get(familySlug)
     ?? (familySlug.charAt(0).toUpperCase() + familySlug.slice(1));

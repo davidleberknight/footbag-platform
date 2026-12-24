@@ -1,7 +1,7 @@
 {
   "id": "gallery_passback_records",
-  "name": "Passback World Records",
-  "description": "World-record footage for individual freestyle tricks, one clip per record: a passback run repeats a single trick, passing the bag back and forth, and the record is the count that run reached.",
+  "name": "PassBack World Records",
+  "description": "Footage of freestyle trick records, showing consecutive completions of individual tricks.",
   "sortOrder": "caption_asc",
   "criteriaTags": [
     "#curated",

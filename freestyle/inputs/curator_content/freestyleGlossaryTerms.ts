@@ -121,7 +121,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     term: 'Family',
     slug: 'family',
     definition: 'A group of tricks that share the same ending.',
-    moreHref: '/freestyle/tricks?view=family', moreLabel: 'Family list',
+    moreHref: '/freestyle/tricks?view=family', moreLabel: 'Family List',
   },
   {
     term: 'Entry movement',
@@ -184,7 +184,7 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     slug: 'clipper',
     definition: 'A cross-body contact surface: an inside stall with the foot crossed behind the opposite leg.',
     aliases: ['CLIP', 'clipper stall'],
-    moreHref: '/freestyle/tricks/clipper_stall', moreLabel: 'Clipper stall in the dictionary',
+    moreHref: '/freestyle/tricks/clipper_stall', moreLabel: 'Clipper Stall in the Dictionary',
   },
   {
     term: 'Toe player',
@@ -279,26 +279,26 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     slug: 'same-side',
     definition: 'The dex is done with the same leg as the one named just before it in the notation, written SAME or ss.',
     aliases: ['ss', 'SAME'],
-    moreHref: `${CONCEPTS}#term-same-side`, moreLabel: 'Relative-side relationships',
+    moreHref: `${CONCEPTS}#term-same-side`, moreLabel: 'Relative-Side Relationships',
   },
   {
     term: 'Opposite',
     slug: 'opposite-side',
     definition: 'The dex is done with the other leg from the one named just before it in the notation, written OP or op.',
     aliases: ['op', 'OP', 'opposite side'],
-    moreHref: `${CONCEPTS}#term-opposite-side`, moreLabel: 'Relative-side relationships',
+    moreHref: `${CONCEPTS}#term-opposite-side`, moreLabel: 'Relative-Side Relationships',
   },
   {
     term: 'Far',
     slug: 'far',
     definition: 'A positional cue in trick names. It can correspond to opposite-side (OP), depending on the reference point. It adds no difficulty on its own.',
-    moreHref: `${CONCEPTS}#term-op-not-xdex`, moreLabel: 'Relative-side relationships',
+    moreHref: `${CONCEPTS}#term-op-not-xdex`, moreLabel: 'Relative-Side Relationships',
   },
   {
     term: 'Near',
     slug: 'near',
     definition: 'A positional cue in trick names. It can correspond to same-side (SAME), depending on the reference point. It adds no difficulty on its own.',
-    moreHref: `${CONCEPTS}#term-op-not-xdex`, moreLabel: 'Relative-side relationships',
+    moreHref: `${CONCEPTS}#term-op-not-xdex`, moreLabel: 'Relative-Side Relationships',
   },
   {
     term: 'X-Dex',
@@ -471,20 +471,20 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
     term: 'Symple',
     slug: 'symple',
     definition: 'A historical token seen beside Symposium in source material. Whether it names a distinct movement is unresolved.',
-    moreHref: '/freestyle/modifier/symple', moreLabel: 'Symple modifier page',
+    moreHref: '/freestyle/modifier/symple', moreLabel: 'Symple Modifier Page',
   },
   {
     term: 'Muted',
     slug: 'muted',
     definition: 'An active leg held in the air for an entire component without planting.',
-    moreHref: '/freestyle/modifier/muted', moreLabel: 'Muted modifier page',
+    moreHref: '/freestyle/modifier/muted', moreLabel: 'Muted Modifier Page',
   },
   {
     term: 'Flying',
     slug: 'flying',
     definition: 'A body modifier for a trick or contact performed in midair, as in the Flying Clipper kick.',
     aliases: ['flyer'],
-    moreHref: '/freestyle/modifier/flying', moreLabel: 'Flying modifier page',
+    moreHref: '/freestyle/modifier/flying', moreLabel: 'Flying Modifier Page',
   },
 
   // ── Name shorthand ─────────────────────────────────────────────────────

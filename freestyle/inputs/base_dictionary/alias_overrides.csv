@@ -8,6 +8,7 @@ datw,retype,technical,0,abbreviation for double_around_the_world; maintainer-con
 datw_heel,retype,technical,0,abbreviation for double_around_the_world_heel
 ddd,retype,technical,0,abbreviation for down_double_down
 dlo,retype,technical,0,abbreviation for double_leg_over
+double_legover,retype,common,0,"curator ruling: the one-word spelling most competition results and community sources use; the dictionary keeps Double Leg Over, the official move list's form, so this spelling finds the trick in search and is not displayed"
 dod,retype,technical,0,abbreviation for double_over_down
 dso,retype,technical,0,abbreviation for double_switch_over
 foot_processor,retype,typo,0,misspelling of food_processor

@@ -2504,7 +2504,7 @@ const TAG_LABELS: Record<string, string> = {
   '#bap_modern': 'Modern (2010-2019)',
   '#bap_current': 'Current (2020-present)',
   '#shred_global': 'Shred Global',
-  '#anz_trikz': 'AnzTrikz',
+  '#anz_trikz': 'Anz Trikz',
   '#footbag_finland': 'Footbag Finland',
   '#footbag_org': 'footbag.org',
 };

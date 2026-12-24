@@ -64,7 +64,7 @@ describe('GET /freestyle/add-analysis — worked-example link resolution', () =>
 
   it('renders a nowhere-active referenced name as plain text', async () => {
     const res = await page('/freestyle/add-analysis');
-    expect(res.text).toContain('Toe-stall');                              // the name is still shown
+    expect(res.text).toContain('Toe Stall');                              // the name is still shown
     expect(res.text).not.toContain('href="/freestyle/tricks/toe_stall"'); // but never as a link
   });
 });

@@ -5,7 +5,7 @@
  * structure module, which may rename a gallery for the page, and the
  * description comes from the gallery's own committed sidecar. That split is
  * what let the Records card carry a definition of the word "passback" instead
- * of a description of the records collection: the gallery is named "Passback
+ * of a description of the records collection: the gallery is named "PassBack
  * World Records", the page relabelled it "Freestyle Records", and its
  * description explained the jargon rather than the footage.
  *

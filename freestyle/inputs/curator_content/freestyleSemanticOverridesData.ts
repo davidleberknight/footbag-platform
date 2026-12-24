@@ -39,7 +39,7 @@ export const COMPOUND_SEMANTIC_DESCRIPTIONS: ReadonlyMap<string, string> = new M
   // Big Apple Sauce: a Torque-family frontier trick. Describes its actual
   // structural sequence (spinning/paradox entry, no-plant inward dex, Torque
   // spin-to-clipper terminal) and avoids the retired "miraging" operator language.
-  ['big_apple_sauce', 'A Torque-family frontier trick. It opens with a spinning paradox entry, threads a no-plant inward dexterity through the middle, and resolves on a Torque spin-to-clipper terminal in the osis mold. What distinguishes it is that entry: the paradox rides the inward lead dexterity before the closing spin settles the bag onto the cross-body clipper.'],
+  ['big_apple_sauce', 'A Torque-family frontier trick. It opens with a Spinning Paradox entry, threads a no-plant inward dexterity through the middle, and resolves on a Torque spin-to-clipper terminal in the Osis mold. What distinguishes it is that entry: the Paradox rides the inward lead dexterity before the closing spin settles the bag onto the cross-body clipper.'],
   ['2_bag_juggling', 'Controlling two bags with a single foot, keeping both in play through alternating stalls on the same surface. The foundational multi-bag primitive: where standard freestyle works one bag, two-bag juggling adds a second object the foot must track and re-stall without dropping either.'],
   ['3_bag_juggling', 'Controlling three bags with two feet, keeping all three in play through coordinated stalls across both feet. A higher-order multi-bag primitive: where two-bag juggling works two bags on a single foot, three-bag juggling distributes three bags across both feet, each foot tracking and re-stalling its share without dropping any.'],
 ]);
