@@ -285,6 +285,12 @@
  *     amounts is classified partial for the same reason: full is the reading
  *     that cannot be walked back, so it is asserted only when the provider says
  *     so outright.
+ *   - A full refund sent again after the bank rejected the first is audited as a
+ *     refund of its own, moving no status, because the payment is already
+ *     refunded and the totals are read from the audit rows. It is told from a
+ *     repeat or late report of the first by the provider's event time falling
+ *     after the rejection's; anything else on a refunded payment is a duplicate.
+ *     No refund mails the member.
  *   - Disputes and failed payouts are recorded, never acted on. Neither can be
  *     settled from here (a chargeback is decided provider-side, a payout failure
  *     is repaired in the bank details), and a disputed payment intent still reads
@@ -2207,7 +2213,43 @@ function handleChargeRefunded(event: StripeWebhookEvent): WebhookOutcome {
     return { outcome: recorded ? 'ignored' : 'duplicate' };
   }
 
-  if (payment.status === 'refunded') return recordIdempotentNoop(event, 'duplicate');
+  const auditFullRefund = (): void => {
+    appendAuditEntry({
+      actionType: 'payment.refunded',
+      actorType: 'system',
+      actorMemberId: null,
+      entityType: 'payment',
+      entityId: payment.id,
+      reasonText: null,
+      metadata: {
+        member_id: payment.member_id,
+        stripe_event_id: event.id,
+        stripe_payment_intent_id: paymentIntentId,
+        // The story names the charge id, the amount returned and its currency.
+        // A refund dispute is worked from this row, and without the amount it
+        // cannot say how much went back.
+        stripe_charge_id: chargeId,
+        refunded_amount_cents: refundedAmount,
+        currency: payment.currency,
+      },
+    });
+  };
+
+  if (payment.status === 'refunded') {
+    // The payment has nowhere further to move, but a refund the bank rejected
+    // can be sent again, and without its own entry the totals would report the
+    // money as kept. Only a refund made after the rejection is a new one: the
+    // charge names no refund, so its event time is what tells it from a late
+    // report of the rejected one, and a tie is read as the late report.
+    const latest = paymentsDb.latestRefundFact.get(payment.id) as
+      | { action_type: string; happened_at: string }
+      | undefined;
+    const sentAgain = latest !== undefined
+      && latest.action_type !== 'payment.refunded'
+      && event.createdAt > latest.happened_at;
+    if (!sentAgain) return recordIdempotentNoop(event, 'duplicate');
+    return { outcome: runNoopSideEffectOnce(event, auditFullRefund) ? 'processed' : 'duplicate' };
+  }
   if (payment.status === 'canceled' || payment.status === 'failed') {
     // A settled payment that never succeeded cannot become refunded, and no
     // redelivery would change that, so the event is acknowledged and left to the
@@ -2241,25 +2283,7 @@ function handleChargeRefunded(event: StripeWebhookEvent): WebhookOutcome {
       eventType: event.type,
       reasonText: 'charge.refunded',
     });
-    appendAuditEntry({
-      actionType: 'payment.refunded',
-      actorType: 'system',
-      actorMemberId: null,
-      entityType: 'payment',
-      entityId: payment.id,
-      reasonText: null,
-      metadata: {
-        member_id: payment.member_id,
-        stripe_event_id: event.id,
-        stripe_payment_intent_id: paymentIntentId,
-        // The story names the charge id, the amount returned and its currency.
-        // A refund dispute is worked from this row, and without the amount it
-        // cannot say how much went back.
-        stripe_charge_id: chargeId,
-        refunded_amount_cents: refundedAmount,
-        currency: payment.currency,
-      },
-    });
+    auditFullRefund();
     return true;
   });
   if (!claimed) return { outcome: 'duplicate' };

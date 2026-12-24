@@ -286,10 +286,10 @@ describe('the report a run leaves behind', () => {
 
     const list = service.getAdminReportsPage({ now: NOW });
     expect(list.content.hasRows).toBe(true);
-    expect(list.content.rows[0]).toMatchObject({ statusLabel: 'Completed', modeLabel: 'Live money', issuesRaised: 1, isFailed: false });
+    expect(list.content.rows[0]).toMatchObject({ statusLabel: 'Completed', modeLabel: 'Live money', raisedLabel: '1', outstandingLabel: '1', isFailed: false });
     expect(list.content.digest.recipientAddress).toBe('ifpa-treasurer@footbag.org');
     expect(list.content.digest.hasEverSent).toBe(false);
-    expect(list.content.digest.nextDueDisplay).toBe('on the next daily pass');
+    expect(list.content.digest.nextDueDisplay).toBe('on the next scheduled run');
 
     const detail = service.getAdminReportPage(list.content.rows[0].id);
     expect(detail).not.toBeNull();

@@ -19,6 +19,7 @@ import plainRequest from 'supertest';
 import BetterSqlite3 from 'better-sqlite3';
 import {
   insertMember, insertPayment, insertEvent, insertRegistration, insertTag,
+  insertAuditEntry, insertReconciliationIssue, insertSystemJobRun,
   createTestSessionJwt,
 } from '../fixtures/factories';
 import { Browser, decode, formsOn, type Page } from '../fixtures/formBrowser';
@@ -1140,6 +1141,181 @@ describe('All Payments totals follow the filters', () => {
       // ignore the filter while the rows above them obey it.
       expect(res.text, query).not.toContain('104.00 USD');
     }
+  });
+});
+
+/** Runs a seeding step against the suite's database and closes it. */
+function seed(fn: (db: BetterSqlite3.Database) => void): void {
+  const db = openDb();
+  try {
+    fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+const get = (path: string) => plainRequest(createApp()).get(path).set('Cookie', cookie(ADMIN));
+
+describe('what an administrator reads on the payments pages', () => {
+  // Defect caught: the filter offers the stored codes, so the reader is asked
+  // to pick between words the rest of the page never uses.
+  it('offers the payment types by name and still submits and keeps the stored value', async () => {
+    const res = await get('/admin/payments?type=event_registration');
+    const select = /<select id="type"[\s\S]*?<\/select>/.exec(res.text)![0];
+    const options = [...select.matchAll(/<option value="([^"]+)"( selected)?>([^<]+)<\/option>/g)]
+      .map(([, value, selected, label]) => [value, label, selected !== undefined]);
+    expect(options).toEqual([
+      ['donation', 'Donation', false],
+      ['membership', 'Membership', false],
+      ['event_registration', 'Event registration', true],
+    ]);
+  });
+
+  // Defect caught: a checkout nobody paid is shown as money that came back.
+  it('shows no returned money for a canceled checkout, and does for a refunded payment', async () => {
+    seed((db) => {
+      insertPayment(db, { id: 'pay-canceled', member_id: MEMBER, created_at: IN_WINDOW, status: 'canceled', amount_cents: 1000 });
+      insertAuditEntry(db, { action_type: 'payment.canceled', entity_type: 'payment', entity_id: 'pay-canceled' });
+      insertPayment(db, { id: 'pay-part-back', member_id: MEMBER, created_at: IN_WINDOW, status: 'succeeded', amount_cents: 1000 });
+      insertAuditEntry(db, {
+        action_type: 'payment.partially_refunded', entity_type: 'payment', entity_id: 'pay-part-back',
+        metadata: { refunded_amount_cents: 400, currency: 'USD' },
+      });
+    });
+    const returned = 'aria-label="Money returned or contested"';
+    expect((await get('/admin/payments/pay-part-back')).text).toContain(returned);
+    expect((await get('/admin/payments/pay-canceled')).text).not.toContain(returned);
+  });
+
+  // Defect caught: with only rehearsal payments in the period there is no
+  // totals table, and the lines saying why, and where the reports are, go too.
+  it('says what the totals leave out when nothing is left to total', async () => {
+    seed((db) => insertPayment(db, {
+      id: 'pay-rehearsal-only', member_id: MEMBER, created_at: IN_WINDOW,
+      status: 'succeeded', amount_cents: 1000, provider_livemode: 0,
+    }));
+    const { PROVIDER_BOOK_OF_RECORD_LINE } = await import('../../src/services/paymentReconciliationService');
+    const res = await get('/admin/payments');
+    expect(res.text).not.toContain('aria-label="Payment totals"');
+    expect(res.text).toContain('Set aside: 1 test-mode payment.');
+    expect(res.text).toContain(PROVIDER_BOOK_OF_RECORD_LINE);
+    expect(res.text).toContain('href="/admin/payments/reports"');
+  });
+
+  // Defect caught: an issue states money in cents with no currency beside it,
+  // so fifteen dollars reads as fifteen hundred.
+  it('states an issue\'s money as amounts in their own currency', async () => {
+    seed((db) => {
+      insertReconciliationIssue(db, {
+        issue_type: 'payment_amount_mismatch',
+        details_json: JSON.stringify({
+          local_amount_cents: 1500, local_currency: 'USD', provider_amount_cents: 1500, provider_currency: 'EUR',
+        }),
+      });
+      insertReconciliationIssue(db, {
+        issue_type: 'refund_missing_locally',
+        details_json: JSON.stringify({
+          local_status: 'succeeded', amount_cents: 2500, currency: 'USD', refunded_cents: 2600,
+        }),
+      });
+    });
+    const res = await get('/admin/payments/reconciliation');
+    const lines = [...res.text.matchAll(/<li>([^<]*)<\/li>/g)].map(([, text]) => text);
+    for (const line of [
+      'local amount: 15.00 USD', 'provider amount: 15.00 EUR',
+      'local status: succeeded', 'amount: 25.00 USD', 'refunded: 26.00 USD',
+    ]) expect(lines, line).toContain(line);
+    expect(lines.filter((line) => /cents|currency/.test(line))).toEqual([]);
+  });
+
+  // Defect caught: a note refused on an issue past the first page comes back on
+  // a page that does not hold the issue, so what was typed is lost.
+  it('gives a refused note back on its own issue wherever in the queue that issue is', async () => {
+    seed((db) => {
+      insertReconciliationIssue(db, { id: 'rec-oldest', created_at: '2026-01-01T00:00:00.000Z' });
+      for (let i = 0; i < 50; i += 1) {
+        insertReconciliationIssue(db, { id: `rec-newer-${i}`, stripe_invoice_id: `in_newer_${i}`, created_at: '2026-07-01T00:00:00.000Z' });
+      }
+    });
+    const typed = 'I checked the provider ledger. '.repeat(80);
+    const res = await request(createApp())
+      .post('/admin/payments/reconciliation/rec-oldest/resolve')
+      .set('Cookie', cookie(ADMIN)).type('form').send({ notes: typed });
+    expect(res.status).toBe(422);
+    const box = /<textarea id="notes-rec-oldest"[^>]*>([^<]*)<\/textarea>/.exec(res.text);
+    expect(box?.[1]).toBe(typed);
+    expect(res.text).toContain('Showing 1 to 50 of 51 issues.');
+  });
+
+  // Defect caught: the database being busy for a moment is answered as a broken
+  // site, and raises a fault, where trying again would have worked.
+  it('answers a resolve met by a busy database as try again later', async () => {
+    seed((db) => insertReconciliationIssue(db, { id: 'rec-busy' }));
+    const { db: appDb } = await import('../../src/db/db');
+    const configuredWait = appDb.pragma('busy_timeout', { simple: true }) as number;
+    const holder = openDb();
+    // Refused at once instead of after the usual wait.
+    appDb.pragma('busy_timeout = 0');
+    holder.exec('BEGIN IMMEDIATE');
+    try {
+      const res = await request(createApp())
+        .post('/admin/payments/reconciliation/rec-busy/resolve')
+        .set('Cookie', cookie(ADMIN)).type('form').send({ notes: 'Checked.' });
+      expect(res.status).toBe(503);
+    } finally {
+      holder.exec('ROLLBACK');
+      holder.close();
+      appDb.pragma(`busy_timeout = ${configuredWait}`);
+    }
+  });
+});
+
+describe('a nightly run with no report', () => {
+  const NIGHTLY_JOB = 'SYS_Reconcile_Payments_Nightly';
+
+  // Defect caught: a run still going is reported as one that did not complete,
+  // and a run that recorded nothing is listed as having found nothing.
+  it('is told apart by whether it is still going or failed, and lists no figures', async () => {
+    seed((db) => {
+      insertSystemJobRun(db, { id: 'jr_stillgoing', job_name: NIGHTLY_JOB, status: 'running', started_at: '2026-07-20T02:59:00.000Z' });
+      insertSystemJobRun(db, {
+        id: 'jr_broken', job_name: NIGHTLY_JOB, status: 'failed', last_error: 'provider unreachable',
+        started_at: '2026-07-20T01:00:00.000Z',
+      });
+    });
+    const running = await get('/admin/payments/reports/jr_stillgoing');
+    expect(running.text).toContain('This run is still going. Its report appears here when it finishes.');
+    expect(running.text).not.toContain('This run did not complete');
+
+    const failed = await get('/admin/payments/reports/jr_broken');
+    expect(failed.text).toContain('This run did not complete: provider unreachable');
+    expect(failed.text).toContain(
+      'A failed run is tried again about an hour after it started, and each later run leaves its own report.',
+    );
+    expect(failed.text).not.toContain('This run is still going');
+
+    const list = (await get('/admin/payments/reports')).text;
+    for (const id of ['jr_stillgoing', 'jr_broken']) {
+      const row = list.slice(list.indexOf(`/reports/${id}"`)).split('</tr>')[0];
+      const cells = [...row.matchAll(/<td>([^<]*)<\/td>/g)].map(([, text]) => text.trim());
+      expect(cells.slice(-4), id).toEqual(['--', '--', '--', '--']);
+    }
+  });
+
+  // Defect caught: a report's six-column totals run off a phone's screen, with
+  // no way to reach the net figure.
+  it('differs from a finished one, whose totals scroll inside a named box', async () => {
+    seed((db) => insertSystemJobRun(db, {
+      id: 'jr_totals', job_name: NIGHTLY_JOB, started_at: '2026-07-19T03:00:00.000Z',
+      details_json: JSON.stringify({ totals: [{
+        categoryLabel: 'Donation', currency: 'USD', count: 1, grossDisplay: '12.00 USD',
+        refundedDisplay: '0.00 USD', netDisplay: '12.00 USD', hasRefunds: false,
+      }] }),
+    }));
+    const res = await get('/admin/payments/reports/jr_totals');
+    const box = /<div class="records-table-wrap" tabindex="0" role="region" aria-labelledby="([^"]+)">([\s\S]*?)<\/div>/.exec(res.text);
+    expect(box?.[2]).toContain('12.00 USD');
+    expect(res.text).toContain(`<h2 id="${box![1]}">`);
   });
 });
 

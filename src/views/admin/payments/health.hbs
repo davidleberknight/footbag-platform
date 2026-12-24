@@ -150,7 +150,7 @@
     {{#if content.reconciliation.hasOutstanding}}
       <p>{{content.reconciliation.outstandingCount}} discrepancy{{#unless (eq content.reconciliation.outstandingCount 1)}} records{{/unless}} nobody has resolved yet.</p>
     {{else}}
-      <p>The nightly comparison against the provider found nothing outstanding.</p>
+      <p>{{content.reconciliation.comparisonLine}}</p>
     {{/if}}
     <p>
       <a href="{{content.links.allPaymentsHref}}" class="action-link">Go to All Payments</a>

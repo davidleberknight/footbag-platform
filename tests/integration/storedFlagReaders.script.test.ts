@@ -123,6 +123,7 @@ const READERS: Record<string, { file: string; read: (dbPath: string, envPath: st
 const NOT_READERS: Record<string, string> = {
   'scripts/_freestyle_db.py': 'names the marker in its header; the decision is the shared seeder guard\'s',
   'src/db/db.ts': 'the production-copy rewrite sets a copy\'s marker to not cut over, and its residue check refuses a copy where that rewrite did not hold; it reads only the copy\'s own write, never a stored form',
+  'src/db/publicSnapshotRegister.ts': 'names the marker only as a setting the public snapshot leaves out; it never reads a stored value',
   'scripts/internal/assert-db-pre-cutover.sh': 'a wrapper that runs the shared seeder guard as a script',
   'scripts/internal/cutover-marker-remote.sh': 'relays the marker script\'s own status line from the host',
   'scripts/reconcile-host-config.sh': 'names the marker only to refuse it as a key to restore; it never reads a stored value',

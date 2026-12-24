@@ -6,7 +6,7 @@
 
 <div class="wrapper">
   {{> admin-instructions}}
-  {{> outcome-notice text=content.savedMessage tone='ok'}}
+  {{> outcome-notice text=content.savedMessage tone=content.savedTone}}
 
   <section>
     <div class="section-heading"><h2>Membership and Pricing</h2></div>
@@ -14,7 +14,7 @@
 
     {{#each content.priceProducts}}
     <h3>{{this.label}}</h3>
-    <p class="text-muted">Price now: {{this.currentAmountLabel}}</p>
+    <p class="text-muted">Price now: {{this.currentAmountLabel}}. Default {{this.defaultAmountLabel}}.</p>
     {{#if this.hasEntries}}
     <div class="records-table-wrap" tabindex="0" role="region" aria-label="{{this.label}}">
       <table class="data-table">
@@ -74,30 +74,6 @@
     </form>
   </section>
 
-  <section class="mt-8">
-    <div class="section-heading"><h2>Donations and Payments</h2></div>
-    <p class="section-intro">These three switches stop money or mail during an incident. They are set by a system administrator running a script on the host, never from this screen, so that stopping live payments stays a deliberate act with a record of who ran it.</p>
-
-    <div class="records-table-wrap" tabindex="0" role="region" aria-label="Donations and payments">
-      <table class="data-table">
-        <thead>
-          <tr><th>Switch</th><th>State</th><th>Since</th><th>Reason</th><th>Changed by running</th></tr>
-        </thead>
-        <tbody>
-          {{#each content.switches}}
-          <tr>
-            <td>{{this.label}}<p class="fs-sm">{{this.helpText}}</p></td>
-            <td><span class="badge{{#unless this.isPaused}} badge-muted{{/unless}}">{{this.stateLabel}}</span></td>
-            <td>{{this.sinceLabel}}</td>
-            <td>{{#if this.hasReason}}{{this.reasonText}}{{/if}}</td>
-            <td><code>{{this.operatorScript}}</code></td>
-          </tr>
-          {{/each}}
-        </tbody>
-      </table>
-    </div>
-  </section>
-
   {{#if content.hasErrors}}
   <div class="mt-8">
     {{> outcome-notice lines=content.errorList tone='no'}}
@@ -108,12 +84,36 @@
     {{#each content.sections}}
     <section class="mt-8">
       <div class="section-heading"><h2>{{this.title}}</h2></div>
+      {{#if this.switches.length}}
+      <p class="section-intro">{{this.switchIntro}}</p>
+      <div class="records-table-wrap" tabindex="0" role="region" aria-label="{{this.title}}">
+        <table class="data-table">
+          <thead>
+            <tr><th>Switch</th><th>State</th><th>Since</th><th>Reason</th><th>Changed by running</th></tr>
+          </thead>
+          <tbody>
+            {{#each this.switches}}
+            <tr>
+              <td>{{this.label}}<p class="fs-sm">{{this.helpText}}</p><p class="fs-sm">Default: off.</p></td>
+              <td><span class="badge{{#unless this.isPaused}} badge-muted{{/unless}}">{{this.stateLabel}}</span></td>
+              <td>{{this.sinceLabel}}</td>
+              <td>{{#if this.hasReason}}{{this.reasonText}}{{/if}}</td>
+              <td><code>{{this.operatorScript}}</code></td>
+            </tr>
+            {{/each}}
+          </tbody>
+        </table>
+      </div>
+      {{/if}}
+      {{#if this.intro}}
       <p class="section-intro">{{this.intro}}</p>
+      {{/if}}
 
       {{#each this.fields}}
       <div class="form-field">
         <label for="{{this.key}}">{{this.label}}{{#if this.hasDisposition}} <span class="badge">{{this.dispositionLabel}}</span>{{/if}}</label>
         <input type="text" id="{{this.key}}" name="{{this.key}}" value="{{this.value}}" inputmode="numeric" />
+        <input type="hidden" name="drawn_{{this.key}}" value="{{this.drawnValue}}" />
         <p class="fs-sm">{{this.helpText}}</p>
         <small class="form-hint">Measured in {{this.unit}}. Default {{this.defaultValue}}.</small>
         {{#if this.hasError}}

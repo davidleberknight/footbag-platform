@@ -30,6 +30,11 @@ register has no default, so decide each column rather than copying a neighbour's
 action means is the register's own header. `tests/integration/copyColumnRegister.exhaustive.test.ts`
 fails on a table or column the register omits or names that the schema lacks.
 
+Classify the same table or column in `src/db/publicSnapshotRegister.ts` too, which decides what a
+developer's public snapshot carries: keep what a visitor who is not signed in can read, and anything
+else that holds no personal data, credential, payment or member's private content.
+`tests/integration/publicSnapshotRegister.exhaustive.test.ts` fails until it is decided.
+
 ### Where a schema change lands
 
 Before go-live: `database/schema.sql` alone, and from the release-candidate freeze also

@@ -9,7 +9,7 @@
  * A `needs-ruling` entry is a served surface no story owns: unintended scope
  * until the maintainer either writes its story or removes it.
  */
-import { LEGACY_REDIRECT_PATHS } from '../../../src/lib/legacyRedirects';
+import { LEGACY_REDIRECT_PATHS, LEGACY_SECTION_PATTERNS } from '../../../src/lib/legacyRedirects';
 
 export type NoStoryReason = 'test-harness' | 'machine-endpoint' | 'compatibility-redirect' | 'needs-ruling';
 export type RouteStory =
@@ -21,6 +21,7 @@ export const ROUTE_STORIES: Readonly<Record<string, RouteStory>> = {
   'GET /': { stories: ['V_Browse_Static_Content'] },
   'GET /archive': { stories: ['M_Browse_Legacy_Archive'] },
   [`GET ${LEGACY_REDIRECT_PATHS.join('|')}`]: { none: 'compatibility-redirect', why: 'Old footbag.org addresses that outside pages still cite, each a permanent redirect to the public page carrying the same content; the Legacy Archive design decision allows this fixed list.' },
+  [`GET ${LEGACY_SECTION_PATTERNS.join('|')}`]: { none: 'compatibility-redirect', why: 'Old footbag.org addresses with no listed target, each a permanent redirect to the matching event or to the section that replaced the old one, as the Legacy Archive design decision rules.' },
   'GET /forum': { none: 'needs-ruling', why: 'Short link that redirects to the off-site community forum, which no user story names or gives success criteria.' },
   'GET /clubs': { stories: ['V_Browse_Clubs'] },
   'POST /clubs/make-primary': { stories: ['M_Leave_Club'] },

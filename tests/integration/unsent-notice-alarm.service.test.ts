@@ -1,7 +1,8 @@
 /**
  * A notice that could not be queued is lost: nothing holds it and nothing
  * tries again, so the operator alarm is the only way anybody learns of it. The
- * act it announces still stands. A notice with nobody to send it to is a known
+ * act it announces still stands. The treasurer's digest is the exception: its
+ * run fails, with the same alarm, and is tried again. A notice with nobody to send it to is a known
  * member state, not a failure, and raises nothing.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
@@ -99,10 +100,11 @@ describe('a notice that could not be queued raises the operator alarm', () => {
   });
 
   it('for the treasurer’s reconciliation digest', async () => {
-    expectLoggedError('reconciliation digest enqueue failed');
-    const { paymentReconciliationService } = await import('../../src/services/paymentReconciliationService');
-    expect(paymentReconciliationService.sendReconciliationDigest().sent).toBe(0);
-    expect(alarms()).toEqual(['reconciliation digest enqueue failed']);
+    // The digest's run fails, so the scheduler tries it again.
+    expectLoggedError('SYS_Reconciliation_Digest: failed');
+    const { operationsPlatformService } = await import('../../src/services/operationsPlatformService');
+    await expect(operationsPlatformService.runReconciliationDigest()).rejects.toThrow('outbox unavailable');
+    expect(alarms()).toEqual(['SYS_Reconciliation_Digest: failed']);
   });
 });
 

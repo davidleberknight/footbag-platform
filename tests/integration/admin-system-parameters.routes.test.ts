@@ -15,8 +15,9 @@
  *
  * This suite pins the admin gate, the rendered surface, the audited append,
  * the validation floors and the cross-field reminder rule, overposting safety
- * on the read-only switches, and the price schedule with its conflict and
- * past-date refusals.
+ * on the read-only switches, a save from a page opened before another
+ * administrator's change, and the price schedule with its same-date
+ * replacement and its refusal of past and impossible dates.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -24,7 +25,7 @@ import request from '../fixtures/supertestWithOrigin';
 import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, createTestSessionJwt } from '../fixtures/factories';
+import { insertMember, insertSystemConfig, createTestSessionJwt } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4147');
 
@@ -521,7 +522,7 @@ describe('POST /admin/system-parameters/pricing', () => {
     const page = await request(createApp())
       .get(res.headers.location)
       .set('Cookie', `${admin()}; ${flashCookieOf(res)}`);
-    expect(page.text).toMatch(/class="form-success-banner" role="status">Scheduled\./);
+    expect(page.text).toMatch(/class="form-success-banner" role="status">Saved\. The new price/);
 
     // Without the cookie, as from a typed or shared address, nothing is claimed.
     const bare = await request(createApp())
@@ -551,23 +552,35 @@ describe('POST /admin/system-parameters/pricing', () => {
     });
   });
 
-  it('refuses a second price for the same membership on the same start date', async () => {
+  // Defect caught: a mistyped future price cannot be corrected and is charged
+  // from its date, or the page shows two prices waiting for one date.
+  it('lets a second price for the same start date take over from the first, keeping both on record', async () => {
     const start = dayOffset(30);
-    const before = configRows('tier1_price_cents').length;
-    const res = await request(createApp())
-      .post('/admin/system-parameters/pricing')
-      .set('Cookie', admin())
-      .type('form')
-      .send({
-        priceKey: 'tier1_price_cents',
-        amountUsd: '13.00',
-        effectiveStartDate: start,
-        reason: 'Second attempt at the same date.',
-      });
+    const res = await postPrice({
+      priceKey: 'tier1_price_cents',
+      amountUsd: '14.00',
+      effectiveStartDate: start,
+      reason: 'Second attempt at the same date.',
+    });
 
-    expect(res.status).toBe(422);
-    expect(res.text).toContain('already has a price starting on that date');
-    expect(configRows('tier1_price_cents').length).toBe(before);
+    expect(res.status).toBe(303);
+    // The store reads the latest start at or before now, so the later instant wins.
+    expect(configRows('tier1_price_cents')
+      .filter((r) => r.effective_start_at.startsWith(start))
+      .map((r) => [r.effective_start_at, r.value_json]))
+      .toEqual([[`${start}T00:00:00.000Z`, '1250'], [`${start}T00:00:00.001Z`, '1400']]);
+    expect(currentValue('tier1_price_cents')).toBe('1000');
+
+    const audit = auditRowsFor('tier1_price_cents')
+      .map((r) => JSON.parse(r.metadata_json) as Record<string, unknown>)
+      .filter((m) => m.newValueCents === 1400);
+    expect(audit).toEqual([{
+      previousValueCents: 1000, newValueCents: 1400, effectiveStartAt: `${start}T00:00:00.001Z`,
+    }]);
+
+    expect(priceRows(await parametersPage(), 'Tier 1 IFPA Member')).toEqual([
+      ['$14.00', 'Scheduled'], ['$12.50', 'Superseded'], ['$10.00', 'In force'],
+    ]);
   });
 
   it('refuses a start date in the past, which the store would resolve to nothing', async () => {
@@ -715,5 +728,230 @@ describe('work-queue area digest switches', () => {
       .send(saveBody({ [FINANCE]: '2' }));
     expect(res.status).toBe(422);
     expect(configRows(FINANCE)).toHaveLength(before);
+  });
+});
+
+/** The parameters form as a browser would post it back: every input the page
+ *  rendered, hidden ones included, with the values it rendered. */
+function renderedForm(html: string): Record<string, string> {
+  const form = /<form method="POST" action="\/admin\/system-parameters"[\s\S]*?<\/form>/.exec(html);
+  expect(form, 'the parameters form is on the page').not.toBeNull();
+  const fields: Record<string, string> = {};
+  for (const [tag] of form![0].matchAll(/<input [^>]*>/g)) {
+    fields[/ name="([^"]*)"/.exec(tag)![1]!] = / value="([^"]*)"/.exec(tag)![1]!;
+  }
+  return fields;
+}
+
+async function parametersPage(): Promise<string> {
+  const res = await request(createApp()).get('/admin/system-parameters').set('Cookie', admin());
+  expect(res.status).toBe(200);
+  return res.text;
+}
+
+function postParameters(body: Record<string, string>) {
+  return request(createApp())
+    .post('/admin/system-parameters').set('Cookie', admin()).type('form').send(body);
+}
+
+function postPrice(body: Record<string, string>) {
+  return request(createApp())
+    .post('/admin/system-parameters/pricing').set('Cookie', admin()).type('form').send(body);
+}
+
+/** The amount and state of each row in one membership's price table, in the
+ *  order the page lists them. */
+function priceRows(html: string, membership: string): string[][] {
+  const table = html.split(`aria-label="${membership}"`)[1]!.split('</table>')[0]!;
+  return [...table.matchAll(/<tr>\s*<td>([^<]*)<\/td>[\s\S]*?<span class="badge">([^<]*)<\/span>/g)]
+    .map((m) => [m[1]!, m[2]!]);
+}
+
+/** One section of the page, from its heading to the next heading. */
+function sectionOf(html: string, title: string): string {
+  return html.split(`<h2>${title}</h2>`)[1]!.split('<h2>')[0]!;
+}
+
+describe('saving from a page another administrator has since changed', () => {
+  // Defect caught: an administrator who opened the page earlier saves one
+  // setting and silently puts back every setting somebody else changed since,
+  // under their own name and an unrelated reason.
+  it('keeps the other change and records only what this administrator edited', async () => {
+    const opened = renderedForm(await parametersPage());
+
+    expect((await postParameters({
+      ...renderedForm(await parametersPage()), deceased_cleanup_grace_days: '120', reason: 'Board ruling on grace.',
+    })).status).toBe(303);
+    const auditsBefore = auditRowsFor('deceased_cleanup_grace_days').length;
+
+    const res = await postParameters({
+      ...opened, outbox_poll_interval_seconds: '45', reason: 'Slower polling.',
+    });
+    expect(res.status).toBe(303);
+    expect(currentValue('outbox_poll_interval_seconds')).toBe('45');
+    expect(currentValue('deceased_cleanup_grace_days')).toBe('120');
+    expect(auditRowsFor('deceased_cleanup_grace_days')).toHaveLength(auditsBefore);
+  });
+
+  // Defect caught: a refused save redraws the form as if it had just been
+  // opened, so correcting the one mistake undoes the other administrator.
+  it('still keeps the other change when the first attempt is refused and corrected', async () => {
+    const opened = renderedForm(await parametersPage());
+    expect((await postParameters({
+      ...renderedForm(await parametersPage()), deceased_cleanup_grace_days: '150', reason: 'Second ruling.',
+    })).status).toBe(303);
+
+    const refused = await postParameters({
+      ...opened, outbox_poll_interval_seconds: 'soon', reason: 'Tuning the polling.',
+    });
+    expect(refused.status).toBe(422);
+    const res = await postParameters({
+      ...renderedForm(refused.text), outbox_poll_interval_seconds: '50',
+    });
+    expect(res.status).toBe(303);
+    expect(currentValue('outbox_poll_interval_seconds')).toBe('50');
+    expect(currentValue('deceased_cleanup_grace_days')).toBe('150');
+  });
+
+  // Defect caught: two administrators edit one setting and the later save is
+  // dropped as unchanged, or refused.
+  it('lets the later save win when both changed the same setting', async () => {
+    const opened = renderedForm(await parametersPage());
+    expect((await postParameters({
+      ...opened, deceased_cleanup_grace_days: '160', reason: 'First of two.',
+    })).status).toBe(303);
+    expect((await postParameters({
+      ...opened, deceased_cleanup_grace_days: '170', reason: 'Second of two.',
+    })).status).toBe(303);
+    expect(currentValue('deceased_cleanup_grace_days')).toBe('170');
+  });
+
+  // Defect caught: an administrator who changed nothing is told in green that
+  // the save happened, and believes a value was stored.
+  it('says nothing was saved when the page is posted back as it was drawn', async () => {
+    const res = await postParameters({ ...renderedForm(await parametersPage()), reason: 'Just looking.' });
+    expect(res.status).toBe(303);
+    const page = await request(createApp())
+      .get(res.headers.location).set('Cookie', `${admin()}; ${flashCookieOf(res)}`);
+    expect(page.text).toMatch(/class="form-notice" role="status">Nothing changed/);
+    expect(page.text).not.toContain('form-success-banner');
+  });
+});
+
+describe('the payment comparison settings', () => {
+  // Defect caught: the settings the Treasurer's email and the nightly
+  // comparison read cannot be changed by an administrator, or accept a value
+  // that stops the job doing its work.
+  it('offers each at its seeded value, refuses a value outside its range, and stores one inside it', async () => {
+    const form = renderedForm(await parametersPage());
+    for (const [key, seeded, below, above, inside] of [
+      ['reconciliation_summary_interval_days', '30', '0', '91', '14'],
+      ['reconciliation_window_days', '7', '0', '61', '60'],
+      ['reconciliation_grace_minutes', '30', '0', '121', '120'],
+      ['reconciliation_expiry_days', '90', '29', '3651', '3650'],
+    ] as const) {
+      expect(form[key], key).toBe(seeded);
+      for (const refused of [below, above]) {
+        expect((await postParameters({ ...form, [key]: refused, reason: 'Out of range.' })).status, `${key}=${refused}`)
+          .toBe(422);
+      }
+      expect(configRows(key), key).toHaveLength(1);
+      expect((await postParameters({ ...form, [key]: inside, reason: 'In range.' })).status, key).toBe(303);
+      expect(currentValue(key), key).toBe(inside);
+    }
+  });
+
+  // Defect caught: a resolved issue is deleted before the Treasurer's next
+  // email could report it as resolved.
+  it('refuses a retention shorter than the summary interval, whichever of the two is changed', async () => {
+    const save = async (values: Record<string, string>) => postParameters({
+      ...renderedForm(await parametersPage()), ...values, reason: 'Changing the cadence.',
+    });
+    expect((await save({ reconciliation_expiry_days: '60', reconciliation_summary_interval_days: '45' })).status)
+      .toBe(303);
+
+    const longerInterval = await save({ reconciliation_summary_interval_days: '61' });
+    expect(longerInterval.status).toBe(422);
+    expect(longerInterval.text).toMatch(/class="form-field-error" role="alert">Resolved issue retention:/);
+    const shorterRetention = await save({ reconciliation_expiry_days: '44' });
+    expect(shorterRetention.status).toBe(422);
+    expect(currentValue('reconciliation_summary_interval_days')).toBe('45');
+    expect(currentValue('reconciliation_expiry_days')).toBe('60');
+
+    // Equal is long enough.
+    expect((await save({ reconciliation_summary_interval_days: '60' })).status).toBe(303);
+  });
+});
+
+describe('correcting a membership price', () => {
+  // Defect caught: a price mistyped for today is charged to every buyer until
+  // the next day, because its correction is refused.
+  it('replaces a price dated today at once, each entry starting when it was made', async () => {
+    const madeAfter = new Date().toISOString();
+    const entry = { priceKey: 'tier2_price_cents', effectiveStartDate: today() };
+    const known = new Set(configRows('tier2_price_cents').map((r) => r.id));
+    expect((await postPrice({ ...entry, amountUsd: '5200', reason: 'Board vote.' })).status).toBe(303);
+    expect(currentValue('tier2_price_cents')).toBe('520000');
+    expect((await postPrice({ ...entry, amountUsd: '52.00', reason: 'Correcting a typing mistake.' })).status)
+      .toBe(303);
+    expect(currentValue('tier2_price_cents')).toBe('5200');
+
+    const added = configRows('tier2_price_cents').filter((r) => !known.has(r.id));
+    expect(added).toHaveLength(2);
+    for (const row of added) expect(row.effective_start_at >= madeAfter, row.effective_start_at).toBe(true);
+
+    const html = await parametersPage();
+    const rows = priceRows(html, 'Tier 2 IFPA Organizer Member');
+    expect(rows.slice(0, 2)).toEqual([['$52.00', 'In force'], ['$5200.00', 'Superseded']]);
+    expect(rows.filter(([, state]) => state === 'In force')).toHaveLength(1);
+    expect(html).toContain('Price now: $52.00. Default $50.00.');
+  });
+
+  // Defect caught: an impossible date is stored, cannot be edited, and takes
+  // effect on a day nobody chose.
+  it('refuses a start date that is not on the calendar', async () => {
+    const before = configRows('tier2_price_cents').length;
+    const res = await postPrice({
+      priceKey: 'tier2_price_cents', amountUsd: '55.00', effectiveStartDate: '2099-02-30', reason: 'Spring dues.',
+    });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('that is not a real date');
+    expect(configRows('tier2_price_cents')).toHaveLength(before);
+  });
+});
+
+describe('the emergency switches on the page', () => {
+  // Defect caught: an administrator looking for the mail switches under the
+  // mail heading does not find them, or cannot tell how a switch normally stands.
+  it('shows each switch, with its default, in the section it belongs to', async () => {
+    const html = await parametersPage();
+    const payments = sectionOf(html, 'Donations and Payments');
+    const mail = sectionOf(html, 'Email and Notifications');
+    expect(payments.match(/scripts\/[a-z-]+\.sh/g)).toEqual(['scripts/payments-pause.sh']);
+    expect(mail.match(/scripts\/[a-z-]+\.sh/g))
+      .toEqual(['scripts/outbound-mail-pause.sh', 'scripts/bulk-send-pause.sh']);
+    expect(payments.match(/Default: off\./g)).toHaveLength(1);
+    expect(mail.match(/Default: off\./g)).toHaveLength(2);
+  });
+
+  // Defect caught: the note the database was built with is shown as a reason
+  // somebody gave for setting the switch.
+  it('gives no reason for a switch nobody has set, and the reason recorded for one that was', async () => {
+    // Up to its bracket, because the page escapes the signs inside it.
+    const seedNote = configRows('payments_paused').map((r) => r.reason_text).join().split(' (')[0]!;
+    expect(seedNote).not.toBe('');
+    const before = sectionOf(await parametersPage(), 'Donations and Payments');
+    expect(before).not.toContain(seedNote);
+    expect(before).toContain('since the platform was built');
+
+    const db = new BetterSqlite3(dbPath);
+    insertSystemConfig(db, {
+      config_key: 'payments_paused', value_json: '1', reason_text: 'Provider incident 4471.',
+    });
+    db.close();
+    const after = sectionOf(await parametersPage(), 'Donations and Payments');
+    expect(after).toContain('Payments are paused');
+    expect(after).toContain('Provider incident 4471.');
+    expect(after).not.toContain('since the platform was built');
   });
 });

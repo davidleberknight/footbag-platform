@@ -15,7 +15,7 @@
         <select id="type" name="type">
           <option value="">All types</option>
           {{#each content.typeOptions}}
-            <option value="{{this}}"{{#if (eq this ../content.filters.paymentType)}} selected{{/if}}>{{this}}</option>
+            <option value="{{this.value}}"{{#if this.isSelected}} selected{{/if}}>{{this.label}}</option>
           {{/each}}
         </select>
       </div>
@@ -112,12 +112,14 @@
         record itself, so Received on its own overstates what was kept. Disputed charges are not
         deducted from these figures.
       </p>
-      {{#if content.hasPeriodTotalsExclusion}}
-        <p class="fs-sm">{{content.periodTotalsExclusionLine}}</p>
-      {{/if}}
-      <p class="fs-sm">{{content.providerBoundaryLine}}</p>
-      <p><a href="{{content.reportsHref}}" class="action-link">See the Nightly Financial Reports</a></p>
     {{/if}}
+    {{!-- Said with or without a totals table: a period holding only rehearsal
+          payments has no totals, and this is what says why. --}}
+    {{#if content.hasPeriodTotalsExclusion}}
+      <p class="fs-sm">{{content.periodTotalsExclusionLine}}</p>
+    {{/if}}
+    <p class="fs-sm">{{content.providerBoundaryLine}}</p>
+    <p><a href="{{content.reportsHref}}" class="action-link">See the Nightly Financial Reports</a></p>
 
     <p class="text-muted">{{content.resultSummary}}</p>
 

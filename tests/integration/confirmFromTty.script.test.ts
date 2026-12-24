@@ -219,6 +219,9 @@ const YES_OR_NO_QUESTIONS: Record<string, string> = {
   // Asks for a fact about the workstation the copy lands on; nothing is written
   // on the strength of the word, only refused without it.
   'scripts/lib/dev-copy-attestation.sh': "Is this machine's disk encrypted?",
+  // Asks whether the person agrees to hold a private copy; it changes no
+  // environment, and refusing leaves the machine as it was.
+  'scripts/lib/project-folder.sh': 'Download it to this computer?',
 };
 
 describe('confirm_from_tty: one confirmation word across the scripts', () => {

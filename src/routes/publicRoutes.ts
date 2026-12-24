@@ -1,6 +1,6 @@
 import express, { Router, type RequestHandler } from 'express';
 import { renderNotFound } from '../lib/controllerErrors';
-import { LEGACY_REDIRECT_PATHS } from '../lib/legacyRedirects';
+import { LEGACY_REDIRECT_PATHS, LEGACY_SECTION_PATTERNS } from '../lib/legacyRedirects';
 import { paymentController } from '../controllers/paymentController';
 import { config } from '../config/env';
 import { homeController } from '../controllers/homeController';
@@ -52,10 +52,11 @@ export const publicRouter = Router();
 // claim routes, because claiming is part of finishing onboarding. A conformance
 // test pins that split.
 
-// The fixed list of cited old footbag.org addresses. Registered first so a
-// listed address such as /rules/chapter/400 or /clubs/show/nyfa redirects
-// before a parameter route below could capture it.
+// Old footbag.org addresses: the cited list, then the old sections. Registered
+// first so an old address such as /rules/chapter/400 or /clubs/show/nyfa
+// redirects before a parameter route below could capture it.
 publicRouter.get([...LEGACY_REDIRECT_PATHS], homeController.legacyRedirect);
+publicRouter.get([...LEGACY_SECTION_PATTERNS], homeController.legacyRedirect);
 publicRouter.get('/',      homeController.home);
 // Login-gated hop to the archive landing page, or to a specific archive page
 // named by ?to=, for deployments where the archive edge cannot share the

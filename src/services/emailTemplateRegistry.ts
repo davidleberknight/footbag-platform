@@ -413,6 +413,11 @@ const SHAPERS = {
     oldestOutstandingAgeDays: number | null;
     needsAttentionLines: string;
     forTheRecordLines: string;
+    /** The day of the nightly run these figures come from, or null before any
+     *  has completed. */
+    lastRunDate: string | null;
+    /** The nightly run has gone longer than its schedule allows. */
+    isRunOverdue: boolean;
     /** What the last nightly pass compared and set aside, or null before any
      *  pass has run. */
     comparisonLine: string | null;
@@ -436,15 +441,24 @@ const SHAPERS = {
         || 'No donation during this period carried a comment.',
       totalsBlock: p.totalsLines ?? 'No nightly report has been kept yet.',
       reportsUrl: p.reportsUrl,
-      countPhrase: p.outstandingCount === 0
+      // Dated by the run, so two summaries of one stale run read as the same.
+      countPhrase: (p.outstandingCount === 0
         ? 'nothing outstanding'
-        : `${p.outstandingCount} outstanding discrepanc${p.outstandingCount === 1 ? 'y' : 'ies'}`,
+        : `${p.outstandingCount} outstanding discrepanc${p.outstandingCount === 1 ? 'y' : 'ies'}`)
+        + (p.lastRunDate === null ? '' : `, run of ${p.lastRunDate}`),
       periodPhrase: p.periodDays === 1 ? 'day' : `${p.periodDays} days`,
       // The nil report is the whole point of sending on a clean period, so it
       // says plainly that the check ran and found nothing, never just an empty
-      // section a reader has to interpret.
+      // section a reader has to interpret. It says so only while the nightly run
+      // is current: with that run missed, nothing outstanding is not evidence
+      // that anything matched.
       headlinePhrase: p.outstandingCount === 0
-        ? 'Everything matched. Nothing needs a decision.'
+        ? p.lastRunDate === null
+          ? 'The nightly comparison has not completed yet, so nothing has been checked. Tell an administrator.'
+          : p.isRunOverdue
+            ? `The nightly comparison last completed on ${p.lastRunDate}, so these figures may be out of date. `
+              + 'Tell an administrator.'
+            : 'Everything matched. Nothing needs a decision.'
         : p.oldestOutstandingAgeDays === null || p.oldestOutstandingAgeDays === 0
           ? `${p.outstandingCount} item${p.outstandingCount === 1 ? '' : 's'} need a decision.`
           : `${p.outstandingCount} item${p.outstandingCount === 1 ? '' : 's'} need a decision. `

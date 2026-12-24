@@ -30,6 +30,8 @@
  *     over an unresolved discrepancy does not accumulate duplicates. The invoice
  *     is part of those references: several missed renewals on one subscription
  *     are separate discrepancies and each gets its own issue.
+ *   - A raised issue, its audit row and its work-queue item commit together, one
+ *     issue at a time, so a run cut short leaves no issue without its item.
  *   - A resolved discrepancy found again with its figures unchanged (amounts,
  *     currencies and statuses as recorded on the resolved issue) is a
  *     carried-forward reconciling item, not a new issue: the run lists it on its
@@ -59,8 +61,11 @@
  *     does, rather than guessing either way. Only the absent ones are read.
  *   - Two settled charges for two different invoices of the same recurring
  *     donation are successive billing periods, never a possible double
- *     payment, however close together they were billed. Charges on two
- *     different subscriptions, and one-time payments, are still asked about.
+ *     payment, however close together they were billed, and neither are two
+ *     registration fees for two different events. Charges on two different
+ *     subscriptions, and other one-time payments, are still asked about.
+ *   - A donation ended here that the provider still holds live is a status that
+ *     disagrees, not a subscription with no local record.
  *   - A record is left alone until it is older than the delivery grace period.
  *     A webhook and a ledger read do not land at the same instant, so judging a
  *     record seconds old reports two systems catching up as a disagreement.
@@ -75,7 +80,9 @@
  *     settled intent beside a row still reading pending, joined only by the
  *     correlation key this platform stamped on the intent. Finding the row by
  *     that key is not the same as the payment being recorded, and the two
- *     statuses are compared rather than assumed to agree.
+ *     statuses are compared rather than assumed to agree. That comparison is the
+ *     one issue a lost settlement raises; the row's missing intent is not
+ *     reported beside it.
  *   - A locally refunded payment whose provider intent still reads settled is
  *     agreement, not a mismatch: the provider records a reversal separately and
  *     never moves the original intent off succeeded.
@@ -88,8 +95,11 @@
  *     ledger nightly. The window reaches back to the last successful run when
  *     that is older than the configured span, so an outage longer than the span
  *     does not leave a period that no later run ever examines again; reaching
- *     back that way it starts the grace period before the last run, whose
- *     youngest records that run left for later. Refunds
+ *     back that way it starts the longer of the grace period and the unfinished
+ *     checkout's allowance before the last run, whose youngest records that run
+ *     left for later. Invoices reach back further, because the provider collects
+ *     a retried renewal on the original invoice, and the payment each one should
+ *     have is looked up by the invoice's id rather than in the window. Refunds
  *     are windowed by when they were issued, so a refund in the window whose
  *     payment was made before it looks that one payment up directly, under the
  *     same filters the windowed read applies.
@@ -151,7 +161,7 @@
  *     an email about it.
  *   - The periodic summary is a copy of the newest report: its gross totals by
  *     category and currency (live rows only) and its carried-forward items. It
- *     also lists every live donation of the period carrying a donor comment,
+ *     also lists every live donation paid in the period carrying a donor comment,
  *     with its date, amount, donor and comment, naming the donor only while
  *     their account stands. Text someone else wrote (a donor comment, a
  *     resolution note) is folded onto one line, so it cannot pass for a line of
@@ -161,13 +171,18 @@
  *     and keeps any date the administrator chose, so it reaches the whole record.
  *   - The All Payments totals apply the page's filters as well as its period,
  *     and count by the one definition every money figure uses: succeeded and
- *     refunded live rows, refunds netted, disputes not.
+ *     refunded live rows, refunds netted unless the bank rejected them, disputes
+ *     not.
  *   - The periodic summary is sent on its cadence whether or not there is
  *     anything in it. Silence on a clean period is safe for an operator, who
  *     has a scheduled-job health surface telling them the job still runs, and
  *     unsafe for the reader this report is written for, who has no such surface
  *     and cannot tell a quiet quarter from a job that died. The nil report is
- *     the liveness signal. It goes to the treasurer contact address, a fixed
+ *     the liveness signal, so it is dated by the nightly run it reports and does
+ *     not say everything matched when that run is overdue or none has completed.
+ *     It covers everything since the last summary that went out. One that cannot
+ *     be queued fails its run, which is tried again; one held back because the
+ *     address refuses mail succeeds and is recorded as not sent. It goes to the treasurer contact address, a fixed
  *     platform address with no application write path, so the person answerable
  *     for the money receives it whether or not they hold any platform account.
  *   - Fees, payouts and net proceeds are the provider's to report. The platform
@@ -183,11 +198,13 @@
  *     system_job_runs (the retained reports and the digest's send record).
  *   Reads for the digest: reconciliation_issues (open, and resolved within the
  *     period, joined to members for the resolver's name), system_job_runs
- *     (the last pass's report: what it compared, its totals and its
- *     carried-forward items), payments joined to members (the period's
- *     commented donations and their donors).
- *   Reads for the passes: reconciliation_issues (the latest resolved issue
- *     under a finding's dedup key, for carrying it forward).
+ *     (the last pass's report: when it ran, what it compared, its totals and its
+ *     carried-forward items; and when a digest last went out), payments joined
+ *     to members and payment_status_transitions (the commented donations paid in
+ *     the period and their donors).
+ *   Reads for the passes: payments, registrations (the event a fee is for),
+ *     recurring_donation_subscriptions, reconciliation_issues (the latest
+ *     resolved issue under a finding's dedup key, for carrying it forward).
  *
  * Side effects:
  *   - audit_entries append (issue raised, issue resolved)
@@ -228,7 +245,7 @@ import {
 import type { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import { logger } from '../config/logger';
-import { describeError } from '../lib/logRedaction';
+import { isJobOverdue } from '../lib/jobSchedule';
 import { config } from '../config/env';
 import { appendAuditEntry } from './auditService';
 import { readIntConfig } from './configReader';
@@ -238,6 +255,7 @@ import { cleanUserText } from '../lib/textSanitizer';
 import { describeCharge } from '../lib/money';
 import { emailService } from './emailService';
 import { workQueueService } from './workQueueService';
+import { runSqliteRead } from './sqliteRetry';
 import {
   getPaymentAdapter,
   type LedgerWindow,
@@ -334,6 +352,9 @@ interface LocalPaymentRow {
   recurring_subscription_id: string | null;
   created_at: string;
   provider_livemode: number | null;
+  /** The event whose registration this payment settles. Read by the windowed
+   *  listing only. */
+  event_id?: string | null;
 }
 
 interface LocalSubscriptionRow {
@@ -448,6 +469,10 @@ const RECONCILIATION_GRACE_DEFAULT_MINUTES = 30;
  *  compared. Using the grace window here instead reported every checkout a
  *  member walked away from half an hour ago, which is ordinary behaviour. */
 const STALE_CHECKOUT_MINUTES = 120;
+/** How far back invoices are listed. The provider retries a failed renewal for
+ *  up to two months and collects on the original invoice, so one paid today can
+ *  have been issued long before the ordinary window. */
+const INVOICE_WINDOW_DAYS = 62;
 const RECONCILIATION_EXPIRY_DEFAULT_DAYS = 90;
 const DIGEST_INTERVAL_DEFAULT_DAYS = 30;
 const RESOLUTION_NOTE_MAX_CHARS = 2000;
@@ -651,18 +676,22 @@ function mapProviderSubscriptionStatus(status: string): string | null {
  * happened in there, which is exactly the situation this service exists to
  * avoid.
  *
- * Reaching back to the last run, it starts the grace period earlier still. That
- * run left every record younger than the grace period for a later run to
- * judge, so a window starting exactly at it would skip whatever was created in
- * the grace period before it, and no run would ever examine those records.
+ * Reaching back to the last run, it starts earlier still. That run left every
+ * record younger than the grace period, and every unfinished checkout younger
+ * than its own longer allowance, for a later run to judge, so the window starts
+ * the longer of the two before it, or no run would ever examine those records.
  */
 export function reconciliationWindow(now: Date, previousRunAt: string | null = null): LedgerWindow {
   const days = readIntConfig('reconciliation_window_days', RECONCILIATION_WINDOW_DEFAULT_DAYS);
   const defaultStart = new Date(now.getTime() - days * DAY_MS).toISOString();
-  const createdAfter = previousRunAt !== null && previousRunAt < defaultStart
-    ? new Date(Date.parse(previousRunAt) - readGraceMinutes() * MINUTE_MS).toISOString()
-    : defaultStart;
-  return { createdAfter, createdBefore: now.toISOString() };
+  const leftMinutes = Math.max(readGraceMinutes(), STALE_CHECKOUT_MINUTES);
+  const leftSince = previousRunAt === null
+    ? defaultStart
+    : new Date(Date.parse(previousRunAt) - leftMinutes * MINUTE_MS).toISOString();
+  return {
+    createdAfter: leftSince < defaultStart ? leftSince : defaultStart,
+    createdBefore: now.toISOString(),
+  };
 }
 
 function readGraceMinutes(): number {
@@ -726,16 +755,22 @@ export const paymentReconciliationService = {
     // invoice that settled against a donation which has since ended still needs
     // a local payment row, and the active view cannot answer whether we know
     // that subscription at all.
-    const mirroredSubscriptionIds = new Set(
-      (subsDb.listAllStripeIds.all() as { stripe_subscription_id: string }[])
-        .map((r) => r.stripe_subscription_id),
+    const mirroredStatusById = new Map(
+      (subsDb.listAllStripeIds.all() as { stripe_subscription_id: string; status: string }[])
+        .map((r) => [r.stripe_subscription_id, r.status]),
     );
+
+    const invoicesFrom = new Date(now.getTime() - INVOICE_WINDOW_DAYS * DAY_MS).toISOString();
+    const invoiceWindow: LedgerWindow = {
+      ...window,
+      createdAfter: invoicesFrom < window.createdAfter ? invoicesFrom : window.createdAfter,
+    };
 
     const [providerIntents, listedSubscriptions, providerInvoices, providerRefunds] =
       await Promise.all([
         adapter.listPaymentIntents(window),
         adapter.listSubscriptions(),
-        adapter.listInvoices(window),
+        adapter.listInvoices(invoiceWindow),
         adapter.listRefunds(window),
       ]);
 
@@ -790,6 +825,13 @@ export const paymentReconciliationService = {
         .filter((id): id is string => id !== null),
     );
 
+    // A provider object can belong to a payment older than the window, so it is
+    // looked up on its own, under the same mode filter the windowed read gets.
+    const ifComparable = (row: unknown): LocalPaymentRow | undefined => {
+      const payment = row as LocalPaymentRow | undefined;
+      return payment && comparable(payment.provider_livemode) ? payment : undefined;
+    };
+
     const drafts: IssueDraft[] = [
       ...comparePayments(
         localPayments,
@@ -798,14 +840,11 @@ export const paymentReconciliationService = {
         graceCutoff,
         staleCheckoutCutoff,
       ),
-      ...compareSubscriptions(localSubscriptions, providerSubscriptions, graceCutoff),
-      ...compareInvoices(localPayments, providerInvoices, mirroredSubscriptionIds, graceCutoff),
-      ...compareRefunds(localPayments, providerRefunds, graceCutoff, (intentId) => {
-        const row = paymentsDb.findForReconciliationByIntentId.get(intentId) as
-          | LocalPaymentRow
-          | undefined;
-        return row && comparable(row.provider_livemode) ? row : undefined;
-      }),
+      ...compareSubscriptions(localSubscriptions, providerSubscriptions, mirroredStatusById, graceCutoff),
+      ...compareInvoices(providerInvoices, mirroredStatusById, graceCutoff, (invoiceId) =>
+        ifComparable(paymentsDb.findByStripeInvoiceId.get(invoiceId))),
+      ...compareRefunds(localPayments, providerRefunds, graceCutoff, (intentId) =>
+        ifComparable(paymentsDb.findForReconciliationByIntentId.get(intentId))),
       ...flagDuplicateCharges(localPayments),
       ...flagUnresolvedCheckouts(staleIncomplete),
     ];
@@ -814,7 +853,10 @@ export const paymentReconciliationService = {
     const carriedForward: ReconciliationCarriedForwardItem[] = [];
     let duplicates = 0;
     for (const draft of drafts) {
-      const outcome = raiseIssueRow(draft, now);
+      // The issue, its audit row and its queue card land together. An issue left
+      // without its card would be skipped as already raised by every later run,
+      // so nobody would be told of it.
+      const outcome = transaction(() => raiseIssueRow(draft, now));
       if (outcome.kind === 'duplicate') {
         duplicates += 1;
         continue;
@@ -909,8 +951,9 @@ export const paymentReconciliationService = {
     const nowIso = now.toISOString();
     // The issue row, its queue twin, and the audit row commit together: the
     // queue card is a pointer to the issue, and a resolved issue with a still-open
-    // pointer (or the reverse) would send the next administrator in circles.
-    return transaction((): ResolveIssueResult => {
+    // pointer (or the reverse) would send the next administrator in circles. A
+    // database held by another writer is answered as try again, not as a fault.
+    return runSqliteRead('resolveReconciliationIssue', () => transaction((): ResolveIssueResult => {
       const res = issuesDb.resolveIssue.run(
         nowIso, input.adminMemberId, notes, issueExpiryFrom(now),
         nowIso, input.adminMemberId, input.issueId,
@@ -950,7 +993,7 @@ export const paymentReconciliationService = {
         metadata: {},
       });
       return { status: 'resolved' };
-    });
+    }));
   },
 
   /**
@@ -958,14 +1001,16 @@ export const paymentReconciliationService = {
    * `reconciliation_summary_interval_days`.
    *
    * Sent every cadence regardless of what it contains, including when there is
-   * nothing to report. That is a deliberate reversal of the earlier behaviour,
-   * which stayed silent on a clean period on the reasoning that an empty digest
-   * trains people to ignore it. That reasoning holds for an operator, who has a
-   * scheduled-job health surface telling them the job still runs. It does not
-   * hold for the reader this report is actually written for: the person
-   * answerable for the money has no such surface, so for them silence and
-   * "nothing arrived because the job died three months ago" look identical.
-   * The nil report IS the liveness signal, and it is one line long.
+   * nothing to report: the person answerable for the money has no scheduled-job
+   * health surface, so for them silence and "nothing arrived because the job
+   * died three months ago" look identical. The nil report IS the liveness
+   * signal, and it is one line long. It is dated by the nightly run it reports,
+   * and says so in place of "everything matched" when that run is overdue or
+   * none has completed, so a dead nightly run never reads as clean books.
+   *
+   * It covers everything since the last summary that went out, however long ago
+   * that was, so nothing falls between two of them; the first covers one
+   * interval.
    *
    * Carries recently resolved issues alongside the open ones, naming who
    * resolved each and when. That is what the requirement asks for, and it is
@@ -977,9 +1022,10 @@ export const paymentReconciliationService = {
    * has been waiting longest is at the top, and a clear split between what
    * needs attention and what is merely for the record.
    *
-   * Goes to its own mailing list rather than to the admin alert stream, so the
-   * treasurer receives this and not the flagged-media and security traffic.
-   * Best-effort per recipient, so one bad address never aborts the batch.
+   * Goes to the treasurer contact address rather than to the admin alert stream,
+   * so the treasurer receives this and not the flagged-media and security
+   * traffic. One that cannot be queued throws, so the run fails and is tried
+   * again rather than counting as the period's summary.
    */
   sendReconciliationDigest(opts: { now?: Date } = {}): {
     recipient: string;
@@ -992,7 +1038,8 @@ export const paymentReconciliationService = {
       'reconciliation_summary_interval_days',
       DIGEST_INTERVAL_DEFAULT_DAYS,
     );
-    const since = new Date(now.getTime() - intervalDays * DAY_MS).toISOString();
+    const since = lastDigestSentAt()
+      ?? new Date(now.getTime() - intervalDays * DAY_MS).toISOString();
 
     const outstanding = issuesDb.listOutstandingOldestFirst.all() as IssueRow[];
     const resolved = issuesDb.listResolvedSince.all(since) as Array<
@@ -1005,49 +1052,46 @@ export const paymentReconciliationService = {
     ) as CommentedDonationRow[];
 
     const oldest = outstanding[0];
-    const lastRun = lastReconciliationReport();
+    const lastRun = lastReconciliationRun();
+    const report = lastRun?.report ?? null;
 
     // One copy, to the treasurer contact. A send that is suppressed (the
-    // address has bounced) is said at warn; one that could not be queued is an
-    // error, because the report's arrival is the sign this job is alive.
-    let sent = 0;
-    try {
-      const result = emailService.send({
-        template: 'reconciliation_digest',
-        params: {
-          outstandingCount: outstanding.length,
-          resolvedCount: resolved.length,
-          periodDays: intervalDays,
-          oldestOutstandingAgeDays: oldest ? ageInDays(oldest.created_at, now) : null,
-          needsAttentionLines: digestLines(outstanding, now),
-          forTheRecordLines: resolvedDigestLines(resolved),
-          comparisonLine: comparisonLineFor(lastRun),
-          donationCommentLines: donationCommentDigestLines(commentedDonations),
-          totalsLines: lastRun === null ? null : totalsDigestLines(lastRun),
-          carriedForwardLines: lastRun === null ? '' : carriedForwardDigestLines(lastRun.carriedForward),
-          reviewUrl: `${config.publicBaseUrl}/admin/payments/reconciliation`,
-          reportsUrl: `${config.publicBaseUrl}/admin/payments/reports`,
-        },
-        recipientEmail: TREASURER_CONTACT_EMAIL,
-        recipientMemberId: null,
-        idempotencyKey: reconciliationDigestIdempotencyKey(now),
-      });
-      if (result.status === 'suppressed') {
-        logger.warn('reconciliation digest suppressed: the treasurer address is not deliverable', {
-          recipient: TREASURER_CONTACT_EMAIL,
-        });
-      } else {
-        sent = 1;
-      }
-    } catch (err) {
-      logger.error('reconciliation digest enqueue failed', {
-        ...describeError(err),
+    // address has bounced) is said at warn and recorded as not sent.
+    const result = emailService.send({
+      template: 'reconciliation_digest',
+      params: {
+        outstandingCount: outstanding.length,
+        resolvedCount: resolved.length,
+        periodDays: Math.max(1, Math.round((now.getTime() - Date.parse(since)) / DAY_MS)),
+        oldestOutstandingAgeDays: oldest ? ageInDays(oldest.created_at, now) : null,
+        needsAttentionLines: digestLines(outstanding, now),
+        forTheRecordLines: resolvedDigestLines(resolved),
+        lastRunDate: lastRun?.finishedAt.slice(0, 10) ?? null,
+        isRunOverdue: lastRun !== null && isJobOverdue(
+          { name: RECONCILIATION_JOB_NAME, cadence: { kind: 'daily' } },
+          { lastSuccessAt: lastRun.finishedAt, lastStartedAt: null },
+          now,
+          null,
+        ),
+        comparisonLine: comparisonLineFor(report),
+        donationCommentLines: donationCommentDigestLines(commentedDonations),
+        totalsLines: report === null ? null : totalsDigestLines(report),
+        carriedForwardLines: report === null ? '' : carriedForwardDigestLines(report.carriedForward),
+        reviewUrl: `${config.publicBaseUrl}/admin/payments/reconciliation`,
+        reportsUrl: `${config.publicBaseUrl}/admin/payments/reports`,
+      },
+      recipientEmail: TREASURER_CONTACT_EMAIL,
+      recipientMemberId: null,
+      idempotencyKey: reconciliationDigestIdempotencyKey(now),
+    });
+    if (result.status === 'suppressed') {
+      logger.warn('reconciliation digest suppressed: the treasurer address is not deliverable', {
         recipient: TREASURER_CONTACT_EMAIL,
       });
     }
     return {
       recipient: TREASURER_CONTACT_EMAIL,
-      sent,
+      sent: result.status === 'suppressed' ? 0 : 1,
       outstanding: outstanding.length,
       resolved: resolved.length,
     };
@@ -1186,7 +1230,11 @@ export const paymentReconciliationService = {
           eventId: q.eventId ?? '',
           sort: activeSort,
         },
-        typeOptions: [...PAYMENT_TYPE_OPTIONS],
+        typeOptions: PAYMENT_TYPE_OPTIONS.map((type) => ({
+          value: type,
+          label: PAYMENT_TYPE_LABELS[type],
+          isSelected: type === q.paymentType,
+        })),
         statusOptions: [...PAYMENT_STATUS_OPTIONS],
         eventOptions: listAdminPaymentEventOptions().map((e) => ({
           id: String(e.event_id),
@@ -1318,8 +1366,9 @@ export const paymentReconciliationService = {
       },
       content: {
         run: row,
-        isFailed: run.status !== 'succeeded',
-        failureText: run.last_error ?? (run.status === 'succeeded' ? null : 'The run did not finish.'),
+        isFailed: row.isFailed,
+        isRunning: run.status === 'running',
+        failureText: row.isFailed ? run.last_error ?? 'The run did not finish.' : null,
         report: report === null ? null : {
           windowLabel: `${report.windowStart.slice(0, 10)} to ${report.windowEnd.slice(0, 10)}`,
           modeLabel: modeComparedLabel(report.modeCompared),
@@ -1391,7 +1440,13 @@ export const paymentReconciliationService = {
     const oldestFirst = q.sort === 'oldest';
     const total = countReconciliationIssues(dbStatus);
     const offset = (page - 1) * ADMIN_PAGE_SIZE;
-    const rows = queryReconciliationIssues(dbStatus, ADMIN_PAGE_SIZE, offset, oldestFirst);
+    const listed = queryReconciliationIssues(dbStatus, ADMIN_PAGE_SIZE, offset, oldestFirst);
+    // A refused note comes back on its own issue, which may sit on another page
+    // of the queue: shown first then, beside the page as listed and counted.
+    const refused = q.submittedIssueId && !listed.some((r) => r.id === q.submittedIssueId)
+      ? (issuesDb.findByIdWithResolver.get(q.submittedIssueId) as Record<string, unknown> | undefined)
+      : undefined;
+    const rows = refused ? [refused, ...listed] : listed;
     const totalPages = Math.max(1, Math.ceil(total / ADMIN_PAGE_SIZE));
     const now = q.now ?? new Date();
     const oldestAt = oldestOutstandingReconciliationIssueAt();
@@ -1439,7 +1494,7 @@ export const paymentReconciliationService = {
               : null,
         })),
         hasRows: rows.length > 0,
-        resultSummary: summaryLine(total, offset, rows.length, 'issue'),
+        resultSummary: summaryLine(total, offset, listed.length, 'issue'),
         prevPageHref: page > 1 ? issuesHrefFor(requested, page - 1, q.sort) : null,
         nextPageHref: page < totalPages ? issuesHrefFor(requested, page + 1, q.sort) : null,
         statusFilter: requested,
@@ -1450,7 +1505,7 @@ export const paymentReconciliationService = {
         activeSort: oldestFirst ? 'oldest' : 'newest',
         toggleSortHref: issuesHrefFor(requested, 1, oldestFirst ? 'newest' : 'oldest'),
         toggleSortLabel: oldestFirst ? 'Show newest first' : 'Show oldest first',
-        lastRunLine: comparisonLineFor(lastReconciliationReport()),
+        lastRunLine: comparisonLineFor(lastReconciliationRun()?.report ?? null),
         reportsHref: '/admin/payments/reports',
         // Led with rather than buried, because an issue nobody has answered for
         // months is invisible on a newest-first list: it sits on the last page,
@@ -1574,7 +1629,7 @@ export interface AdminPaymentsContent {
   sortHeaders: AdminPaymentSortHeader[];
   activeSort: string;
   filters: Required<Omit<AdminPaymentQuery, 'page'>>;
-  typeOptions: string[];
+  typeOptions: Array<{ value: string; label: string; isSelected: boolean }>;
   statusOptions: string[];
   eventOptions: AdminPaymentEventOption[];
   reconciliationHref: string;
@@ -1739,8 +1794,10 @@ export interface AdminReportRowViewModel {
   statusLabel: string;
   isFailed: boolean;
   modeLabel: string;
-  issuesRaised: number;
-  outstandingAfterRun: number | null;
+  /** The three figures of a run's report, or a dash for a run that left none:
+   *  a zero there would read as a run that found nothing. */
+  raisedLabel: string;
+  outstandingLabel: string;
   setAsideLabel: string;
 }
 
@@ -1775,6 +1832,7 @@ export interface AdminReportIssueViewModel {
 export interface AdminReportContent {
   run: AdminReportRowViewModel;
   isFailed: boolean;
+  isRunning: boolean;
   failureText: string | null;
   report: {
     windowLabel: string;
@@ -1876,11 +1934,18 @@ function comparisonLineFor(report: ReconciliationRunResult | null): string | nul
   return `The last nightly pass compared ${mode}; ${setAside}.`;
 }
 
-function lastReconciliationReport(): ReconciliationRunResult | null {
+function lastReconciliationRun(): { finishedAt: string; report: ReconciliationRunResult } | null {
   const run = systemJobRuns.lastSucceededRun.get(RECONCILIATION_JOB_NAME) as
-    | { details_json: string }
+    | { finished_at: string; details_json: string }
     | undefined;
-  return run ? reportFrom(run.details_json) : null;
+  return run ? { finishedAt: run.finished_at, report: reportFrom(run.details_json) } : null;
+}
+
+/** When the digest last went out, or null when none has. A run that found the
+ *  treasurer address refusing mail sent nothing and does not count. */
+function lastDigestSentAt(): string | null {
+  const run = systemJobRuns.lastSentRun.get(DIGEST_JOB_NAME) as { started_at: string } | undefined;
+  return run?.started_at ?? null;
 }
 
 function reportRowFrom(run: JobRunRow): AdminReportRowViewModel {
@@ -1897,8 +1962,8 @@ function reportRowFrom(run: JobRunRow): AdminReportRowViewModel {
         : 'Failed',
     isFailed: run.status !== 'succeeded' && run.status !== 'running',
     modeLabel: report ? modeComparedLabel(report.modeCompared) : '--',
-    issuesRaised: report ? report.issuesRaised : 0,
-    outstandingAfterRun: report ? report.outstandingAfterRun : null,
+    raisedLabel: report ? String(report.issuesRaised) : '--',
+    outstandingLabel: report ? String(report.outstandingAfterRun) : '--',
     setAsideLabel: report ? String(setAside) : '--',
   };
 }
@@ -1913,7 +1978,9 @@ function reportIssueRowFrom(issue: ReconciliationReportIssue): AdminReportIssueV
 }
 
 /** When the digest last went out and when the next one is due, from the
- *  digest job's own run record and the configured cadence. */
+ *  digest job's own run records and the configured cadence. The next one is
+ *  counted from the last run that succeeded, sent or not, as the scheduler
+ *  counts it. */
 function digestStatusFor(now: Date): AdminDigestStatusViewModel {
   const intervalDays = readIntConfig(
     'reconciliation_summary_interval_days',
@@ -1922,18 +1989,17 @@ function digestStatusFor(now: Date): AdminDigestStatusViewModel {
   const last = systemJobRuns.lastSuccessAt.get(DIGEST_JOB_NAME) as
     | { last_success: string | null }
     | undefined;
-  const lastSent = last?.last_success ?? null;
-  const nextDue = lastSent === null
-    ? 'on the next daily pass'
-    : dateDisplay(new Date(Date.parse(lastSent) + intervalDays * DAY_MS).toISOString());
+  const lastRan = last?.last_success ?? null;
+  const nextDueMs = lastRan === null ? null : Date.parse(lastRan) + intervalDays * DAY_MS;
+  const lastSent = lastDigestSentAt();
   return {
     recipientAddress: TREASURER_CONTACT_EMAIL,
     cadenceDays: intervalDays,
     hasEverSent: lastSent !== null,
     lastSentDisplay: lastSent === null ? null : dateDisplay(lastSent),
-    nextDueDisplay: lastSent !== null && Date.parse(lastSent) + intervalDays * DAY_MS <= now.getTime()
-      ? 'on the next daily pass'
-      : nextDue,
+    nextDueDisplay: nextDueMs === null || nextDueMs <= now.getTime()
+      ? 'on the next scheduled run'
+      : dateDisplay(new Date(nextDueMs).toISOString()),
   };
 }
 
@@ -2015,7 +2081,7 @@ function resolvedDigestLines(
 
 interface CommentedDonationRow {
   id: string;
-  created_at: string;
+  paid_at: string;
   amount_cents: number;
   currency: string;
   donation_note: string;
@@ -2030,12 +2096,12 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-/** One line per commented gift of the period, oldest first, so a purpose a
+/** One line per commented gift paid in the period, oldest first, so a purpose a
  *  donor named reaches the treasurer. A donor whose account no longer stands
  *  is not named; the comment, which is the gift's own meaning, still is. */
 function donationCommentDigestLines(rows: CommentedDonationRow[]): string {
   return rows.map((row) => [
-    row.created_at.slice(0, 10),
+    row.paid_at.slice(0, 10),
     formatAmount(row.amount_cents, row.currency),
     row.donor_name ?? 'a donor whose account has since been removed',
     `"${oneLine(row.donation_note)}"`,
@@ -2091,7 +2157,10 @@ export interface PeriodTotalRow {
  * the provider reports a cumulative refunded amount per charge: a partial
  * refund followed by a full one describes overlapping money, and adding the two
  * rows would overstate what went back. A full refund returns the whole payment,
- * so it wins over any partial figure recorded earlier. A dispute is not netted:
+ * so it wins over any partial figure recorded earlier. A refund the bank
+ * rejected came back to the organization, so it is taken off again, in the order
+ * the events happened so that one sent afresh counts as returned; the provider
+ * can report one rejection twice, and it is taken off once. A dispute is not netted:
  * contested money may yet come back, and every surface that shows these totals
  * says so.
  *
@@ -2107,13 +2176,23 @@ export function periodTotals(
   const refundFacts = queryPeriodRefundFacts(fromIso, toIso, filters);
 
   const refundedByPayment = new Map<string, { key: string; cents: number }>();
+  const rejectedRefundIds = new Set<string>();
   for (const fact of refundFacts) {
     const key = `${fact.payment_type}|${fact.currency.toUpperCase()}`;
-    const cents = fact.action_type === 'payment.refunded'
-      ? fact.amount_cents
-      : fact.refunded_amount_cents ?? 0;
-    const held = refundedByPayment.get(fact.id);
-    if (!held || cents > held.cents) refundedByPayment.set(fact.id, { key, cents });
+    const held = refundedByPayment.get(fact.id)?.cents ?? 0;
+    let cents: number;
+    if (fact.action_type === 'payment.refund_not_returned') {
+      if (fact.rejected_refund_id !== null) {
+        if (rejectedRefundIds.has(fact.rejected_refund_id)) continue;
+        rejectedRefundIds.add(fact.rejected_refund_id);
+      }
+      cents = Math.max(0, held - (fact.rejected_amount_cents ?? 0));
+    } else {
+      cents = Math.max(held, fact.action_type === 'payment.refunded'
+        ? fact.amount_cents
+        : fact.refunded_amount_cents ?? 0);
+    }
+    refundedByPayment.set(fact.id, { key, cents });
   }
   const refundedByKey = new Map<string, number>();
   for (const { key, cents } of refundedByPayment.values()) {
@@ -2167,7 +2246,6 @@ export function periodTotalsExclusionLine(
 const MONEY_EVENT_LABELS: Record<string, string> = {
   'payment.refunded': 'Refunded in full',
   'payment.partially_refunded': 'Partially refunded',
-  'payment.canceled': 'Canceled',
   'payment.dispute_opened': 'Disputed by the cardholder',
   'payment.dispute_updated': 'Dispute evidence updated',
   'payment.dispute_closed': 'Dispute closed',
@@ -2373,14 +2451,31 @@ function issuesHrefFor(status: string, page: number, sort?: string): string {
   return qs ? `/admin/payments/reconciliation?${qs}` : '/admin/payments/reconciliation';
 }
 
+/** The currency field each stored amount is stated in. */
+const DETAIL_AMOUNT_CURRENCY: Record<string, string> = {
+  amount_cents: 'currency',
+  refunded_cents: 'currency',
+  local_amount_cents: 'local_currency',
+  provider_amount_cents: 'provider_currency',
+};
+
 /** Renders the stored discrepancy detail as plain readable lines, so an
- *  administrator sees what disagrees without decoding raw JSON. */
+ *  administrator sees what disagrees without decoding raw JSON. An amount is
+ *  stated once, with its currency; the stored figures are untouched. */
 function detailLines(detailsJson: string): string[] {
   try {
     const parsed = JSON.parse(detailsJson) as Record<string, unknown>;
-    return Object.entries(parsed).map(
-      ([key, value]) => `${key.replace(/_/g, ' ')}: ${value === null ? 'none' : String(value)}`,
-    );
+    const stated = new Set<string>();
+    const lines = Object.entries(parsed).map(([key, value]) => {
+      const currencyKey = DETAIL_AMOUNT_CURRENCY[key];
+      const currency = currencyKey ? parsed[currencyKey] : undefined;
+      if (typeof value === 'number' && typeof currency === 'string' && currency !== '') {
+        stated.add(currencyKey);
+        return { key, line: `${key.replace(/_cents$/, '').replace(/_/g, ' ')}: ${formatAmount(value, currency)}` };
+      }
+      return { key, line: `${key.replace(/_/g, ' ')}: ${value === null ? 'none' : String(value)}` };
+    });
+    return lines.filter(({ key }) => !stated.has(key)).map(({ line }) => line);
   } catch {
     return ['The stored detail for this issue could not be read.'];
   }
@@ -2427,6 +2522,11 @@ function comparePayments(
   const drafts: IssueDraft[] = [];
   const providerById = new Map(provider.map((p) => [p.id, p]));
   const matchedProviderIds = new Set<string>();
+  const settledPlatformIds = new Set(
+    provider
+      .filter((p) => PROVIDER_SETTLED_INTENT_STATUSES.has(p.status))
+      .map((p) => p.platformPaymentId),
+  );
 
   // Subscription charges are settled by invoice, not by a checkout intent, so
   // they are compared in the invoice pass instead of here.
@@ -2442,17 +2542,18 @@ function comparePayments(
     // the buyer pays and its id reaches the row only on the settlement event,
     // so a row still in this state long after the provider's session expired is
     // one of two things: a checkout nobody completed, or a payment that settled
-    // and whose delivery was lost. Those are indistinguishable from here and
-    // the second one is money, so the pass says so rather than choosing. The
-    // reverse pass below catches the settled case whenever the intent is inside
-    // the window; this catches it when the intent is older than the window and
-    // there is nothing left to compare against.
+    // and whose delivery was lost. The reverse pass below reports the settled
+    // case, truthfully, whenever the intent is inside the window, so a row whose
+    // settled intent is there is left to it: one lost delivery is one issue.
+    // With no such intent the two are indistinguishable from here and the second
+    // one is money, so the pass says so rather than choosing.
     if (!intentId) {
       // A canceled or failed row with no intent is a checkout that ended
       // without the buyer paying, the ordinary end of an expired or released
       // session: the provider never minted an intent because no money moved.
       // It is terminal and there is nothing to compare.
       if (TERMINAL_UNPAID_STATUSES.has(payment.status)) continue;
+      if (payment.status === 'pending' && settledPlatformIds.has(payment.id)) continue;
       const staleUnresolved =
         payment.status === 'pending' && payment.created_at < staleCheckoutCutoff;
       if ((payment.status !== 'pending' || staleUnresolved) && !withinGrace) {
@@ -2668,7 +2769,6 @@ function flagUnresolvedCheckouts(stale: LocalSubscriptionRow[]): IssueDraft[] {
   }));
 }
 
-/** Pass 2a: local subscriptions against provider subscriptions. */
 /**
  * Refunds the provider recorded against payments this platform still shows as
  * settled.
@@ -2754,9 +2854,12 @@ function compareRefunds(
   return drafts;
 }
 
+/** Pass 2a: live local subscriptions against provider subscriptions. */
 function compareSubscriptions(
   local: LocalSubscriptionRow[],
   provider: StripeSubscriptionSummary[],
+  /** The local status of every subscription ever mirrored, ended ones too. */
+  mirroredStatusById: Map<string, string>,
   graceCutoff: string,
 ): IssueDraft[] {
   const drafts: IssueDraft[] = [];
@@ -2807,10 +2910,29 @@ function compareSubscriptions(
     if (localByStripeId.has(remote.id)) continue;
     // Only a live provider subscription is expected to have a local mirror; one
     // the provider has already ended is history, not a gap.
-    if (mapProviderSubscriptionStatus(remote.status) === 'canceled') continue;
+    const mapped = mapProviderSubscriptionStatus(remote.status);
+    if (mapped === 'canceled') continue;
     // One created moments ago may still be waiting on the event that writes
     // its local mirror.
     if (remote.createdAt >= graceCutoff) continue;
+    // Held here but ended: the two sides disagree about whether it is over,
+    // and the provider is still billing the donor.
+    const endedStatus = mirroredStatusById.get(remote.id);
+    if (endedStatus === 'canceled') {
+      drafts.push({
+        issueType: 'subscription_status_mismatch',
+        paymentId: null,
+        stripePaymentIntentId: null,
+        stripeSubscriptionId: remote.id,
+        stripeInvoiceId: null,
+        details: {
+          local_status: endedStatus,
+          provider_status: remote.status,
+          provider_status_as_local: mapped,
+        },
+      });
+      continue;
+    }
     drafts.push({
       issueType: 'provider_subscription_missing_locally',
       paymentId: null,
@@ -2831,29 +2953,24 @@ function compareSubscriptions(
 
 /** Pass 2b: provider invoices against the local per-cycle charge rows. Invoices
  *  newer than `graceCutoff` are left for a later run, since the webhook that
- *  records the charge may still be in flight. */
+ *  records the charge may still be in flight. The charge is looked up by its
+ *  invoice through `findRecorded`, because invoices are listed further back than
+ *  the local payments the run loads. */
 function compareInvoices(
-  localPayments: LocalPaymentRow[],
   providerInvoices: StripeInvoiceSummary[],
-  knownSubscriptionIds: Set<string>,
+  mirroredStatusById: Map<string, string>,
   graceCutoff: string,
+  findRecorded: (invoiceId: string) => LocalPaymentRow | undefined,
 ): IssueDraft[] {
   const drafts: IssueDraft[] = [];
-  // By invoice id rather than as a bare set of ids, so a recorded renewal can be
-  // compared rather than only counted. The requirement makes amount AND currency
-  // a discrepancy for one-time payments, and a renewal is money in exactly the
-  // same sense; checking only that a row exists would pass a renewal booked for
-  // the wrong sum, or in a currency the money never moved in, as reconciled.
-  const recordedByInvoiceId = new Map(
-    localPayments
-      .filter((p): p is LocalPaymentRow & { stripe_invoice_id: string } =>
-        p.stripe_invoice_id !== null)
-      .map((p) => [p.stripe_invoice_id, p]),
-  );
 
   for (const invoice of providerInvoices) {
     if (invoice.status !== 'paid') continue;
-    const recorded = recordedByInvoiceId.get(invoice.id);
+    const recorded = findRecorded(invoice.id);
+    // The requirement makes amount AND currency a discrepancy for one-time
+    // payments, and a renewal is money in exactly the same sense; checking only
+    // that a row exists would pass a renewal booked for the wrong sum, or in a
+    // currency the money never moved in, as reconciled.
     if (recorded) {
       if (invoice.createdAt >= graceCutoff) continue;
       const amountDiffers = recorded.amount_cents !== invoice.amountPaidCents;
@@ -2886,7 +3003,7 @@ function compareInvoices(
     // An invoice against a subscription the platform never mirrored is already
     // reported by the subscription pass; reporting it again here would put two
     // issues in front of an administrator for one underlying problem.
-    if (invoice.subscriptionId && !knownSubscriptionIds.has(invoice.subscriptionId)) continue;
+    if (invoice.subscriptionId && !mirroredStatusById.has(invoice.subscriptionId)) continue;
     drafts.push({
       issueType: 'invoice_charge_missing_locally',
       paymentId: null,
@@ -2952,6 +3069,8 @@ function flagDuplicateCharges(local: LocalPaymentRow[]): IssueDraft[] {
         && later.stripe_invoice_id !== null
         && later.stripe_invoice_id !== earlier.stripe_invoice_id
       ) continue;
+      // Fees for two different events are two purposes.
+      if (earlier.event_id && later.event_id && earlier.event_id !== later.event_id) continue;
       const apartMs = Date.parse(later.created_at) - Date.parse(earlier.created_at);
       if (Number.isNaN(apartMs) || apartMs > DUPLICATE_CHARGE_WINDOW_MINUTES * MINUTE_MS) continue;
       drafts.push({

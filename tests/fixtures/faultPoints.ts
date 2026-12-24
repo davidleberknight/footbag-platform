@@ -101,8 +101,8 @@ export const ADAPTER_SITES: AdapterSite[] = [
     status: { pending: 'reads provider records and then writes discrepancy rows and the run record; a fault between them is not yet injected' },
   },
   {
-    file: 'src/services/paymentsHealthService.ts', getter: 'getPaymentAdapter', operation: 'loadedCredentialMode',
-    status: { noWriteAfter: 'reports which credential mode the adapter loaded; no call leaves the process' },
+    file: 'src/services/paymentsHealthService.ts', getter: 'getPaymentAdapter', operation: 'readRunningMode',
+    status: { noWriteAfter: 'reports which credential mode the adapter holds, loading the key from the secret store when nothing has yet; nothing is written' },
   },
 
   // ── Mail and notification feeds ───────────────────────────────────────────

@@ -37,10 +37,10 @@ export const homeController = {
     }
   },
 
-  // An old footbag.org address that outside pages still cite answers a
-  // permanent redirect to the page carrying the same content. The target comes
-  // from the fixed list, never from request input; an address the list does not
-  // hold falls through to the standard 404.
+  // An old footbag.org address answers a permanent redirect to the page carrying
+  // the same content, or to the section that replaced it. The target is a fixed
+  // path, never built from request input; an address with no target falls
+  // through to the standard 404.
   legacyRedirect(req: Request, res: Response, next: NextFunction): void {
     const target = legacyRedirectTarget(req.path);
     if (!target) {

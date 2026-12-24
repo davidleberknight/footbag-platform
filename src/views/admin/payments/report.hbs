@@ -14,7 +14,10 @@
 
     {{#if content.isFailed}}
       <div class="notice-card notice-card--warn">This run did not complete: {{content.failureText}}</div>
-      <p>No comparison was recorded for this run. The next daily pass produces the next report.</p>
+      <p>No comparison was recorded for this run. A failed run is tried again about an hour after it started, and each later run leaves its own report.</p>
+    {{/if}}
+    {{#if content.isRunning}}
+      <p>This run is still going. Its report appears here when it finishes.</p>
     {{/if}}
 
     {{#if content.report}}
@@ -103,9 +106,10 @@
       {{/if}}
 
       <div class="section-heading mt-8">
-        <h2>Totals for the Window</h2>
+        <h2 id="window-totals">Totals for the Window</h2>
       </div>
       {{#if content.report.hasTotals}}
+        <div class="records-table-wrap" tabindex="0" role="region" aria-labelledby="window-totals">
         <table class="data-table">
           <thead>
             <tr>
@@ -130,6 +134,7 @@
             {{/each}}
           </tbody>
         </table>
+        </div>
         <p class="fs-sm">Disputed charges are not deducted from these figures.</p>
       {{else}}
         <p>No real money settled in this window.</p>

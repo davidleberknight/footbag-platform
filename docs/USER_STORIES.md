@@ -4022,7 +4022,7 @@ Success Criteria:
   - **Delete** — the row is removed outright, used where the row *is* the personal data or has outlived its record value: the outbound-copy retention period, which removes a delivered message together with its recipient address and rendered body, and the audit log retention period, which removes audit rows older than the period (never less than seven years) through SYS_Purge_Audit_Entries. The per-send broadcast archive row, which names no recipient, is preserved indefinitely instead.
   - **Hold** — an archive obligation stating how long the record must be *kept*, never a deletion schedule and never a countdown: ballot retention. Nothing in the live database is trimmed by it. Ballot content is encrypted, and destroying IFPA vote records is a governance decision rather than a maintenance one. The stated window is what the archival tier must hold, and the screen presents it that way.
 - Admin can create a new dues schedule entry with: tier product (eg: Tier 1 IFPA Member), amount in US dollars, effectiveStartDate, and required reason (“official rule change”, “board decision”, etc.).
-- Only one schedule entry per tier product may be active for a given effectiveStartDate.
+- Only one schedule entry per tier product is active for a given effectiveStartDate: a newer entry for the same date takes over from the earlier one, and one dated today starts at once.
 - Price schedule changes are audit-logged with admin ID, old active price, new price, effectiveStartDate, reason, timestamp.
 - Past entries are immutable/read-only (no edit/delete); admins can only supersede by adding a new entry.
 

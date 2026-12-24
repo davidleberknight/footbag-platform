@@ -74,6 +74,18 @@
 #   - a whole-bucket sync of any kind: no --delete, no s3 sync;
 #   - push and rollback without a typed APPLY at a terminal, on any target.
 #
+# A named edit (--edit NAME, in place of --dest). The pages are kept in
+# ~/footbag-project-dev/private/archive-edits/NAME/<target>, so every mode takes
+# --target too. The pull first says what will be downloaded, from where, its full
+# path and when it is deleted, and downloads nothing without a typed yes; an
+# unfinished pull being resumed does not ask again. Once a push to production has
+# passed its edge proof, the pages of that edit are deleted from this computer
+# for both environments and the push reports a rollback needs are kept. Pages
+# are kept, and the run says why, while they hold a change that was not pushed,
+# their push was rolled back, or it was not proved at the edge. A staging push
+# keeps its pages until production has the edit. A push of an edit that was
+# rolled back is refused.
+#
 # Usage:
 #   scripts/archive-edit.sh pull     --target staging|production --prefix P --dest DIR
 #   scripts/archive-edit.sh pull     --target staging|production --keys FILE --dest DIR
@@ -81,6 +93,8 @@
 #   scripts/archive-edit.sh check    --dest DIR [--delete-list FILE]
 #   scripts/archive-edit.sh push     --target staging|production --dest DIR [--delete-list FILE]
 #   scripts/archive-edit.sh rollback --target staging|production --report FILE
+#   scripts/archive-edit.sh pull     --target staging|production --edit NAME --prefix P
+#   scripts/archive-edit.sh preview|check|push --target staging|production --edit NAME
 #
 # Flags:
 #   --target staging|production   Target environment (required for the modes
@@ -114,6 +128,10 @@ source "${SCRIPT_DIR}/lib/aws-profile.sh"
 # confirm_from_tty: the shared typed confirmation, read from the terminal.
 # shellcheck source=lib/host-env-remote.sh
 source "${SCRIPT_DIR}/lib/host-env-remote.sh"
+# shellcheck source=lib/dev-copy-attestation.sh
+source "${SCRIPT_DIR}/lib/dev-copy-attestation.sh"
+# shellcheck source=lib/project-folder.sh
+source "${SCRIPT_DIR}/lib/project-folder.sh"
 
 AWS_BIN="${FOOTBAG_AWS_BIN:-aws}"
 TF_BIN="${FOOTBAG_TERRAFORM_BIN:-terraform}"
@@ -146,6 +164,7 @@ PREFIX=""
 PREFIX_SET=0
 KEYS_FILE=""
 DEST=""
+EDIT=""
 DELETE_LIST=""
 REPORT=""
 PORT=8000
@@ -158,6 +177,7 @@ while [[ $# -gt 0 ]]; do
     --prefix) [[ $# -ge 2 ]] || { echo "ERROR: --prefix requires an argument" >&2; exit 2; }; PREFIX="$2"; PREFIX_SET=1; shift 2 ;;
     --keys) need_value "$@"; KEYS_FILE="$2"; shift 2 ;;
     --dest) need_value "$@"; DEST="$2"; shift 2 ;;
+    --edit) need_value "$@"; EDIT="$2"; shift 2 ;;
     --delete-list) need_value "$@"; DELETE_LIST="$2"; shift 2 ;;
     --report) need_value "$@"; REPORT="$2"; shift 2 ;;
     --port) need_value "$@"; PORT="$2"; shift 2 ;;
@@ -175,8 +195,24 @@ case "$MODE" in
       exit 2
     fi ;;
   *)
-    [[ -z "$TARGET_ENV" ]] || { echo "ERROR: ${MODE} reaches no environment and takes no --target" >&2; exit 2; } ;;
+    [[ -n "$EDIT" || -z "$TARGET_ENV" ]] || { echo "ERROR: ${MODE} reaches no environment and takes no --target" >&2; exit 2; } ;;
 esac
+if [[ -n "$EDIT" ]]; then
+  [[ "$MODE" != "rollback" ]] || { echo "ERROR: rollback takes --report, not --edit" >&2; exit 2; }
+  [[ -z "$DEST" ]] || { echo "ERROR: --edit and --dest each name the folder; give one" >&2; exit 2; }
+  if [[ "$TARGET_ENV" != "staging" && "$TARGET_ENV" != "production" ]]; then
+    echo "ERROR: --edit needs --target 'staging' or 'production'" >&2; exit 2
+  fi
+  case "$EDIT" in
+    # The other private folders' names, which the list of copies shows beside edits.
+    archive-edits|archive-copy|incidents|terraform-state)
+      echo "ERROR: --edit cannot be '${EDIT}', which names another private folder" >&2; exit 2 ;;
+  esac
+  [[ "$EDIT" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] \
+    || { echo "ERROR: --edit takes a short name of lowercase letters, digits, _ and -: ${EDIT}" >&2; exit 2; }
+  EDIT_DIR="$(project_private_root)/archive-edits/${EDIT}"
+  DEST="${EDIT_DIR}/${TARGET_ENV}"
+fi
 case "$MODE" in
   pull)
     [[ -n "$DEST" ]] || { echo "ERROR: pull needs --dest" >&2; exit 2; }
@@ -192,7 +228,11 @@ esac
 
 # The operator's paths are read against the directory they typed them in; the
 # rest of the run is anchored on the repository, whatever that directory was.
+[[ -z "$EDIT" ]] || project_private_no_links "$DEST" || exit 1
 for var in DEST KEYS_FILE DELETE_LIST REPORT SIGNING_KEY; do
+  # A named edit's folder is already absolute, and is compared with the private
+  # folder as spelled; the home directory itself may be reached through a link.
+  [[ "$var" != "DEST" || -z "$EDIT" ]] || continue
   [[ -n "${!var}" ]] && printf -v "$var" '%s' "$(realpath -m -- "${!var}")"
 done
 cd "$REPO_ROOT"
@@ -443,10 +483,22 @@ mode_pull() {
           && grep -qxF "selection=${selection}" "${STATE}/meta"; then
         resume=1
         echo "Resuming an unfinished pull of the same selection in ${DEST}."
+      elif [[ -n "$EDIT" ]]; then
+        cr_die "REFUSING: the edit ${EDIT} already has a folder for ${TARGET_ENV} (${DEST}); use another name, or delete it with scripts/private-copies.sh --delete ${EDIT}"
       else
         cr_die "REFUSING: ${DEST} is not empty; pull into an absent or empty directory"
       fi
     fi
+  fi
+  if [[ -n "$EDIT" && "$resume" -eq 0 ]]; then
+    local what="pages of the old footbag.org archive starting with ${PREFIX:-(any address)}."
+    [[ -z "$KEYS_FILE" ]] || what="$(grep -c '[^[:space:]]' "$KEYS_FILE" || [[ $? == 1 ]]) page(s) or file(s) of the old footbag.org archive."
+    dev_copy_attestation_require "pages of the Legacy Archive" \
+      || cr_die "no encrypted-disk attestation for this machine; nothing was downloaded"
+    project_private_consent "$what" "the ${TARGET_ENV} archive" "$DEST" \
+      "by this tool, after the change is live on production and checked." "$EDIT" \
+      || cr_die "not agreed; nothing was downloaded"
+    project_private_create "$DEST" || cr_die "could not create ${DEST}; nothing was downloaded"
   fi
   settle_identity
   read_bucket
@@ -757,7 +809,103 @@ invalidate_and_verify() {
   fi
 }
 
+# The end of a named edit. Once its production push is proved, the pages have no
+# further use here, so they go and only the push reports stay. The marker is
+# written before the first deletion, so an interrupted one is finished by the
+# next push rather than read as pages missing from the edit.
+delete_pages() {
+  local dir="$1" entry
+  : > "${dir}/state/deleting" || return 1
+  project_private_remove "${dir}/tree" || return 1
+  for entry in "${dir}"/state/*; do
+    case "${entry##*/}" in push-*.tsv|deleting) continue ;; esac
+    [[ -e "$entry" ]] || continue
+    project_private_remove "$entry" || return 1
+  done
+  project_private_remove "${dir}/state/deleting" || return 1
+  compgen -G "${dir}/state/push-*.tsv" > /dev/null || project_private_remove "$dir"
+}
+
+edit_rolled_back() { compgen -G "$1/state/push-*.rollback.tsv" > /dev/null; }
+
+# True when a push from this folder wrote something. A report is opened before
+# the first write, so one that lists no key is a push that changed nothing.
+edit_landed() {
+  local report
+  for report in "$1"/state/push-*.tsv; do
+    [[ -f "$report" && "$report" != *.rollback.tsv ]] || continue
+    if grep -q -v '^#' "$report"; then return 0; fi
+  done
+  return 1
+}
+
+# Why an edit's pages are still needed here; empty when they are not. A deletion
+# already begun was decided when nothing needed them.
+still_needed() {
+  local dir="$1" env="${1##*/}"
+  [[ ! -f "${dir}/state/deleting" ]] || return 0
+  if edit_rolled_back "$dir"; then
+    echo "its push was rolled back, so the archive does not hold this correction"
+  elif project_edit_unpushed "$dir"; then
+    echo "it holds a change that was not pushed"
+  elif [[ -s "${dir}/state/invalidation-pending.txt" ]]; then
+    echo "its push has not been proved at the edge; push it to ${env} again"
+  fi
+}
+
+# Deletes one environment's pages unless something still needs them, and says
+# which. Returns 1 when they stay.
+retire_pages() {
+  local dir="$1" why
+  why="$(still_needed "$dir")"
+  if [[ -n "$why" ]]; then
+    echo "Kept ${dir}: ${why}."
+    cr_unproved "the pages in ${dir} are gone (${why})"
+    return 1
+  fi
+  if ! delete_pages "$dir"; then
+    cr_error "the pages in ${dir} were not fully deleted; push again to finish, or delete them with scripts/private-copies.sh --delete ${EDIT}"
+    return 1
+  fi
+  echo "Deleted the downloaded pages in ${dir}; kept any push reports, which undo a change."
+  cr_proved "the pages in ${dir} are gone from this computer"
+}
+
+finish_edit() {
+  [[ -n "$EDIT" ]] || return 0
+  local production="${EDIT_DIR}/production" staging="${EDIT_DIR}/staging"
+  if [[ "$TARGET_ENV" == "staging" ]]; then
+    # Production is done when its push landed, still stands, and its pages went.
+    if [[ -f "${staging}/state/deleting" ]] \
+       || { [[ ! -d "${production}/tree" ]] && edit_landed "$production" && ! edit_rolled_back "$production"; }; then
+      retire_pages "$staging" || return 0
+    else
+      echo "Kept ${staging}, because the same edit still has to go to production."
+    fi
+    return 0
+  fi
+  local why
+  why="$(still_needed "$production")"
+  if [[ -z "$why" ]]; then
+    # Production's marker goes down before staging's pages do and comes off last,
+    # so an interrupt anywhere between is finished by the next production push.
+    : > "${production}/state/deleting" || { cr_error "could not start deleting ${production}; push again to finish"; return 0; }
+    if [[ -d "${staging}/tree" || -f "${staging}/state/deleting" ]]; then
+      retire_pages "$staging" || [[ $? == 1 ]]
+    fi
+  fi
+  retire_pages "$production" || return 0
+}
+
 mode_push() {
+  if [[ -n "$EDIT" && -f "${STATE}/deleting" ]]; then
+    echo "An earlier push of this edit was proved; finishing the deletion of its pages."
+    finish_edit
+    cr_finish
+  fi
+  if [[ -n "$EDIT" ]] && edit_rolled_back "$DEST"; then
+    cr_die "REFUSING: a push of this edit was rolled back, so these pages no longer match the archive; pull again under another name, and copy your correction from ${TREE}"
+  fi
   require_pulled
   [[ "$PULLED_TARGET" == "$TARGET_ENV" ]] \
     || cr_die "REFUSING: ${DEST} was pulled from ${PULLED_TARGET}, not ${TARGET_ENV}"
@@ -807,6 +955,9 @@ mode_push() {
     if [[ "${#earlier[@]}" -eq 0 ]]; then
       echo "Nothing to push: the tree matches the bucket as last pulled or pushed."
       cr_proved "the tree holds no change the bucket lacks"
+      # An earlier push from this folder landed and was proved, or its keys would
+      # still be pending above; only its last step was left to do.
+      if edit_landed "$DEST"; then finish_edit; fi
       cr_finish
     fi
     echo "Nothing to write: the tree matches the bucket as last pushed. An earlier push"
@@ -817,7 +968,10 @@ mode_push() {
       cr_die "Not confirmed; nothing was invalidated."
     fi
     invalidate_and_verify push "$retry"
-    [[ "$INVALIDATE_PROVED" -eq 1 ]] && rm -f -- "$PENDING_INVALIDATION"
+    if [[ "$INVALIDATE_PROVED" -eq 1 ]]; then
+      rm -f -- "$PENDING_INVALIDATION"
+      finish_edit
+    fi
     cr_proved "the tree holds no change the bucket lacks"
     cr_finish
   fi
@@ -914,6 +1068,7 @@ mode_push() {
   invalidate_and_verify push "$retry"
   [[ "$INVALIDATE_PROVED" -eq 1 ]] && rm -f -- "$PENDING_INVALIDATION"
   [[ "$stopped" -eq 0 ]] && cr_proved "every change was written conditionally and its new version recorded"
+  if [[ "$stopped" -eq 0 && "$INVALIDATE_PROVED" -eq 1 ]]; then finish_edit; fi
   cr_finish
 }
 

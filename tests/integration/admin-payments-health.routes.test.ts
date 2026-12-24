@@ -11,7 +11,7 @@
  * delivery, because the webhook endpoint is public and unauthenticated by
  * design; these cases pin that the counter increments in place.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 
@@ -24,6 +24,7 @@ import {
   insertStripeEvent,
   insertStripeWebhookFailure,
   insertAuditEntry,
+  insertSystemJobRun,
   createTestSessionJwt,
 } from '../fixtures/factories';
 
@@ -107,6 +108,7 @@ beforeEach(() => {
     db.prepare('DELETE FROM stripe_events').run();
     db.prepare('DELETE FROM payments').run();
     db.prepare('DELETE FROM reconciliation_issues').run();
+    db.prepare('DELETE FROM system_job_runs').run();
     db.prepare(`DELETE FROM system_config WHERE config_key IN ('system_health_window_hours','payments_paused')`).run();
   });
 });
@@ -273,7 +275,7 @@ describe('the read-only contract', () => {
       config_key: 'payments_paused', value_json: '1',
     }));
     const html = await healthPage();
-    expect(html).toContain('New purchases and donations are refused.');
+    expect(html).toContain('New membership purchases, donations and paid event registrations are refused.');
     expect(html).toContain('payments-pause script');
   });
 
@@ -309,6 +311,84 @@ describe('the declared mode below production', () => {
     expect(html).toMatch(
       /<td>Mode this deployment declares<\/td>\s*<td><span class="fw-600">Does not apply outside production<\/span><\/td>/,
     );
+  });
+});
+
+describe('the credential mode of a process that has not used its key', () => {
+  afterEach(async () => {
+    (await import('../../src/adapters/paymentAdapter')).resetPaymentAdapterForTests();
+  });
+
+  // An adapter as a restarted process holds it: the mode is unknown until
+  // something loads the key.
+  async function installUnloadedAdapter(load: () => 'live' | 'test'): Promise<void> {
+    const mod = await import('../../src/adapters/paymentAdapter');
+    let mode: 'live' | 'test' | 'unknown' = 'unknown';
+    mod.setPaymentAdapterForTests({
+      ...mod.createStubPaymentAdapter(),
+      loadedCredentialMode: () => mode,
+      resolveCredentialMode: async () => (mode = load()),
+    });
+  }
+
+  const RUNNING_MODE = /<td>Credential this process is running with<\/td>\s*<td>\s*<span class="fw-600">([^<]*)<\/span>/;
+
+  // Defect caught: just after an arming change restarts the site, the page
+  // cannot say which key it holds, so a half-applied change goes unseen.
+  it('loads the key to name its mode', async () => {
+    await installUnloadedAdapter(() => 'live');
+    expect(RUNNING_MODE.exec(await healthPage())?.[1]).toBe('Live');
+  });
+
+  // Defect caught: an unreadable key takes down the page an administrator
+  // opens to find out what is wrong, or the failure leaves no trace.
+  it('still renders, and logs the failure, when the key cannot be loaded', async () => {
+    await installUnloadedAdapter(() => { throw new Error('parameter store unavailable'); });
+    const { logger } = await import('../../src/config/logger');
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      expect(RUNNING_MODE.exec(await healthPage())?.[1]).toBe('Not yet loaded');
+      expect(warn).toHaveBeenCalledWith(
+        'payments_health.credential_mode_unresolved',
+        expect.objectContaining({ error: 'parameter store unavailable' }),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('what the page says about the nightly comparison', () => {
+  const ALL_CLEAR = 'found nothing outstanding';
+  const recordRun = (at: string, status: 'succeeded' | 'failed' = 'succeeded') => withDb((db) => insertSystemJobRun(db, {
+    job_name: 'SYS_Reconcile_Payments_Nightly', started_at: at, finished_at: at, status,
+  }));
+
+  // Defect caught: the page gives the all-clear on payments nobody has checked.
+  it('gives no all-clear before a run has completed, a failed run included', async () => {
+    recordRun(isoHoursAgo(1), 'failed');
+    const html = await healthPage();
+    expect(html).not.toContain(ALL_CLEAR);
+    expect(html).toContain('has not completed yet');
+  });
+
+  it('gives the all-clear and dates it when the last run is current', async () => {
+    const at = isoHoursAgo(20);
+    recordRun(at);
+    const html = await healthPage();
+    expect(html).toContain(ALL_CLEAR);
+    expect(html).toContain(`It last completed on ${at.slice(0, 10)}.`);
+  });
+
+  // Defect caught: a comparison that has failed for days still reads as an
+  // all-clear. The nightly job is overdue past its day plus two hours.
+  it('withholds the all-clear and dates the last run when it is overdue', async () => {
+    const at = isoHoursAgo(27);
+    recordRun(at);
+    recordRun(isoHoursAgo(1), 'failed');
+    const html = await healthPage();
+    expect(html).not.toContain(ALL_CLEAR);
+    expect(html).toContain(`last completed on ${at.slice(0, 10)}, so`);
   });
 });
 

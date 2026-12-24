@@ -23,7 +23,13 @@ import {
   insertRecurringDonationSubscription,
   insertAuditEntry,
   insertSystemConfig,
+  insertSystemJobRun,
+  insertReconciliationIssue,
+  insertEvent,
+  insertRegistration,
+  insertTag,
 } from '../fixtures/factories';
+import { expectLoggedError } from '../setup-env';
 
 const MEMBER = 'recon-member';
 const ADMIN = 'recon-admin';
@@ -96,6 +102,8 @@ beforeEach(async () => {
     db.prepare('DELETE FROM work_queue_items').run();
     db.prepare('DELETE FROM payments').run();
     db.prepare('DELETE FROM recurring_donation_subscriptions').run();
+    // A recorded run decides how far back the next window and digest reach.
+    db.prepare('DELETE FROM system_job_runs').run();
   } finally {
     db.close();
   }
@@ -387,9 +395,20 @@ describe('pass 1: one-time payments against the provider ledger', () => {
         id: 'pay-stranded', member_id: MEMBER, created_at: IN_WINDOW,
         status: 'pending', amount_cents: 2500, stripe_payment_intent_id: null,
       });
+      insertPayment(db, {
+        id: 'pay-stranded-unpaid', member_id: MEMBER, payment_type: 'donation', created_at: IN_WINDOW,
+        status: 'pending', amount_cents: 2600, stripe_payment_intent_id: null,
+      });
     });
-    await (await svc()).runReconciliation({ now: NOW });
-    expect(issueTypes()).toEqual(['payment_missing_at_provider']);
+    // An intent the buyer never paid settles nothing, so it does not answer for
+    // its row: the checkout is still flagged once its session has expired.
+    (await stub()).setLedgerPaymentIntent({
+      id: 'pi_stranded_unpaid', platformPaymentId: 'pay-stranded-unpaid', amountCents: 2600, currency: 'USD',
+      status: 'requires_payment_method', createdAt: IN_WINDOW,
+    });
+    const result = await (await svc()).runReconciliation({ now: NOW });
+    expect(issueTypes()).toEqual(['payment_missing_at_provider', 'payment_missing_at_provider']);
+    expect(result.raised.map((issue) => issue.paymentId).sort()).toEqual(['pay-stranded', 'pay-stranded-unpaid']);
   });
 
   it('reports a provider-settled intent whose local row never left pending', async () => {
@@ -411,10 +430,10 @@ describe('pass 1: one-time payments against the provider ledger', () => {
       createdAt: IN_WINDOW, platformPaymentId: 'pay-lost-webhook',
     });
     await (await svc()).runReconciliation({ now: NOW });
-    // The forward pass reports the unresolved checkout; the reverse pass reports
-    // that the provider has settled it. Both are true and an administrator needs
-    // the second one, which is the one that says money moved.
-    expect(issueTypes().sort()).toEqual(['payment_missing_at_provider', 'payment_status_mismatch']);
+    // One lost settlement is one question. The issue that says the provider
+    // settled it is the true one; a second saying the provider has no intent for
+    // it would be false, and would have to be resolved separately.
+    expect(issueTypes()).toEqual(['payment_status_mismatch']);
   });
 
   it('reports a full refund the provider made that the local payment never recorded', async () => {
@@ -2057,6 +2076,9 @@ describe('the reconciliation digest', () => {
     // surface telling them the job still runs. The reader this report is
     // written for has no such surface, so silence and "the job died three
     // months ago" look identical to them.
+    seed((db) => insertSystemJobRun(db, {
+      job_name: 'SYS_Reconcile_Payments_Nightly', started_at: '2026-07-20T02:00:00.000Z',
+    }));
     const result = (await svc()).sendReconciliationDigest({ now: NOW });
     expect(result.outstanding).toBe(0);
     expect(result.sent).toBe(1);
@@ -2303,12 +2325,28 @@ describe('reconciliation window', () => {
     // retried, not reported, and recoverable only by someone noticing. The
     // provider's ledger would be the only record of what happened in there.
     //
-    // It reaches the grace period further back than that run. The previous run
-    // left every record younger than the grace period for a later run to judge,
-    // so a window starting exactly at it would skip the records created in the
-    // half hour before it: neither run would ever examine them.
+    // It reaches two hours further back than that run. The previous run left
+    // every record younger than the grace period, and every unfinished checkout
+    // younger than two hours, for a later run to judge, so a window starting
+    // any later would skip some of them: neither run would ever examine them.
     const window = await windowFor(NOW, '2026-06-20T03:00:00.000Z');
-    expect(window.createdAfter).toBe('2026-06-20T02:30:00.000Z');
+    expect(window.createdAfter).toBe('2026-06-20T01:00:00.000Z');
+  });
+
+  // Defect caught: a payment opened just before an outage begins, whose
+  // settlement never arrived, is never looked at by any run.
+  it('reports a checkout the last run before a long outage was too early to judge', async () => {
+    seed((db) => {
+      insertSystemJobRun(db, {
+        job_name: 'SYS_Reconcile_Payments_Nightly', started_at: '2026-06-20T03:00:00.000Z',
+      });
+      insertPayment(db, {
+        id: 'pay-before-outage', member_id: MEMBER, created_at: '2026-06-20T01:30:00.000Z',
+        status: 'pending', amount_cents: 2500, stripe_payment_intent_id: null,
+      });
+    });
+    const result = await (await svc()).runReconciliation({ now: NOW });
+    expect(result.raised.map((issue) => issue.paymentId)).toEqual(['pay-before-outage']);
   });
 
   it('falls back to the configured span when no run has ever succeeded', async () => {
@@ -2596,5 +2634,256 @@ describe('the digest carries the donor comments and the newest report', () => {
       'Local payment with no provider record - 44.00 USD - explained by recon_admin on '
       + `${resolvedDay}: "Booked by hand; left as is."`,
     );
+  });
+});
+
+describe('a renewal charged on an old invoice', () => {
+  const FORTY_DAYS_AGO = '2026-06-10T12:00:00.000Z';
+
+  // Defect caught: the provider retries a failed renewal for weeks and collects
+  // on the original invoice, dated when it was issued. Listing only the week's
+  // invoices, the run never sees one collected late, so a charge whose event
+  // was lost is never found.
+  it('is reported when it was collected late and never recorded', async () => {
+    seed((db) => insertRecurringDonationSubscription(db, {
+      member_id: MEMBER, stripe_subscription_id: 'sub_late', status: 'canceled',
+    }));
+    (await stub()).setLedgerInvoice({
+      id: 'in_late', subscriptionId: 'sub_late', amountPaidCents: 2500,
+      currency: 'USD', status: 'paid', createdAt: FORTY_DAYS_AGO,
+    });
+    const result = await (await svc()).runReconciliation({ now: NOW });
+    expect(result.raised.map((issue) => issue.issueType)).toEqual(['invoice_charge_missing_locally']);
+  });
+
+  // Defect caught: invoices reach further back than the local payments the run
+  // loads, so every renewal recorded weeks ago is reported as unrecorded.
+  it('is not reported when it was recorded at the time', async () => {
+    seed((db) => {
+      const subId = insertRecurringDonationSubscription(db, {
+        member_id: MEMBER, stripe_subscription_id: 'sub_recorded', status: 'canceled',
+      });
+      insertPayment(db, {
+        id: 'pay-recorded-renewal', member_id: MEMBER, payment_type: 'donation', created_at: FORTY_DAYS_AGO,
+        status: 'succeeded', amount_cents: 2500, recurring_subscription_id: subId,
+        stripe_subscription_id: 'sub_recorded', stripe_invoice_id: 'in_recorded',
+      });
+    });
+    (await stub()).setLedgerInvoice({
+      id: 'in_recorded', subscriptionId: 'sub_recorded', amountPaidCents: 2500,
+      currency: 'USD', status: 'paid', createdAt: FORTY_DAYS_AGO,
+    });
+    expect((await (await svc()).runReconciliation({ now: NOW })).raised).toEqual([]);
+  });
+});
+
+describe('a run cut short while recording a discrepancy', () => {
+  // Defect caught: the discrepancy is stored without its work-queue card, and
+  // the next run reads it as already raised, so nobody is ever told of it.
+  it('leaves nothing half recorded, and the next run raises it with its card', async () => {
+    seed((db) => {
+      insertPayment(db, {
+        id: 'pay-cut-short', member_id: MEMBER, created_at: IN_WINDOW,
+        status: 'succeeded', amount_cents: 2500, stripe_payment_intent_id: 'pi_cut_short',
+      });
+      db.exec(`CREATE TRIGGER tmp_block_queue BEFORE INSERT ON work_queue_items
+               BEGIN SELECT RAISE(ABORT, 'injected queue failure'); END;`);
+    });
+    const service = await svc();
+    try {
+      await expect(service.runReconciliation({ now: NOW })).rejects.toThrow('injected queue failure');
+    } finally {
+      seed((db) => db.exec('DROP TRIGGER tmp_block_queue;'));
+    }
+    expect(issueTypes()).toEqual([]);
+
+    const rerun = await service.runReconciliation({ now: NOW });
+    expect(rerun.raised.map((issue) => issue.paymentId)).toEqual(['pay-cut-short']);
+    seed((db) => expect(db.prepare(
+      `SELECT entity_id FROM work_queue_items WHERE task_type = 'reconciliation_discrepancy'`,
+    ).all()).toEqual([{ entity_id: rerun.raised[0].id }]));
+  });
+});
+
+describe('a donation ended here that the provider still bills', () => {
+  // Defect caught: the live subscription is reported as having no local record,
+  // sending the administrator to look for a donation the site plainly holds.
+  it('is reported as a status that disagrees', async () => {
+    seed((db) => insertRecurringDonationSubscription(db, {
+      member_id: MEMBER, stripe_subscription_id: 'sub_ended_here', status: 'canceled',
+    }));
+    (await stub()).setLedgerSubscription({
+      id: 'sub_ended_here', customerId: 'cus_ended', status: 'active', amountCents: 2500, currency: 'USD',
+    });
+    await (await svc()).runReconciliation({ now: NOW });
+    seed((db) => {
+      const issues = db.prepare(
+        'SELECT issue_type, stripe_subscription_id, details_json FROM reconciliation_issues',
+      ).all() as Array<{ issue_type: string; stripe_subscription_id: string; details_json: string }>;
+      expect(issues.map(({ details_json, ...issue }) => ({ ...issue, details: JSON.parse(details_json) }))).toEqual([{
+        issue_type: 'subscription_status_mismatch',
+        stripe_subscription_id: 'sub_ended_here',
+        details: { local_status: 'canceled', provider_status: 'active', provider_status_as_local: 'active' },
+      }]);
+    });
+  });
+});
+
+describe('two entry fees paid minutes apart', () => {
+  /** Two fees of one amount: each settling its own event's registration, or the
+   *  first left settling none, as when one registration was paid for twice. */
+  async function duplicatesFor(shape: 'two_events' | 'one_registration'): Promise<string[]> {
+    seed((db) => {
+      const fees = [
+        { payment: `pay-fee-${shape}-1`, at: '2026-07-18T12:00:00.000Z', registered: shape === 'two_events' },
+        { payment: `pay-fee-${shape}-2`, at: '2026-07-18T12:05:00.000Z', registered: true },
+      ];
+      for (const fee of fees) {
+        insertPayment(db, {
+          id: fee.payment, member_id: MEMBER, payment_type: 'event_registration', created_at: fee.at,
+          status: 'succeeded', amount_cents: 6000, stripe_payment_intent_id: `pi_${fee.payment}`,
+        });
+        if (!fee.registered) continue;
+        const eventId = insertEvent(db, {
+          hashtag_tag_id: insertTag(db, { tag_normalized: `#event_2026_${fee.payment.replace(/-/g, '_')}` }),
+          title: `Event for ${fee.payment}`,
+        });
+        insertRegistration(db, eventId, MEMBER, { payment_id: fee.payment });
+      }
+    });
+    const result = await (await svc()).runReconciliation({ now: NOW });
+    // Cleared so one pair is never compared with the next; what references a
+    // payment goes before it.
+    seed((db) => {
+      db.prepare('DELETE FROM reconciliation_issues').run();
+      db.prepare('DELETE FROM registrations').run();
+      db.prepare('DELETE FROM payments').run();
+    });
+    return result.raised.filter((issue) => issue.issueType === 'duplicate_provider_charge')
+      .map((issue) => issue.paymentId!);
+  }
+
+  // Defect caught: a member entering two events with the same fee is put in
+  // front of an administrator as a possible double payment.
+  it('are not a question for two events, and still are for one registration paid twice', async () => {
+    expect(await duplicatesFor('one_registration')).toEqual(['pay-fee-one_registration-2']);
+    expect(await duplicatesFor('two_events')).toEqual([]);
+  });
+});
+
+// Dated before every other case in the file: a day's summary is queued once, and
+// the retention cases send theirs for days counted from the real clock.
+describe('what a summary covers, and what it says when a run was missed', () => {
+  const DIGEST_JOB = 'SYS_Reconciliation_Digest';
+  const NIGHTLY_JOB = 'SYS_Reconcile_Payments_Nightly';
+
+  function digestSubjectFor(day: Date): string {
+    const db = openDb();
+    try {
+      return (db.prepare('SELECT subject FROM outbox_emails WHERE idempotency_key = ?')
+        .get(digestKeyFor(day)) as { subject: string }).subject;
+    } finally {
+      db.close();
+    }
+  }
+
+  // Defect caught: a summary that goes out late covers only its usual interval,
+  // so what was settled between the last one and that interval is in neither.
+  it('covers everything since the summary that last went out, and says how long that is', async () => {
+    seed((db) => {
+      insertSystemJobRun(db, {
+        job_name: DIGEST_JOB, started_at: '2025-10-01T03:00:00.000Z', details_json: '{"sent":1}',
+      });
+      // Ran, but the address was refusing mail: nothing reached the Treasurer.
+      insertSystemJobRun(db, {
+        job_name: DIGEST_JOB, started_at: '2025-10-31T03:00:00.000Z', details_json: '{"sent":0}',
+      });
+      for (const [id, resolvedAt] of [
+        ['rec-covered-before', '2025-09-30T12:00:00.000Z'],
+        ['rec-covered-since', '2025-10-02T12:00:00.000Z'],
+      ]) {
+        insertReconciliationIssue(db, {
+          id, status: 'resolved', resolved_at: resolvedAt, resolved_by_member_id: ADMIN,
+          resolution_notes: 'Checked.', created_at: '2025-09-01T12:00:00.000Z',
+        });
+      }
+    });
+    const day = new Date('2025-11-30T03:00:00.000Z');
+    expect((await svc()).sendReconciliationDigest({ now: day }).resolved).toBe(1);
+    const body = digestBodyFor(day);
+    expect(body).toContain('resolved by recon_admin on 2025-10-02');
+    expect(body).toContain('It covers the last 60 days');
+  });
+
+  // Defect caught: a summary that could not be queued is recorded as sent, so
+  // it is not tried again and the Treasurer hears nothing for a whole interval.
+  it('is tried again when it could not be queued', async () => {
+    expectLoggedError('SYS_Reconciliation_Digest: failed');
+    const day = new Date('2025-12-01T03:00:00.000Z');
+    seed((db) => db.exec(`CREATE TRIGGER tmp_block_outbox BEFORE INSERT ON outbox_emails
+      BEGIN SELECT RAISE(ABORT, 'injected outbox failure'); END;`));
+    try {
+      expect(await tickJob(DIGEST_JOB, day)).toBe(false);
+    } finally {
+      seed((db) => db.exec('DROP TRIGGER tmp_block_outbox;'));
+    }
+    expect(await tickJob(DIGEST_JOB, new Date('2025-12-01T05:00:00.000Z'))).toBe(true);
+    digestBodyFor(day);
+  });
+
+  // Defect caught: the reports page says a summary was sent on a day the
+  // Treasurer's address was refusing mail and nothing went out.
+  it('is not shown as sent when the Treasurer\'s address was refusing mail', async () => {
+    const { operationsPlatformService } = await import('../../src/services/operationsPlatformService');
+    seed((db) => insertMember(db, {
+      id: 'recon-treasurer', slug: 'recon_treasurer', display_name: 'Treasurer',
+      login_email: TREASURER_ADDRESS, email_status: 'bounced',
+    }));
+    const day = new Date('2025-12-05T03:00:00.000Z');
+    try {
+      expect((await operationsPlatformService.runReconciliationDigest(day)).sent).toBe(0);
+    } finally {
+      seed((db) => db.prepare(`UPDATE members SET email_status = 'ok' WHERE id = 'recon-treasurer'`).run());
+    }
+    expect((await svc()).getAdminReportsPage({ now: day }).content.digest).toMatchObject({
+      hasEverSent: false, lastSentDisplay: null, nextDueDisplay: '2026-01-04 03:00:00 UTC',
+    });
+  });
+
+  // Defect caught: with the nightly check dead for weeks, the summary still
+  // tells the Treasurer that everything matched.
+  it('says the figures may be out of date once the nightly run is overdue, naming the last good one', async () => {
+    seed((db) => insertSystemJobRun(db, { job_name: NIGHTLY_JOB, started_at: '2025-12-03T03:00:00.000Z' }));
+    const overdue = new Date('2025-12-24T03:00:00.000Z');
+    (await svc()).sendReconciliationDigest({ now: overdue });
+    expect(digestBodyFor(overdue)).toContain(
+      'The nightly comparison last completed on 2025-12-03, so these figures may be out of date. Tell an administrator.',
+    );
+    expect(digestBodyFor(overdue)).not.toContain('Everything matched');
+    expect(digestSubjectFor(overdue)).toBe('Payment reconciliation: nothing outstanding, run of 2025-12-03');
+
+    // A run from the night before is current: the ordinary answer stands.
+    const current = new Date('2025-12-04T04:00:00.000Z');
+    (await svc()).sendReconciliationDigest({ now: current });
+    expect(digestBodyFor(current)).toContain('Everything matched. Nothing needs a decision.');
+  });
+
+  it('says nothing has been checked when no run has ever completed', async () => {
+    const day = new Date('2025-12-10T03:00:00.000Z');
+    (await svc()).sendReconciliationDigest({ now: day });
+    expect(digestBodyFor(day)).toContain(
+      'The nightly comparison has not completed yet, so nothing has been checked. Tell an administrator.',
+    );
+    expect(digestBodyFor(day)).not.toContain('Everything matched');
+  });
+
+  it('dates the subject by the run when something is outstanding too', async () => {
+    seed((db) => {
+      insertSystemJobRun(db, { job_name: NIGHTLY_JOB, started_at: '2025-12-15T03:00:00.000Z' });
+      insertReconciliationIssue(db, { created_at: '2025-12-14T03:00:00.000Z' });
+    });
+    const day = new Date('2025-12-15T04:00:00.000Z');
+    (await svc()).sendReconciliationDigest({ now: day });
+    expect(digestSubjectFor(day)).toBe('Payment reconciliation: 1 outstanding discrepancy, run of 2025-12-15');
   });
 });

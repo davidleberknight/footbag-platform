@@ -18,7 +18,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { Express, RequestHandler } from 'express';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { LEGACY_REDIRECT_PATHS } from '../../src/lib/legacyRedirects';
+import { LEGACY_REDIRECT_PATHS, LEGACY_SECTION_PATTERNS } from '../../src/lib/legacyRedirects';
 
 const { dbPath } = setTestEnv('4893');
 
@@ -66,8 +66,8 @@ open('the public site: pages any visitor reads, with member-only enhancements sh
   'GET /blog', 'GET /blog/year/:year', 'GET /blog/:author/:address',
   'GET /history/:personId', 'GET /legal', 'GET /community-standards', 'GET /equipment',
   'GET /equipment/patterns');
-open('an old footbag.org address an outside page cites; it only redirects to a public page',
-  ...LEGACY_REDIRECT_PATHS.map((p) => `GET ${p}`));
+open('an old footbag.org address; it only redirects to a public page',
+  ...[...LEGACY_REDIRECT_PATHS, ...LEGACY_SECTION_PATTERNS].map((p) => `GET ${p}`));
 open('typeahead over public vocabulary (tags, events, clubs, tricks); no member is ever matched',
   'GET /tags/suggest', 'GET /freestyle/search/suggest');
 open('an honoree profile is public; the controller sends any other visitor to sign in, the same way for an unknown address',

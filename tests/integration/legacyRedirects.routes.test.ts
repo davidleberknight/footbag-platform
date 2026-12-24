@@ -1,17 +1,18 @@
 /**
- * Old footbag.org addresses that outside pages still cite answer a permanent
- * redirect to the public page carrying the same content; every other old
- * address answers the standard not-found page.
+ * An old footbag.org address answers a permanent redirect to the public page
+ * carrying the same content where one is known, otherwise to the landing page of
+ * the section that replaced it. Where no section did, and for every old member
+ * page, it answers the standard not-found page.
  *
- * The expected pairs below are written by hand from the verified citation
- * list, not read from the redirect table, so a row dropped, mistyped or
- * pointed at the wrong page fails here.
+ * The expected pairs below are written by hand, from the verified citation list
+ * and the old site's own address shapes, not read from the redirect table, so a
+ * row dropped, mistyped or pointed at the wrong page fails here.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertTag, insertEvent, insertClub } from '../fixtures/factories';
-import { loadServedRoutes } from '../fixtures/routeTable';
+import { insertTag, insertEvent, insertClub, insertNewsItem } from '../fixtures/factories';
+import { loadServedRoutes, fillParams } from '../fixtures/routeTable';
 
 const { dbPath } = setTestEnv('4931');
 
@@ -20,6 +21,7 @@ let createApp: Awaited<ReturnType<typeof importApp>>;
 const EXPECTED: ReadonlyArray<readonly [string, string]> = [
   ['/movelist', '/freestyle/tricks'],
   ['/freestyle/index.html', '/freestyle/tricks?view=add'],
+  ['/rules/chapter/100', '/rules'],
   ['/rules/chapter/200', '/consecutives'],
   ['/rules/chapter/300', '/rules/net/footbag-net'],
   ['/rules/chapter/400', '/rules/golf/footbag-golf'],
@@ -53,6 +55,47 @@ const EXPECTED: ReadonlyArray<readonly [string, string]> = [
   ['/clubs/index', '/clubs'],
   ['/footbags', '/equipment'],
   ['/footbags/patterns', '/equipment/patterns'],
+  ['/net.html', '/net'],
+  ['/ifpa.html', '/ifpa'],
+  ['/events.html', '/events'],
+  ['/equipment.html', '/equipment'],
+];
+
+/** Old event pages with a known event here, none of them on the cited list. */
+const EXACT_EVENTS: ReadonlyArray<readonly [string, string]> = [
+  ['/events/show/1417735560', '/events/event_2015_worlds_denmark'],
+  ['/events/show/1471686537', '/events/event_2017_worlds_united_states'],
+  ['/events/show/1768955907', '/events/event_2026_worlds_japan'],
+];
+
+/** One old address of each shape the section redirects answer. */
+const SECTIONS: ReadonlyArray<readonly [string, string]> = [
+  ['/events/show/1', '/events'],
+  ['/events/show/1417735560/extra', '/events'],
+  ['/events/list', '/events'],
+  ['/events/past', '/events'],
+  ['/events/past_year_1999', '/events'],
+  ['/events/results_year_2015', '/events'],
+  ['/events/vcal/1417735560', '/events'],
+  ['/registration/regsummary/1768955907', '/events'],
+  ['/calendar/show/12', '/events'],
+  ['/worlds2012/tournament', '/events'],
+  ['/worlds2017', '/events'],
+  ['/worlds95/results', '/events'],
+  ['/clubs/show/1500439365', '/clubs'],
+  ['/clubs/list', '/clubs'],
+  ['/clubs/ClubID_1500439365/showmembers', '/clubs'],
+  ['/clubs/country_New_Zealand', '/clubs'],
+  ['/clublist/old.html', '/clubs'],
+  ['/rules/chapter/600', '/rules'],
+  ['/newmoves/showmove/12', '/freestyle/tricks'],
+  ['/moves/list', '/freestyle/tricks'],
+  ['/gallery/showset/canvas', '/media'],
+  ['/gallery', '/media'],
+  ['/news/list_2026', '/news'],
+  ['/news/list', '/news'],
+  ['/groups/list/1', '/ifpa'],
+  ['/footbags/mattel.html', '/equipment'],
 ];
 
 const SOURCES = new Set(EXPECTED.map(([from]) => from.toLowerCase()));
@@ -63,6 +106,7 @@ beforeAll(async () => {
   insertEvent(db, { hashtag_tag_id: eventTag, title: 'World Footbag Championships 2025', start_date: '2025-07-28', status: 'completed', registration_status: 'closed' });
   const clubTag = insertTag(db, { standard_type: 'club', tag_normalized: '#club_usa_new_york', tag_display: '#club_usa_new_york' });
   insertClub(db, { hashtag_tag_id: clubTag, name: 'New York Footbag Association', status: 'active' });
+  insertNewsItem(db, { title: 'Swiss Jam', published_at: '2025-12-19T00:00:00.000Z' });
   db.close();
   createApp = await importApp();
 });
@@ -106,23 +150,68 @@ describe('cited old footbag.org addresses', () => {
     ]);
   });
 
-  it('an old address not on the list answers the not-found page', async () => {
-    // A pattern match instead of a fixed list would redirect addresses with no
-    // verified citation or no matching page. The listed neighbour in each pair
-    // proves the route is live, so the 404s are not an empty table.
+  it('an old event page lands on that same event', async () => {
+    // Someone following a link to one event's results would otherwise have to
+    // find that event again among all of them.
+    const app = createApp();
+    const seen: string[] = [];
+    for (const [from] of EXACT_EVENTS) {
+      const res = await request(app).get(from);
+      seen.push(`${from} ${res.status} ${String(res.headers.location)}`);
+    }
+    expect(seen).toEqual(EXACT_EVENTS.map(([from, to]) => `${from} 301 ${to}`));
+  });
+
+  it('an old address with no exact match lands on the section that replaced it', async () => {
+    // A family missing its rule leaves its readers at the not-found page.
+    const app = createApp();
+    const seen: string[] = [];
+    for (const [from] of SECTIONS) {
+      const res = await request(app).get(from);
+      seen.push(`${from} ${res.status} ${String(res.headers.location)}`);
+    }
+    expect(seen).toEqual(SECTIONS.map(([from, to]) => `${from} 301 ${to}`));
+  });
+
+  it('an address no section replaced, and a mistyped new address, answer the not-found page', async () => {
+    // A rule drawn too wide would send a reader somewhere unrelated, or hide a
+    // broken link on this site. The redirecting neighbour proves the rules are
+    // live, so the 404s are not an empty table.
     const app = createApp();
     const listed = await request(app).get('/events/show/1226679678');
     expect(listed.status).toBe(301);
     const unlisted = [
-      '/events/show/1711460377',
       '/faq/show/941276901',
-      '/footbags/mattel.html',
-      '/rules/chapter/100',
       '/movelist/extra',
       '/reference/-/Footbag_Net',
+      '/links/list',
+      '/rules/net/typo',
+      '/events/event_1999_no_such_event',
+      '/clubs/club_no_such_club',
+      '/news/2001_01_01_no_such_item',
     ];
     const statuses = await Promise.all(unlisted.map((p) => request(app).get(p).then((r) => `${p} ${r.status}`)));
     expect(statuses).toEqual(unlisted.map((p) => `${p} 404`));
+  });
+
+  it('every old member page answers the same not-found page', async () => {
+    // Any difference between two old member ids would tell a stranger which of
+    // them has an account here.
+    const app = createApp();
+    const answers = await Promise.all(['1', '11985', 'nobody'].map((id) => request(app).get(`/members/profile/${id}`)));
+    expect(answers.map((r) => r.status)).toEqual([404, 404, 404]);
+    expect(answers.map((r) => r.headers.location)).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('pages that share an opening with an old address still render', async () => {
+    // A section rule that captured these would make the live page unreachable.
+    const app = createApp();
+    const live = [
+      '/events/event_2025_worlds_france', '/events/year/2025', '/clubs/club_usa_new_york',
+      '/news/2025_12_19_swiss_jam', '/news/year/2025', '/media/curated-galleries', '/rules/net/footbag-net',
+    ];
+    const statuses = await Promise.all(live.map((p) => request(app).get(p).then((r) => `${p} ${r.status}`)));
+    expect(statuses).toEqual(live.map((p) => `${p} 200`));
   });
 
   it('a redirect lands on a page that renders', async () => {
@@ -131,10 +220,10 @@ describe('cited old footbag.org addresses', () => {
     const app = createApp();
     const targets = [
       '/freestyle/tricks', '/freestyle/tricks?view=add', '/consecutives',
-      '/rules/net/footbag-net', '/rules/golf/footbag-golf', '/rules/freestyle/footbag-freestyle',
+      '/rules', '/rules/net/footbag-net', '/rules/golf/footbag-golf', '/rules/freestyle/footbag-freestyle',
       '/hof', '/freestyle/about', '/freestyle/concepts',
       '/events/event_2025_worlds_france', '/clubs/club_usa_new_york',
-      '/clubs', '/equipment',
+      '/clubs', '/equipment', '/events', '/media', '/news', '/ifpa', '/net',
     ];
     const statuses = await Promise.all(targets.map((t) => request(app).get(t).then((r) => `${t} ${r.status}`)));
     expect(statuses).toEqual(targets.map((t) => `${t} 200`));
@@ -154,11 +243,23 @@ describe('old and new addresses never collide', () => {
     expect(late).toEqual([]);
   });
 
+  it('no section rule captures a page of this site', async () => {
+    // The section rules are tried first, so one that matched a live route's
+    // address, a route added later included, would hide that page.
+    const served = (await loadServedRoutes()).filter((r) => r.method === 'GET');
+    const rules = served.filter((r) => r.path.includes('*') && r.path.includes('|'));
+    expect(rules).toHaveLength(1);
+    expect(rules[0].matches('/clubs/show/1500439365')).toBe(true);
+    const live = served.filter((r) => !r.path.includes('|')).map((r) => fillParams(r.path));
+    const keyed = ['/events/event_2025_x', '/clubs/club_usa_x', '/news/2025_12_19_x', '/media/gallery_x'];
+    expect([...live, ...keyed].filter((p) => rules[0].matches(p))).toEqual([]);
+  });
+
   it('no listed address is also a page of this site', async () => {
     // A listed address equal to a real page's address would hide that page
     // behind a redirect.
     const all = (await loadServedRoutes()).filter((r) => r.method === 'GET');
-    const registered = all.filter((r) => r.path.includes('|')).flatMap((r) => r.path.split('|'));
+    const registered = all.filter((r) => r.path.includes('|') && !r.path.includes('*')).flatMap((r) => r.path.split('|'));
     expect(registered.length).toBeGreaterThan(0);
     const literal = all.filter((r) => !r.path.includes('|') && !r.path.includes(':') && !r.path.includes('*'));
     const clashes = literal.filter((r) => registered.some((from) => r.matches(from))).map((r) => r.path);
@@ -170,7 +271,7 @@ describe('old and new addresses never collide', () => {
   it('the registered list is exactly the verified list, with no target among its sources', async () => {
     // An extra row would redirect an address nobody verified; a target that is
     // also a source would make a redirect chain.
-    const served = (await loadServedRoutes()).filter((r) => r.method === 'GET' && r.path.includes('|'));
+    const served = (await loadServedRoutes()).filter((r) => r.method === 'GET' && r.path.includes('|') && !r.path.includes('*'));
     expect(served).toHaveLength(1);
     const registered = new Set(served[0].path.split('|'));
     expect([...registered].sort()).toEqual([...SOURCES].sort());

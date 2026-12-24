@@ -3,7 +3,8 @@
  *
  * Owns: shaping and validation for the one admin view over the runtime-mutable
  * configuration store, and the audited writes that change a value. Covers the
- * membership prices, the outbox and reminder settings, the retention
+ * membership prices, the outbox and reminder settings, the payment comparison
+ * and Treasurer's summary settings, the media upload limits, the retention
  * windows, and each work-queue area's digest switch (0 or 1, unset reading as
  * off; a bounce from the area's address also sets it to 0, from the SES
  * feedback service). Does not own the values' meaning at read time: each consuming
@@ -18,28 +19,34 @@
  * value that changed always carries its record. Validation refuses a value
  * outside the safe range for its key rather than storing it, because these
  * values drive jobs that would otherwise fail far from the screen that set
- * them.
+ * them. The form posts beside each value the one it was drawn with, and only a
+ * value that differs from it is a change, so saving a page opened earlier
+ * never puts back what another administrator has changed since. Two
+ * administrators changing one value is not refused: the later save wins.
  *
  * Invariants preserved: the payment retention window never falls below its
  * seven-year legal floor; the second Active Player reminder always falls
  * closer to the expiry than the first, since a later second reminder would
- * either duplicate the first or never send; a scheduled price never starts in
- * the past, because the store resolves the latest start date at or before now
- * and a backdated row would silently do nothing; and one product carries at
- * most one price per start date, which the store's own unique constraint
- * enforces and this service reports as a conflict.
+ * either duplicate the first or never send; a resolved reconciliation issue is
+ * never kept for less than the Treasurer's summary interval, so no resolution
+ * is deleted before a summary can report it; a scheduled price never starts on
+ * a past date, because the store resolves the latest start at or before now
+ * and a backdated row would silently do nothing; and one product has one price
+ * in effect per start date. A newer entry for the same date starts a
+ * millisecond after the latest one there, so it takes over and both stay on
+ * record; an entry dated today starts at the current instant.
  *
- * The three emergency switches are rendered read-only and this service holds
- * no path that writes them. Halting payments or mail is an operator action run
- * by script, so the screen shows each switch's state, when it took effect, and
- * the script that changes it.
+ * The three emergency switches are rendered read-only, each in the section it
+ * concerns, and this service holds no path that writes them. Halting payments
+ * or mail is an operator action run by script, so the screen shows each
+ * switch's state, when it took effect, and the script that changes it.
  *
  * Persistence: reads `system_config_current` and, for the history a price
  * change and a pause need to be reviewable, the `system_config` table itself;
  * writes `system_config` and `audit_entries`.
  *
  * Side effects: audit append only, `config.updated` for a changed value under
- * the `system` category and `config.price_scheduled` for a new membership
+ * the `configuration` category and `config.price_scheduled` for a new membership
  * price under the `pricing` category. No mail, no work-queue item, no alarm.
  */
 import { randomUUID } from 'crypto';
@@ -48,6 +55,7 @@ import { appendAuditEntry } from './auditService';
 import { ConflictError, ValidationError } from './serviceErrors';
 import { isUniqueConstraintError, runSqliteRead } from './sqliteRetry';
 import type { PageViewModel } from '../types/page';
+import type { OutcomeTone } from '../lib/outcomeNotice';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import { WORK_QUEUE_TOPICS, WORK_QUEUE_TOPIC_KEYS, topicRouteConfigKey } from './workQueueTaskTypes';
 
@@ -71,7 +79,11 @@ interface ParameterSpec {
 
 interface SectionSpec {
   title: string;
-  intro: string;
+  /** Introduces the editable fields. */
+  intro?: string;
+  /** The read-only switches shown in this section, and what introduces them. */
+  switchIntro?: string;
+  switches?: SwitchSpec[];
   parameters: ParameterSpec[];
 }
 
@@ -96,9 +108,83 @@ const PRICE_PRODUCTS: Array<{ key: string; label: string; defaultCents: number }
 // set.
 const DISCLOSURE_THRESHOLD_CENTS = 7500;
 
+const SUMMARY_INTERVAL_KEY = 'reconciliation_summary_interval_days';
+const ISSUE_RETENTION_KEY = 'reconciliation_expiry_days';
+
 const SECTIONS: SectionSpec[] = [
   {
+    title: 'Donations and Payments',
+    switchIntro: 'This switch stops money during an incident. It is set by a system administrator running a script on the host, never from this screen, so that stopping live payments stays a deliberate act with a record of who ran it.',
+    switches: [
+      {
+        key: 'payments_paused',
+        label: 'Pause payments',
+        runningLabel: 'Payments are running',
+        pausedLabel: 'Payments are paused',
+        operatorScript: 'scripts/payments-pause.sh',
+        helpText: 'While this is set, a new membership purchase, donation or paid event registration is refused before the payment provider is contacted at all. Money already in flight settles as normal.',
+      },
+    ],
+    parameters: [
+      {
+        key: SUMMARY_INTERVAL_KEY,
+        label: "Treasurer's summary interval",
+        unit: 'days',
+        min: 1,
+        max: 90,
+        defaultValue: 30,
+        helpText: 'How often the reconciliation summary is emailed to the IFPA Treasurer.',
+      },
+      {
+        key: 'reconciliation_window_days',
+        label: 'Days compared each night',
+        unit: 'days',
+        min: 1,
+        max: 60,
+        defaultValue: 7,
+        helpText: 'How far back the nightly comparison with Stripe looks. After an outage it looks back further by itself.',
+      },
+      {
+        key: 'reconciliation_grace_minutes',
+        label: 'Wait before comparing',
+        unit: 'minutes',
+        min: 1,
+        max: 120,
+        defaultValue: 30,
+        helpText: 'How old a payment must be, in minutes, before the comparison judges it, so one still in progress is not reported.',
+      },
+      {
+        key: ISSUE_RETENTION_KEY,
+        label: 'Resolved issue retention',
+        unit: 'days',
+        min: 30,
+        max: 3650,
+        defaultValue: 90,
+        helpText: 'How long a resolved reconciliation issue is kept after it is resolved, or after a nightly run last found it unchanged.',
+      },
+    ],
+  },
+  {
     title: 'Email and Notifications',
+    switchIntro: 'These two switches stop mail during an incident. They are set by a system administrator running a script on the host, never from this screen.',
+    switches: [
+      {
+        key: 'email_outbox_paused',
+        label: 'Pause outbound mail',
+        runningLabel: 'Outbound mail is running',
+        pausedLabel: 'Outbound mail is paused',
+        operatorScript: 'scripts/outbound-mail-pause.sh',
+        helpText: 'While this is set, the sender stops sending. Nothing queued is lost, and everything waiting goes out when it is released.',
+      },
+      {
+        key: 'bulk_send_paused',
+        label: 'Stop bulk sending',
+        runningLabel: 'Bulk sending is running',
+        pausedLabel: 'Bulk sending is stopped',
+        operatorScript: 'scripts/bulk-send-pause.sh',
+        helpText: 'Stops a newsletter or announcement without touching verification links, password resets and receipts, which keep going out. Unlike the automatic halt on bounces, this one is cleared only by a person.',
+      },
+    ],
     intro: 'How often the platform sends, how hard it tries, and when a member is reminded of an event they registered for or hears that their Active Player status is running out.',
     parameters: [
       {
@@ -285,33 +371,6 @@ const SECTIONS: SectionSpec[] = [
   },
 ];
 
-const SWITCHES: SwitchSpec[] = [
-  {
-    key: 'payments_paused',
-    label: 'Pause payments',
-    runningLabel: 'Payments are running',
-    pausedLabel: 'Payments are paused',
-    operatorScript: 'scripts/payments-pause.sh',
-    helpText: 'While this is set, a new membership purchase or donation is refused before the payment provider is contacted at all. Money already in flight settles as normal.',
-  },
-  {
-    key: 'email_outbox_paused',
-    label: 'Pause outbound mail',
-    runningLabel: 'Outbound mail is running',
-    pausedLabel: 'Outbound mail is paused',
-    operatorScript: 'scripts/outbound-mail-pause.sh',
-    helpText: 'While this is set, the sender stops sending. Nothing queued is lost, and everything waiting goes out when it is released.',
-  },
-  {
-    key: 'bulk_send_paused',
-    label: 'Stop bulk sending',
-    runningLabel: 'Bulk sending is running',
-    pausedLabel: 'Bulk sending is stopped',
-    operatorScript: 'scripts/bulk-send-pause.sh',
-    helpText: 'Stops a newsletter or announcement without touching verification links, password resets and receipts, which keep going out. Unlike the automatic halt on bounces, this one is cleared only by a person.',
-  },
-];
-
 export const EDITABLE_PARAMETER_KEYS: readonly string[] =
   SECTIONS.flatMap((section) => section.parameters.map((p) => p.key));
 
@@ -323,6 +382,8 @@ export interface ParameterFieldViewModel {
   key: string;
   label: string;
   value: string;
+  /** The value this page was first drawn with, posted back beside `value`. */
+  drawnValue: string;
   defaultValue: string;
   unit: string;
   helpText: string;
@@ -335,6 +396,8 @@ export interface ParameterFieldViewModel {
 export interface ParameterSectionViewModel {
   title: string;
   intro: string;
+  switchIntro: string;
+  switches: SwitchViewModel[];
   fields: ParameterFieldViewModel[];
 }
 
@@ -362,6 +425,7 @@ export interface PriceProductViewModel {
   key: string;
   label: string;
   currentAmountLabel: string;
+  defaultAmountLabel: string;
   entries: PriceEntryViewModel[];
   hasEntries: boolean;
 }
@@ -375,7 +439,6 @@ export interface PriceFormFields {
 
 export interface SystemParametersContent {
   sections: ParameterSectionViewModel[];
-  switches: SwitchViewModel[];
   priceProducts: PriceProductViewModel[];
   priceOptions: Array<{ value: string; label: string; selected: boolean }>;
   priceFields: PriceFormFields;
@@ -385,6 +448,7 @@ export interface SystemParametersContent {
   formAction: string;
   priceFormAction: string;
   savedMessage: string;
+  savedTone: OutcomeTone;
   errorList: string[];
   hasErrors: boolean;
   fieldErrors: Record<string, string>;
@@ -395,6 +459,9 @@ export interface SystemParametersContent {
 
 export interface ParameterUpdateInput {
   values: Record<string, string>;
+  /** What the page showed for each key when it was drawn. A key without one is
+   *  compared with the stored value instead. */
+  drawnValues?: Record<string, string>;
   reason: string;
 }
 
@@ -406,8 +473,9 @@ export interface PriceScheduleInput {
 }
 
 interface PageOptions {
-  saved?: 'parameters' | 'price';
+  saved?: 'parameters' | 'unchanged' | 'price';
   submittedValues?: Record<string, string>;
+  submittedDrawnValues?: Record<string, string>;
   submittedReason?: string;
   fieldErrors?: Record<string, string>;
   submittedPrice?: PriceScheduleInput;
@@ -471,6 +539,27 @@ function currentNumber(rows: Map<string, SystemConfigRow>, spec: ParameterSpec):
 }
 
 /**
+ * A switch as the page shows it. The row the database was built with carries a
+ * note on what the key means, which nobody gave as a reason, so it reads as a
+ * switch nobody has set.
+ */
+function shapeSwitch(spec: SwitchSpec, row: SystemConfigRow | undefined): SwitchViewModel {
+  const isPaused = row?.value_json.trim() === '1';
+  const setRow = row?.id.startsWith('seed-') ? undefined : row;
+  return {
+    key: spec.key,
+    label: spec.label,
+    stateLabel: isPaused ? spec.pausedLabel : spec.runningLabel,
+    isPaused,
+    sinceLabel: setRow ? tsDisplay(setRow.effective_start_at) : 'since the platform was built',
+    reasonText: setRow?.reason_text ?? '',
+    hasReason: Boolean(setRow?.reason_text),
+    operatorScript: spec.operatorScript,
+    helpText: spec.helpText,
+  };
+}
+
+/**
  * The administrator's reason, cleaned before it is checked so a reason that is
  * only markup counts as empty and the limit measures what is stored. Any
  * refusal is recorded beside the submission's other field errors rather than
@@ -513,7 +602,9 @@ export const adminSystemParametersService = {
 
       const sections: ParameterSectionViewModel[] = SECTIONS.map((section) => ({
         title: section.title,
-        intro: section.intro,
+        intro: section.intro ?? '',
+        switchIntro: section.switchIntro ?? '',
+        switches: (section.switches ?? []).map((spec) => shapeSwitch(spec, currentRows.get(spec.key))),
         fields: section.parameters.map((spec) => {
           const stored = String(currentNumber(currentRows, spec));
           const error = fieldErrors[spec.key] ?? '';
@@ -521,6 +612,7 @@ export const adminSystemParametersService = {
             key: spec.key,
             label: spec.label,
             value: submitted ? (submitted[spec.key] ?? stored) : stored,
+            drawnValue: opts.submittedDrawnValues?.[spec.key] ?? stored,
             defaultValue: String(spec.defaultValue),
             unit: spec.unit,
             helpText: spec.helpText,
@@ -531,22 +623,6 @@ export const adminSystemParametersService = {
           };
         }),
       }));
-
-      const switches: SwitchViewModel[] = SWITCHES.map((spec) => {
-        const row = currentRows.get(spec.key);
-        const isPaused = row?.value_json.trim() === '1';
-        return {
-          key: spec.key,
-          label: spec.label,
-          stateLabel: isPaused ? spec.pausedLabel : spec.runningLabel,
-          isPaused,
-          sinceLabel: row ? tsDisplay(row.effective_start_at) : 'since the platform was built',
-          reasonText: row?.reason_text ?? '',
-          hasReason: Boolean(row?.reason_text),
-          operatorScript: spec.operatorScript,
-          helpText: spec.helpText,
-        };
-      });
 
       const priceProducts: PriceProductViewModel[] = PRICE_PRODUCTS.map((product) => {
         const history = systemConfig.listHistoryByKey.all(
@@ -561,15 +637,21 @@ export const adminSystemParametersService = {
           key: product.key,
           label: product.label,
           currentAmountLabel: formatCentsAsUsd(currentCents),
-          entries: history.map((row) => {
+          defaultAmountLabel: formatCentsAsUsd(product.defaultCents),
+          entries: history.map((row, index) => {
             const isInForce = currentRow !== undefined && row.id === currentRow.id;
-            const isFuture = row.effective_start_at > nowIso();
+            // The history is newest first, so a newer entry for the same date
+            // is the one directly before this and takes over from it.
+            const isReplaced =
+              history[index - 1]?.effective_start_at.slice(0, 10) === row.effective_start_at.slice(0, 10);
+            const isScheduled = !isReplaced
+              && (currentRow === undefined || row.effective_start_at > currentRow.effective_start_at);
             return {
               amountLabel: formatCentsAsUsd(parseCountValue(row.value_json) ?? 0),
               effectiveLabel: tsDisplay(row.effective_start_at),
               reasonText: row.reason_text,
               isInForce,
-              stateLabel: isInForce ? 'In force' : isFuture ? 'Scheduled' : 'Superseded',
+              stateLabel: isInForce ? 'In force' : isScheduled ? 'Scheduled' : 'Superseded',
             };
           }),
           hasEntries: history.length > 0,
@@ -583,9 +665,11 @@ export const adminSystemParametersService = {
       const savedMessage =
         opts.saved === 'parameters'
           ? 'Saved. Each changed value is picked up the next time the job or flow that reads it runs.'
-          : opts.saved === 'price'
-            ? 'Scheduled. The new price applies from its start date, and the price in force now applies until then.'
-            : '';
+          : opts.saved === 'unchanged'
+            ? 'Nothing changed, so nothing was saved.'
+            : opts.saved === 'price'
+              ? 'Saved. The new price applies from its start date, or at once if that is today.'
+              : '';
 
       return {
         seo: { title: 'System Parameters', noindex: true },
@@ -607,7 +691,6 @@ export const adminSystemParametersService = {
         },
         content: {
           sections,
-          switches,
           priceProducts,
           priceOptions: PRICE_PRODUCTS.map((product) => ({
             value: product.key,
@@ -626,6 +709,7 @@ export const adminSystemParametersService = {
           formAction: PAGE_HREF,
           priceFormAction: PRICE_HREF,
           savedMessage,
+          savedTone: opts.saved === 'unchanged' ? 'info' : 'ok',
           errorList,
           hasErrors: errorList.length > 0,
           fieldErrors,
@@ -638,8 +722,9 @@ export const adminSystemParametersService = {
   },
 
   /**
-   * Validates every submitted value, then writes only the ones that changed,
-   * each as a new superseding row with its own audit entry, all in one
+   * Validates every value the administrator edited, meaning it differs from
+   * the one the page was drawn with, then writes the ones that change what is
+   * stored, each as a new superseding row with its own audit entry, all in one
    * transaction. A single invalid value refuses the whole submission, so an
    * administrator never lands half of a set of related changes.
    */
@@ -653,7 +738,7 @@ export const adminSystemParametersService = {
     for (const key of EDITABLE_PARAMETER_KEYS) {
       const spec = SPEC_BY_KEY.get(key)!;
       const raw = input.values[key];
-      if (raw === undefined) continue;
+      if (raw === undefined || raw === input.drawnValues?.[key]) continue;
       const result = validateOne(spec, raw);
       if ('error' in result) errors[key] = result.error;
       else accepted.set(key, result.value);
@@ -671,6 +756,17 @@ export const adminSystemParametersService = {
     if (!errors[firstReminderKey] && !errors[secondReminderKey] && second >= first) {
       errors[secondReminderKey] =
         'Second Active Player reminder: it has to be fewer days before expiry than the first reminder.';
+    }
+
+    const summaryInterval =
+      accepted.get(SUMMARY_INTERVAL_KEY) ??
+      currentNumber(currentRows, SPEC_BY_KEY.get(SUMMARY_INTERVAL_KEY)!);
+    const issueRetention =
+      accepted.get(ISSUE_RETENTION_KEY) ??
+      currentNumber(currentRows, SPEC_BY_KEY.get(ISSUE_RETENTION_KEY)!);
+    if (!errors[SUMMARY_INTERVAL_KEY] && !errors[ISSUE_RETENTION_KEY] && issueRetention < summaryInterval) {
+      errors[ISSUE_RETENTION_KEY] =
+        "Resolved issue retention: it cannot be shorter than the Treasurer's summary interval.";
     }
 
     if (Object.keys(errors).length) {
@@ -719,9 +815,11 @@ export const adminSystemParametersService = {
 
   /**
    * Adds one price to a product's schedule. The store resolves the latest
-   * start date at or before now, so a start date in the past would either do
-   * nothing or silently undo a later price; both are refused here rather than
-   * stored.
+   * start at or before now, so a date in the past would either do nothing or
+   * silently undo a later price; both are refused here rather than stored. An
+   * entry dated today starts now, any other at the start of its day, and
+   * either one a millisecond after the latest entry already on that date, so
+   * the newest entry for a date is the one that applies.
    */
   schedulePrice(input: PriceScheduleInput, actorMemberId: string): void {
     const errors: Record<string, string> = {};
@@ -733,14 +831,17 @@ export const adminSystemParametersService = {
     else if (cents <= 0) errors.amountUsd = 'Amount: the price has to be more than zero.';
 
     const date = (input.effectiveStartDate ?? '').trim();
-    let effectiveStartAt = '';
+    const now = nowIso();
+    const dayStart = `${date}T00:00:00.000Z`;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       errors.effectiveStartDate = 'Start date: enter a date.';
     } else {
-      effectiveStartAt = `${date}T00:00:00.000Z`;
-      if (Number.isNaN(Date.parse(effectiveStartAt))) {
+      // A day past its month's end parses as one in the next month, so the date
+      // has to read back as it was typed.
+      const parsed = new Date(dayStart);
+      if (Number.isNaN(parsed.getTime()) || parsed.toISOString() !== dayStart) {
         errors.effectiveStartDate = 'Start date: that is not a real date.';
-      } else if (effectiveStartAt < nowIso().slice(0, 10) + 'T00:00:00.000Z') {
+      } else if (date < now.slice(0, 10)) {
         errors.effectiveStartDate =
           'Start date: a price cannot start in the past, because the platform reads whichever price started most recently.';
       }
@@ -761,39 +862,36 @@ export const adminSystemParametersService = {
       ? (parseCountValue(currentRow.value_json) ?? product!.defaultCents)
       : product!.defaultCents;
 
-    const now = nowIso();
-    try {
-      transaction(() => {
-        systemConfig.insert.run(
-          configRowId(),
-          now,
-          product!.key,
-          String(cents),
+    transaction(() => {
+      // A negative limit reads the whole history, newest start first.
+      const latestOnDate = (systemConfig.listHistoryByKey.all(product!.key, -1) as SystemConfigRow[])
+        .find((row) => row.effective_start_at.startsWith(date));
+      const earliest = date === now.slice(0, 10) ? now : dayStart;
+      const effectiveStartAt = latestOnDate && latestOnDate.effective_start_at >= earliest
+        ? new Date(Date.parse(latestOnDate.effective_start_at) + 1).toISOString()
+        : earliest;
+      systemConfig.insert.run(
+        configRowId(),
+        now,
+        product!.key,
+        String(cents),
+        effectiveStartAt,
+        reason,
+        actorMemberId,
+      );
+      appendAuditEntry({
+        actionType: 'config.price_scheduled',
+        actorType: 'admin',
+        actorMemberId,
+        entityType: 'system_config',
+        entityId: product!.key,
+        reasonText: reason,
+        metadata: {
+          previousValueCents: previousCents,
+          newValueCents: cents,
           effectiveStartAt,
-          reason,
-          actorMemberId,
-        );
-        appendAuditEntry({
-          actionType: 'config.price_scheduled',
-          actorType: 'admin',
-          actorMemberId,
-          entityType: 'system_config',
-          entityId: product!.key,
-          reasonText: reason,
-          metadata: {
-            previousValueCents: previousCents,
-            newValueCents: cents,
-            effectiveStartAt,
-          },
-        });
+        },
       });
-    } catch (err) {
-      if (isUniqueConstraintError(err)) {
-        throw new ConflictError(
-          'That membership already has a price starting on that date. Choose a different start date.',
-        );
-      }
-      throw err;
-    }
+    });
   },
 };

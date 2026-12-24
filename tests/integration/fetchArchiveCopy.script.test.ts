@@ -3,8 +3,8 @@
  * attestation it shares through scripts/lib/dev-copy-attestation.sh.
  *
  * A developer's copy of production's Legacy Archive may land only on a machine
- * whose disk they have attested is encrypted, only outside the checkout, and
- * only in place of the copy before it. The suite drives whole runs against a
+ * whose disk they have attested is encrypted, only outside the checkout, only
+ * after they agree to this download, and only in place of the copy before it. The suite drives whole runs against a
  * stand-in AWS CLI whose listing comes from the case and whose download writes
  * those keys into the destination, so the script's own check of the copy
  * against the listing reads a real directory. Each case has its own home
@@ -86,7 +86,7 @@ function newCase(opts: { attested?: false | 'here' | 'elsewhere' | 'not-encrypte
   return {
     dir,
     home,
-    copyRoot: path.join(home, '.local', 'share', 'footbag', 'archive-copy'),
+    copyRoot: path.join(home, 'footbag-project-dev', 'private', 'archive-copy'),
     attestation,
     calls: path.join(dir, 'aws-calls.log'),
   };
@@ -204,9 +204,9 @@ describe('fetch-archive-copy.sh: identity', () => {
 });
 
 describe('fetch-archive-copy.sh: a fetch as the role', () => {
-  it('fetches the whole archive into a mode-700 directory outside the checkout, holding exactly the listed keys', () => {
+  it.skipIf(!HAS_PTY_DRIVER)('fetches the whole archive into a mode-700 directory outside the checkout, holding exactly the listed keys', () => {
     const c = newCase();
-    const res = run(c, []);
+    const res = run(c, [], { typed: 'yes\n' });
     expect(res.status, res.out).toBe(0);
     expect(res.out).toContain('NOTE: using a stand-in for the AWS CLI');
     expect(copied(c)).toEqual([...FILE_KEYS].sort());
@@ -217,12 +217,12 @@ describe('fetch-archive-copy.sh: a fetch as the role', () => {
     ]);
   });
 
-  it('deletes the previous copy before a new fetch and proves it gone, even when only a prefix is fetched', () => {
+  it.skipIf(!HAS_PTY_DRIVER)('deletes the previous copy before a new fetch and proves it gone, even when only a prefix is fetched', () => {
     // Defect caught: an older capture left beside the new one, so a machine
     // holds every capture it was ever handed.
     const c = newCase();
     plantPreviousCopy(c);
-    const res = run(c, ['--prefix', 'newsletters/']);
+    const res = run(c, ['--prefix', 'newsletters/'], { typed: 'yes\n' });
     expect(res.status, res.out).toBe(0);
     expect(res.out).toContain('Previous copy deleted: 1 file(s)');
     expect(copied(c)).toEqual(['newsletters/1999.html', 'newsletters/2000.html']);
@@ -249,9 +249,9 @@ describe('fetch-archive-copy.sh: a fetch as the role', () => {
     expect(copied(c)).toEqual(['old/stale.html']);
   });
 
-  it('fails the run when the copy on disk does not hold every listed key', () => {
+  it.skipIf(!HAS_PTY_DRIVER)('fails the run when the copy on disk does not hold every listed key', () => {
     const c = newCase();
-    const res = run(c, [], { dropKey: 'events/worlds.html' });
+    const res = run(c, [], { dropKey: 'events/worlds.html', typed: 'yes\n' });
     expect(res.status).toBe(1);
     expect(res.out).toContain('does not hold exactly the listed keys');
   });
@@ -272,6 +272,50 @@ describe('fetch-archive-copy.sh: a fetch as the role', () => {
     // Defect caught: a refused run still creating the copy's folders inside the
     // checkout, where a later careless add could commit whatever lands there.
     expect(fs.existsSync(path.dirname(c.copyRoot)), 'the copy parent was created').toBe(false);
+  });
+});
+
+describe('fetch-archive-copy.sh: agreeing to the download', () => {
+  it.skipIf(!HAS_PTY_DRIVER)('says how much, from where and to where, and any answer but yes fetches and deletes nothing', () => {
+    // Defect caught: real people's details written to a disk, or the earlier
+    // copy deleted, for a person who said no.
+    const c = newCase();
+    plantPreviousCopy(c);
+    const res = run(c, [], { typed: 'no\n' });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain(`${FILE_KEYS.length} file(s)`);
+    expect(res.out).toContain(`Saved to: ${c.copyRoot}`);
+    // Defect caught: a person agreeing without being told their earlier copy goes.
+    expect(res.out).toContain('deletes the copy of 1 file(s) already there');
+    expect(copied(c)).toEqual(['old/stale.html']);
+    expect(res.awsCalls.filter((a) => a.startsWith('s3 sync'))).toEqual([]);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('refuses when a folder on the way is a link, and deletes nothing behind it', () => {
+    // Defect caught: the previous copy's deletion following a link into a
+    // shared or synced folder, and the new copy landing there.
+    const c = newCase();
+    const shared = path.join(c.dir, 'shared');
+    fs.mkdirSync(path.join(shared, 'archive-copy'), { recursive: true });
+    fs.writeFileSync(path.join(shared, 'archive-copy', 'mine.txt'), 'keep');
+    fs.mkdirSync(path.join(c.home, 'footbag-project-dev'));
+    fs.symlinkSync(shared, path.join(c.home, 'footbag-project-dev', 'private'));
+    const res = run(c, [], { typed: 'yes\n' });
+    expect(res.status).toBe(1);
+    expect(fs.existsSync(path.join(shared, 'archive-copy', 'mine.txt'))).toBe(true);
+    expect(res.out).toContain('is a link');
+    expect(res.awsCalls).toEqual([]);
+  });
+
+  it('refuses with no terminal to ask at, and creates no folder', () => {
+    // Defect caught: a scheduled job or an agent session downloading what
+    // nobody agreed to.
+    const c = newCase();
+    const res = run(c, []);
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('no terminal to confirm on');
+    expect(res.awsCalls.filter((a) => a.startsWith('s3 sync'))).toEqual([]);
+    expect(fs.existsSync(path.join(c.home, 'footbag-project-dev'))).toBe(false);
   });
 });
 
@@ -327,15 +371,16 @@ describe('fetch-archive-copy.sh: the encrypted-disk attestation', () => {
     expect(res.awsCalls).toEqual([]);
   });
 
-  it.skipIf(!HAS_PTY_DRIVER)('records a typed yes once, mode 600, and a later fetch with no terminal uses it', () => {
+  it.skipIf(!HAS_PTY_DRIVER)('records a typed yes once, mode 600, and a later fetch asks only about the download', () => {
     const c = newCase({ attested: false });
-    const first = run(c, [], { typed: 'yes\n' });
+    const first = run(c, [], { typed: 'yes\nyes\n' });
     expect(first.status, first.out).toBe(0);
     expect(mode(c.attestation)).toBe('600');
     expect(mode(path.dirname(c.attestation))).toBe('700');
     expect(fs.readFileSync(c.attestation, 'utf8')).toContain(`machine=${thisMachine()}\n`);
-    const second = run(c, []);
+    const second = run(c, [], { typed: 'yes\n' });
     expect(second.status, second.out).toBe(0);
+    expect(second.out).not.toContain("Is this machine's disk encrypted?");
     expect(copied(c)).toEqual([...FILE_KEYS].sort());
   });
 

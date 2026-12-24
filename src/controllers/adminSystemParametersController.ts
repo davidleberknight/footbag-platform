@@ -10,6 +10,7 @@ import type { NextFunction, Request, Response } from 'express';
 import {
   adminSystemParametersService,
   EDITABLE_PARAMETER_KEYS,
+  type ParameterUpdateInput,
   type PriceScheduleInput,
 } from '../services/adminSystemParametersService';
 import { ConflictError, ValidationError } from '../services/serviceErrors';
@@ -21,9 +22,13 @@ import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody'
 const VIEW = 'admin/system-parameters/index';
 
 // Only the keys the screen owns are named, so a posted field naming any other
-// configuration key reaches nothing.
+// configuration key reaches nothing. Each arrives with the value the page was
+// drawn with, under the same name prefixed `drawn_`.
 const parameterFields: Record<string, ReturnType<typeof formOptionalText>> = {};
-for (const key of EDITABLE_PARAMETER_KEYS) parameterFields[key] = formOptionalText(key);
+for (const key of EDITABLE_PARAMETER_KEYS) {
+  parameterFields[key] = formOptionalText(key);
+  parameterFields[`drawn_${key}`] = formOptionalText(key);
+}
 const parametersForm = z.object({ ...parameterFields, reason: formText('Reason') });
 
 const priceForm = z.object({
@@ -33,14 +38,18 @@ const priceForm = z.object({
   reason: formText('Reason'),
 });
 
-// The values as typed: each editable key that arrived as text, and the reason.
-function submittedParameters(fields: Partial<Record<string, string>>): { values: Record<string, string>; reason: string } {
+// The values as typed: each editable key that arrived as text, the value the
+// page was drawn with where it came too, and the reason.
+function submittedParameters(fields: Partial<Record<string, string>>): Required<ParameterUpdateInput> {
   const values: Record<string, string> = {};
+  const drawnValues: Record<string, string> = {};
   for (const key of EDITABLE_PARAMETER_KEYS) {
     const value = fields[key];
     if (typeof value === 'string') values[key] = value;
+    const drawn = fields[`drawn_${key}`];
+    if (typeof drawn === 'string') drawnValues[key] = drawn;
   }
-  return { values, reason: fields.reason ?? '' };
+  return { values, drawnValues, reason: fields.reason ?? '' };
 }
 
 function priceInputFrom(fields: Partial<Record<string, string>>): PriceScheduleInput {
@@ -59,7 +68,7 @@ export const adminSystemParametersController = {
       res.render(
         VIEW,
         adminSystemParametersService.getSystemParametersPage({
-          saved: saved === 'parameters' || saved === 'price' ? saved : undefined,
+          saved: saved === 'parameters' || saved === 'unchanged' || saved === 'price' ? saved : undefined,
         }),
       );
     } catch (err) {
@@ -69,12 +78,12 @@ export const adminSystemParametersController = {
 
   update(req: Request, res: Response, next: NextFunction): void {
     const parsed = parseFormBody(parametersForm, req.body);
-    const { values, reason } = submittedParameters(parsed.ok ? parsed.data : parsed.submitted);
+    const input = submittedParameters(parsed.ok ? parsed.data : parsed.submitted);
 
     try {
       if (!parsed.ok) throw new ValidationError(parsed.message, { fieldErrors: parsed.fieldErrors });
-      adminSystemParametersService.updateParameters({ values, reason }, req.user!.userId);
-      writeFlash(res, req, FLASH_KIND.ADMIN_SAVED, 'parameters');
+      const { changedKeys } = adminSystemParametersService.updateParameters(input, req.user!.userId);
+      writeFlash(res, req, FLASH_KIND.ADMIN_SAVED, changedKeys.length > 0 ? 'parameters' : 'unchanged');
       res.redirect(303, '/admin/system-parameters');
     } catch (err) {
       if (err instanceof ValidationError || err instanceof ConflictError) {
@@ -83,8 +92,9 @@ export const adminSystemParametersController = {
         res.status(422).render(
           VIEW,
           adminSystemParametersService.getSystemParametersPage({
-            submittedValues: values,
-            submittedReason: reason,
+            submittedValues: input.values,
+            submittedDrawnValues: input.drawnValues,
+            submittedReason: input.reason,
             fieldErrors,
           }),
         );
@@ -104,16 +114,12 @@ export const adminSystemParametersController = {
       writeFlash(res, req, FLASH_KIND.ADMIN_SAVED, 'price');
       res.redirect(303, '/admin/system-parameters');
     } catch (err) {
-      if (err instanceof ValidationError || err instanceof ConflictError) {
-        const priceFieldErrors =
-          err instanceof ValidationError
-            ? (err.fieldErrors ?? {})
-            : { effectiveStartDate: err.message };
+      if (err instanceof ValidationError) {
         res.status(422).render(
           VIEW,
           adminSystemParametersService.getSystemParametersPage({
             submittedPrice: input,
-            priceFieldErrors,
+            priceFieldErrors: err.fieldErrors ?? {},
           }),
         );
         return;

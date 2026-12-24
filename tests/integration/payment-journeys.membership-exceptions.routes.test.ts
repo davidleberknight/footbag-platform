@@ -218,7 +218,7 @@ describe('a charge that differs from the price', () => {
     let adminBrowser = await site.logIn(admin);
     await itemPage(adminBrowser, raised[0].id);
     const shown = await issueOn(adminBrowser, issues[0].id);
-    for (const cents of [1000, 870]) expect(shown?.text).toMatch(new RegExp(`\\b${cents}\\b`));
+    for (const amount of ['10.00 USD', '8.70 USD']) expect(shown?.text).toContain(amount);
 
     site.letPass(DAY_MS);
     await site.runJob(RECONCILE);

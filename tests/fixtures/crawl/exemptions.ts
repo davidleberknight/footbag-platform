@@ -12,7 +12,7 @@
  * what a visitor meets, and is deleted by the change that fixes it.
  */
 import type { ExemptionReason, Finding, OracleName, RouteExemption } from './oracles';
-import { LEGACY_REDIRECT_PATHS } from '../../../src/lib/legacyRedirects';
+import { LEGACY_REDIRECT_PATHS, LEGACY_SECTION_PATTERNS } from '../../../src/lib/legacyRedirects';
 
 export interface FindingExemption {
   oracle: OracleName;
@@ -240,8 +240,9 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
       'POST /payments/checkout/:sessionId/decline', 'GET /register/wizard/complete',
     ]),
   ...group('compatibility-redirect',
-    'Old footbag.org addresses that outside pages cite; no page of this site links to them.', [
+    'Old footbag.org addresses that outside pages link to; no page of this site links to them.', [
       `GET ${LEGACY_REDIRECT_PATHS.join('|')}`,
+      `GET ${LEGACY_SECTION_PATTERNS.join('|')}`,
     ]),
   ...group('compatibility-redirect',
     'The page\'s former address, kept for links already shared; no page of this site links to it.', [

@@ -882,7 +882,7 @@ A custom Python-based crawler was developed to capture the complete Footbag.org 
 
 **URL Redirects:**
 
-- The platform never links into the archive's interior, only to its landing page: legacy footbag.org URLs are served the standard not-found page, except a short fixed list that outside references still cite, which redirect to the matching public platform page, and archive content is reached by browsing from there.
+- A legacy footbag.org URL redirects to the matching public page where one is known, otherwise to the landing page of the section that replaced it, and is served the standard not-found page where no section did. None redirects into the archive, whose content is reached by browsing from its landing page or through a link the platform shows to a specific archive page.
 - The mirror program's `redirect_map.json` is an internal crawl artifact, a legacy-URL to legacy-URL de-duplication map the crawler consumes during link rewriting; it is not a serving-time redirect table.
 
 **Access and Governance:**

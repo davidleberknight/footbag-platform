@@ -22,6 +22,7 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
+import { attestEncryptedDisk } from '../fixtures/diskAttestation';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'archive-edit.sh');
@@ -954,5 +955,314 @@ describe('archive-edit.sh preview', () => {
     expect(res.status, res.out).toBe(0);
     // Defect caught: members-only pages served to the local network.
     expect(res.out).toContain(`python3 -m http.server --bind 127.0.0.1 --directory ${path.join(dest(), 'tree')} 8000`);
+  });
+});
+
+describe('archive-edit.sh --edit: a named edit in the project folder', () => {
+  const home = () => path.join(work, 'home');
+  const editDir = (target: string) => path.join(home(), 'footbag-project-dev', 'private', 'archive-edits', 'my-fix', target);
+  const page = (target: string) => path.join(editDir(target), 'tree', 'news', 'item.html');
+  const reports = (target: string) => fs.readdirSync(path.join(editDir(target), 'state')).filter((f) => /^push-.*\.tsv$/.test(f));
+  const E = (extra: Record<string, string> = {}) => ({ HOME: home(), ...extra });
+  const args = (mode: string, target: string) => [mode, '--target', target, '--edit', 'my-fix'];
+  const pullArgs = (target: string) => [...args('pull', target), '--prefix', 'news/item.html'];
+
+  beforeEach(() => {
+    fs.mkdirSync(home());
+    attestEncryptedDisk(home());
+  });
+
+  /** Download, correct and check the page in one environment's folder. */
+  function corrected(target: string) {
+    const p = runAtTerminal(pullArgs(target), 'yes\n', E());
+    expect(p.status, p.out).toBe(0);
+    fs.writeFileSync(page(target), PAGE(`item, corrected on ${target}`));
+    const c = run(args('check', target), E());
+    expect(c.status, c.out).toBe(0);
+  }
+  const push = (target: string, extra: Record<string, string> = {}) => runAtTerminal(args('push', target), 'APPLY\n', E(extra));
+
+  it('takes a plain name with a target, in place of --dest', () => {
+    // Defect caught: a name that climbs out of the private folder, or an edit
+    // whose environment is guessed.
+    for (const name of ['../out', 'a/b', '.hidden', 'Name With Space', 'archive-copy']) {
+      expect(run(['pull', '--target', 'staging', '--edit', name, '--prefix', 'news/'], E()).status, name).toBe(2);
+    }
+    expect(run(['check', '--edit', 'my-fix'], E()).status).toBe(2);
+    expect(run([...pullArgs('staging'), '--dest', dest()], E()).status).toBe(2);
+    expect(run(['rollback', '--target', 'staging', '--edit', 'my-fix', '--report', 'x'], E()).status).toBe(2);
+    expect(calls()).toEqual([]);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('says what, from where and to where, and any answer but yes reaches and creates nothing', () => {
+    const res = runAtTerminal(pullArgs('staging'), 'no\n', E());
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('news/item.html');
+    expect(res.out).toContain('the staging archive');
+    expect(res.out).toContain(`Saved to: ${editDir('staging')}`);
+    // Defect caught: members' details downloaded for a person who said no.
+    expect(calls()).toEqual([]);
+    expect(fs.existsSync(path.join(home(), 'footbag-project-dev'))).toBe(false);
+  });
+
+  it('refuses with no terminal to ask at', () => {
+    const res = run(pullArgs('staging'), E());
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('no terminal to confirm on');
+    expect(calls()).toEqual([]);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('downloads after a yes into a private folder with a note saying what it is', () => {
+    const res = runAtTerminal(pullArgs('staging'), 'yes\n', E());
+    expect(res.status, res.out).toBe(0);
+    expect(fs.readFileSync(page('staging'), 'utf8')).toBe(PAGE('item'));
+    // Defect caught: other accounts on the machine reading members' details.
+    for (const d of [editDir('staging'), path.join(home(), 'footbag-project-dev', 'private')]) {
+      expect(fs.statSync(d).mode & 0o777, d).toBe(0o700);
+    }
+    expect(fs.existsSync(path.join(home(), 'footbag-project-dev', 'README.txt'))).toBe(true);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('finishes an interrupted download without asking again', () => {
+    expect(runAtTerminal(pullArgs('staging'), 'yes\n', E()).status).toBe(0);
+    fs.rmSync(path.join(editDir('staging'), 'state', 'pull-complete'));
+    const res = run(pullArgs('staging'), E());
+    expect(res.status, res.out).toBe(0);
+  });
+
+  it('refuses when a folder on the way is a link', () => {
+    // Defect caught: a link sending private pages to a shared or synced folder.
+    fs.mkdirSync(path.join(work, 'synced'));
+    fs.symlinkSync(path.join(work, 'synced'), path.join(home(), 'footbag-project-dev'));
+    const res = run(pullArgs('staging'), E());
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('is a link');
+    expect(calls()).toEqual([]);
+    expect(fs.readdirSync(path.join(work, 'synced'))).toEqual([]);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps the pages after a staging push', () => {
+    // Defect caught: the correction lost before it is made on production.
+    corrected('staging');
+    const res = push('staging');
+    expect(res.status, res.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected on staging'));
+    expect(fs.readFileSync(page('staging'), 'utf8')).toBe(PAGE('item, corrected on staging'));
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('deletes the pages of both environments after a proved production push, and its report still rolls back', () => {
+    corrected('staging');
+    expect(push('staging').status).toBe(0);
+    corrected('production');
+    const res = push('production');
+    expect(res.status, res.out).toBe(0);
+    // Defect caught: old members' details left on the machine after the work is done.
+    for (const t of ['staging', 'production']) {
+      expect(fs.existsSync(path.join(editDir(t), 'tree')), t).toBe(false);
+      expect(fs.readdirSync(path.join(editDir(t), 'state')), t).toEqual(reports(t));
+      expect(reports(t), t).toHaveLength(1);
+    }
+    // Defect caught: a live mistake that can no longer be undone.
+    const back = runAtTerminal(['rollback', '--target', 'production', '--report', path.join(editDir('production'), 'state', reports('production')[0])], 'APPLY\n', E());
+    expect(back.status, back.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected on staging'));
+    expect(versions('news/item.html').length).toBe(4);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('deletes nothing while the production push is unproved, and finishes on the next push', () => {
+    corrected('production');
+    const res = push('production', { FAKE_EDGE_FAIL: '1' });
+    expect(res.status).toBe(1);
+    // Defect caught: the pages gone while members may still be served the old ones.
+    expect(fs.existsSync(page('production'))).toBe(true);
+    const again = push('production');
+    expect(again.status, again.out).toBe(0);
+    expect(fs.existsSync(path.join(editDir('production'), 'tree'))).toBe(false);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps staging pages that hold a change nobody pushed, and says so', () => {
+    // Defect caught: unfinished work deleted because another copy went live.
+    corrected('staging');
+    corrected('production');
+    const res = push('production');
+    expect(res.status, res.out).toBe(0);
+    expect(fs.existsSync(path.join(editDir('production'), 'tree'))).toBe(false);
+    expect(fs.readFileSync(page('staging'), 'utf8')).toBe(PAGE('item, corrected on staging'));
+    expect(res.out).toContain('not pushed');
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('finishes a deletion that was interrupted part way', () => {
+    corrected('production');
+    expect(push('production').status).toBe(0);
+    // The state an interrupt leaves: the deletion begun, some pages still there.
+    const state = path.join(editDir('production'), 'state');
+    fs.writeFileSync(path.join(state, 'deleting'), '');
+    fs.mkdirSync(path.dirname(page('production')), { recursive: true });
+    fs.writeFileSync(page('production'), PAGE('left behind'));
+    const res = run(args('push', 'production'), E());
+    expect(res.status, res.out).toBe(0);
+    expect(fs.existsSync(path.join(editDir('production'), 'tree'))).toBe(false);
+    expect(fs.readdirSync(state)).toEqual(reports('production'));
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps a production download that was never changed or pushed', () => {
+    // Defect caught: a push typed too early deleting pages about to be edited.
+    expect(runAtTerminal(pullArgs('production'), 'yes\n', E()).status).toBe(0);
+    expect(run(args('check', 'production'), E()).status).toBe(0);
+    const res = push('production');
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain('Nothing to push');
+    expect(fs.existsSync(page('production'))).toBe(true);
+  });
+
+  /**
+   * An rm that, given a path ending in FAKE_RM_STOP, deletes the files under it
+   * and then interrupts the script that called it, as a terminate signal there
+   * would.
+   */
+  function interruptibleRm() {
+    writeExec(path.join(work, 'pathbin', 'rm'), [
+      '#!/usr/bin/env bash',
+      'for a in "$@"; do',
+      '  if [[ -n "${FAKE_RM_STOP:-}" && "$a" == *"$FAKE_RM_STOP" ]]; then',
+      '    find "$a" -type f -delete; kill -TERM "$PPID"; exit 0',
+      '  fi',
+      'done',
+      'exec /bin/rm "$@"',
+    ].join('\n') + '\n');
+  }
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['before the first page goes', '/state/invalidation-pending.txt'],
+    ['while the pages go', '/production/tree'],
+    ['after the pages, while the records go', '/state/ledger.tsv'],
+  ])('a production push interrupted %s is finished by the next push', (_when, stop) => {
+    // Defect caught: members' details left on the machine for good, because the
+    // next push reads the half-deleted folder as a broken edit and refuses it.
+    interruptibleRm();
+    corrected('production');
+    const cut = push('production', { FAKE_RM_STOP: stop });
+    expect(cut.status, cut.out).toBe(143);
+    const again = push('production');
+    expect(again.status, again.out).toBe(0);
+    expect(fs.existsSync(path.join(editDir('production'), 'tree'))).toBe(false);
+    expect(reports('production')).toHaveLength(1);
+    expect(fs.readdirSync(path.join(editDir('production'), 'state'))).toEqual(reports('production'));
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps every page when S3 refused one of the changes', () => {
+    // Defect caught: the correction that did not go live deleted with the one
+    // that did.
+    expect(runAtTerminal([...args('pull', 'production'), '--prefix', 'news/'], 'yes\n', E()).status).toBe(0);
+    const index = path.join(editDir('production'), 'tree', 'news', 'index.html');
+    fs.writeFileSync(index, PAGE('index, corrected'));
+    fs.writeFileSync(page('production'), PAGE('item, corrected'));
+    expect(run(args('check', 'production'), E()).status).toBe(0);
+    seed('news/item.html', PAGE('changed by someone else'));
+    const res = push('production');
+    expect(res.status).toBe(1);
+    expect(bucketBody('news/index.html')).toBe(PAGE('index, corrected'));
+    expect(bucketBody('news/item.html')).toBe(PAGE('changed by someone else'));
+    expect(fs.existsSync(page('production'))).toBe(true);
+    expect(fs.readFileSync(page('production'), 'utf8')).toBe(PAGE('item, corrected'));
+  });
+
+  const reportPath = (target: string) => path.join(editDir(target), 'state', reports(target)[0]);
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps a page that was changed again while its push was being proved', () => {
+    // Defect caught: work saved during the proof deleted although it never went live.
+    corrected('production');
+    const edge = path.join(work, 'bin', 'edge');
+    writeExec(edge, fs.readFileSync(edge, 'utf8').replace('#!/usr/bin/env bash\n',
+      `#!/usr/bin/env bash\nprintf 'later work' > ${JSON.stringify(page('production'))}\n`));
+    const res = push('production');
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected on production'));
+    expect(fs.readFileSync(page('production'), 'utf8')).toBe('later work');
+    expect(res.out).toContain('not pushed');
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['proved', {} as Record<string, string>],
+    ['unproved', { FAKE_EDGE_FAIL: '1' } as Record<string, string>],
+  ])('keeps the pages of a rolled-back push that was %s, and never calls them live', (_how, first) => {
+    // Defect caught: the only copy of a correction deleted as live after the
+    // archive went back to the old page.
+    corrected('staging');
+    push('staging', first);
+    expect(runAtTerminal(['rollback', '--target', 'staging', '--report', reportPath('staging')], 'APPLY\n', E()).status).toBe(0);
+    const again = push('staging');
+    expect(again.status).toBe(1);
+    expect(again.out).toContain('rolled back');
+    expect(again.out).not.toContain('holds no change the bucket lacks');
+    // Nor does a production push of the same edit take them.
+    corrected('production');
+    const live = push('production');
+    expect(live.status, live.out).toBe(0);
+    expect(fs.readFileSync(page('staging'), 'utf8')).toBe(PAGE('item, corrected on staging'));
+    expect(live.out).toContain('rolled back');
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['production', 'while the pages go', '/staging/tree'],
+    ['production', 'while the records go', '/staging/state/ledger.tsv'],
+    ['staging', 'while the pages go', '/staging/tree'],
+    ['staging', 'while the records go', '/staging/state/ledger.tsv'],
+  ])('a %s push finishes deleting the staging pages when that was interrupted %s', (next, _when, stop) => {
+    // Defect caught: old members' details left in the staging folder for good.
+    interruptibleRm();
+    corrected('staging');
+    expect(push('staging').status).toBe(0);
+    corrected('production');
+    expect(push('production', { FAKE_RM_STOP: stop }).status).toBe(143);
+    const res = push(next);
+    expect(res.status, res.out).toBe(0);
+    expect(fs.existsSync(path.join(editDir('staging'), 'tree'))).toBe(false);
+    expect(fs.readdirSync(path.join(editDir('staging'), 'state'))).toEqual(reports('staging'));
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('works when the home directory is reached through a link', () => {
+    // Defect caught: a person whose home is a link agrees, then is refused.
+    const linked = path.join(work, 'linked-home');
+    fs.symlinkSync(home(), linked);
+    const res = runAtTerminal(pullArgs('staging'), 'yes\n', { HOME: linked });
+    expect(res.status, res.out).toBe(0);
+    expect(fs.readFileSync(page('staging'), 'utf8')).toBe(PAGE('item'));
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('deletes the staging pages when staging is pushed after production is done', () => {
+    // Defect caught: pages kept for a production push that already happened.
+    corrected('production');
+    expect(push('production').status).toBe(0);
+    corrected('staging');
+    const res = push('staging');
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).not.toContain('still has to go to production');
+    expect(fs.existsSync(path.join(editDir('staging'), 'tree'))).toBe(false);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps the pages when the only push wrote nothing', () => {
+    // Defect caught: a refused push later read as one that went live.
+    corrected('production');
+    seed('news/item.html', PAGE('changed by someone else'));
+    expect(push('production').status).toBe(1);
+    fs.writeFileSync(page('production'), PAGE('item'));
+    expect(run(args('check', 'production'), E()).status).toBe(0);
+    expect(push('production').out).toContain('Nothing to push');
+    expect(fs.existsSync(page('production'))).toBe(true);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps the staging folder while its push has not been proved at the edge', () => {
+    // Defect caught: the record of a refresh staging still needs deleted, so
+    // staging goes on serving the old page and nothing says so.
+    corrected('staging');
+    expect(push('staging', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    corrected('production');
+    const res = push('production');
+    expect(res.status, res.out).toBe(0);
+    expect(fs.existsSync(page('staging'))).toBe(true);
+    expect(res.out).toContain('push it to staging again');
+    const again = push('staging');
+    expect(again.status, again.out).toBe(0);
+    expect(fs.existsSync(path.join(editDir('staging'), 'tree'))).toBe(false);
   });
 });

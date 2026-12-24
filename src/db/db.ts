@@ -74,6 +74,7 @@ import {
   PUBLIC_UPCOMING_VISIBLE_STATUSES,
 } from '../services/eventVisibility';
 import { PUBLIC_FREESTYLE_RECORD_CONFIDENCES } from '../services/freestyleRecordVisibility';
+import { descriptionMentionsIndividuals } from '../lib/clubDescriptionPrivacy';
 import {
   NEVER_VERIFYING_PASSWORD_HASH,
   PRODUCTION_COPY_CONFIG_KEY,
@@ -12074,6 +12075,18 @@ export const systemJobRuns = {
     ORDER BY finished_at DESC, id DESC
     LIMIT 1
   `); },
+
+  // The most recent run of a mailing job whose own result says it sent
+  // something. A run that found its address refusing mail succeeds and sends
+  // nothing, so the last success alone does not say when mail last went out.
+  get lastSentRun() { return db.prepare(`
+    SELECT id, started_at, finished_at
+    FROM system_job_runs
+    WHERE job_name = ? AND status = 'succeeded'
+      AND json_extract(details_json, '$.sent') > 0
+    ORDER BY started_at DESC, id DESC
+    LIMIT 1
+  `); },
 };
 
 export const systemAlarms = {
@@ -14268,6 +14281,22 @@ export const payments = {
     SELECT * FROM payments WHERE stripe_payment_intent_id = ?
   `); },
 
+  // The last thing that happened to a payment's refunds, timed by the
+  // provider's own event rather than its arrival. The provider can report one
+  // rejection twice; the reports count as one, at the earlier time.
+  get latestRefundFact() { return db.prepare(`
+    SELECT a.id, a.action_type, MIN(COALESCE(e.stripe_created, a.occurred_at)) AS happened_at
+    FROM audit_entries a
+    LEFT JOIN stripe_events e ON e.event_id = json_extract(a.metadata_json, '$.stripe_event_id')
+    WHERE a.entity_type = 'payment' AND a.entity_id = ?
+      AND a.action_type IN (
+        'payment.refunded', 'payment.partially_refunded', 'payment.refund_not_returned'
+      )
+    GROUP BY COALESCE(json_extract(a.metadata_json, '$.stripe_refund_id'), a.id)
+    ORDER BY happened_at DESC, a.action_type = 'payment.refund_not_returned' DESC, a.id DESC
+    LIMIT 1
+  `); },
+
   get findByStripeInvoiceId() { return db.prepare(`
     SELECT * FROM payments WHERE stripe_invoice_id = ?
   `); },
@@ -14339,18 +14368,20 @@ export const payments = {
   // references the comparison matches on. Anonymised rows are excluded: their
   // provider references were deliberately cleared at the retention boundary, so
   // they would otherwise read as a ledger mismatch forever.
+  // Each row names the event its registration is for, when it settles one.
   get listForReconciliation() { return db.prepare(`
     SELECT id, member_id, payment_type, amount_cents, currency, status,
            stripe_payment_intent_id, stripe_subscription_id, stripe_invoice_id,
-           recurring_subscription_id, created_at, provider_livemode
+           recurring_subscription_id, created_at, provider_livemode,
+           (SELECT r.event_id FROM registrations r WHERE r.payment_id = payments.id) AS event_id
     FROM payments
     WHERE created_at >= ? AND created_at < ?
       AND member_id IS NOT NULL
     ORDER BY created_at
   `); },
 
-  // One payment by its provider intent, with the same columns and the same
-  // anonymised-row exclusion as the windowed read above. The refund pass needs
+  // One payment by its provider intent, with the payment columns and the
+  // anonymised-row exclusion of the windowed read above. The refund pass needs
   // it because a refund can land inside the window against a payment made
   // before it, and the windowed read would never see that payment.
   get findForReconciliationByIntentId() { return db.prepare(`
@@ -14362,9 +14393,12 @@ export const payments = {
       AND member_id IS NOT NULL
   `); },
 
-  // Every live donation in a range that carries a donor comment, for the
+  // Every live donation paid in a range that carries a donor comment, for the
   // treasurer's periodic summary, so a purpose a donor named reaches the officer
-  // who handles the money. Refunded gifts count: the donor still named a
+  // who handles the money. Placed by when it was paid, because a checkout can be
+  // opened in one period and paid in the next, where the opening time would put
+  // it in neither summary; a row with no recorded transition falls back to the
+  // time it was made. Refunded gifts count: the donor still named a
   // purpose, and the money did arrive. Rehearsal gifts do not, because the
   // summary would present one as a real gift. The donor is named only while
   // their account stands: an erased, deleted or still-onboarding donor reads
@@ -14375,15 +14409,20 @@ export const payments = {
                  AND m.deleted_at IS NULL
                  AND m.personal_data_purged_at IS NULL
                  AND EXISTS (SELECT 1 FROM members_onboarded mo WHERE mo.id = m.id)
-                THEN m.display_name END AS donor_name
+                THEN m.display_name END AS donor_name,
+           COALESCE(
+             (SELECT MIN(t.transition_at) FROM payment_status_transitions t
+               WHERE t.payment_id = p.id AND t.to_status = 'succeeded'),
+             p.created_at
+           ) AS paid_at
     FROM payments p
     LEFT JOIN members m ON m.id = p.member_id
     WHERE p.payment_type = 'donation'
       AND p.status IN ('succeeded', 'refunded')
       AND p.provider_livemode = 1
       AND p.donation_note IS NOT NULL AND TRIM(p.donation_note) <> ''
-      AND p.created_at >= ? AND p.created_at < ?
-    ORDER BY p.created_at ASC, p.id ASC
+      AND paid_at >= ? AND paid_at < ?
+    ORDER BY paid_at ASC, p.id ASC
   `); },
 
   // One-time donation. Distinct from insertPayment because a donation carries the
@@ -14576,14 +14615,16 @@ export const recurringDonationSubscriptions = {
     WHERE id = ?
   `); },
 
-  // Every mirrored subscription's provider id, whatever its status. The invoice
+  // Every mirrored subscription's provider id and status, whatever that is. The invoice
   // reconciliation pass needs the canceled ones too: the platform deliberately
   // books a charge that settles after a donation ended, because the money moved
   // either way, so an invoice against a canceled subscription is one this
   // platform should be holding a payment row for. Reading only the active view
-  // here made a paid invoice on an ended donation invisible to both passes.
+  // here made a paid invoice on an ended donation invisible to both passes. The
+  // subscription pass needs the status, to tell a donation ended here and still
+  // live at the provider from one this platform never held.
   get listAllStripeIds() { return db.prepare(`
-    SELECT stripe_subscription_id
+    SELECT stripe_subscription_id, status
     FROM recurring_donation_subscriptions
     WHERE stripe_subscription_id IS NOT NULL
   `); },
@@ -14740,11 +14781,11 @@ export const reconciliationIssues = {
     LIMIT 1
   `); },
 
-  // One issue with its resolver's handle, for answering a repeated resolve with
-  // who resolved it and when.
+  // One issue with its resolver's handle, in the shape the queue lists, for
+  // answering a repeated resolve with who resolved it and when, and for showing
+  // an issue whose note was refused when the listed page does not hold it.
   get findByIdWithResolver() { return db.prepare(`
-    SELECT i.id, i.status, i.resolved_at, i.resolved_by_member_id, i.resolution_notes,
-           m.slug AS resolved_by_slug
+    SELECT i.*, m.slug AS resolved_by_slug
     FROM reconciliation_issues i
     LEFT JOIN members m ON m.id = i.resolved_by_member_id
     WHERE i.id = ?
@@ -15071,14 +15112,14 @@ export const paymentMoneyHistory = {
   // provider's dispute object and names the payment only in its metadata, so it
   // is reached by the intent id instead. UNION rather than OR so each arm can
   // use its own index. A rejected payout is not here: a payout carries many
-  // payments, names none of them, and is read in the audit log viewer.
+  // payments, names none of them, and is read in the audit log viewer. Nor is a
+  // canceled checkout, where no money was ever taken.
   get forPayment() { return db.prepare(`
     SELECT occurred_at, action_type, reason_text, metadata_json
     FROM audit_entries
     WHERE entity_type = 'payment' AND entity_id = ?
       AND action_type IN (
-        'payment.refunded', 'payment.partially_refunded', 'payment.canceled',
-        'payment.refund_not_returned'
+        'payment.refunded', 'payment.partially_refunded', 'payment.refund_not_returned'
       )
     UNION ALL
     SELECT occurred_at, action_type, reason_text, metadata_json
@@ -15173,14 +15214,16 @@ export function queryPeriodExcludedFromTotals(
   `).all(...params) as Array<{ mode: string; n: number }>;
 }
 
-/** One row per payment in the range that had money returned, flat, for the
- *  service to aggregate. Deliberately not summed here: the provider reports a
- *  cumulative refunded figure per charge, so a partial refund followed by a full
- *  one produces two audit rows describing overlapping money, and adding them
- *  would overstate what went back. Deciding that is a business rule and belongs
- *  above this layer. Real money only, matching the gross query: netting a
- *  rehearsal refund against real gross would understate revenue as surely as
- *  counting a rehearsal charge would overstate it. */
+/** Every refund, and every refund the bank rejected, on a payment in the range,
+ *  flat and in the order they happened at the provider, which does not promise
+ *  to deliver them in that order, for the service to aggregate.
+ *  Deliberately not summed here: the provider reports a cumulative refunded
+ *  figure per charge, so a partial refund followed by a full one produces two
+ *  audit rows describing overlapping money, and adding them would overstate what
+ *  went back. Deciding that is a business rule and belongs above this layer.
+ *  Real money only, matching the gross query: netting a rehearsal refund against
+ *  real gross would understate revenue as surely as counting a rehearsal charge
+ *  would overstate it. */
 export function queryPeriodRefundFacts(
   fromIso: string,
   toIso: string,
@@ -15188,22 +15231,30 @@ export function queryPeriodRefundFacts(
 ): Array<{
   id: string; payment_type: string; currency: string; amount_cents: number;
   action_type: string; refunded_amount_cents: number | null;
+  rejected_refund_id: string | null; rejected_amount_cents: number | null;
 }> {
   const { where, params } = periodTotalClauses(fromIso, toIso, filters);
   return db.prepare(`
     SELECT p.id, p.payment_type, p.currency, p.amount_cents,
            a.action_type,
-           json_extract(a.metadata_json, '$.refunded_amount_cents') AS refunded_amount_cents
+           json_extract(a.metadata_json, '$.refunded_amount_cents') AS refunded_amount_cents,
+           json_extract(a.metadata_json, '$.stripe_refund_id') AS rejected_refund_id,
+           json_extract(a.metadata_json, '$.amount_cents') AS rejected_amount_cents
     FROM audit_entries a
     JOIN payments p ON p.id = a.entity_id
+    LEFT JOIN stripe_events se ON se.event_id = json_extract(a.metadata_json, '$.stripe_event_id')
     ${ADMIN_PAYMENT_EVENT_JOIN}
     WHERE a.entity_type = 'payment'
-      AND a.action_type IN ('payment.refunded', 'payment.partially_refunded')
+      AND a.action_type IN (
+        'payment.refunded', 'payment.partially_refunded', 'payment.refund_not_returned'
+      )
       AND p.provider_livemode = 1
       AND ${where}
+    ORDER BY COALESCE(se.stripe_created, a.occurred_at), a.action_type = 'payment.refund_not_returned', a.id
   `).all(...params) as Array<{
     id: string; payment_type: string; currency: string; amount_cents: number;
     action_type: string; refunded_amount_cents: number | null;
+    rejected_refund_id: string | null; rejected_amount_cents: number | null;
   }>;
 }
 
@@ -15629,6 +15680,12 @@ export const productionCopy = {
   registerFunctions(): void {
     db.function('copy_strip_provider_ids', { deterministic: true }, (json: unknown) =>
       stripProviderIds(json === null || json === undefined ? null : String(json)));
+  },
+
+  /** What the public snapshot's register calls: the site's own test of a club description. */
+  registerSnapshotFunctions(): void {
+    db.function('description_names_people', { deterministic: true }, (text: unknown) =>
+      (descriptionMentionsIndividuals(String(text ?? '')) ? 1 : 0));
   },
 
   /** Copy one table's rows; each column takes the expression the plan gives it. */

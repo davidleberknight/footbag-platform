@@ -69,8 +69,8 @@
               <td><a href="{{this.href}}">{{this.dateDisplay}}</a></td>
               <td>{{#if this.isFailed}}<span class="badge badge-warn">{{this.statusLabel}}</span>{{else}}{{this.statusLabel}}{{/if}}</td>
               <td>{{this.modeLabel}}</td>
-              <td>{{this.issuesRaised}}</td>
-              <td>{{#if this.outstandingAfterRun}}{{this.outstandingAfterRun}}{{else}}0{{/if}}</td>
+              <td>{{this.raisedLabel}}</td>
+              <td>{{this.outstandingLabel}}</td>
               <td>{{this.setAsideLabel}}</td>
             </tr>
           {{/each}}

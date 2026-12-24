@@ -42,31 +42,42 @@
  *   - The declared mode is read back only in production. Below it the arming
  *     switch has no meaning and defaults to armed, so the row says the
  *     declaration does not apply rather than claiming live money.
+ *   - The all-clear on reconciliation is given only while the nightly
+ *     comparison is current, by the overdue rule every scheduled job is judged
+ *     by. No outstanding issue is no evidence when nothing has been compared.
  *   - The window is read at request time from the administrator-configurable
  *     setting, clamped so a bad value cannot empty the page or throw it.
  *
  * Persistence: reads stripe_events, stripe_webhook_failures, payments,
  * audit_entries (the refunds the volume nets), registrations and events (the
- * shared totals query's event join), reconciliation_issues,
- * system_config_current. Writes nothing.
+ * shared totals query's event join), reconciliation_issues, system_job_runs
+ * (when the nightly comparison last completed), system_config_current. Writes
+ * nothing.
  *
  * Side effects: none.
  *
  * Service shape: object-literal singleton (`paymentsHealthService`). It reaches
- * the payment adapter through the standard accessor for one synchronous
- * question -- which mode the loaded credential is in -- and makes no provider
- * call: a page whose job is reporting whether an external dependency is healthy
- * must not depend on that dependency to render.
+ * the payment adapter through the standard accessor for one question -- which
+ * mode the process's credential is in -- and makes no provider call: a page
+ * whose job is reporting whether an external dependency is healthy must not
+ * depend on that dependency to render. A process that has not used its
+ * credential yet loads it from the platform's own secret store to answer; when
+ * that fails, the failure is logged and the page renders saying so.
  */
 import {
   queryPeriodExcludedFromTotals,
   stripeEvents,
   stripeWebhookFailures,
   systemConfig,
+  systemJobRuns,
 } from '../db/db';
 import { runSqliteRead } from './sqliteRetry';
 import { readIntConfig } from './configReader';
 import { config } from '../config/env';
+import { logger } from '../config/logger';
+import { describeError } from '../lib/logRedaction';
+import { isJobOverdue } from '../lib/jobSchedule';
+import { JOBS } from './jobRegistry';
 import { getPaymentAdapter } from '../adapters/paymentAdapter';
 import {
   paymentReconciliationService,
@@ -200,6 +211,9 @@ export interface PaymentsHealthContent {
   reconciliation: {
     outstandingCount: number;
     hasOutstanding: boolean;
+    /** Shown when nothing is outstanding: the all-clear with the date it rests
+     *  on, or why there is none to give. */
+    comparisonLine: string;
     href: string;
   };
   links: {
@@ -241,24 +255,53 @@ function runningModeLabel(mode: 'live' | 'test' | 'unknown'): string {
   }
 }
 
+/** What a count of zero outstanding issues is worth, given when the nightly
+ *  comparison last completed. */
+function comparisonLineFor(now: Date): string {
+  const job = JOBS.find((j) => j.name === 'SYS_Reconcile_Payments_Nightly')!;
+  const { last_success: lastSuccessAt } = systemJobRuns.lastSuccessAt.get(job.name) as
+    { last_success: string | null };
+  if (lastSuccessAt === null) {
+    return 'The nightly comparison has not completed yet, so nothing has been checked.';
+  }
+  const day = lastSuccessAt.slice(0, 10);
+  return isJobOverdue(job, { lastSuccessAt, lastStartedAt: null }, now, null)
+    ? `The nightly comparison last completed on ${day}, so newer problems may not be listed here.`
+    : `The nightly comparison against the provider found nothing outstanding. It last completed on ${day}.`;
+}
+
+/** The mode of the process's credential, loading it when nothing has yet. */
+async function readRunningMode(): Promise<'live' | 'test' | 'unknown'> {
+  const adapter = getPaymentAdapter();
+  const mode = adapter.loadedCredentialMode();
+  if (mode !== 'unknown') return mode;
+  try {
+    return await adapter.resolveCredentialMode();
+  } catch (err) {
+    logger.warn('payments_health.credential_mode_unresolved', { ...describeError(err) });
+    return 'unknown';
+  }
+}
+
 export const paymentsHealthService = {
   /**
    * The admin payments-health page.
    *
    * Reads run through the shared helper so a contended database renders the
    * standard temporarily-unavailable page rather than falling to the generic
-   * handler, which shows the same page under a 500.
+   * handler, which shows the same page under a 500. The helper is synchronous,
+   * so the credential mode is settled before it.
    */
-  getPaymentsHealthPage(): PageViewModel<PaymentsHealthContent> {
-    return runSqliteRead('admin payments health page', () => this.readPaymentsHealthPage());
+  async getPaymentsHealthPage(): Promise<PageViewModel<PaymentsHealthContent>> {
+    const runningMode = await readRunningMode();
+    return runSqliteRead('admin payments health page', () => this.readPaymentsHealthPage(runningMode));
   },
 
-  readPaymentsHealthPage(): PageViewModel<PaymentsHealthContent> {
+  readPaymentsHealthPage(runningMode: 'live' | 'test' | 'unknown'): PageViewModel<PaymentsHealthContent> {
     const nowMs = Date.now();
     const windowHours = readWindowHours();
     const windowStart = new Date(nowMs - windowHours * HOUR_MS).toISOString();
 
-    const runningMode = getPaymentAdapter().loadedCredentialMode();
     const declaredArmed = config.paymentsArmed === 'armed';
     // Below production the arming switch means nothing and defaults to armed,
     // so reading it back as armed would tell an administrator that real money
@@ -276,7 +319,7 @@ export const paymentsHealthService = {
     const declaredSinceDisplay = declaredRow ? tsDisplay(declaredRow.effective_start_at) : null;
     // A running live credential under a dark declaration, or the reverse, is
     // the half-applied arming state that is otherwise invisible. 'unknown' is
-    // not a disagreement: nothing has reached the provider since boot.
+    // not a disagreement: the credential could not be loaded.
     //
     // Production only, because below it the two figures are not comparable:
     // the arming switch has no meaning outside production and defaults to
@@ -349,8 +392,8 @@ export const paymentsHealthService = {
             : null,
           paused,
           pausedNote: paused
-            ? 'New purchases and donations are refused. Webhooks are still processed, so '
-              + 'payments already in flight settle normally. A System Administrator clears '
+            ? 'New membership purchases, donations and paid event registrations are refused. '
+              + 'Webhooks are still processed, so payments already in flight settle normally. A System Administrator clears '
               + 'this with the payments-pause script.'
             : null,
         },
@@ -385,6 +428,7 @@ export const paymentsHealthService = {
         reconciliation: {
           outstandingCount,
           hasOutstanding: outstandingCount > 0,
+          comparisonLine: comparisonLineFor(new Date(nowMs)),
           href: '/admin/payments/reconciliation',
         },
         links: {

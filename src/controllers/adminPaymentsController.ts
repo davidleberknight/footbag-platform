@@ -77,9 +77,9 @@ export const adminPaymentsController = {
   },
 
   /** GET /admin/payments/health */
-  health(_req: Request, res: Response, next: NextFunction): void {
+  async health(_req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      res.render('admin/payments/health', paymentsHealthService.getPaymentsHealthPage());
+      res.render('admin/payments/health', await paymentsHealthService.getPaymentsHealthPage());
     } catch (err) {
       handleControllerError(err, res, next, 'admin payments health controller');
     }

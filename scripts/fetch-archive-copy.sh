@@ -15,9 +15,10 @@
 # The role reads production's archive bucket and nothing else of production's,
 # and the trail names the person who fetched.
 #
-# Where the copy goes: ~/.local/share/footbag/archive-copy, created mode 700.
-# Fixed, never inside the checkout: a copy inside it is one `git add` away from
-# a commit, and the capture's pages carry old member contact details.
+# Where the copy goes: ~/footbag-project-dev/private/archive-copy, created mode
+# 700. Fixed, never inside the checkout: a copy inside it is one `git add` away
+# from a commit, and the capture's pages carry old member contact details.
+# scripts/private-copies.sh lists it and deletes it.
 #
 # What it refuses to do:
 #   - Run as anything but a session of the FootbagDevTester role carrying a
@@ -25,6 +26,8 @@
 #   - Fetch without the encrypted-disk attestation for this machine. The first
 #     fetch on a machine asks for it at the terminal, once, and records it;
 #     with no terminal and no record it refuses.
+#   - Fetch without a typed yes. Each fetch says how much it brings, from where,
+#     to where and what it replaces, and asks at the terminal; no flag answers.
 #   - Keep the previous copy. It is deleted, and its absence proved, before the
 #     download starts; a prefix fetch replaces a whole copy too.
 #   - Delete anything when the prefix matches no key: the refusal comes first.
@@ -82,6 +85,8 @@ fi
 source "${SCRIPT_DIR}/lib/aws-profile.sh"
 # shellcheck source=lib/dev-copy-attestation.sh
 source "${SCRIPT_DIR}/lib/dev-copy-attestation.sh"
+# shellcheck source=lib/project-folder.sh
+source "${SCRIPT_DIR}/lib/project-folder.sh"
 # Every refusal and every problem the tools print is listed once in the closing
 # report at the end; the exit status follows from it.
 # shellcheck source=lib/closing-report.sh
@@ -94,7 +99,7 @@ AWS_BIN="${FOOTBAG_AWS_BIN:-aws}"
 # production's state, and the grant on the role names this same bucket, which
 # the production tree names footbag-<environment>-archive.
 SOURCE_BUCKET="footbag-production-archive"
-COPY_ROOT="${HOME}/.local/share/footbag/archive-copy"
+COPY_ROOT="$(project_private_root)/archive-copy"
 
 # ---- 1. Where the copy goes -----------------------------------------------------
 
@@ -114,8 +119,7 @@ repo_real="$(cd "$REPO_ROOT" && pwd -P)"
 if [[ "$copy_parent_real/" == "$repo_real/"* ]]; then
   cr_die "the copy would land inside the repository checkout (${copy_parent_real}); nothing was fetched"
 fi
-mkdir -p -m 700 "$copy_parent"
-chmod 700 "$copy_parent"
+project_private_no_links "$COPY_ROOT" || cr_die "the copy's folder is a link or lies behind one; nothing was fetched"
 
 # ---- 2. Identity --------------------------------------------------------------
 
@@ -154,6 +158,16 @@ if [[ "$EXPECTED_COUNT" -eq 0 ]]; then
 fi
 echo "To fetch: ${EXPECTED_COUNT} object(s) from s3://${SOURCE_BUCKET}/${PREFIX}"
 
+replaces=""
+if [[ -e "$COPY_ROOT" ]]; then
+  replaces=" This first deletes the copy of $(find "$COPY_ROOT" -type f | grep -c '' || [[ $? == 1 ]]) file(s) already there."
+fi
+project_private_consent \
+  "a copy of the old footbag.org archive: ${EXPECTED_COUNT} file(s)${PREFIX:+ starting with ${PREFIX}}.${replaces}" \
+  "the production archive" "$COPY_ROOT" \
+  "when you fetch a new copy, which replaces this one, or by you." "archive-copy" \
+  || cr_die "not agreed; nothing was fetched or deleted"
+
 # ---- 5. The previous copy goes first ---------------------------------------------
 
 if [[ -e "$COPY_ROOT" || -L "$COPY_ROOT" ]]; then
@@ -167,7 +181,7 @@ if [[ -e "$COPY_ROOT" || -L "$COPY_ROOT" ]]; then
 else
   echo "No previous copy at ${COPY_ROOT}."
 fi
-mkdir -m 700 "$COPY_ROOT"
+project_private_create "$COPY_ROOT" || cr_die "could not create ${COPY_ROOT}; nothing was fetched"
 
 # ---- 6. Download ------------------------------------------------------------------
 

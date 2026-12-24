@@ -15,7 +15,7 @@ import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/
 const { dbPath } = setTestEnv('4103');
 process.env.PAYMENT_ADAPTER = 'stub';
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { insertMember } from '../fixtures/factories';
 
@@ -39,6 +39,13 @@ const M_RECEIPT_ADMIN = 'me-receipt-admin';
 const M_RESTRICTED = 'me-restricted';
 const M_LOCAL_CURRENCY = 'me-local-currency';
 const M_LOCAL_YEARLY = 'me-local-yearly';
+const M_TOTALS_REFUND = 'me-totals-refund';
+const M_TOTALS_FULL = 'me-totals-full';
+const M_TOTALS_RESENT = 'me-totals-resent';
+const M_TOTALS_HALVES = 'me-totals-halves';
+const M_TOTALS_LATE = 'me-totals-late';
+const M_TOTALS_LATE_FIRST = 'me-totals-late-first';
+const M_SLOW_GIFT = 'me-slow-gift';
 
 const MEMBERS = [
   M_REFUND_FAILED, M_REFUND_PROGRESS,
@@ -46,6 +53,8 @@ const MEMBERS = [
   M_AMOUNT_MISMATCH, M_CURRENCY_MISMATCH, M_AMOUNT_MATCH, M_AMOUNT_ABSENT,
   M_RECEIPT_DECEASED, M_RECEIPT_DELETED, M_RENEWAL_DECEASED, M_RENEWAL_DELETED,
   M_RECEIPT_LIVE, M_RESTRICTED, M_LOCAL_CURRENCY, M_LOCAL_YEARLY,
+  M_TOTALS_REFUND, M_TOTALS_FULL, M_SLOW_GIFT,
+  M_TOTALS_RESENT, M_TOTALS_HALVES, M_TOTALS_LATE, M_TOTALS_LATE_FIRST,
 ];
 
 beforeAll(async () => {
@@ -717,5 +726,225 @@ describe('a settlement that disagrees with the local record', () => {
     expect(paymentService.handleWebhook(evt.rawBody, evt.signature)).toEqual({ outcome: 'processed' });
     expect(tierOf(M_AMOUNT_ABSENT)).toBe('tier1');
     expect(mismatchIssuesFor(started.paymentId)).toHaveLength(0);
+  });
+});
+
+/** Moves the clock the events and their audit rows are stamped from. */
+function at(iso: string): void {
+  vi.setSystemTime(new Date(iso));
+}
+
+describe('a refund the bank rejects, in the totals', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    at('2026-07-01T12:00:00.000Z');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A settled ten-dollar membership counted as real money. The stub takes only
+   *  test-mode money, which the totals leave out. */
+  async function liveMembership(memberId: string) {
+    const settled = await settleMembership(memberId);
+    const db = openDb();
+    try {
+      db.prepare('UPDATE payments SET provider_livemode = 1 WHERE id = ?').run(settled.paymentId);
+    } finally {
+      db.close();
+    }
+    const { paymentService, stub } = await services();
+    const { periodTotals } = await import('../../src/services/paymentReconciliationService');
+    const { signStripeWebhook } = await import('../../src/adapters/stripeWebhook');
+    const { STUB_WEBHOOK_SECRET } = await import('../../src/adapters/paymentAdapter');
+    // A partial refund is recorded without moving the payment, which the handler
+    // answers as ignored; only a repeat would mean the event was not taken.
+    const send = (evt: { rawBody: string; signature: string }) =>
+      expect(paymentService.handleWebhook(evt.rawBody, evt.signature)).not.toEqual({ outcome: 'duplicate' });
+    return {
+      paymentId: settled.paymentId,
+      refundEvent: (refundedAmountCents: number) =>
+        stub.buildSignedStubRefundEvent(settled.sessionId, { refundedAmountCents }),
+      // The provider signs every delivery afresh, however old the event is.
+      deliver: (evt: { rawBody: string }) =>
+        paymentService.handleWebhook(evt.rawBody, signStripeWebhook(evt.rawBody, STUB_WEBHOOK_SECRET)),
+      refund: (refundedAmountCents: number) =>
+        send(stub.buildSignedStubRefundEvent(settled.sessionId, { refundedAmountCents })),
+      reject: (kind: 'refund_failed' | 'refund_updated', objectId: string, amountCents: number) =>
+        send(stub.buildSignedStubAccountEvent(kind, {
+          objectId, amountCents, paymentIntentId: settled.intentId, refundStatus: 'failed',
+        })),
+      totals: () => periodTotals('2026-07-01', '2026-08-01', { reference: settled.paymentId })
+        .map((row) => ({ gross: row.grossDisplay, refunded: row.refundedDisplay, net: row.netDisplay })),
+    };
+  }
+
+  // Defect caught: money the bank handed back is still reported as returned, so
+  // the net figure is short for good. The provider reports one rejection as two
+  // events, and taking it off twice would hide the refund that is sent again.
+  it('counts a rejected partial refund as kept, once, and the refund sent again as returned', async () => {
+    const payment = await liveMembership(M_TOTALS_REFUND);
+    at('2026-07-02T12:00:00.000Z');
+    payment.refund(300);
+    at('2026-07-03T12:00:00.000Z');
+    payment.refund(700);
+    expect(payment.totals()).toEqual([{ gross: '10.00 USD', refunded: '7.00 USD', net: '3.00 USD' }]);
+
+    at('2026-07-04T12:00:00.000Z');
+    payment.reject('refund_failed', 're_totals_second', 400);
+    payment.reject('refund_updated', 're_totals_second', 400);
+    expect(payment.totals()).toEqual([{ gross: '10.00 USD', refunded: '3.00 USD', net: '7.00 USD' }]);
+
+    at('2026-07-05T12:00:00.000Z');
+    payment.refund(700);
+    expect(payment.totals()).toEqual([{ gross: '10.00 USD', refunded: '7.00 USD', net: '3.00 USD' }]);
+  });
+
+  it('counts a rejected full refund as kept', async () => {
+    const payment = await liveMembership(M_TOTALS_FULL);
+    at('2026-07-02T12:00:00.000Z');
+    payment.refund(1000);
+    expect(payment.totals()).toEqual([{ gross: '10.00 USD', refunded: '10.00 USD', net: '0.00 USD' }]);
+    at('2026-07-04T12:00:00.000Z');
+    payment.reject('refund_failed', 're_totals_full', 1000);
+    expect(payment.totals()).toEqual([{ gross: '10.00 USD', refunded: '0.00 USD', net: '10.00 USD' }]);
+  });
+
+  const returned = [{ gross: '10.00 USD', refunded: '10.00 USD', net: '0.00 USD' }];
+  const kept = [{ gross: '10.00 USD', refunded: '0.00 USD', net: '10.00 USD' }];
+  const refundEntries = (paymentId: string) =>
+    auditTypesFor(paymentId).filter((type) => type === 'payment.refunded').length;
+
+  // Defect caught: the refund sent again is dropped as a repeat, so the totals
+  // say the organization kept money it returned; or a mere repeat is recorded as
+  // a refund of its own; or the member is mailed about a refund.
+  it('counts a full refund sent again after a rejection as returned, and records no repeat', async () => {
+    const payment = await liveMembership(M_TOTALS_RESENT);
+    const mailBefore = countRows('SELECT COUNT(*) AS c FROM outbox_emails');
+    at('2026-07-02T12:00:00.000Z');
+    const first = payment.refundEvent(1000);
+    expect(payment.deliver(first)).toEqual({ outcome: 'processed' });
+    at('2026-07-03T12:00:00.000Z');
+    expect(payment.deliver(first)).toEqual({ outcome: 'duplicate' });
+    expect(payment.deliver(payment.refundEvent(1000))).toEqual({ outcome: 'duplicate' });
+    expect(refundEntries(payment.paymentId)).toBe(1);
+
+    at('2026-07-04T12:00:00.000Z');
+    payment.reject('refund_failed', 're_totals_resent', 1000);
+    expect(payment.totals()).toEqual(kept);
+
+    at('2026-07-05T12:00:00.000Z');
+    const second = payment.refundEvent(1000);
+    // The provider's other report of the first rejection lands before the new
+    // refund does, and is not a rejection of the new one.
+    at('2026-07-06T12:00:00.000Z');
+    payment.reject('refund_updated', 're_totals_resent', 1000);
+    expect(payment.deliver(second)).toEqual({ outcome: 'processed' });
+    expect(payment.totals()).toEqual(returned);
+
+    expect(payment.deliver(second)).toEqual({ outcome: 'duplicate' });
+    expect(payment.deliver(payment.refundEvent(1000))).toEqual({ outcome: 'duplicate' });
+    expect(refundEntries(payment.paymentId)).toBe(2);
+    expect(countRows(
+      'SELECT COUNT(*) AS c FROM payments WHERE id = ? AND status = ?', payment.paymentId, 'refunded',
+    )).toBe(1);
+    expect(countRows('SELECT COUNT(*) AS c FROM outbox_emails')).toBe(mailBefore);
+  });
+
+  // Defect caught: the first part sent again hides the rejection, so the part
+  // that completes the refund is dropped and half the money reads as kept.
+  it('counts a rejected full refund sent again in two parts as returned', async () => {
+    const payment = await liveMembership(M_TOTALS_HALVES);
+    at('2026-07-02T12:00:00.000Z');
+    payment.refund(1000);
+    at('2026-07-04T12:00:00.000Z');
+    payment.reject('refund_failed', 're_totals_halves', 1000);
+    at('2026-07-05T12:00:00.000Z');
+    payment.refund(500);
+    at('2026-07-06T12:00:00.000Z');
+    payment.refund(1000);
+    expect(payment.totals()).toEqual(returned);
+  });
+
+  // Defect caught: a second report of the original refund, delivered after its
+  // rejection, reads as a new refund and the money kept is reported returned.
+  it('does not count a late report of the original refund as a new one', async () => {
+    const payment = await liveMembership(M_TOTALS_LATE);
+    at('2026-07-02T12:00:00.000Z');
+    payment.refund(1000);
+    const late = payment.refundEvent(1000);
+    at('2026-07-04T12:00:00.000Z');
+    payment.reject('refund_failed', 're_totals_late', 1000);
+    expect(payment.deliver(late)).toEqual({ outcome: 'duplicate' });
+    expect(refundEntries(payment.paymentId)).toBe(1);
+    expect(payment.totals()).toEqual(kept);
+  });
+
+  // Defect caught: the totals follow arrival order, so a refund first heard of
+  // after its own rejection is reported as returned.
+  it('counts a refund that arrives after its own rejection as kept, until it is sent again', async () => {
+    const payment = await liveMembership(M_TOTALS_LATE_FIRST);
+    at('2026-07-02T12:00:00.000Z');
+    const original = payment.refundEvent(1000);
+    at('2026-07-04T12:00:00.000Z');
+    payment.reject('refund_failed', 're_totals_late_first', 1000);
+    at('2026-07-04T13:00:00.000Z');
+    expect(payment.deliver(original)).toEqual({ outcome: 'processed' });
+    expect(payment.totals()).toEqual(kept);
+
+    at('2026-07-05T12:00:00.000Z');
+    expect(payment.deliver(payment.refundEvent(1000))).toEqual({ outcome: 'processed' });
+    expect(payment.totals()).toEqual(returned);
+  });
+});
+
+describe('a commented gift paid after the summary that covers its checkout', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    at('2026-08-01T11:55:00.000Z');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Defect caught: the gift is dated by when its checkout was opened, so one
+  // still being paid when a summary goes out is unpaid for that summary and too
+  // old for the next, and the Treasurer never reads what the donor asked for.
+  it('is listed once, in the first summary after it was paid', async () => {
+    const { paymentService, stub } = await services();
+    const { operationsPlatformService } = await import('../../src/services/operationsPlatformService');
+    const comment = 'For the travel fund';
+    const digestFor = (day: string): string => {
+      const db = openDb();
+      try {
+        return (db.prepare('SELECT body_text FROM outbox_emails WHERE idempotency_key = ?')
+          .get(`reconciliation-digest:${day}`) as { body_text: string }).body_text;
+      } finally {
+        db.close();
+      }
+    };
+
+    const started = await paymentService.startDonation(M_SLOW_GIFT, 2500, comment, false, '/x');
+    at('2026-08-01T12:00:00.000Z');
+    await operationsPlatformService.runReconciliationDigest(new Date('2026-08-01T12:00:00.000Z'));
+    expect(digestFor('2026-08-01')).not.toContain(comment);
+
+    at('2026-08-01T12:05:00.000Z');
+    const evt = stub.buildSignedStubWebhookEvent(started.sessionId);
+    expect(paymentService.handleWebhook(evt.rawBody, evt.signature)).toEqual({ outcome: 'processed' });
+    const db = openDb();
+    try {
+      db.prepare('UPDATE payments SET provider_livemode = 1 WHERE stripe_checkout_session_id = ?').run(started.sessionId);
+    } finally {
+      db.close();
+    }
+
+    at('2026-08-31T12:00:00.000Z');
+    await operationsPlatformService.runReconciliationDigest(new Date('2026-08-31T12:00:00.000Z'));
+    expect(digestFor('2026-08-31')).toContain(comment);
+
+    at('2026-09-30T12:00:00.000Z');
+    await operationsPlatformService.runReconciliationDigest(new Date('2026-09-30T12:00:00.000Z'));
+    expect(digestFor('2026-09-30')).not.toContain(comment);
   });
 });
