@@ -39,7 +39,7 @@ function passwordVersion(): number {
 
 function reset(token: string) {
   return originRequest(createApp())
-    .post(`/password/reset/${token}`)
+    .post(`/password/reset?t=${token}`)
     .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
 }
 

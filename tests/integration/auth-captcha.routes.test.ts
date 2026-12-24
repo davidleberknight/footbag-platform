@@ -144,7 +144,7 @@ describe('captcha widget on the invalid verify-link page', () => {
   // without a challenge token. Without the widget the form fails its first
   // submit in production, where the challenge is live, and sends nothing.
   it('the resend form carries the challenge field', async () => {
-    const res = await request(createApp()).get('/verify/no-such-verify-token');
+    const res = await request(createApp()).get('/verify?t=no-such-verify-token');
 
     expect(res.status).toBe(400);
     const form = res.text.match(/<form method="POST" action="\/verify\/resend"[\s\S]*?<\/form>/)?.[0];
@@ -252,7 +252,7 @@ describe('captcha gate when the verifier cannot answer', () => {
       },
       { path: '/verify/resend', body: { email } },
       { path: '/password/forgot', body: { email } },
-      { path: '/password/reset/some-reset-token', body: { newPassword: 'new-strong-password', confirmPassword: 'new-strong-password' } },
+      { path: '/password/reset?t=some-reset-token', body: { newPassword: 'new-strong-password', confirmPassword: 'new-strong-password' } },
     ];
     const before = snapshot(memberId);
     const results: Posted[] = [];
@@ -307,7 +307,7 @@ describe('captcha gate when the verifier cannot answer', () => {
     insertMember(db, { slug: 'captcha_known', login_email: known, password_hash: await hashTestPassword('whatever-password') });
     // The reset link's own form names no address, and recognises a repeat of a
     // reset that already landed before it runs the check.
-    const namesAnAddress = (p: Posted) => !p.path.startsWith('/password/reset/');
+    const namesAnAddress = (p: Posted) => !p.path.startsWith('/password/reset?');
     const forKnown = (await postEach(STUB_CAPTCHA_FAIL_TOKEN, known)).filter(namesAnAddress);
     const forUnknown = (await postEach(STUB_CAPTCHA_FAIL_TOKEN, unknown)).filter(namesAnAddress);
     // The page that shows a refusal may state a configured link lifetime; no
@@ -369,7 +369,7 @@ describe('captcha gate on password reset', () => {
       .get(memberId) as { password_version: number };
 
     const res = await request(createApp())
-      .post('/password/reset/some-reset-token')
+      .post('/password/reset?t=some-reset-token')
       .type('form')
       .send({
         newPassword: 'new-strong-password',

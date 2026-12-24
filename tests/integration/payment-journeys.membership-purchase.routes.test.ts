@@ -362,7 +362,7 @@ describe('a visitor who wants to support IFPA', () => {
     expect([registered.path, browser.hasSession()]).toEqual(['/register/check-email', false]);
     await site.deliverMail();
     const links = getStubSesAdapterForTests()!.sentMessages.filter((m) => m.to === email)
-      .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/verify\/[\w-]+)/g)].map((x) => x[1]));
+      .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/verify\?t=[\w-]+)/g)].map((x) => x[1]));
     expect(links, 'one verification link').toHaveLength(1);
 
     const { id, slug } = theOnlyRow<{ id: string; slug: string }>(

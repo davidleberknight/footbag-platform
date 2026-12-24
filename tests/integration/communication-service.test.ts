@@ -427,7 +427,7 @@ describe('processSendQueue', () => {
       recipientEmail: 'scrub@example.com',
       recipientMemberId: RECIPIENT_ID,
       subject: 'Reset link',
-      bodyText: 'Visit https://example.com/password/reset/raw-token-abc-123 to continue.',
+      bodyText: 'Visit https://example.com/password/reset?t=raw-token-abc-123 to continue.',
     });
     // Pre-send: body_text intact for the worker to read.
     expect(readRow(id).body_text).toContain('raw-token-abc-123');

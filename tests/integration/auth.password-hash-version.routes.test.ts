@@ -52,8 +52,8 @@ describe('the hashing scheme recorded beside a new password', () => {
     const app = createApp();
     const email = 'hashver-reset@example.com';
     const sent = await request(app).post('/password/forgot').type('form').send({ email });
-    const token = sent.text.match(/\/password\/reset\/([A-Za-z0-9_-]+)/)?.[1];
-    const res = await request(app).post(`/password/reset/${token}`).type('form')
+    const token = sent.text.match(/\/password\/reset\?t(?:=|&#x3D;)([A-Za-z0-9_-]+)/)?.[1];
+    const res = await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW, confirmPassword: NEW });
     expect(res.status).toBe(303);
     expect(storedVersion(email)).toEqual({ password_hash_version: RAISED_VERSION });

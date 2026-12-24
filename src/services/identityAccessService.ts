@@ -1471,7 +1471,7 @@ function queueVerifyLink(
   });
   progress.tokenRowId = issued.tokenRowId;
   const baseUrl = config.publicBaseUrl.replace(/\/+$/, '');
-  const verifyUrl = `${baseUrl}/verify/${issued.rawToken}`;
+  const verifyUrl = `${baseUrl}/verify?t=${issued.rawToken}`;
   emailService.send({
     template: 'account_verify',
     params: { verifyUrl, ttlHours },
@@ -3466,7 +3466,7 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
       ttlHours,
     });
     tokenRowId = issued.tokenRowId;
-    const resetUrl = `${baseUrl}/password/reset/${issued.rawToken}`;
+    const resetUrl = `${baseUrl}/password/reset?t=${issued.rawToken}`;
     emailService.send({
       template: 'password_reset_request',
       params: { resetUrl, ttlHours },

@@ -22,12 +22,14 @@ resource "aws_cloudwatch_log_group" "nginx" {
 # format, but nginx's error log writes the raw request line into every request
 # error and has no format to change, so a link opened during a restart or a
 # rate limit would otherwise land in the log store whole, usable by any reader
-# while unexpired. The token is a base64url string of 43 characters; the
-# pattern takes 20 or more so a shortened one is still caught.
+# while unexpired. The links carry it in the query, as "t", as an unsubscribe
+# link does; a token written as a path segment is masked too. It is a base64url
+# string of 43 characters; the path pattern takes 20 or more so a shortened one
+# is still caught.
 #
 # The value of a search that can name a person ("q", the audit log's "member",
 # the email log's "recipient") is masked for the same reason: what somebody
-# searched for is never logged. The first half of each pattern takes the plain
+# searched for is never logged. The first half of each query pattern takes the plain
 # form, the second the percent-encoded one inside the sign-in page's returnTo address. A
 # custom pattern may hold no "&" or "%", so \W stands for them and the value
 # runs to the next space or quote. One starting with "[" is left alone, so the
@@ -40,6 +42,7 @@ resource "aws_cloudwatch_log_data_protection_policy" "nginx" {
     Configuration = {
       CustomDataIdentifier = [
         { Name = "AccountLinkToken", Regex = "/(verify|password/reset)/[A-Za-z0-9_-]{20,}" },
+        { Name = "LinkToken", Regex = "\\Wt=[^ \\[\"][^ \"]*|\\W[0-9A-Fa-f]{2,}t\\W[25]*3[Dd][^ \\[\"][^ \"]*" },
         { Name = "SearchedName", Regex = "\\Wq=[^ \\[\"][^ \"]*|\\W[0-9A-Fa-f]{2,}q\\W[25]*3[Dd][^ \\[\"][^ \"]*" },
         { Name = "SearchedMember", Regex = "\\Wmember=[^ \\[\"][^ \"]*|\\W[0-9A-Fa-f]{2,}member\\W[25]*3[Dd][^ \\[\"][^ \"]*" },
         { Name = "SearchedRecipient", Regex = "\\Wrecipient=[^ \\[\"][^ \"]*|\\W[0-9A-Fa-f]{2,}recipient\\W[25]*3[Dd][^ \\[\"][^ \"]*" },
@@ -48,12 +51,12 @@ resource "aws_cloudwatch_log_data_protection_policy" "nginx" {
     Statement = [
       {
         Sid            = "audit"
-        DataIdentifier = ["AccountLinkToken", "SearchedName", "SearchedMember", "SearchedRecipient"]
+        DataIdentifier = ["AccountLinkToken", "LinkToken", "SearchedName", "SearchedMember", "SearchedRecipient"]
         Operation      = { Audit = { FindingsDestination = {} } }
       },
       {
         Sid            = "redact"
-        DataIdentifier = ["AccountLinkToken", "SearchedName", "SearchedMember", "SearchedRecipient"]
+        DataIdentifier = ["AccountLinkToken", "LinkToken", "SearchedName", "SearchedMember", "SearchedRecipient"]
         Operation      = { Deidentify = { MaskConfig = {} } }
       },
     ]
@@ -799,8 +802,9 @@ resource "aws_cloudwatch_dashboard" "main" {
 # The worker logs a structured `outbox.depth` line at warn when the depth is
 # above this alarm's threshold (OUTBOX_BACKLOG_ALARM_DEPTH in the worker; move
 # the two together); the filter turns $.depth into the OutboxDepth metric. A
-# sustained backlog means the worker is down or SES is failing while members
-# wait for verify links.
+# sustained backlog means SES is failing, sending is paused, or a large bulk
+# send is still draining, while members wait for verify links. A stopped worker
+# writes no line, so it raises the missed-run alarm below instead.
 # Below production log level: at or under the threshold the line is logged at
 # debug, which production drops, so the metric sees only depths above it. That
 # is all the alarm judges, and missing data reads as not breaching.
@@ -827,7 +831,7 @@ resource "aws_cloudwatch_metric_alarm" "outbox_backlog" {
   statistic           = "Maximum"
   threshold           = 50
   treat_missing_data  = "notBreaching"
-  alarm_description   = "Email outbox backlog above 50 for 15+ minutes (worker down or SES failing)"
+  alarm_description   = "Email outbox backlog above 50 for 15+ minutes (SES failing, sending paused, or a large bulk send still draining)"
   alarm_actions       = [aws_sns_topic.alarms.arn]
   ok_actions          = [aws_sns_topic.alarms.arn]
 }

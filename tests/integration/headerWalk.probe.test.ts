@@ -21,7 +21,7 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 
 const { dbPath } = setTestEnv('4231');
 
-const RESET_ROUTE = '/password/reset/:token';
+const RESET_ROUTE = '/password/reset';
 const OTHER_ROUTE = '/clubs';
 
 interface ProbeResult {

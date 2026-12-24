@@ -54,7 +54,7 @@ const UNGUARDED_BY_DESIGN = new Set([
   '/register',
   '/verify/resend',
   '/password/forgot',
-  '/password/reset/:token',
+  '/password/reset',
   '/logout',
   'STRIPE_WEBHOOK_PATH',
   // The recipient's mail client posts this from a List-Unsubscribe header,

@@ -1077,7 +1077,7 @@ describe('POST /register → /register/check-email', () => {
     // where the registration → simulated-card path silently drops the email
     // (which is what the operator hit when an admin row was pre-created and
     // /register hit the silent-duplicate branch).
-    expect(checkEmail.text).toMatch(/\/verify\/[A-Za-z0-9_-]+/);
+    expect(checkEmail.text).toMatch(/\/verify\?t(?:=|&#x3D;)[A-Za-z0-9_-]+/);
     expect(checkEmail.text).toContain('card-test@example.com');
   });
 });

@@ -1,9 +1,10 @@
 /**
  * Sanitize a request URL for safe logging:
  *
- *   1. Strip single-use token segments from token-bearing routes so a
- *      leaked debug log cannot replay the token and take over the
- *      associated account or password change.
+ *   1. Strip a single-use token written as a path segment of the email-verify
+ *      or password-reset address, so a leaked debug log cannot replay the
+ *      token and take over the associated account or password change. The
+ *      links the site sends carry it in the query, as `t`.
  *
  *   2. Strip PII-bearing query-string values so member-search terms and
  *      similar free-text inputs are never logged: what one member searched
@@ -12,12 +13,12 @@
  *
  * The current set is `q` (every search box but two), `member` (the audit
  * log's, a name or login email), `recipient` (the email log's), `key` (a
- * webhook's shared secret) and `t` (the signed token an unsubscribe link
- * carries, which mail scanners and browsers open as a GET). Add a new param
- * here (with a regression test) when a new free-text or secret-bearing
- * query-string input lands on any route; a search that can hold a person's
- * name is also withheld by the nginx log format, the log group's masking
- * policy and the operator log reads.
+ * webhook's shared secret) and `t` (the token an email-verify, password-reset
+ * or unsubscribe link carries, which mail scanners and browsers open as a
+ * GET). Add a new param here (with a regression test) when a new free-text or
+ * secret-bearing query-string input lands on any route; a search that can hold
+ * a person's name, and a link's token, are also withheld by the nginx log
+ * format, the log group's masking policy and the operator log reads.
  */
 const PII_QUERY_PARAMS = ['q', 'member', 'recipient', 'key', 't'] as const;
 

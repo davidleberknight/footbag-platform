@@ -254,7 +254,7 @@ describe('page-head metadata', () => {
   // the head checks vacuously.
   it('a page reached by a token link writes no canonical or og:url, so the token stays out of the page head', async () => {
     const token = 'seo-token-should-not-appear';
-    for (const [path, status] of [[`/verify/${token}`, 400], [`/password/reset/${token}`, 400]] as const) {
+    for (const [path, status] of [[`/verify?t=${token}`, 400], [`/password/reset?t=${token}`, 400]] as const) {
       const res = await page(path);
       expect(res.status, path).toBe(status);
       expect(res.text, path).not.toContain('rel="canonical"');

@@ -158,7 +158,7 @@ describe('completePasswordReset — atomicity', () => {
     const before = readMember();
 
     const res = await request(createApp())
-      .post('/password/reset/not-a-valid-token')
+      .post('/password/reset?t=not-a-valid-token')
       .type('form')
       .send({ newPassword: 'NewPass1!', confirmPassword: 'NewPass1!' });
     expect(res.status).toBeLessThan(500);
@@ -180,13 +180,13 @@ describe('completePasswordReset — atomicity', () => {
     // On a dev or staging host the forgot-sent page renders the reset link in
     // the simulated-email card, so read the token from the response HTML. The
     // enqueued outbox body is scrubbed once the card's drain sends it.
-    const match = forgot.text.match(/\/password\/reset\/([A-Za-z0-9_-]+)/);
+    const match = forgot.text.match(/\/password\/reset\?t(?:=|&#x3D;)([A-Za-z0-9_-]+)/);
     if (!match) throw new Error('no reset link rendered in the simulated-email card');
     const token = match[1];
 
     const before = readMember();
     const completeRes = await request(app)
-      .post(`/password/reset/${token}`)
+      .post(`/password/reset?t=${token}`)
       .type('form')
       .send({ newPassword: 'BrandNew!2', confirmPassword: 'BrandNew!2' });
     expect(completeRes.status).toBe(303);
@@ -197,7 +197,7 @@ describe('completePasswordReset — atomicity', () => {
 
     // Token marked consumed. A second attempt with the same token must fail.
     const replay = await request(app)
-      .post(`/password/reset/${token}`)
+      .post(`/password/reset?t=${token}`)
       .type('form')
       .send({ newPassword: 'Another!3', confirmPassword: 'Another!3' });
     expect(replay.status).not.toBe(303);

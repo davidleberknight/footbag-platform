@@ -74,8 +74,8 @@ open('an honoree profile is public; the controller sends any other visitor to si
   'GET /members/:memberKey');
 open('signing in, joining and recovering an account happen before there is a session to guard on',
   'GET /login', 'POST /login', 'GET /register', 'POST /register', 'GET /register/check-email',
-  'GET /verify/:token', 'POST /verify/resend', 'GET /password/forgot', 'POST /password/forgot',
-  'GET /password/reset/:token', 'POST /password/reset/:token', 'POST /logout');
+  'GET /verify', 'POST /verify/resend', 'GET /password/forgot', 'POST /password/forgot',
+  'GET /password/reset', 'POST /password/reset', 'POST /logout');
 open('Stripe calls this with no session; the controller verifies the payload signature before any write',
   'POST /payments/webhook');
 open('a mail client follows or posts this with no session; the signed token names one member and audience and is verified before any write',

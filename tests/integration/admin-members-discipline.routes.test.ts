@@ -252,12 +252,12 @@ describe('restricting an account', () => {
 
     const control = seedMember({ verified: false });
     issue(control.id, 'amr-raw-control-token');
-    expect(sessionSet(await request(createApp()).get('/verify/amr-raw-control-token'))).toBe(true);
+    expect(sessionSet(await request(createApp()).get('/verify?t=amr-raw-control-token'))).toBe(true);
 
     const m = seedMember({ verified: false });
     await restrict(m.id);
     issue(m.id, 'amr-raw-restricted-token');
-    expect(sessionSet(await request(createApp()).get('/verify/amr-raw-restricted-token'))).toBe(false);
+    expect(sessionSet(await request(createApp()).get('/verify?t=amr-raw-restricted-token'))).toBe(false);
   });
 
   // Defect caught: an administrator restricts another administrator or the

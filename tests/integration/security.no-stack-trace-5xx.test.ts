@@ -81,7 +81,7 @@ describe('5xx responses -- no stack-trace or path disclosure', () => {
       throw new ServiceUnavailableError('database busy');
     });
 
-    const res = await request(createApp()).get('/verify/any-token');
+    const res = await request(createApp()).get('/verify?t=any-token');
     expect(res.status).toBe(503);
     expect(res.headers['retry-after']).toMatch(/^\d+$/);
     expect(res.text).not.toContain('database busy');

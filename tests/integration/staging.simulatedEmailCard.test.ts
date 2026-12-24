@@ -52,7 +52,7 @@ describe('simulated-email card on staging (SES_ADAPTER=stub) renders like dev', 
     await sesMod.getSesAdapter().sendEmail({
       to:       'staging-tester@example.com',
       subject:  'Verify your IFPA Footbag account',
-      bodyText: 'Confirm: http://localhost/verify/staging-token-123',
+      bodyText: 'Confirm: http://localhost/verify?t=staging-token-123',
     });
 
     const preview = await svcMod.simulatedEmailService.getEmailPreview();
@@ -61,7 +61,7 @@ describe('simulated-email card on staging (SES_ADAPTER=stub) renders like dev', 
     const hit = preview!.messages.find((m) => m.to === 'staging-tester@example.com');
     expect(hit).toBeDefined();
     expect(hit!.subject).toBe('Verify your IFPA Footbag account');
-    expect(hit!.firstUrl).toBe('http://localhost/verify/staging-token-123');
+    expect(hit!.firstUrl).toBe('http://localhost/verify?t=staging-token-123');
   });
 
   it('the card service is not gated on footbagEnv (so staging cannot diverge from dev)', () => {
@@ -90,7 +90,7 @@ describe('simulated-email card on staging (SES_ADAPTER=stub) renders like dev', 
           {
             to:          'worker-drained@example.com',
             subject:     'Verify your IFPA Footbag account',
-            bodyText:    'Confirm: http://localhost/verify/worker-token-456',
+            bodyText:    'Confirm: http://localhost/verify?t=worker-token-456',
             from:        'noreply@example.test',
             messageId:   'worker-msg-1',
             deliveredAt: new Date().toISOString(),
@@ -104,7 +104,7 @@ describe('simulated-email card on staging (SES_ADAPTER=stub) renders like dev', 
       expect(preview).not.toBeNull();
       const hit = preview!.messages.find((m) => m.to === 'worker-drained@example.com');
       expect(hit, 'a worker-captured message must reach the card').toBeDefined();
-      expect(hit!.firstUrl).toBe('http://localhost/verify/worker-token-456');
+      expect(hit!.firstUrl).toBe('http://localhost/verify?t=worker-token-456');
     } finally {
       captureMod.resetDevOutboxCaptureClientForTests();
     }
@@ -124,7 +124,7 @@ describe('simulated-email card on staging (SES_ADAPTER=stub) renders like dev', 
       await sesMod.getStubSesAdapterForTests()!.sendEmail({
         to:          'local-only@example.com',
         subject:     'Verify your IFPA Footbag account',
-        bodyText:    'Confirm: http://localhost/verify/local-token-789',
+        bodyText:    'Confirm: http://localhost/verify?t=local-token-789',
         from:        'noreply@example.test',
       });
 

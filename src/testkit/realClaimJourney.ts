@@ -165,7 +165,7 @@ export async function buildRealClaimJourney(legacyMemberId: string): Promise<Bui
   });
   const verifyUrl = preview?.messages[0]?.firstUrl ?? null;
   if (!verifyUrl) throw new Error('buildRealClaimJourney: no verify link found in the simulated email outbox');
-  const token = verifyUrl.split('/verify/')[1];
+  const token = new URL(verifyUrl).searchParams.get('t');
   if (!token) throw new Error(`buildRealClaimJourney: could not parse verify token from ${verifyUrl}`);
 
   // 3. Verify, which activates the account and resolves the member.

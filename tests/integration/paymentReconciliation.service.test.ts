@@ -27,6 +27,7 @@ import {
   insertReconciliationIssue,
   insertEvent,
   insertRegistration,
+  insertStripeWebhookFailure,
   insertTag,
 } from '../fixtures/factories';
 import { expectLoggedError } from '../setup-env';
@@ -2309,6 +2310,29 @@ describe('purging resolved issues on the daily pass', () => {
 
     expect(result).toEqual({ deleted: 0, issuesDeleted: 0, failureCountersDeleted: 0 });
     expect(issueTypes()).toHaveLength(1);
+  });
+
+  // Defect caught: the counters a public address feeds are never deleted and
+  // pile up, or a recent refusal vanishes from the page that reports it.
+  it('deletes a webhook-failure counter past its expiry and keeps one still inside it', async () => {
+    const expired = '2026-04-20T03:00:00.000Z';
+    const current = '2026-07-19T03:00:00.000Z';
+    seed((db) => {
+      insertStripeWebhookFailure(db, { bucket_start: expired, expires_at: '2026-07-19T03:00:00.000Z' });
+      insertStripeWebhookFailure(db, { bucket_start: current, expires_at: '2026-10-17T03:00:00.000Z' });
+    });
+
+    const { runRegistryJobNow } = await import('../../src/testkit/runRegistryJob');
+    expect(await runRegistryJobNow('SYS_Purge_Reconciliation_Issues', { now: NOW })).toMatchObject({
+      status: 'ran', result: { deleted: 1, issuesDeleted: 0, failureCountersDeleted: 1 },
+    });
+
+    const db = openDb();
+    try {
+      expect(db.prepare('SELECT bucket_start FROM stripe_webhook_failures').all()).toEqual([{ bucket_start: current }]);
+    } finally {
+      db.close();
+    }
   });
 });
 

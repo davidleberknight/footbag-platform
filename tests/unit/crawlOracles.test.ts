@@ -8,6 +8,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   authenticatedNoindexFinding,
+  bareTimeFindings,
   canariesShown,
   duplicateTitleFindings,
   heroFindings,
@@ -160,6 +161,24 @@ describe('internal names in public addresses', () => {
     expect(internalIdFindings(page('<a href="/news/news_0a1b2c">a</a>'))).toHaveLength(1);
     expect(internalIdFindings(page('<a href="/blog/news_0a1b2c">a</a>'))).toHaveLength(1);
     expect(internalIdFindings(page('<a href="/events/event_2026_persona_tester">x</a>'))).toHaveLength(1);
+  });
+});
+
+describe('times without a zone', () => {
+  // Defect caught: an administrator rebuilding an incident reads a recorded time
+  // as their own clock, and is wrong by their distance from UTC.
+  it('flags a recorded time with no zone, and passes one that names UTC or sits in a form field', () => {
+    for (const bare of ['2026-08-20 15:21', '2026-08-20 15:21:21']) {
+      expect(bareTimeFindings(page(`<p>Raised ${bare} by Anna</p>`)), bare)
+        .toEqual([`time shown without its zone: ${bare}`]);
+      expect(bareTimeFindings(page(`<td>${bare}</td><td>${bare} UTC</td>`)), bare).toHaveLength(1);
+      for (const ok of [
+        `<p>Raised ${bare} UTC, cleared</p>`,
+        `<p><span>${bare}</span>\n<span>UTC</span></p>`,
+        `<label for="t">When</label><input id="t" name="t" value="${bare}">`,
+        `<label for="n">Note</label><textarea id="n" name="n">${bare}</textarea>`,
+      ]) expect(bareTimeFindings(page(ok)), ok).toEqual([]);
+    }
   });
 });
 

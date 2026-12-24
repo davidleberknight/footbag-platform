@@ -204,16 +204,16 @@ describe('audit_entries — password change', () => {
 });
 
 describe('audit_entries — password reset', () => {
-  it('successful POST /password/reset/:token → auth.password_reset, actor is the member', async () => {
+  it('successful POST /password/reset → auth.password_reset, actor is the member', async () => {
     const app = createApp();
     // On a dev or staging host the forgot-sent page renders the reset link in
     // the simulated-email card, so read the token from the response HTML (the
     // enqueued outbox body is scrubbed once the card's drain sends it).
     const forgot = await request(app).post('/password/forgot').type('form').send({ email: OWN_EMAIL });
-    const token = forgot.text.match(/\/password\/reset\/([A-Za-z0-9_-]+)/)![1];
+    const token = forgot.text.match(/\/password\/reset\?t(?:=|&#x3D;)([A-Za-z0-9_-]+)/)![1];
 
     const res = await request(app)
-      .post(`/password/reset/${token}`)
+      .post(`/password/reset?t=${token}`)
       .type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(res.status).toBe(303);

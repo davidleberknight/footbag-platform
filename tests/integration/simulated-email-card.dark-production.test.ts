@@ -46,8 +46,8 @@ delete process.env.ALLOW_CURATED_SIDECAR_WRITES;
 const RESET_EMAIL = 'dark-prod-reset@example.com';
 const REGISTER_EMAIL = 'dark-prod-register@example.com';
 const UNVERIFIED_EMAIL = 'dark-prod-unverified@example.com';
-// A verification link carries a token; the resend form's own action, /verify/resend, is not one.
-const VERIFY_LINK = /\/verify\/(?!resend\b)[A-Za-z0-9_-]{16,}/;
+// A verification link carries its token in the query. A rendered page escapes the equals sign.
+const VERIFY_LINK = /\/verify\?t(?:=|&#x3D;)[A-Za-z0-9_-]{16,}/;
 // The stub captcha passes any non-empty answer, standing in for the live widget.
 const CAPTCHA = { 'cf-turnstile-response': 'stub-captcha-pass' };
 
@@ -102,8 +102,8 @@ describe('forgot password on dark production', () => {
       .send({ email: RESET_EMAIL, ...CAPTCHA });
     expect(res.status).toBe(200);
     // The mail was produced and captured, so its absence from the page is the gate, not an empty card.
-    expect(capturedTo(RESET_EMAIL).some((body) => /\/password\/reset\/[A-Za-z0-9_-]+/.test(body))).toBe(true);
-    expect(res.text).not.toMatch(/\/password\/reset\/[A-Za-z0-9_-]+/);
+    expect(capturedTo(RESET_EMAIL).some((body) => /\/password\/reset\?t(?:=|&#x3D;)[A-Za-z0-9_-]+/.test(body))).toBe(true);
+    expect(res.text).not.toMatch(/\/password\/reset\?t(?:=|&#x3D;)[A-Za-z0-9_-]+/);
   });
 });
 

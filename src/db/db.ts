@@ -15821,6 +15821,7 @@ export const PRODUCTION_COPY_RESIDUE_CHECKS: ReadonlyArray<{ label: string; tabl
   { label: 'an unsent message', table: 'outbox_emails', offending: `status <> 'sent'` },
   { label: 'a sent body carrying a one-time link', table: 'outbox_emails',
     offending: `body_text IS NOT NULL AND (template_key IN (${COPY_TOKEN_TEMPLATE_SQL})
+      OR body_text LIKE '%/verify?t=%' OR body_text LIKE '%/password/reset?t=%'
       OR body_text LIKE '%/verify/%' OR body_text LIKE '%/password/reset/%')` },
   { label: 'a provider object named in the audit log', table: 'audit_entries',
     offending: `${COPY_PROVIDER_ENTITY_ROW} AND entity_id <> '${PROVIDER_ID_PLACEHOLDER}'` },

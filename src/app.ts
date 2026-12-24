@@ -499,9 +499,10 @@ export function createApp(): express.Express {
     res.locals.reportProblemHref = REPORT_PROBLEM_PATH;
     const origRender = res.render.bind(res);
     res.render = ((...args: Parameters<typeof origRender>) => {
-      // A path carrying a single-use token (an email-verify or password-reset
-      // link) gets no canonical: the token would otherwise be written into the
-      // page's markup.
+      // The canonical is the path alone, never the query, which is where an
+      // email-verify or password-reset link carries its single-use token. A path
+      // holding one gets no canonical: the token would otherwise be written into
+      // the page's markup.
       // Inside a router mounted under a prefix (/admin, /dev) req.path drops
       // that prefix, so the full path is the mount point plus the rest.
       const fullPath = req.baseUrl + req.path;

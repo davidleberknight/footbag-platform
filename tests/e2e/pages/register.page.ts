@@ -61,7 +61,7 @@ export class RegisterPage {
   async getSimulatedVerifyUrl(): Promise<string | null> {
     const card = this.page.locator('.sec-card-dev, .sec-card');
     if (await card.count() === 0) return null;
-    const verifyLink = card.locator('a[href*="/verify/"]');
+    const verifyLink = card.locator('a[href*="/verify?t="]');
     if (await verifyLink.count() === 0) return null;
     return verifyLink.first().getAttribute('href');
   }

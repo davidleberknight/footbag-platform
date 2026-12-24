@@ -586,7 +586,7 @@ resource "aws_cloudwatch_log_delivery" "platform_access_logs" {
 
   # CloudFront's default fields in their standard order, without the query
   # string and the referring address: either can hold the name a member searched
-  # for, which is never logged.
+  # for or the one-time code of an emailed link, neither of which is ever logged.
   record_fields = [
     "date",
     "time",

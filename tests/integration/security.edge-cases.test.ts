@@ -254,17 +254,17 @@ describe('Race conditions', () => {
       .type('form')
       .send({ email: MEMBER_EMAIL });
     expect(forgot.status).toBe(200);
-    const match = forgot.text.match(/\/password\/reset\/([A-Za-z0-9_-]+)/);
+    const match = forgot.text.match(/\/password\/reset\?t(?:=|&#x3D;)([A-Za-z0-9_-]+)/);
     if (!match) throw new Error('no reset link rendered in the simulated-email card');
     const token = match[1];
 
     // Two concurrent requests with the same token — exactly one should redirect,
     // the other should render a "invalid/expired" error. Never both succeed.
     const [a, b] = await Promise.all([
-      request(app).post(`/password/reset/${token}`).type('form').send({
+      request(app).post(`/password/reset?t=${token}`).type('form').send({
         newPassword: 'RacePass1!', confirmPassword: 'RacePass1!',
       }),
-      request(app).post(`/password/reset/${token}`).type('form').send({
+      request(app).post(`/password/reset?t=${token}`).type('form').send({
         newPassword: 'RacePass2!', confirmPassword: 'RacePass2!',
       }),
     ]);

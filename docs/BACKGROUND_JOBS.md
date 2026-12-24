@@ -636,7 +636,7 @@ Operation:
 - Catch-up: pending messages wait in the outbox and go on the next poll after a restart.
 - Run record: none; each message's outbox row records its own delivery.
 - Failure alarm: the error alarm.
-- Missed-run alarm: the outbox backlog alarm, which fires when the backlog stays high because SES is failing; a stopped worker raises the heartbeat alarm.
+- Missed-run alarm: the outbox backlog alarm, which fires when the backlog stays high because SES is failing, sending is paused or a large bulk send is still draining; a stopped worker raises the heartbeat alarm.
 - Audit trail: none about sending; template changes are audit-logged by the editor.
 - Retention: not applicable.
 

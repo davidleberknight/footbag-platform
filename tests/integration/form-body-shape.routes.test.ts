@@ -109,10 +109,10 @@ const FORMS: FormCase[] = [
   { name: 'password forgot', path: () => '/password/forgot', field: 'email', rest: () => ({}), formAction: () => '/password/forgot' },
   {
     name: 'password reset',
-    path: () => '/password/reset/shape-unknown-token',
+    path: () => '/password/reset?t=shape-unknown-token',
     field: 'newPassword',
     rest: () => ({ confirmPassword: 'Another!Pass1' }),
-    formAction: () => '/password/reset/shape-unknown-token',
+    formAction: () => '/password/reset?t=shape-unknown-token',
   },
   {
     name: 'change password',

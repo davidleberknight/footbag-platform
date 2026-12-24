@@ -80,7 +80,7 @@ interface Joiner { browser: Browser; id: string; slug: string; email: string; ma
 const mailTo = (email: string) => ses.sentMessages.filter((m) => m.to.toLowerCase() === email);
 
 const verifyLinksIn = (email: string) => mailTo(email)
-  .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/verify\/[\w-]+)/g)].map((x) => x[1]));
+  .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/verify\?t=[\w-]+)/g)].map((x) => x[1]));
 
 /** Register on the real form and open the link that was mailed. */
 async function join(o: { given: string; family: string; typedEmail: string }): Promise<Joiner> {
@@ -100,7 +100,7 @@ async function join(o: { given: string; family: string; typedEmail: string }): P
     db, rowPin('members', 'login_email_normalized = ?', [email]),
   );
   expect(member.email_verified_at).toBeNull();
-  const token = fresh[0].slice('/verify/'.length);
+  const token = fresh[0].slice('/verify?t='.length);
   const stored = theOnlyRow<Record<string, unknown>>(
     db, rowPin('account_tokens', "member_id = ? AND token_type = 'email_verify'", [member.id]),
   );

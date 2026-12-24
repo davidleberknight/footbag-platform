@@ -105,6 +105,37 @@ describe('GET /admin/email-log', () => {
     expect(res.text).toContain('Bounced 2026-06-01 00:05:00 UTC');
   });
 
+  // Defect caught: after a bad send the administrator cannot see which message
+  // people reported as spam, or sees the mark on one nobody reported.
+  it('marks the message reported as spam, with the time, and no other', async () => {
+    withDb((db) => {
+      const reported = insertOutboxEmail(db, {
+        recipient_email: 'el-member@example.com', subject: 'Newsletter June', status: 'sent',
+        provider_message_id: 'provider-complaint-1',
+      });
+      insertSesEvent(db, {
+        message_id: 'sns-el-complaint', event_type: 'complaint',
+        created_at: '2026-06-02T09:30:00.000Z',
+        mail_message_id: 'provider-complaint-1', outbox_email_id: reported,
+      });
+      insertOutboxEmail(db, {
+        recipient_email: 'el-member@example.com', subject: 'Newsletter July', status: 'sent',
+        provider_message_id: 'provider-unreported-1',
+      });
+    });
+    const res = await request(createApp()).get('/admin/email-log').set('Cookie', adminCookie());
+    expect(res.status).toBe(200);
+    const marksOn = (subject: string): string[] => {
+      const cards = res.text.split('<div class="card mb-2">').slice(1).filter((c) => c.includes(subject));
+      expect(cards, subject).toHaveLength(1);
+      return [...cards.join('').matchAll(/<span class="badge">([^<]*)<\/span>/g)]
+        .map((m) => m[1]).filter((badge) => /spam/i.test(badge));
+    };
+    expect(marksOn('Newsletter June')).toHaveLength(1);
+    expect(marksOn('Newsletter June').join('')).toContain('2026-06-02 09:30:00 UTC');
+    expect(marksOn('Newsletter July')).toEqual([]);
+  });
+
   it('says nothing about feedback for a message that drew none', async () => {
     withDb((db) => insertOutboxEmail(db, {
       recipient_email: 'el-member@example.com', subject: 'Quiet delivery',

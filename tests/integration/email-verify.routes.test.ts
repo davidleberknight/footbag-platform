@@ -2,7 +2,7 @@
  * Integration tests for email verification at registration.
  *
  * Exercises the full verify flow: registration enqueues a verify email, opening
- * the emailed GET /verify/:token link consumes the token and logs the member in
+ * the emailed GET /verify link consumes the token and logs the member in
  * in one click, opening it again reports the first outcome without a session,
  * resend is
  * rate-limited, and unverified members cannot log in and do not appear in
@@ -47,14 +47,14 @@ beforeEach(() => {
 function tokenFromOutbox(email: string): string {
   const sent = (sesMod.getStubSesAdapterForTests()?.sentMessages ?? []).filter((m) => m.to === email);
   if (sent.length !== 1) throw new Error(`expected one mail to ${email}, found ${sent.length}`);
-  const match = sent[0].bodyText.match(/\/verify\/([A-Za-z0-9_-]+)/);
+  const match = sent[0].bodyText.match(/\/verify\?t(?:=|&#x3D;)([A-Za-z0-9_-]+)/);
   if (!match) throw new Error(`no verify link in body for ${email}`);
   return match[1];
 }
 
 /** Opening the emailed link: the one click that spends the token. */
 function openVerifyLink(app: ReturnType<typeof createApp>, token: string) {
-  return request(app).get(`/verify/${token}`);
+  return request(app).get(`/verify?t=${token}`);
 }
 
 afterEach(() => {
@@ -81,7 +81,7 @@ function countOutboxTo(email: string): number {
 }
 
 describe('POST /register → check-email + outbox enqueue', () => {
-  it('enqueues a verify email with a /verify/:token link', async () => {
+  it('enqueues a verify email with a /verify link', async () => {
     const app = createApp();
     const res = await request(app)
       .post('/register')
@@ -192,7 +192,7 @@ describe('POST /register → check-email + outbox enqueue', () => {
   });
 });
 
-describe('GET /verify/:token — opening the emailed link verifies in one click', () => {
+describe('GET /verify — opening the emailed link verifies in one click', () => {
   it('consumes valid token → sets email_verified_at, issues session cookie, redirects to the wizard', async () => {
     const app = createApp();
     await request(app).post('/register').type('form').send({
@@ -316,7 +316,46 @@ describe('GET /verify/:token — opening the emailed link verifies in one click'
   });
 });
 
-describe('GET /verify/:token — the token never reaches a log line', () => {
+describe('GET /verify — the code travels in the query, never the path', () => {
+  // Defect caught: the code back in the path, which the CDN's access log
+  // records for every request and keeps for ninety days.
+  it('mails a link whose path holds no code, and that link verifies', async () => {
+    const app = createApp();
+    const email = 'verify-link-shape@example.com';
+    await request(app).post('/register').type('form').send({
+      givenNames: 'Link', familyName: 'Shape', email,
+      password: 'verifypass!1', confirmPassword: 'verifypass!1', bylaws_agreed: '1',
+    });
+    const body = (sesMod.getStubSesAdapterForTests()?.sentMessages ?? []).find((m) => m.to === email)?.bodyText ?? '';
+    const link = new URL(/https?:\/\/\S+\/verify\S*/.exec(body)?.[0] ?? '');
+    expect(link.pathname).toBe('/verify');
+    expect([...link.searchParams.keys()]).toEqual(['t']);
+    const opened = await request(app).get(link.pathname + link.search);
+    expect(opened.status).toBe(303);
+    expect(opened.headers.location).toMatch(/^\/register\/wizard\//);
+  });
+
+  // Defect caught: a cut-off or doubled link answered with an error page, or
+  // one of two codes quietly picked and spent.
+  it('answers a missing or repeated code as a dead link, and spends nothing', async () => {
+    const app = createApp();
+    const email = 'verify-repeated-code@example.com';
+    await request(app).post('/register').type('form').send({
+      givenNames: 'Twice', familyName: 'Given', email,
+      password: 'verifypass!1', confirmPassword: 'verifypass!1', bylaws_agreed: '1',
+    });
+    const token = tokenFromOutbox(email);
+    for (const path of ['/verify', '/verify?t=', `/verify?t=${token}&t=${token}`]) {
+      const res = await request(app).get(path);
+      expect(res.status, path).toBe(400);
+      expect(res.text, path).toContain('action="/verify/resend"');
+      expect(res.headers['cache-control'], path).toMatch(/no-store/);
+    }
+    expect((await openVerifyLink(app, token)).status).toBe(303);
+  });
+});
+
+describe('GET /verify — the token never reaches a log line', () => {
   it('an unhandled service error logs the URL with the token redacted', async () => {
     const identityAccessMod = await import('../../src/services/identityAccessService');
     const logMod = await import('../../src/config/logger');
@@ -346,7 +385,7 @@ describe('GET /verify/:token — the token never reaches a log line', () => {
   });
 });
 
-describe('GET /verify/:token — session reissue failure', () => {
+describe('GET /verify — session reissue failure', () => {
   // eslint-disable-next-line @typescript-eslint/consistent-type-imports
   let adapterMod: typeof import('../../src/adapters/jwtSigningAdapter');
   let realAdapter: import('../../src/adapters/jwtSigningAdapter').JwtSigningAdapter;

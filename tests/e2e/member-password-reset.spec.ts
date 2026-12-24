@@ -32,11 +32,11 @@ test('forgot -> emailed link -> set new password -> authenticated on own profile
   // live-adapter suites pin. Recover the link from that card, the tester's
   // on-page recovery surface.
   await expect(page.getByText(/reset/i).first()).toBeVisible();
-  const resetLink = page.locator('.sec-card-dev a[href*="/password/reset/"]');
+  const resetLink = page.locator('.sec-card-dev a[href*="/password/reset?t="]');
   await expect(resetLink).toHaveCount(1);
   const resetHref = await resetLink.first().getAttribute('href');
-  const resetPath = new URL(resetHref ?? '', page.url()).pathname;
-  await page.goto(resetPath);
+  const resetUrl = new URL(resetHref ?? '', page.url());
+  await page.goto(resetUrl.pathname + resetUrl.search);
 
   const newPassword = `Corr3ct-Horse-${rand()}`;
   await page.locator('#newPassword').fill(newPassword);

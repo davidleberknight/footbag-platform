@@ -60,7 +60,7 @@ beforeAll(async () => {
   insertAccountToken(src, ids.member, { token_type: 'password_reset' });
 
   ids.pending = insertOutboxEmail(src, { recipient_member_id: ids.member, recipient_email: LIVE_EMAIL, status: 'pending', template_key: 'tier_change', body_text: 'not sent yet' });
-  ids.sentVerify = insertOutboxEmail(src, { recipient_member_id: ids.member, recipient_email: LIVE_EMAIL, status: 'sent', sent_at: '2026-10-01T00:00:00.000Z', template_key: 'account_verify', body_text: 'Verify at https://footbag.org/verify/raw-token-value' });
+  ids.sentVerify = insertOutboxEmail(src, { recipient_member_id: ids.member, recipient_email: LIVE_EMAIL, status: 'sent', sent_at: '2026-10-01T00:00:00.000Z', template_key: 'account_verify', body_text: 'Verify at https://footbag.org/verify?t=raw-token-value' });
   ids.sentPlain = insertOutboxEmail(src, { recipient_member_id: ids.member, recipient_email: LIVE_EMAIL, status: 'sent', sent_at: '2026-10-01T00:00:00.000Z', template_key: 'tier_change', body_text: 'Your tier changed.' });
 
   ids.payment = insertPayment(src, {
@@ -258,6 +258,28 @@ describe('production copy: the built copy', () => {
       for (const id of [ids.orphanIntentA, ids.orphanInvoiceA, ids.unresolvedCheckout]) {
         expect(offending(id), `clean row ${id} failed the residue check`).toBe(0);
       }
+    } finally {
+      dbModule.db.exec('ROLLBACK TO residue_probe; RELEASE residue_probe');
+    }
+  });
+
+  // Defect caught: a sent body holding a live verify or reset link, under a
+  // template nobody listed as carrying one, passes the copy's own proof and
+  // reaches staging, in the form the links have or the path form older mail holds.
+  it('refuses a sent body holding a one-time link in either form, whatever its template', () => {
+    const check = dbModule.PRODUCTION_COPY_RESIDUE_CHECKS.find((c) => c.label === 'a sent body carrying a one-time link');
+    expect(check, 'no residue check for one-time links').toBeDefined();
+    const offending = (id: string) => one<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM outbox_emails WHERE id = ? AND (${check!.offending})`, id).n;
+    const sentBody = (body_text: string) => insertOutboxEmail(dbModule.db, {
+      recipient_email: 'residue@example.com', status: 'sent', sent_at: '2026-10-01T00:00:00.000Z', template_key: 'tier_change', body_text,
+    });
+    dbModule.db.exec('SAVEPOINT residue_probe');
+    try {
+      for (const path of ['/verify?t=raw', '/password/reset?t=raw', '/verify/raw', '/password/reset/raw']) {
+        expect(offending(sentBody(`Open https://footbag.org${path} now`)), `${path} passed the residue check`).toBe(1);
+      }
+      expect(offending(sentBody('Read https://footbag.org/password/forgot')), 'a clean body failed').toBe(0);
     } finally {
       dbModule.db.exec('ROLLBACK TO residue_probe; RELEASE residue_probe');
     }

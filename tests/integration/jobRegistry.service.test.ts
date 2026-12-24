@@ -20,7 +20,7 @@ import {
 } from '../fixtures/factories';
 import { REPO_ROOT } from '../fixtures/sourceTree';
 import { expectLoggedError } from '../setup-env';
-import { cadenceMs } from '../../src/lib/jobSchedule';
+import { cadenceMs, isJobOverdue } from '../../src/lib/jobSchedule';
 
 const { dbPath } = setTestEnv('4733');
 
@@ -118,6 +118,84 @@ describe('the background-jobs catalogue', () => {
     for (const job of registry.JOBS) {
       expect(catalogueRows, `${job.name} has no catalogue row`).toContain(job.name);
       expect(storyHeadings, `${job.name} has no story`).toContain(job.name);
+    }
+  });
+
+  // Defect caught: a job's schedule, grace or history changes and the operator
+  // answering its alarm reads the old one; or the media reclaim slows and a
+  // stuck video waits hours, or keeps a year of rows written every few minutes.
+  it('gives every registry job the cadence, grace and run retention its row states', async () => {
+    const { config } = await import('../../src/config/env');
+    const MINUTE = 60 * 1000;
+    const HOUR = 60 * MINUTE;
+    // Values no job defaults to, so a job reading another key does not match.
+    const settings: Record<string, number> = {
+      admin_queue_digest_interval_days: 3,
+      reconciliation_summary_interval_days: 5,
+      payment_retention_days: 3000,
+    };
+    const unreadable = (cell: string): never => {
+      throw new Error(`the catalogue says "${cell}", which this test cannot read`);
+    };
+    const setting = (key: string, cell: string): number => settings[key] ?? unreadable(cell);
+    const cadenceOf = (cell: string): { daily: boolean; ms: number } => {
+      if (cell === 'Daily') return { daily: true, ms: DAY };
+      if (cell === 'Hourly') return { daily: false, ms: HOUR };
+      if (cell === 'A quarter of the media-job lease, run on the five-minute tick') {
+        return { daily: false, ms: (config.mediaJobLeaseSeconds * 1000) / 4 };
+      }
+      const key = /^Every `([a-z_]+_days)`$/.exec(cell)?.[1];
+      return key ? { daily: false, ms: setting(key, cell) * DAY } : unreadable(cell);
+    };
+    const graceOf = (cell: string): number => {
+      const m = /^(\d+) (minutes|hours)$/.exec(cell);
+      return m ? Number(m[1]) * (m[2] === 'hours' ? HOUR : MINUTE) : unreadable(cell);
+    };
+    const usualDays = Number(/kept (\d+) days unless its row says otherwise/.exec(catalogueSection)?.[1]);
+    const retentionOf = (cell: string): number => {
+      if (cell === 'Job-run row') return usualDays;
+      const m = /^Job-run row, kept (?:(\d+) days|for `([a-z_]+_days)`)$/.exec(cell);
+      if (!m) return unreadable(cell);
+      return m[1] ? Number(m[1]) : setting(m[2], cell);
+    };
+
+    const stored = withDb((db) => Object.keys(settings).map((key) => db.prepare(
+      'SELECT config_key, value_json FROM system_config_current WHERE config_key = ?',
+    ).get(key) as { config_key: string; value_json: string }));
+    // Effective a minute ago, so putting the stored values back supersedes these.
+    const aMinuteAgo = new Date(Date.now() - MINUTE).toISOString();
+    withDb((db) => {
+      for (const [config_key, days] of Object.entries(settings)) {
+        insertSystemConfig(db, { config_key, value_json: String(days), created_at: aMinuteAgo });
+      }
+    });
+    try {
+      for (const job of registry.JOBS) {
+        const rows = catalogueSection.split('\n').filter((line) => line.startsWith(`| ${job.name} |`));
+        expect(rows, `${job.name} has one catalogue row`).toHaveLength(1);
+        const cells = rows.join('').split('|').map((cell) => cell.trim());
+        expect(cells, `${job.name} fills every column`).toHaveLength(10);
+        const [, , , cadenceCell, graceCell, , , , recordCell] = cells;
+        let stated;
+        try {
+          stated = { cadence: cadenceOf(cadenceCell), graceMs: graceOf(graceCell), days: retentionOf(recordCell) };
+        } catch (err) {
+          throw new Error(`${job.name}: ${(err as Error).message}`, { cause: err });
+        }
+
+        expect({ daily: job.cadence.kind === 'daily', ms: cadenceMs(job) }, `${job.name} cadence`)
+          .toEqual(stated.cadence);
+        const limit = stated.cadence.ms + stated.graceMs;
+        const overdueAfter = (ms: number): boolean => {
+          const at = new Date(NOW.getTime() - ms).toISOString();
+          return isJobOverdue(job, { lastSuccessAt: at, lastStartedAt: at }, NOW, null);
+        };
+        expect(overdueAfter(limit - MINUTE), `${job.name} reads overdue before its grace ends`).toBe(false);
+        expect(overdueAfter(limit + MINUTE), `${job.name} does not read overdue once its grace ends`).toBe(true);
+        expect(job.runRetentionDays(), `${job.name} run retention`).toBe(stated.days);
+      }
+    } finally {
+      withDb((db) => { for (const row of stored) insertSystemConfig(db, row); });
     }
   });
 

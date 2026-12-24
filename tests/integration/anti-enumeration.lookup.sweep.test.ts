@@ -2,7 +2,8 @@
  * A lookup by key answers a record the viewer may not see exactly as it answers
  * a key that matches nothing.
  *
- * Every GET route addressed by a path parameter is a lookup, and a lookup that
+ * Every GET route addressed by a path parameter is a lookup, as is each one that
+ * takes its key in the query (listed below by name), and a lookup that
  * answers "exists but not for you" differently from "no such thing" lets anyone
  * walk the key space and learn which members, unpublished events, removed items
  * or issued links exist. The rule is the same for every such route: equal
@@ -38,6 +39,9 @@ const OTHER = 'enum-other';
 // Still signing up, at the claim step, under a name that reaches no record here.
 const REGISTRANT = 'enum-registrant';
 const UNKNOWN_MEMBER = 'nobody_matches_this_zz';
+
+/** Lookups whose key travels in the query, which the route table cannot show. */
+const QUERY_KEYED = ['GET /verify', 'GET /password/reset'];
 
 /** Keys of records that exist but that the viewer named in each probe may not see. */
 const hidden = {
@@ -230,18 +234,18 @@ const CLASSIFIED: Record<string, Classification> = {
       unknown: { url: '/payments/checkout/cs_no_such_session', key: 'cs_no_such_session' },
     })),
   },
-  'GET /verify/:token': {
+  'GET /verify': {
     probes: () => [{
       viewer: 'anonymous',
-      existing: () => ({ url: `/verify/${hidden.usedVerifyToken}`, key: hidden.usedVerifyToken }),
-      unknown: { url: '/verify/not-a-real-token-value', key: 'not-a-real-token-value' },
+      existing: () => ({ url: `/verify?t=${hidden.usedVerifyToken}`, key: hidden.usedVerifyToken }),
+      unknown: { url: '/verify?t=not-a-real-token-value', key: 'not-a-real-token-value' },
     }],
   },
-  'GET /password/reset/:token': {
+  'GET /password/reset': {
     probes: () => [{
       viewer: 'anonymous',
-      existing: () => ({ url: `/password/reset/${hidden.usedResetToken}`, key: hidden.usedResetToken }),
-      unknown: { url: '/password/reset/not-a-real-token-value', key: 'not-a-real-token-value' },
+      existing: () => ({ url: `/password/reset?t=${hidden.usedResetToken}`, key: hidden.usedResetToken }),
+      unknown: { url: '/password/reset?t=not-a-real-token-value', key: 'not-a-real-token-value' },
     }],
   },
   'GET /register/wizard/:taskType': { exempt: 'the key is a fixed onboarding step name, not a record' },
@@ -360,7 +364,7 @@ beforeAll(async () => {
 
   const table = await loadRouteTable();
   parameterisedRoutes = [...new Set(table.allRoutes
-    .filter((r) => r.method === 'GET' && r.path.includes(':'))
+    .filter((r) => r.method === 'GET' && (r.path.includes(':') || QUERY_KEYED.includes(`GET ${r.path}`)))
     .map((r) => `GET ${r.path}`))].sort();
 });
 

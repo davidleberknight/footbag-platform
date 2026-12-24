@@ -24,6 +24,7 @@ export type OracleName =
   | 'hero'
   | 'outside-link'
   | 'internal-id'
+  | 'bare-time'
   | 'seo'
   | 'privacy'
   | 'unreached-route'
@@ -310,6 +311,21 @@ export function internalIdFindings(html: string): string[] {
     out.add(`event hashtag names the test data behind it: ${m[0]}`);
   }
   return [...out];
+}
+
+// ── Times without a zone ─────────────────────────────────────────────────────
+
+/**
+ * A recorded date and time names its zone, so a reader never takes it for their
+ * own clock. Read from the text a visitor sees; a form field's own value is
+ * left out, because a date-and-time box holds a figure and no zone.
+ */
+export function bareTimeFindings(html: string): string[] {
+  const text = textOf(stripScriptsAndStyles(html)
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<textarea\b[^>]*>[\s\S]*?<\/textarea>/gi, ' '));
+  const bare = /\b\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?(?![\d:])(?! UTC\b)/g;
+  return [...new Set(text.match(bare) ?? [])].map((time) => `time shown without its zone: ${time}`);
 }
 
 export function pageTitle(html: string): string | null {

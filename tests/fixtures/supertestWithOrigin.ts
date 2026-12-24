@@ -42,7 +42,7 @@ type TestType = ReturnType<Agent['post']>;
 
 const MUTATIONS = ['post', 'put', 'patch', 'delete'] as const;
 
-const CAPTCHA_GATED_PATH = /^\/(login|register|verify\/resend|password\/forgot|password\/reset\/[^/?#]+)\/?(?:[?#]|$)/;
+const CAPTCHA_GATED_PATH = /^\/(login|register|verify\/resend|password\/forgot|password\/reset)\/?(?:[?#]|$)/;
 const CAPTCHA_FIELD = 'cf-turnstile-response';
 // The answer the stub card in the captcha field partial posts. Spelled out
 // rather than imported: importing the adapter here would load the app config

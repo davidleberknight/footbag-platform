@@ -2293,6 +2293,23 @@ describe('the incident reads: logs, journal, clock and disk', () => {
     }
   });
 
+  it('withholds the account token a link carries in its query from every log read', () => {
+    // Defect caught: a verify or password-reset link's code, which nginx's
+    // error log writes raw, printed to the operator's terminal from the
+    // request, the upstream or the return address of the sign-in page.
+    const errorLine = `connect() failed, request: "GET /password/reset?t=${TOKEN}&x=1 HTTP/1.1", upstream: "http://172.18.0.3:3000/password/reset?t=${TOKEN}&x=1", `
+      + `referrer: "https://www.example.org/login?returnTo=%2Fverify%3Ft%3D${TOKEN}", then "GET /verify?%74=${TOKEN} HTTP/1.1", then "GET /events?type=net&tab=results&v=3 HTTP/1.1"`;
+    for (const sub of ['nginx-logs', 'web-logs', 'worker-logs', 'all-logs']) {
+      const r = runWith(sub, [], { docker: `${ALL_UP}\nprintf '%s\\n' '${errorLine}'` });
+      expect(r.status, `${sub}: ${r.stderr}`).toBe(0);
+      expect(r.stdout + r.stderr, `${sub} printed the token`).not.toContain(TOKEN);
+      expect(r.stdout).toContain('request: "GET /password/reset?t=[redacted]&x=1 HTTP/1.1"');
+      expect(r.stdout).toContain('/login?returnTo=%2Fverify%3Ft%3D[redacted]"');
+      expect(r.stdout).toContain('"GET /verify?%74=[redacted] HTTP/1.1"');
+      expect(r.stdout, `${sub} masked an ordinary parameter`).toContain('"GET /events?type=net&tab=results&v=3 HTTP/1.1"');
+    }
+  });
+
   it('withholds what a member searched for from every log read, and keeps the rest of the line', () => {
     // Defect caught: a name one member searched for, which nginx's error log
     // writes raw, printed to the operator's terminal from the search itself or

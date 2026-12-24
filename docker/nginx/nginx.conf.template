@@ -38,11 +38,12 @@ http {
     # unaffected. The upstream field holds one value per upstream tried, comma
     # separated, and "-" for a request nginx answered itself.
     #
-    # The request line is logged with the account token withheld. A verify or
-    # password-reset link carries its single-use token in the path, and this log
-    # goes to the shared log store, where a raw token would let any reader use
-    # an unexpired link. Only the token segment is replaced, so the log still
-    # shows which page was requested. The error log below
+    # The request line is logged with the account token withheld. This log goes
+    # to the shared log store, where a raw token would let any reader use an
+    # unexpired verify or password-reset link. The links carry it in the query,
+    # as "t", which the next map withholds; this one withholds a token written
+    # as a path segment. Only the token is replaced, so the log still shows
+    # which page was requested. The error log below
     # writes the raw request line into each request error and takes no format,
     # so its copy of the token, and of a search, is masked by the log group's
     # data protection policy as it is ingested instead.
@@ -51,8 +52,9 @@ http {
         default $request;
     }
 
-    # The value of a search that can name a person is withheld too, here and in
-    # the referring address: what somebody searched for is never logged. Every
+    # The token of a verify, password-reset or unsubscribe link ("t") and the
+    # value of a search that can name a person are withheld here and in the
+    # referring address: what somebody searched for is never logged. Every
     # search box uses "q" except the audit log's "member" and the email log's
     # "recipient". The marks around the name also match percent-encoded, at any
     # depth, because the sign-in page carries the address asked for inside its
@@ -60,14 +62,14 @@ http {
     # one inside it is withheld with it. When more than one is given, everything
     # from the first to the last goes.
     map $token_free_request $loggable_request {
-        "~^(?<sq_head>.*?(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|%(?:25)*71|member|recipient)(?:=|%(?:25)*3[Dd]))(?:.*(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|%(?:25)*71|member|recipient)(?:=|%(?:25)*3[Dd]))?[^&]*?(?<sq_tail>(?:&.*)?(?: HTTP/[0-9.]+)?)$" "${sq_head}[redacted]${sq_tail}";
+        "~^(?<sq_head>.*?(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|t|%(?:25)*7[14]|member|recipient)(?:=|%(?:25)*3[Dd]))(?:.*(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|t|%(?:25)*7[14]|member|recipient)(?:=|%(?:25)*3[Dd]))?[^&]*?(?<sq_tail>(?:&.*)?(?: HTTP/[0-9.]+)?)$" "${sq_head}[redacted]${sq_tail}";
         default $token_free_request;
     }
 
     # A request with no referring address is logged as "-", as nginx writes it.
     map $http_referer $loggable_referer {
         "" "-";
-        "~^(?<rq_head>.*?(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|%(?:25)*71|member|recipient)(?:=|%(?:25)*3[Dd]))(?:.*(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|%(?:25)*71|member|recipient)(?:=|%(?:25)*3[Dd]))?[^&]*(?<rq_tail>.*)$" "${rq_head}[redacted]${rq_tail}";
+        "~^(?<rq_head>.*?(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|t|%(?:25)*7[14]|member|recipient)(?:=|%(?:25)*3[Dd]))(?:.*(?:[?&]|%(?:25)*(?:3[Ff]|26))(?:q|t|%(?:25)*7[14]|member|recipient)(?:=|%(?:25)*3[Dd]))?[^&]*(?<rq_tail>.*)$" "${rq_head}[redacted]${rq_tail}";
         default $http_referer;
     }
 

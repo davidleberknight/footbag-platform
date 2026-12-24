@@ -77,7 +77,7 @@ describe('POST /password/forgot — production byte-identity for exists vs not-e
     expect(normalize(known.text, submitted)).toBe(normalize(unknown.text, submitted));
     expect(normalize(unverified.text, submitted)).toBe(normalize(unknown.text, submitted));
     // No reset link ever reaches a live visitor.
-    expect(known.text).not.toMatch(/\/password\/reset\/[A-Za-z0-9_-]+/);
+    expect(known.text).not.toMatch(/\/password\/reset\?t(?:=|&#x3D;)[A-Za-z0-9_-]+/);
   });
 });
 
@@ -118,6 +118,6 @@ describe('POST /verify/resend — production byte-identity for unverified/verifi
     expect(unverified.status).toBe(200);
     expect(normalize(unverified.text)).toBe(normalize(verified.text));
     expect(normalize(unverified.text)).toBe(normalize(unknown.text));
-    expect(unverified.text).not.toMatch(/\/verify\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
+    expect(unverified.text).not.toMatch(/\/verify\?t(?:=|&#x3D;)[A-Za-z0-9_-]+/);
   });
 });

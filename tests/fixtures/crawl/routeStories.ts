@@ -201,7 +201,7 @@ export const ROUTE_STORIES: Readonly<Record<string, RouteStory>> = {
   'GET /register': { stories: ['V_Register_Account'] },
   'POST /register': { stories: ['V_Register_Account'] },
   'GET /register/check-email': { stories: ['V_Register_Account', 'M_Verify_Email'] },
-  'GET /verify/:token': { stories: ['M_Verify_Email'] },
+  'GET /verify': { stories: ['M_Verify_Email'] },
   'POST /verify/resend': { stories: ['M_Verify_Email'] },
   'POST /register/wizard/personal_details/submit': { stories: ['M_Complete_Onboarding_Wizard'] },
   'POST /register/wizard/legacy_claim/claim': { stories: ['M_Claim_Legacy_Account', 'M_Complete_Onboarding_Wizard'] },
@@ -215,8 +215,8 @@ export const ROUTE_STORIES: Readonly<Record<string, RouteStory>> = {
   'GET /register/wizard/:taskType': { stories: ['M_Complete_Onboarding_Wizard', 'M_Claim_Legacy_Account'] },
   'GET /password/forgot': { stories: ['M_Reset_Password'] },
   'POST /password/forgot': { stories: ['M_Reset_Password'] },
-  'GET /password/reset/:token': { stories: ['M_Reset_Password'] },
-  'POST /password/reset/:token': { stories: ['M_Reset_Password'] },
+  'GET /password/reset': { stories: ['M_Reset_Password'] },
+  'POST /password/reset': { stories: ['M_Reset_Password'] },
   'POST /logout': { stories: ['M_Logout'] },
 
   // Mail and payments

@@ -58,7 +58,7 @@ beforeEach(async () => {
  * the drain sends it, so the DB row is no longer the authoritative source.
  */
 function tokenFromResetPage(html: string): string {
-  const match = html.match(/\/password\/reset\/([A-Za-z0-9_-]+)/);
+  const match = html.match(/\/password\/reset\?t(?:=|&#x3D;)([A-Za-z0-9_-]+)/);
   if (!match) throw new Error('no reset link rendered in the simulated-email card');
   return match[1];
 }
@@ -146,7 +146,7 @@ describe('POST /password/forgot', () => {
     // the visitor submitted.
     expect(res.text).toContain('Simulated Email (Dev)');
     expect(res.text).toContain(MEMBER_EMAIL);
-    expect(res.text).toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">Open the Link in This Email</);
+    expect(res.text).toMatch(/\/password\/reset\?t(?:=|&#x3D;)[A-Za-z0-9_-]+">Open the Link in This Email</);
   });
 
   it('renders the reset link in the dev card even when a full send batch of older mail is still queued ahead of it', async () => {
@@ -171,7 +171,7 @@ describe('POST /password/forgot', () => {
 
     const res = await request(createApp()).post('/password/forgot').type('form').send({ email: MEMBER_EMAIL });
     expect(res.status).toBe(200);
-    expect(res.text).toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">Open the Link in This Email</);
+    expect(res.text).toMatch(/\/password\/reset\?t(?:=|&#x3D;)[A-Za-z0-9_-]+">Open the Link in This Email</);
   });
 
   it('renders no reset link for an unknown email (nothing was enqueued, so the dev card stays empty)', async () => {
@@ -183,7 +183,7 @@ describe('POST /password/forgot', () => {
     expect(res.status).toBe(200);
     // Anti-enumeration is visible even in stub mode: no account, no enqueue, no
     // link. In production the whole card is gone (covered in the prod sibling).
-    expect(res.text).not.toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">Open the Link in This Email</);
+    expect(res.text).not.toMatch(/\/password\/reset\?t(?:=|&#x3D;)[A-Za-z0-9_-]+">Open the Link in This Email</);
   });
 
   it('unknown email → identical generic response, no outbox row', async () => {
@@ -264,7 +264,7 @@ describe('POST /password/forgot', () => {
   it('a request straight after the last link was used mails a fresh one', async () => {
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    const reset = await request(app).post(`/password/reset/${token}`).type('form')
+    const reset = await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(reset.status).toBe(303);
     const resetMails = rowPin('outbox_emails', `recipient_email = ? AND idempotency_key LIKE 'pwreset:%'`, [MEMBER_EMAIL]);
@@ -333,7 +333,7 @@ describe('POST /password/forgot', () => {
   });
 });
 
-describe('POST /password/reset/:token', () => {
+describe('POST /password/reset', () => {
   // The audit log holds rows about members only. An account still onboarding
   // can reset its password, and that reset leaves no row; a member's does.
   it('audits a member\'s reset and writes nothing about an unfinished account\'s', async () => {
@@ -358,13 +358,13 @@ describe('POST /password/reset/:token', () => {
     };
 
     const prospectToken = await issueAndExtractResetToken(app, prospectEmail);
-    const prospectRes = await request(app).post(`/password/reset/${prospectToken}`).type('form')
+    const prospectRes = await request(app).post(`/password/reset?t=${prospectToken}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(prospectRes.status).toBe(303);
     expect(auditFor(prospectId)).toBe(0);
 
     const memberToken = await issueAndExtractResetToken(app, auditedEmail);
-    const memberRes = await request(app).post(`/password/reset/${memberToken}`).type('form')
+    const memberRes = await request(app).post(`/password/reset?t=${memberToken}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(memberRes.status).toBe(303);
     expect(auditFor(auditedId)).toBe(1);
@@ -377,7 +377,7 @@ describe('POST /password/reset/:token', () => {
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
 
     const res = await request(app)
-      .post(`/password/reset/${token}`)
+      .post(`/password/reset?t=${token}`)
       .type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expectSentToLogin(res);
@@ -436,7 +436,7 @@ describe('POST /password/reset/:token', () => {
     expect(state()).toEqual({ verified: null, tasks: 0 });
 
     const token = await issueAndExtractResetToken(app, email);
-    const res = await request(app).post(`/password/reset/${token}`).type('form')
+    const res = await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
 
     expectSentToLogin(res);
@@ -485,7 +485,7 @@ describe('POST /password/reset/:token', () => {
     const before = read();
     expect(before).not.toBeNull();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    const res = await request(app).post(`/password/reset/${token}`).type('form')
+    const res = await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(res.status).toBe(303);
     expect(read()).toBe(before);
@@ -494,7 +494,7 @@ describe('POST /password/reset/:token', () => {
   it('token is single-use: a second submit reports the first outcome, changes nothing, and signs nobody in', async () => {
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    const first = await request(app).post(`/password/reset/${token}`).type('form').send({
+    const first = await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
     });
     expect(first.status).toBe(303);
@@ -505,7 +505,7 @@ describe('POST /password/reset/:token', () => {
       return v;
     })();
 
-    const second = await request(app).post(`/password/reset/${token}`).type('form').send({
+    const second = await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
     });
     // The same redirect and notice as the first submit.
@@ -525,12 +525,12 @@ describe('POST /password/reset/:token', () => {
   it('a different password on a spent link is not a repeat: the invalid-link answer, and the first password stands', async () => {
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    const first = await request(app).post(`/password/reset/${token}`).type('form').send({
+    const first = await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
     });
     expect(first.status).toBe(303);
 
-    const other = await request(app).post(`/password/reset/${token}`).type('form').send({
+    const other = await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: 'Another!3', confirmPassword: 'Another!3',
     });
     expect(other.status).toBe(422);
@@ -550,11 +550,11 @@ describe('POST /password/reset/:token', () => {
     rlMod.resetRateLimitForTests();
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    expect((await request(app).post(`/password/reset/${token}`).type('form').send({
+    expect((await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
     })).status).toBe(303);
 
-    const guess = (pw: string) => request(app).post(`/password/reset/${token}`).type('form')
+    const guess = (pw: string) => request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: pw, confirmPassword: pw });
 
     // The default limit is 10 attempts per window, one per submit. Nine wrong
@@ -576,7 +576,7 @@ describe('POST /password/reset/:token', () => {
     rlMod.resetRateLimitForTests();
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    const send = () => request(app).post(`/password/reset/${token}`).type('form')
+    const send = () => request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect((await send()).status).toBe(303);
     for (let i = 0; i < 12; i += 1) {
@@ -592,12 +592,12 @@ describe('POST /password/reset/:token', () => {
     const { STUB_CAPTCHA_FAIL_TOKEN } = await import('../../src/adapters/captchaAdapter');
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    const first = await request(app).post(`/password/reset/${token}`).type('form').send({
+    const first = await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
     });
     expect(first.status).toBe(303);
 
-    const repeat = await request(app).post(`/password/reset/${token}`).type('form').send({
+    const repeat = await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
       'cf-turnstile-response': STUB_CAPTCHA_FAIL_TOKEN,
     });
@@ -612,8 +612,8 @@ describe('POST /password/reset/:token', () => {
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
     const form = { newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD };
     const [a, b] = await Promise.all([
-      request(app).post(`/password/reset/${token}`).type('form').send(form),
-      request(app).post(`/password/reset/${token}`).type('form').send(form),
+      request(app).post(`/password/reset?t=${token}`).type('form').send(form),
+      request(app).post(`/password/reset?t=${token}`).type('form').send(form),
     ]);
     expectSentToLogin(a, 'first of the pair');
     expectSentToLogin(b, 'second of the pair');
@@ -626,7 +626,7 @@ describe('POST /password/reset/:token', () => {
     db.prepare('UPDATE members SET is_deceased=1 WHERE id=?').run(MEMBER_ID);
     db.close();
     try {
-      const res = await request(app).post(`/password/reset/${token}`).type('form').send({
+      const res = await request(app).post(`/password/reset?t=${token}`).type('form').send({
         newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
       });
       expect(res.status).toBe(422);
@@ -656,7 +656,7 @@ describe('POST /password/reset/:token', () => {
     try {
       const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
       const mailBefore = countOutboxFor(MEMBER_EMAIL);
-      const reset = () => request(app).post(`/password/reset/${token}`).type('form').send({
+      const reset = () => request(app).post(`/password/reset?t=${token}`).type('form').send({
         newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
       });
       expectSentToLogin(await reset(), 'the reset');
@@ -691,7 +691,7 @@ describe('POST /password/reset/:token', () => {
     db.prepare("UPDATE members SET deleted_at='2026-01-01T00:00:00.000Z' WHERE id=?").run(MEMBER_ID);
     db.close();
     try {
-      const res = await request(app).post(`/password/reset/${token}`).type('form').send({
+      const res = await request(app).post(`/password/reset?t=${token}`).type('form').send({
         newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
       });
       expect(res.status).toBe(422);
@@ -709,26 +709,26 @@ describe('POST /password/reset/:token', () => {
   it('mismatched passwords → 422', async () => {
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    const res = await request(app).post(`/password/reset/${token}`).type('form').send({
+    const res = await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: 'Different!4',
     });
     expect(res.status).toBe(422);
     expect(res.text).toContain('Passwords do not match');
   });
 
-  it('GET /password/reset/:token sends Cache-Control: no-store (token must not be cached)', async () => {
+  it('GET /password/reset sends Cache-Control: no-store (token must not be cached)', async () => {
     const app = createApp();
-    const res = await request(app).get('/password/reset/any-token-string');
+    const res = await request(app).get('/password/reset?t=any-token-string');
     expect(res.status).toBe(400);
     expect(res.headers['cache-control']).toMatch(/no-store/);
     expect(res.headers['cache-control']).toMatch(/private/);
     expect(res.headers['pragma']).toBe('no-cache');
   });
 
-  it('POST /password/reset/:token 422 sends Cache-Control: no-store (token in re-rendered HTML must not be cached)', async () => {
+  it('POST /password/reset 422 sends Cache-Control: no-store (token in re-rendered HTML must not be cached)', async () => {
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    const res = await request(app).post(`/password/reset/${token}`).type('form').send({
+    const res = await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: 'Different!4',
     });
     expect(res.status).toBe(422);
@@ -739,7 +739,7 @@ describe('POST /password/reset/:token', () => {
   it('stale session cookie (pre-reset passwordVersion) is rejected after reset', async () => {
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
-    await request(app).post(`/password/reset/${token}`).type('form').send({
+    await request(app).post(`/password/reset?t=${token}`).type('form').send({
       newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD,
     });
     // A JWT minted against the pre-reset passwordVersion=1 is no longer valid.
@@ -763,18 +763,18 @@ describe('a dead reset link is refused before the person types a password', () =
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
 
-    const live = await request(app).get(`/password/reset/${token}`);
+    const live = await request(app).get(`/password/reset?t=${token}`);
     expect(live.status).toBe(200);
-    expect(live.text).toContain(`action="/password/reset/${token}"`);
+    expect(live.text).toContain(`action="/password/reset?t=${token}"`);
     expect(live.text).toContain(RESET_FORM_FIELD);
     expect(live.text).not.toMatch(NEW_LINK_BUTTON);
 
     // Opening the link spent nothing: it still resets.
-    const reset = await request(app).post(`/password/reset/${token}`).type('form')
+    const reset = await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expectSentToLogin(reset);
 
-    for (const [label, path] of [['spent', `/password/reset/${token}`], ['unknown', '/password/reset/never-issued-token']]) {
+    for (const [label, path] of [['spent', `/password/reset?t=${token}`], ['unknown', '/password/reset?t=never-issued-token']]) {
       const dead = await request(app).get(path);
       expect(dead.status, label).toBe(400);
       expect(dead.text, label).not.toContain(RESET_FORM_FIELD);
@@ -794,7 +794,7 @@ describe('a dead reset link is refused before the person types a password', () =
     db.prepare(`UPDATE account_tokens SET expires_at = ? WHERE member_id = ? AND token_type = 'password_reset'`)
       .run(new Date(Date.now() - 60_000).toISOString(), MEMBER_ID);
     db.close();
-    const res = await request(app).get(`/password/reset/${token}`);
+    const res = await request(app).get(`/password/reset?t=${token}`);
     expect(res.status).toBe(400);
     expect(res.text).not.toContain(RESET_FORM_FIELD);
     expect(res.text).toMatch(NEW_LINK_BUTTON);
@@ -807,20 +807,64 @@ describe('a dead reset link is refused before the person types a password', () =
     const app = createApp();
     const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
 
-    const mismatch = await request(app).post(`/password/reset/${token}`).type('form')
+    const mismatch = await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: 'Different!4' });
     expect(mismatch.status).toBe(422);
-    expect(mismatch.text).toContain(`action="/password/reset/${token}"`);
+    expect(mismatch.text).toContain(`action="/password/reset?t=${token}"`);
     expect(mismatch.text).not.toMatch(NEW_LINK_BUTTON);
 
-    expectSentToLogin(await request(app).post(`/password/reset/${token}`).type('form')
+    expectSentToLogin(await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD }));
 
-    const other = await request(app).post(`/password/reset/${token}`).type('form')
+    const other = await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: 'Another!3', confirmPassword: 'Another!3' });
     expect(other.status).toBe(422);
     expect(other.text).not.toContain(RESET_FORM_FIELD);
     expect(other.text).toMatch(NEW_LINK_BUTTON);
+  });
+});
+
+describe('the reset code travels in the query, never the path', () => {
+  // Defect caught: the code back in the path, which the CDN's access log
+  // records for every request and keeps for ninety days, in the mailed link or
+  // in the address the form posts to.
+  it('mails a link, and renders a form action, whose path holds no code', async () => {
+    const app = createApp();
+    await request(app).post('/password/forgot').type('form').send({ email: MEMBER_EMAIL });
+    const sent = (await import('../../src/adapters/sesAdapter')).getStubSesAdapterForTests()?.sentMessages ?? [];
+    const body = sent.find((m) => m.to === MEMBER_EMAIL)?.bodyText ?? '';
+    const link = new URL(/https?:\/\/\S+\/password\/reset\S*/.exec(body)?.[0] ?? '');
+    expect(link.pathname).toBe('/password/reset');
+    expect([...link.searchParams.keys()]).toEqual(['t']);
+    const page = await request(app).get(link.pathname + link.search);
+    expect(page.status).toBe(200);
+    const token = link.searchParams.get('t')!;
+    expect(page.text).toContain(`action="/password/reset?t=${token}"`);
+    // Nor does the page head name it: the canonical address is the page alone.
+    const head = page.text.split('</head>')[0];
+    expect(head).toMatch(/<link rel="canonical" href="[^"?]*\/password\/reset"/);
+    expect(head).not.toContain(token);
+  });
+
+  // Defect caught: a cut-off or doubled link answered with an error page, or
+  // one of two codes quietly picked and the password changed with it.
+  it('answers a missing or repeated code as a dead link, on opening and on submit, and spends nothing', async () => {
+    const app = createApp();
+    const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
+    for (const path of ['/password/reset', '/password/reset?t=', `/password/reset?t=${token}&t=${token}`]) {
+      const opened = await request(app).get(path);
+      expect(opened.status, path).toBe(400);
+      expect(opened.text, path).not.toContain(RESET_FORM_FIELD);
+      expect(opened.text, path).toMatch(NEW_LINK_BUTTON);
+      const submitted = await request(app).post(path).type('form')
+        .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
+      expect(submitted.status, path).toBe(422);
+      // Its address still carries the code, so no shared cache may keep it.
+      expect(submitted.headers['cache-control'], path).toMatch(/no-store/);
+      expect(submitted.text, path).toMatch(NEW_LINK_BUTTON);
+    }
+    expectSentToLogin(await request(app).post(`/password/reset?t=${token}`).type('form')
+      .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD }));
   });
 });
 
@@ -831,7 +875,7 @@ describe('the reset link lifetime the pages state', () => {
     const app = createApp();
     const oneHourSent = await request(app).post('/password/forgot').type('form').send({ email: 'nobody-lifetime@example.com' });
     expect(oneHourSent.text).toContain('expires after 1 hour.');
-    expect((await request(app).get('/password/reset/never-issued-token')).text).toContain('expires after 1 hour.');
+    expect((await request(app).get('/password/reset?t=never-issued-token')).text).toContain('expires after 1 hour.');
 
     const wdb = new BetterSqlite3(dbPath);
     insertSystemConfig(wdb, {
@@ -853,7 +897,7 @@ describe('the reset link lifetime the pages state', () => {
       rdb.close();
       const hours = (new Date(tok.expires_at).getTime() - new Date(tok.issued_at).getTime()) / 3_600_000;
       expect(Math.round(hours)).toBe(3);
-      expect((await request(app).get('/password/reset/never-issued-token')).text).toContain('expires after 3 hours.');
+      expect((await request(app).get('/password/reset?t=never-issued-token')).text).toContain('expires after 3 hours.');
     } finally {
       // system_config is append-only, so restore the one-hour default by
       // appending a later-effective row.
@@ -970,7 +1014,7 @@ describe('POST /password/forgot — outbox failure does not leak via 500', () =>
   });
 });
 
-describe('/password/reset/:token — referrer', () => {
+describe('/password/reset — referrer', () => {
   // Defect caught: the reset page's address carries the single-use token, and
   // the page loads the captcha script from another origin; the referrer it
   // sends must be the bare origin, never the address. `no-referrer` is not used
@@ -978,9 +1022,9 @@ describe('/password/reset/:token — referrer', () => {
   // origin pin refuses; the reset browser test covers that half.
   it('the reset page sends only its origin as referrer on GET and POST, while other pages keep the site-wide policy', async () => {
     const app = createApp();
-    const get = await request(app).get('/password/reset/some-token');
+    const get = await request(app).get('/password/reset?t=some-token');
     expect(get.headers['referrer-policy']).toBe('strict-origin');
-    const post = await request(app).post('/password/reset/some-token').type('form')
+    const post = await request(app).post('/password/reset?t=some-token').type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(post.headers['referrer-policy']).toBe('strict-origin');
     const login = await request(app).get('/login');
@@ -988,7 +1032,7 @@ describe('/password/reset/:token — referrer', () => {
   });
 });
 
-describe('POST /password/reset/:token — signs no session', () => {
+describe('POST /password/reset — signs no session', () => {
   // eslint-disable-next-line @typescript-eslint/consistent-type-imports
   let adapterMod: typeof import('../../src/adapters/jwtSigningAdapter');
   let realAdapter: import('../../src/adapters/jwtSigningAdapter').JwtSigningAdapter;
@@ -1025,7 +1069,7 @@ describe('POST /password/reset/:token — signs no session', () => {
     });
 
     const res = await request(app)
-      .post(`/password/reset/${token}`)
+      .post(`/password/reset?t=${token}`)
       .type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
 
@@ -1056,7 +1100,7 @@ describe('POST /password/reset/:token — signs no session', () => {
 // token is single-use and already consumed, so the success path must complete.
 // ─────────────────────────────────────────────────────────────────────────
 
-describe('POST /password/reset/:token — confirmation-email enqueue failure', () => {
+describe('POST /password/reset — confirmation-email enqueue failure', () => {
   // eslint-disable-next-line @typescript-eslint/consistent-type-imports
   let commsMod: typeof import('../../src/services/communicationService');
 
@@ -1102,7 +1146,7 @@ describe('POST /password/reset/:token — confirmation-email enqueue failure', (
     snapDb.close();
 
     const res = await request(app)
-      .post(`/password/reset/${token}`)
+      .post(`/password/reset?t=${token}`)
       .type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
 
@@ -1160,7 +1204,7 @@ describe('POST /password/reset/:token — confirmation-email enqueue failure', (
       }),
     });
 
-    const reset = await request(app).post(`/password/reset/${token}`).type('form')
+    const reset = await request(app).post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(reset.status).toBe(303);
     expect(alarmLines()).toBe(1);
@@ -1194,7 +1238,7 @@ describe('POST /password/reset/:token — confirmation-email enqueue failure', (
 
     setTemplate(0);
     try {
-      expectSentToLogin(await request(app).post(`/password/reset/${token}`).type('form')
+      expectSentToLogin(await request(app).post(`/password/reset?t=${token}`).type('form')
         .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD }));
     } finally {
       setTemplate(1);
@@ -1272,7 +1316,7 @@ describe("a completed reset or change cancels the member's other reset links", (
     const neighbourLink = await issueAndExtractResetToken(app, NEIGHBOUR_EMAIL);
 
     const post = (token: string, password: string) => request(app)
-      .post(`/password/reset/${token}`).type('form')
+      .post(`/password/reset?t=${token}`).type('form')
       .send({ newPassword: password, confirmPassword: password });
 
     for (const used of ['older', 'newer', 'change'] as const) {
@@ -1299,7 +1343,7 @@ describe("a completed reset or change cancels the member's other reset links", (
 
       const others = used === 'older' ? [newer] : used === 'newer' ? [older] : [older, newer];
       for (const link of others) {
-        expect((await request(app).get(`/password/reset/${link}`)).status, used).toBe(400);
+        expect((await request(app).get(`/password/reset?t=${link}`)).status, used).toBe(400);
         expect((await post(link, 'Attacker!Pass3')).status, used).toBe(422);
         // The cancelled link set no password, so it reports no success either.
         expect((await post(link, NEW_PASSWORD)).status, used).toBe(422);
@@ -1308,7 +1352,7 @@ describe("a completed reset or change cancels the member's other reset links", (
 
       expect(tokenRow(), used).toEqual(verifyBefore);
       db.close();
-      expect((await request(app).get(`/password/reset/${neighbourLink}`)).status, used).toBe(200);
+      expect((await request(app).get(`/password/reset?t=${neighbourLink}`)).status, used).toBe(200);
     }
   });
 
@@ -1324,7 +1368,7 @@ describe("a completed reset or change cancels the member's other reset links", (
       .type('form')
       .send({ oldPassword: 'Wrong!Pass9', newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(refused.status).toBe(422);
-    expect((await request(app).get(`/password/reset/${link}`)).status).toBe(200);
+    expect((await request(app).get(`/password/reset?t=${link}`)).status).toBe(200);
   });
 });
 

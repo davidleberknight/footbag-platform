@@ -46,9 +46,9 @@ const letDaysPass = (days: number) => vi.setSystemTime(Date.now() + days * DAY_M
 
 interface Holder { email: string; memberId: string; link: string }
 
-function theLinkMailedTo(email: string, kind: '/password/reset/' | '/verify/'): string {
+function theLinkMailedTo(email: string, kind: '/password/reset?t=' | '/verify?t='): string {
   const links = ses.sentMessages.filter((m) => m.to.toLowerCase() === email)
-    .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/[\w/-]+)/g)].map((x) => x[1]))
+    .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/[\w/?=-]+)/g)].map((x) => x[1]))
     .filter((link) => link.startsWith(kind));
   expect(links, `one ${kind} link mailed to ${email}`).toHaveLength(1);
   return links[0];
@@ -61,7 +61,7 @@ async function memberHoldingResetLink(name: string): Promise<Holder> {
   });
   const browser = new Browser(app);
   await browser.submit(theForm(await browser.visit('/password/forgot'), '/password/forgot'), { email });
-  return { email, memberId, link: theLinkMailedTo(email, '/password/reset/') };
+  return { email, memberId, link: theLinkMailedTo(email, '/password/reset?t=') };
 }
 
 async function registrantHoldingVerifyLink(name: string, familyName: string): Promise<Holder> {
@@ -71,7 +71,7 @@ async function registrantHoldingVerifyLink(name: string, familyName: string): Pr
     givenNames: 'Aino', familyName, email, password: PASSWORD, confirmPassword: PASSWORD, bylaws_agreed: '1',
   });
   const { id } = theOnlyRow<{ id: string }>(db, rowPin('members', 'login_email_normalized = ?', [email]));
-  return { email, memberId: id, link: theLinkMailedTo(email, '/verify/') };
+  return { email, memberId: id, link: theLinkMailedTo(email, '/verify?t=') };
 }
 
 /** Set a password from the link and log in with it. */

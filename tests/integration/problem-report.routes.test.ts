@@ -142,17 +142,18 @@ describe('reaching the form', () => {
     expect(missing.text).not.toContain('no_such_club_here"');
 
     // A page whose address carries a single-use token keeps the token out of
-    // the footer link, so a forwarded problem report cannot replay it. A live
+    // the footer link, which names the page alone, so a forwarded problem report cannot replay it. A live
     // link is used so the page is the reset form, not an error page whose
     // footer drops the address anyway.
     const { accountTokenService } = await import('../../src/services/accountTokenService');
     const { rawToken } = accountTokenService.issueToken({
       memberId: MEMBER_ID, tokenType: 'password_reset', ttlHours: 1,
     });
-    const reset = await request(createApp()).get(`/password/reset/${rawToken}`);
+    const reset = await request(createApp()).get(`/password/reset?t=${rawToken}`);
     expect(reset.status).toBe(200);
-    expect(reset.text).toContain('href="/report-problem"');
-    expect(reset.text).not.toContain('/report-problem?page');
+    const footerLinks = [...decodeHtml(reset.text).matchAll(/href="(\/report-problem[^"]*)"/g)].map((m) => m[1]);
+    expect([...new Set(footerLinks)]).toEqual(['/report-problem?page=%2Fpassword%2Freset']);
+    expect(footerLinks.join()).not.toContain(rawToken);
   });
 
   // Defect: a member on the Contact Admin form has no way to find the

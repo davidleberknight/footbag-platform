@@ -27,7 +27,7 @@ interface CatalogEntry {
 const CATALOG: CatalogEntry[] = [
   // identityAccessService — transactional security mail.
   { template: 'account_verify', services: ['identityAccessService'], samples: [
-    { params: { verifyUrl: 'https://x/verify/t', ttlHours: 24 }, variant: 'account_verify' },
+    { params: { verifyUrl: 'https://x/verify?t=t', ttlHours: 24 }, variant: 'account_verify' },
   ] },
   { template: 'account_exists_notice', services: ['identityAccessService'], samples: [
     { params: {}, variant: 'account_exists_notice' },
@@ -41,7 +41,7 @@ const CATALOG: CatalogEntry[] = [
     { params: {}, variant: 'member_question_waiting' },
   ] },
   { template: 'password_reset_request', services: ['identityAccessService'], samples: [
-    { params: { resetUrl: 'https://x/reset/t', ttlHours: 1 }, variant: 'password_reset_request' },
+    { params: { resetUrl: 'https://x/password/reset?t=t', ttlHours: 1 }, variant: 'password_reset_request' },
   ] },
   { template: 'password_reset_confirm', services: ['identityAccessService'], samples: [
     { params: {}, variant: 'password_reset_confirm' },

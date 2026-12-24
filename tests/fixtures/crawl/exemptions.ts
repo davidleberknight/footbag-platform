@@ -57,7 +57,7 @@ const GET_WRITES_BY_DESIGN = [
   /^\/dev\/switch(?:\?|$)/,
   /^\/dev\/login(?:\?|$)/,
   /^\/dev\/build-claim(?:\?|$)/,
-  /^\/verify\/[^/?#]+$/,
+  /^\/verify\?t=[^&#]+$/,
 ];
 
 export function getWritesByDesign(url: string): boolean {
@@ -190,7 +190,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
     ]),
   ...group('mailed-token',
     'Reached only from a link mailed to the member carrying a one-time token; no crawl seeds a captured message.', [
-      'GET /verify/:token', 'POST /verify/resend', 'GET /email/unsubscribe', 'GET /password/reset/:token', 'POST /password/reset/:token',
+      'GET /verify', 'POST /verify/resend', 'GET /email/unsubscribe', 'GET /password/reset', 'POST /password/reset',
     ]),
   ...group('harness-by-design',
     'The captured-mail viewer is test scaffolding the persona catalog names in its instructions '

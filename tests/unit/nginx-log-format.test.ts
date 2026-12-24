@@ -78,6 +78,24 @@ describe('nginx access log: account tokens', () => {
       .toBe('GET /password/reset/[redacted]/ HTTP/2.0');
   });
 
+  it.each([
+    ['alone', 't=TOKEN', 't=[redacted]'],
+    ['with a parameter after it', 't=TOKEN&x=1', 't=[redacted]&x=1'],
+    ['with a parameter before it', 'utm_source=mail&t=TOKEN', 'utm_source=mail&t=[redacted]'],
+    ['given twice', 't=TOKEN&x=1&t=TOKEN', 't=[redacted]'],
+    ['with its own name percent-encoded', '%74=TOKEN', '%74=[redacted]'],
+    ['inside a return address', 'returnTo=%2Fverify%3Ft%3DTOKEN&x=1', 'returnTo=%2Fverify%3Ft%3D[redacted]&x=1'],
+  ])('withholds the token a link carries in its query %s, from the request line and the referring address', (_where, query, kept) => {
+    // Defect caught: the code kept out of the path, which the CDN's log
+    // records, only to be written whole by this one.
+    const raw = query.replaceAll('TOKEN', TOKEN);
+    for (const path of ['/verify', '/password/reset', '/email/unsubscribe']) {
+      expect(loggedRequestLine(`GET ${path}?${raw} HTTP/1.1`)).toBe(`GET ${path}?${kept} HTTP/1.1`);
+      expect(loggedRequestLine(`POST ${path}?${raw} HTTP/1.1`)).toBe(`POST ${path}?${kept} HTTP/1.1`);
+      expect(loggedReferer(`https://www.example.org${path}?${raw}`)).toBe(`https://www.example.org${path}?${kept}`);
+    }
+  });
+
   it('leaves every other request line exactly as it was', () => {
     // Defect caught: a pattern so broad it blanks ordinary paths, so the log
     // can no longer say which page was slow or failing.
@@ -139,7 +157,7 @@ describe('nginx access log: searched names', () => {
   it('leaves every query without a search exactly as it was', () => {
     // Defect caught: a pattern that takes any parameter ending in the letter,
     // so the log can no longer say what was asked for.
-    for (const target of ['/members?faq=1&page=2', '/members?query=x', '/q=1', '/members?page=q', '/faq', '/css/style.css?v=3fq9', '/x?members=1&recipients=2']) {
+    for (const target of ['/members?faq=1&page=2', '/members?query=x', '/q=1', '/members?page=q', '/faq', '/css/style.css?v=3fq9', '/x?members=1&recipients=2', '/events?type=net&tab=results&sort=date&x=t']) {
       expect(loggedRequestLine(`GET ${target} HTTP/1.1`)).toBe(`GET ${target} HTTP/1.1`);
       expect(loggedReferer(`https://www.example.org${target}`)).toBe(`https://www.example.org${target}`);
     }

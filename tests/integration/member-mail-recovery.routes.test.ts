@@ -108,7 +108,7 @@ function verifyTokenFor(email: string): string {
     db,
     rowPin('outbox_emails', "recipient_email = ? AND template_key = 'account_verify'", [email]),
   ));
-  const match = row.body_text.match(/\/verify\/([A-Za-z0-9_-]+)/);
+  const match = row.body_text.match(/\/verify\?t(?:=|&#x3D;)([A-Za-z0-9_-]+)/);
   if (!match) throw new Error(`no verify link in the mail to ${email}`);
   return match[1]!;
 }
@@ -196,7 +196,7 @@ describe('a bounced member resuming mail to the same address', () => {
     expect(listSendReaches('newsletter', m.email)).toBe(false);
 
     await recover(m);
-    const res = await request(createApp()).get(`/verify/${verifyTokenFor(m.email)}`);
+    const res = await request(createApp()).get(`/verify?t=${verifyTokenFor(m.email)}`);
 
     expect(res.status).toBe(303);
     expect(emailStatusOf(m.id)).toBe('ok');
@@ -270,7 +270,7 @@ describe('a bounced member resuming mail to the same address', () => {
 
     for (const m of [complained, suppressed]) {
       const { rawToken } = accountTokenService.issueToken({ memberId: m.id, tokenType: 'email_verify', ttlHours: 24 });
-      const res = await request(createApp()).get(`/verify/${rawToken}`);
+      const res = await request(createApp()).get(`/verify?t=${rawToken}`);
       // It verifies nothing and clears nothing, so it starts no session either.
       expect(res.status, `opening a link for ${m.slug}`).toBe(200);
     }
@@ -293,7 +293,7 @@ describe('a bounced member resuming mail to the same address', () => {
     const { accountTokenService } = await import('../../src/services/accountTokenService');
     const { rawToken } = accountTokenService.issueToken({ memberId: registrant.id, tokenType: 'email_verify', ttlHours: 24 });
 
-    const res = await request(createApp()).get(`/verify/${rawToken}`);
+    const res = await request(createApp()).get(`/verify?t=${rawToken}`);
 
     expect(res.status).toBe(303);
     expect(emailStatusOf(registrant.id)).toBe('ok');

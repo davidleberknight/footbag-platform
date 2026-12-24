@@ -1,6 +1,6 @@
 /**
- * What a member searched for never reaches the log store through nginx's error
- * log. That log writes the raw request into every request error and takes no
+ * Neither what a member searched for nor the one-time code of an emailed link
+ * reaches the log store through nginx's error log. That log writes the raw request into every request error and takes no
  * format, so its copy is masked by the log group's data protection policy as
  * each line is ingested, on staging and production alike.
  *
@@ -68,6 +68,34 @@ describe.each(TREES)('the %s nginx log group masks a searched name', (environmen
     expect(line).toContain('", host: "x", referrer: "https://www.example.org/');
   });
 
+  it.each([
+    ['a verification link', '/verify?t='],
+    ['a password-reset link', '/password/reset?t='],
+    ['an unsubscribe link', '/email/unsubscribe?t='],
+    ['a link with a parameter before the code', '/verify?utm_source=mail&t='],
+    ['a link inside the return address of the sign-in page', '/login?returnTo=%2Fverify%3Ft%3D'],
+    ['a link in a return address encoded twice', '/login?returnTo=%252Fverify%253Ft%253D'],
+  ])('and the code in %s', (_where, target) => {
+    // Defect caught: a reset link opened while the application restarts, its
+    // code readable in the log store and still able to change the password.
+    const token = 'FIXTURE-token_' + 'aB3'.repeat(9) + 'xy';
+    const line = ingested(environment, refused(target + token, `https://www.example.org${target}${token}`));
+    expect(line).not.toContain('FIXTURE');
+    expect(line).not.toContain('aB3');
+    expect(line, 'the rest of the line was lost').toContain(' HTTP/1.1", upstream: "http://127.0.0.1:3000/');
+    expect(line).toContain('", host: "x", referrer: "https://www.example.org/');
+  });
+
+  it('leaves a parameter that only ends in the code\'s name, and a code already redacted, as they were', () => {
+    // Defect caught: a pattern broad enough to blank ordinary requests.
+    for (const line of [
+      refused('/events?type=net&tab=results&v=3&sort=date&x=t', 'https://www.example.org/events?type=net'),
+      '203.0.113.5 - - [22/Dec/2026:21:15:51 +0000] "GET /verify?t=[redacted] HTTP/1.1" 502 150 "https://www.example.org/verify?t=[redacted]" "-" 0.000 0.000 9e4e',
+    ]) {
+      expect(ingested(environment, line)).toBe(line);
+    }
+  });
+
   it('leaves a request without a search, and an access-log line already redacted, as they were', () => {
     // Defect caught: a pattern broad enough to blank ordinary requests, or one
     // that masks the closing quote of a redacted field and so shifts every
@@ -86,7 +114,7 @@ describe.each(TREES)('the %s nginx log group masks a searched name', (environmen
     const token = 'FIXTURE-token_' + 'aB3'.repeat(9) + 'xy';
     expect(ingested(environment, refused(`/verify/${token}?q=Fixture`))).not.toMatch(/FIXTURE|Fixture/);
     const { patterns, audit, redact } = maskingPolicy(environment);
-    expect([...patterns.keys()]).toEqual(['AccountLinkToken', 'SearchedName', 'SearchedMember', 'SearchedRecipient']);
+    expect([...patterns.keys()]).toEqual(['AccountLinkToken', 'LinkToken', 'SearchedName', 'SearchedMember', 'SearchedRecipient']);
     expect(audit).toEqual([...patterns.keys()]);
     expect(redact).toEqual([...patterns.keys()]);
   });
@@ -101,7 +129,7 @@ describe.each(TREES)('the %s nginx log group masks a searched name', (environmen
     expect(body).not.toMatch(/^\s*(count|for_each)\s*=/m);
   });
 
-  it.each(['SearchedName', 'SearchedMember', 'SearchedRecipient'])('writes the %s pattern in the characters and length the log service accepts', (name) => {
+  it.each(['LinkToken', 'SearchedName', 'SearchedMember', 'SearchedRecipient'])('writes the %s pattern in the characters and length the log service accepts', (name) => {
     // Defect caught: a pattern the service refuses, found only when the apply
     // fails; it takes no "&", "%" or parenthesis, and 200 characters at most.
     const pattern = maskingPolicy(environment).patterns.get(name) ?? '';

@@ -29,4 +29,18 @@ describe('outboxDepthLevel', () => {
       expect(block, `${env} outbox_backlog compares greater-than`).toMatch(/comparison_operator\s*=\s*"GreaterThanThreshold"/);
     }
   });
+
+  // Only the worker writes the depth and missing data does not breach, so a
+  // stopped worker can never raise this alarm. An alarm mail blaming one sends
+  // the operator to a healthy worker while sending is failing or paused.
+  it('is not described as a stopped worker in either environment', () => {
+    for (const env of ['staging', 'production']) {
+      const tf = fs.readFileSync(path.resolve(__dirname, `../../terraform/${env}/cloudwatch.tf`), 'utf8');
+      const block = (tf.split('resource "aws_cloudwatch_metric_alarm" "outbox_backlog"')[1] ?? '').split('\n}')[0];
+      expect(block, `${env} missing data`).toMatch(/treat_missing_data\s*=\s*"notBreaching"/);
+      const description = /alarm_description\s*=\s*"([^"]+)"/.exec(block)?.[1];
+      expect(description, `${env} description`).toMatch(/backlog/i);
+      expect(description, `${env} description`).not.toMatch(/worker/i);
+    }
+  });
 });

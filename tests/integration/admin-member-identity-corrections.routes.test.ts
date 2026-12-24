@@ -72,7 +72,7 @@ describe('replacing a login email', () => {
     const browser = new Browser(app);
     await browser.submit(theForm(await browser.visit('/password/forgot'), '/password/forgot'), { email });
     const links = ses.sentMessages.filter((m) => m.to.toLowerCase() === email)
-      .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/password\/reset\/[\w-]+)/g)].map((x) => x[1]));
+      .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/password\/reset\?t=[\w-]+)/g)].map((x) => x[1]));
     expect(links, `one reset link mailed to ${email}`).toHaveLength(1);
     return links[0];
   }
@@ -126,8 +126,8 @@ describe('replacing a login email', () => {
     }
 
     const member = new Browser(app);
-    const setPassword = await member.visit(await resetLinkFor(newEmail));
-    await member.submit(theForm(setPassword, setPassword.path), { newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
+    const newLink = await resetLinkFor(newEmail);
+    await member.submit(theForm(await member.visit(newLink), newLink), { newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect((await logIn(member, newEmail, NEW_PASSWORD)).path).toBe('/members/lost_mailbox');
   });
 
@@ -142,7 +142,7 @@ describe('replacing a login email', () => {
     expect(row(id).login_email).toBe('to-be-verified@example.com');
 
     const oldMailbox = new Browser(app);
-    await oldMailbox.visit(`/verify/${rawToken}`);
+    await oldMailbox.visit(`/verify?t=${rawToken}`);
     expect(oldMailbox.hasSession()).toBe(false);
     expect(row(id).email_verified_at).toBeNull();
   });

@@ -73,7 +73,7 @@ describe('CSRF — SameSite cookie attribute', () => {
     expect(session!).toMatch(/HttpOnly/i);
   });
 
-  it('registration does not set a session cookie (unverified until /verify/:token)', async () => {
+  it('registration does not set a session cookie (unverified until /verify)', async () => {
     const app = createApp();
     const res = await request(app)
       .post('/register')

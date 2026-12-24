@@ -1,8 +1,8 @@
 /**
  * The CloudFront access log of the site records no query string and no referring
- * address, because either can hold the name a member searched for. Everything
- * else CloudFront records by default is kept, in its standard order, on staging
- * and production alike.
+ * address, because either can hold the name a member searched for or the one-time
+ * code of an emailed link. Everything else CloudFront records by default is
+ * kept, in its standard order, on staging and production alike.
  *
  * Read from the HCL as text: the suite has no initialized tree and no
  * credential, by design.
@@ -34,7 +34,7 @@ function recordedFields(environment: string): string[] {
 
 describe('the site distribution access log', () => {
   it.each(['staging', 'production'])('records every default field on %s except the two that can hold a searched name', (environment) => {
-    // Defect caught: a searched name kept for ninety days in the log bucket,
+    // Defect caught: a searched name or a live code kept for ninety days in the log bucket,
     // through a withheld field put back or the list dropped, which returns the
     // delivery to the default; or an incident with a field missing or shifted;
     // or something new recorded about visitors that nobody decided to keep.

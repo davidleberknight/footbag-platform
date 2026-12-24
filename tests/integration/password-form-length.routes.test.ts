@@ -89,7 +89,7 @@ describe('a password one character over the limit, pasted into the rendered form
     const browser = new Browser(createApp());
     const asked = await browser.visit('/password/forgot');
     const sent = await browser.submit(theForm(asked, '/password/forgot'), { email: RESETTER_EMAIL });
-    const path = /\/password\/reset\/[A-Za-z0-9_-]+/.exec(sent.html)?.[0];
+    const path = /\/password\/reset\?t(?:=|&#x3D;)[A-Za-z0-9_-]+/.exec(sent.html)?.[0].replace('&#x3D;', '=');
     expect(path, 'reset link on the sent page').toBeDefined();
     const fill = (page: Page, value: string) => browser.submit(theForm(page, path!), {
       newPassword: pasted(page, 'newPassword', value),

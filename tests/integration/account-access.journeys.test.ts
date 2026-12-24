@@ -109,18 +109,18 @@ async function expectStillIn(browser: Browser, p: Person): Promise<void> {
 
 const mailTo = (email: string) => ses.sentMessages.filter((m) => m.to.toLowerCase() === email);
 
-const linksMailedTo = (email: string, kind: '/password/reset/' | '/verify/') => mailTo(email)
-  .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/[\w/-]+)/g)].map((x) => x[1]))
+const linksMailedTo = (email: string, kind: '/password/reset?t=' | '/verify?t=') => mailTo(email)
+  .flatMap((m) => [...m.bodyText.matchAll(/https?:\/\/[^\s/]+(\/[\w/?=-]+)/g)].map((x) => x[1]))
   .filter((link) => link.startsWith(kind));
 
 /** Ask for a reset link on a page that offers it and take the one mailed. */
 async function requestResetLink(p: Person, browser = new Browser(app), from?: Page): Promise<string> {
   // A second request within the minute is the first one submitted twice.
   letPass(2 * MINUTE_MS);
-  const before = linksMailedTo(p.email, '/password/reset/');
+  const before = linksMailedTo(p.email, '/password/reset?t=');
   const sent = await browser.submit(theForm(from ?? await browser.visit(FORGOT), FORGOT), { email: p.email });
   expect(sent.status).toBe(200);
-  const fresh = linksMailedTo(p.email, '/password/reset/').filter((l) => !before.includes(l));
+  const fresh = linksMailedTo(p.email, '/password/reset?t=').filter((l) => !before.includes(l));
   expect(fresh, `one new reset link mailed to ${p.email}`).toHaveLength(1);
   return fresh[0];
 }
@@ -146,7 +146,10 @@ async function openLiveLink(link: string, browser = new Browser(app)): Promise<P
 
 /** Set a password from the link's page: the login page says so, logged out. */
 async function completeReset(browser: Browser, page: Page, password: string): Promise<Page> {
-  const done = await browser.submit(theForm(page, page.path), { newPassword: password, confirmPassword: password });
+  // The form posts to the page's own address, whose query carries the link's code.
+  const [{ action }] = passwordForms(page);
+  expect(action).toMatch(/^\/password\/reset\?t=[\w-]+$/);
+  const done = await browser.submit(theForm(page, action), { newPassword: password, confirmPassword: password });
   expect([done.status, done.path]).toEqual([200, '/login']);
   expect(done.html).toContain('form-success-banner');
   expect(browser.hasSession()).toBe(false);
@@ -480,7 +483,7 @@ describe('a prospective member stops part way through signing up', () => {
       givenNames: 'Tuulikki', familyName: 'Haavisto', email,
       password: FIRST_PASSWORD, confirmPassword: FIRST_PASSWORD, bylaws_agreed: '1',
     });
-    const [link] = linksMailedTo(email, '/verify/');
+    const [link] = linksMailedTo(email, '/verify?t=');
     const start = await browser.visit(link);
     expect([start.status, start.path]).toEqual([200, FIRST_TASK]);
     const { id, slug } = theOnlyRow<{ id: string; slug: string }>(

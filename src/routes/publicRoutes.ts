@@ -371,7 +371,7 @@ publicRouter.post('/login',     authController.postLogin);
 publicRouter.get('/register',               authController.getRegister);
 publicRouter.post('/register',              authController.postRegister);
 publicRouter.get('/register/check-email',   authController.getCheckEmail);
-publicRouter.get('/verify/:token',          authController.getVerify);
+publicRouter.get('/verify',                 authController.getVerify);
 publicRouter.post('/verify/resend',         authController.postVerifyResend);
 
 
@@ -398,8 +398,8 @@ publicRouter.get('/register/wizard/complete',                           requireA
 publicRouter.get('/register/wizard/:taskType',                          requireAuth, memberOnboardingController.getTask);
 publicRouter.get('/password/forgot',        authController.getPasswordForgot);
 publicRouter.post('/password/forgot',       authController.postPasswordForgot);
-publicRouter.get('/password/reset/:token',  authController.getPasswordReset);
-publicRouter.post('/password/reset/:token', authController.postPasswordReset);
+publicRouter.get('/password/reset',         authController.getPasswordReset);
+publicRouter.post('/password/reset',        authController.postPasswordReset);
 // POST only: logging out is a state change, and a GET route to it would be
 // reachable from any other site by a plain link.
 publicRouter.post('/logout',                authController.postLogout);

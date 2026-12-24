@@ -540,7 +540,7 @@ describe('memberService.purgeAccountPII', () => {
       // A real subject that names the member, which is why the subject cannot
       // simply be preserved.
       subject: 'Legacy purge-outbox joined Boulder Footbag',
-      body_text: 'Visit https://example.com/password/reset/live-token to continue.',
+      body_text: 'Visit https://example.com/password/reset?t=live-token to continue.',
     });
     insertOutboxEmail(d, {
       id: 'ob-untouched', recipient_member_id: other,

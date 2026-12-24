@@ -326,7 +326,7 @@ async function getCheckEmail(req: Request, res: Response, next: NextFunction): P
     let emailPreview: SimulatedEmailPreview | undefined;
     if (recipientEmail) {
       emailPreview =
-        (await simulatedEmailService.getEmailPreview({ urlPathPrefix: '/verify/', recipientEmail })) ?? undefined;
+        (await simulatedEmailService.getEmailPreview({ urlPathPrefix: '/verify', recipientEmail })) ?? undefined;
     } else if (config.sesAdapter === 'stub') {
       emailPreview = { mode: 'dev', messages: [] };
     }
@@ -338,7 +338,7 @@ async function getCheckEmail(req: Request, res: Response, next: NextFunction): P
   }
 }
 
-/** GET /verify/:token
+/** GET /verify?t=<token>
  *  Opening the emailed link verifies the address in one click and signs the
  *  member in. This is the one GET that changes stored state, by the
  *  maintainer's decision: a link in an email can only make a GET, and one click
@@ -346,7 +346,7 @@ async function getCheckEmail(req: Request, res: Response, next: NextFunction): P
  *  opening the link first spends it, and the member's own click then takes the
  *  already-verified answer below. */
 async function getVerify(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const token = typeof req.params.token === 'string' ? req.params.token : '';
+  const token = typeof req.query.t === 'string' ? req.query.t : '';
   // The token is in the URL, so a shared proxy must not cache any answer
   // against the token-bearing address.
   setNoStore(res);
@@ -443,7 +443,7 @@ async function postVerifyResend(req: Request, res: Response, next: NextFunction)
     const emailPreview = config.footbagEnv === 'production'
       ? undefined
       : (await simulatedEmailService.getEmailPreview({
-        urlPathPrefix: '/verify/',
+        urlPathPrefix: '/verify',
         recipientEmail: email,
       })) ?? undefined;
     res.render('auth/check-email', await identityAccessService.getCheckEmailPage(
@@ -531,7 +531,7 @@ async function postPasswordForgot(req: Request, res: Response, next: NextFunctio
     const emailPreview = config.footbagEnv === 'production'
       ? undefined
       : (await simulatedEmailService.getEmailPreview({
-        urlPathPrefix: '/password/reset/',
+        urlPathPrefix: '/password/reset',
         recipientEmail: email,
       })) ?? undefined;
     res.render('auth/password-forgot-sent', identityAccessService.getPasswordForgotSentPage(
@@ -556,7 +556,7 @@ function setNoStore(res: Response): void {
 // no form: 400, the same status the dead verification link answers.
 function getPasswordReset(req: Request, res: Response, next: NextFunction): void {
   setNoStore(res);
-  const token = typeof req.params.token === 'string' ? req.params.token : '';
+  const token = typeof req.query.t === 'string' ? req.query.t : '';
   try {
     const vm = identityAccessService.getPasswordResetPage(
       token,
@@ -575,7 +575,7 @@ const passwordResetForm = z.object({
 });
 
 async function postPasswordReset(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const token = typeof req.params.token === 'string' ? req.params.token : '';
+  const token = typeof req.query.t === 'string' ? req.query.t : '';
   const renderRefused = (error: string, fieldErrors?: Record<string, string>): void => {
     setNoStore(res);
     res.status(422).render('auth/password-reset', identityAccessService.getPasswordResetFormPage(

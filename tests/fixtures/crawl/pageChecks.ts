@@ -13,6 +13,7 @@ import {
   type Finding,
   type OracleName,
   authenticatedNoindexFinding,
+  bareTimeFindings,
   heroFindings,
   internalIdFindings,
   markupFindings,
@@ -67,6 +68,7 @@ export function pageChecks(opts: PageCheckOptions = {}): (visit: PageVisit) => F
       if (!persona.authenticated) add('hero', heroFindings(res.body));
       add('outside-link', outsideLinkFindings(res.body, SELF_HOSTS));
       add('internal-id', internalIdFindings(res.body));
+      add('bare-time', bareTimeFindings(res.body));
     }
     add('seo', seoFindings({ status: res.status, html: res.body, publicPage: !persona.authenticated }));
     if (persona.authenticated) {

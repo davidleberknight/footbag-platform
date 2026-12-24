@@ -47,7 +47,7 @@ describe('member-login sent pages — production mode (SES_ADAPTER=live)', () =>
     expect(res.status).toBe(200);
     expect(res.text).toContain('If an account exists');
     expect(res.text).not.toContain('Simulated Email (Dev)');
-    expect(res.text).not.toMatch(/\/password\/reset\/[A-Za-z0-9_-]+/);
+    expect(res.text).not.toMatch(/\/password\/reset\?t(?:=|&#x3D;)[A-Za-z0-9_-]+/);
   });
 
   it('the verify-resend page renders no card and never surfaces a verify link', async () => {
@@ -59,6 +59,6 @@ describe('member-login sent pages — production mode (SES_ADAPTER=live)', () =>
     expect(res.status).toBe(200);
     expect(res.text).toContain('a verification link is on its way');
     expect(res.text).not.toContain('Simulated Email (Dev)');
-    expect(res.text).not.toMatch(/\/verify\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
+    expect(res.text).not.toMatch(/\/verify\?t(?:=|&#x3D;)[A-Za-z0-9_-]+/);
   });
 });
