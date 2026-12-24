@@ -50,7 +50,6 @@ const STATIC_PUBLIC_PATHS = [
   '/freestyle/competition',
   '/freestyle/partnerships',
   '/freestyle/history',
-  '/freestyle/about',
   '/freestyle/sets',
   '/freestyle/glossary',
   '/freestyle/concepts',

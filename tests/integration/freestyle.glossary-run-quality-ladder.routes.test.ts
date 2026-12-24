@@ -47,7 +47,7 @@ describe('Freestyle Concepts — run-quality ladder', () => {
 
   // Defect caught: the ladder drops a rung, or shows a definition that differs
   // from the combo-analysis authority it is meant to be rendered from, so the
-  // Concepts page and Combo Analysis tell a reader two different thresholds.
+  // Concepts page and Combos and Strings tell a reader two different thresholds.
   it('renders each of the six rungs with the definition the combo-analysis authority gives it', async () => {
     const html = await concepts();
     const start = html.indexOf('id="run-quality"');

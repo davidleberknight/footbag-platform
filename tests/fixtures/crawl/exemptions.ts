@@ -246,7 +246,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
     ]),
   ...group('compatibility-redirect',
     'The page\'s former address, kept for links already shared; no page of this site links to it.', [
-      'GET /freestyle/observational', 'GET /media/freestyle-tutorials',
+      'GET /freestyle/observational', 'GET /media/freestyle-tutorials', 'GET /freestyle/about',
     ]),
   ...group('unlinked-page',
     'A served page that no rendered page links to, reachable only by typing its address.', [

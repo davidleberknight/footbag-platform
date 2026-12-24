@@ -768,7 +768,7 @@ Success Criteria:
 
 Access: Any visitor can read the reference layer without logging in.
 
-Story: As a visitor, I can read the freestyle reference layer (the A–Z glossary, Freestyle Concepts, operators, notation article, scoring and combo analysis, corpus statistics) so that I can learn the movement language and how difficulty is derived.
+Story: As a visitor, I can read the freestyle reference layer (the A–Z glossary, Freestyle Concepts, operators, notation article, scoring analysis, combos and strings, corpus statistics) so that I can learn the movement language and how difficulty is derived.
 
 Success Criteria:
 
@@ -780,7 +780,7 @@ Success Criteria:
 - `/freestyle/modifier/{slug}` renders a modifier's detail page: a visitor can open it to read its definition, scoring and structural role, related examples, and any clearly labeled stub state when fuller teaching content is not yet available.
 - `/freestyle/notation-article` presents Ben Job's notation in the site's standard page format and credits his original message once, at the end.
 - `/freestyle/add-analysis` walks worked examples of difficulty scoring against the live dictionary. Every trick reference links to an active canonical page, resolves through an alias to the canonical page when the referenced name is superseded, or renders as plain text; it never links to a page that would 404.
-- `/freestyle/combo-analysis` presents run-level (sequence) analysis; `/freestyle/by-the-numbers` presents corpus statistics computed from the live dictionary, so counts reflect the loaded data rather than hand-maintained numbers.
+- `/freestyle/combo-analysis` (Combos and Strings) defines terms for strings, runs and run quality and presents illustrative combos with their ADD totals, clearly distinguishing them from recorded runs; `/freestyle/by-the-numbers` presents corpus statistics computed from the live dictionary, so counts reflect the loaded data rather than hand-maintained numbers.
 
 ### V_View_Set_Encyclopedia
 
@@ -807,7 +807,7 @@ Success Criteria:
 - `/freestyle/start` is the novice entry page targeted by the landing page's "Start here" call to action, and ends with six short lessons, in order, as its next steps.
 - `/freestyle/families/{slug}` renders a family detail page for each official family. A lineage below the family-page threshold has no page (404), and no other surface links to it.
 - Family pages own same-family progression: ladders and next-step guidance within a family live on the family page, and trick pages link into them rather than duplicating them.
-- `/freestyle/about`, `/freestyle/history`, `/freestyle/competition`, and `/freestyle/partnerships` present editorial orientation content.
+- `/freestyle/history`, `/freestyle/competition`, and `/freestyle/partnerships` present editorial orientation content. `/freestyle/competition` is the one home for the competition formats, each named as the IFPA rules name it; the retired `/freestyle/about` answers with a permanent redirect to its formats section.
 
 ### V_View_Emerging_Vocabulary
 

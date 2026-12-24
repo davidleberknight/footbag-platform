@@ -48,7 +48,7 @@ describe('freestyle landing destinations', () => {
     // Defect caught: a page dropped from the landing left with no link to it
     // anywhere, reachable only by typing its address.
     const reachedFrom: Array<[string, string]> = [
-      ['/freestyle/start', '/freestyle/about'],
+      ['/freestyle/start', '/freestyle/competition#competition-formats'],
       ['/freestyle/competition', '/freestyle/partnerships'],
     ];
     const landing = await page('/freestyle');

@@ -187,14 +187,11 @@ export const freestyleController = {
     }
   },
 
-  /** GET /freestyle/about */
-  about(_req: Request, res: Response, next: NextFunction): void {
-    try {
-      const vm = freestyleService.getAboutPage();
-      res.render('freestyle/about', vm);
-    } catch (err) {
-      handleControllerError(err, res, next, 'freestyle controller');
-    }
+  /** GET /freestyle/about: a retired page. Freestyle Competition is the one
+   *  home for the competition formats, so the old address lands on its
+   *  formats section. */
+  aboutMoved(_req: Request, res: Response): void {
+    res.redirect(301, '/freestyle/competition#competition-formats');
   },
 
   /** GET /freestyle/start */

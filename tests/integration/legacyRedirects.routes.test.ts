@@ -28,7 +28,7 @@ const EXPECTED: ReadonlyArray<readonly [string, string]> = [
   ['/rules/chapter/500', '/rules/freestyle/footbag-freestyle'],
   ['/reference/-/Footbag_Net_Rules', '/rules/net/footbag-net'],
   ['/faq/show/941272106', '/hof'],
-  ['/faq/show/941275559', '/freestyle/about'],
+  ['/faq/show/941275559', '/freestyle/competition#competition-formats'],
   ['/faq/show/941274599', '/consecutives'],
   ['/freestyle/5-minute-notation.html', '/freestyle/concepts#jobs-notation'],
   ['/events/show/1741024635', '/events/event_2025_worlds_france'],
@@ -221,7 +221,7 @@ describe('cited old footbag.org addresses', () => {
     const targets = [
       '/freestyle/tricks', '/freestyle/tricks?view=add', '/consecutives',
       '/rules', '/rules/net/footbag-net', '/rules/golf/footbag-golf', '/rules/freestyle/footbag-freestyle',
-      '/hof', '/freestyle/about', '/freestyle/concepts',
+      '/hof', '/freestyle/competition', '/freestyle/concepts',
       '/events/event_2025_worlds_france', '/clubs/club_usa_new_york',
       '/clubs', '/equipment', '/events', '/media', '/news', '/ifpa', '/net',
     ];

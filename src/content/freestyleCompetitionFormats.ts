@@ -44,7 +44,7 @@ export const COMPETITION_FORMATS: readonly CompetitionFormat[] = [
   },
   {
     key:   'circle',
-    name:  'Circle',
+    name:  'Circle Contest',
     blurb:
       'Three or four players take turns in a circle. Each turn ends at the first basic kick, ' +
       'basic delay, hand catch, drop or pass. Judges compare players on variety (the range of ' +

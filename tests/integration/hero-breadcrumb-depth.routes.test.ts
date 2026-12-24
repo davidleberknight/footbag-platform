@@ -26,7 +26,6 @@ const ONE_LEVEL: ReadonlyArray<{ path: string; landing: string }> = [
   { path: '/freestyle/add-analysis', landing: '/freestyle' },
   { path: '/freestyle/combo-analysis', landing: '/freestyle' },
   { path: '/freestyle/start', landing: '/freestyle' },
-  { path: '/freestyle/about', landing: '/freestyle' },
   { path: '/freestyle/concepts', landing: '/freestyle' },
   { path: '/freestyle/glossary', landing: '/freestyle' },
   { path: '/freestyle/emerging-vocabulary', landing: '/freestyle' },

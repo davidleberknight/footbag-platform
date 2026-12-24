@@ -169,6 +169,20 @@ describe('GET /sitemap.xml', () => {
     }
   });
 
+  // Defect caught: a retired freestyle page that now only redirects stays in the
+  // sitemap, so crawlers index a hop instead of the page that replaced it.
+  it('lists only freestyle pages that render rather than redirect', async () => {
+    const res = await page('/sitemap.xml');
+    const freestylePaths = [...res.text.matchAll(new RegExp(`<loc>${ORIGIN}(/freestyle[^<]*)</loc>`, 'g'))]
+      .map((m) => m[1]!)
+      .filter((p) => !p.startsWith('/freestyle/modifier/') && !p.startsWith('/freestyle/tricks/'));
+    expect(freestylePaths).toContain('/freestyle/competition');
+    for (const p of freestylePaths) {
+      const detail = await request(createApp()).get(p);
+      expect(detail.status, `${p} -> ${detail.headers.location ?? ''}`).toBe(200);
+    }
+  });
+
   it('lists freestyle set-detail and named-gallery URLs', async () => {
     const res = await page('/sitemap.xml');
     // The Toe Set is a stable canonical set, so its detail page is always present.

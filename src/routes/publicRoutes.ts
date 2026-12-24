@@ -122,7 +122,7 @@ publicRouter.get('/freestyle/media',       mediaController.freestyleMedia);
 publicRouter.get('/freestyle/competition',   freestyleController.competition);
 publicRouter.get('/freestyle/partnerships',  freestyleController.partnerships);
 publicRouter.get('/freestyle/history',     freestyleController.history);
-publicRouter.get('/freestyle/about',       freestyleController.about);
+publicRouter.get('/freestyle/about',       freestyleController.aboutMoved);
 publicRouter.get('/freestyle/add-analysis', freestyleController.addAnalysis);
 publicRouter.get('/freestyle/combo-analysis', freestyleController.comboAnalysis);
 // /freestyle/sets is the one set page: the set list, how sets are built, the

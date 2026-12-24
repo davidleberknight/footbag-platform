@@ -231,7 +231,7 @@ Page prose kept in code:
 
 - `freestyleAddAnalysisContent.ts`: the ADD Analysis page, including its worked
   examples.
-- `freestyleComboAnalysisContent.ts`: the Combo Analysis page.
+- `freestyleComboAnalysisContent.ts`: the Combos and Strings page.
 - `freestyleCompetitionFormats.ts`: plain introductions to the competition
   formats.
 - `freestyleHistoryNarrative.ts`: the History page.

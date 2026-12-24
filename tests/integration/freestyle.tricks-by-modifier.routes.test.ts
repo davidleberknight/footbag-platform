@@ -366,7 +366,6 @@ describe('?view=sets is not a supported browse value', () => {
       '/freestyle/tricks?family=mirage',
       '/freestyle/sets',
       '/freestyle/sets/pixie',
-      '/freestyle/about',
       '/freestyle/glossary',
     ];
     for (const url of urls) {

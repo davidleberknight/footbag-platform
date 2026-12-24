@@ -26,7 +26,7 @@
  *     /freestyle/add-analysis (getAddAnalysisPage), /freestyle/combo-analysis
  *     (getComboAnalysisPage), /freestyle/by-the-numbers (getByTheNumbersPage).
  *   - Pedagogy: /freestyle/start (getStartPage, ending with the six next-step lessons),
- *     /freestyle/about (getAboutPage), /freestyle/history (getFreestyleHistoryPage).
+ *     /freestyle/history (getFreestyleHistoryPage).
  *
  * Rendering contract:
  *   - Every trick-dictionary browse view renders the same shared two-line trick row; the
@@ -6313,11 +6313,18 @@ export const freestyleService = {
       throw new NotFoundError(`No freestyle tricks at ${addTier} ADD`);
     }
 
-    // ADD level selector: one chip per documented level, each linking to that
-    // level's canonical URL so a selection survives reload and the
-    // back/forward buttons. The level on screen is the current chip.
+    // ADD level selector: one chip per documented level. Inside a family the
+    // list already shows every level of that family as its own section, so a
+    // chip jumps to that section and the visitor stays in the family.
+    // Otherwise each chip links to that level's canonical URL, so a selection
+    // survives reload and the back/forward buttons. The level on screen is the
+    // current chip.
     const addJumpChips: { label: string; href: string; isCurrent: boolean }[] = numericKeys
-      .map(n => ({ label: `${n} ADD`, href: `/freestyle/tricks/${n}`, isCurrent: n === shownTier }));
+      .map(n => ({
+        label: `${n} ADD`,
+        href: activeFamily ? `#add-${n}` : `/freestyle/tricks/${n}`,
+        isCurrent: n === shownTier,
+      }));
 
     // Trick count drives the totalTricks view-model field (used for
     // view-model completeness; never surfaced as a lead stat).
@@ -6700,14 +6707,14 @@ export const freestyleService = {
   getComboAnalysisPage(): PageViewModel<ComboAnalysisContent> {
     return {
       seo: {
-        title:       'Combo Analysis (Freestyle)',
+        title:       'Combos and Strings (Freestyle)',
         description:
           'How freestyle tricks connect into runs: the run-quality terms from Tiltless to Godly, and five example combos with their ADD totals.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_combo_analysis',
-        title:      'Combo Analysis',
+        title:      'Combos and Strings',
         intro:      'How freestyle tricks link into strings and runs.',
       },
       navigation: {
@@ -6743,25 +6750,6 @@ export const freestyleService = {
         nextSteps:           START_NEXT_STEPS.map(resolveStartNextStep),
         mirageFamilyHref:    familyPageHref('mirage'),
       },
-    };
-  },
-
-  getAboutPage(): PageViewModel<Record<string, never>> {
-    return {
-      seo: {
-        title: 'About Freestyle',
-        description:
-          'About freestyle footbag: its competition formats and how each is judged.',
-      },
-      page: {
-        sectionKey: 'freestyle',
-        pageKey:    'freestyle_about',
-        title:      'About Freestyle Footbag',
-      },
-      navigation: {
-        contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
-      },
-      content: {},
     };
   },
 
@@ -8055,7 +8043,7 @@ export const freestyleService = {
     const featuredCards: Array<Omit<FreestyleFeaturedItem, 'media'> & { media: VideoMedia | null }> = [
       {
         key:     'circle',
-        title:   'Circle',
+        title:   'Circle Contest',
         caption: 'Players take turns, judged on variety and density.',
         media:   loadSiteVideoMedia('freestyle_circle', 'Worlds 2017 Open Circle Finals'),
       },
@@ -8123,10 +8111,10 @@ export const freestyleService = {
         intro: {
           heading: 'What Is Freestyle Footbag?',
           paragraphs: [
-            // The one answer to what freestyle is: Start and About link here
-            // rather than repeating it. Freestyle Concepts covers how tricks are
+            // The one answer to what freestyle is: Start links here rather
+            // than repeating it. Freestyle Concepts covers how tricks are
             // built in depth.
-            'Freestyle footbag is keeping a small bag in the air with your feet while linking tricks. Tricks are built from simple parts: "Spinning Whirl" is a Whirl with a spin added.',
+            'Freestyle footbag is keeping a small bag in the air while linking tricks. Most tricks use the feet and legs, but players can also catch and roll the bag on the head, shoulders and chest. Tricks are built from simple parts: "Spinning Whirl" is a Whirl with a spin added.',
           ],
         },
         demoVideo: loadSiteVideo('freestyle_demo'),

@@ -501,26 +501,6 @@ describe('GET /freestyle — enriched landing page', () => {
 
 // ---------------------------------------------------------------------------
 
-describe('GET /freestyle/about', () => {
-  // Defect caught: the page renders blank or loses a format block. The template
-  // writes four format blocks, each under its own sub-heading element.
-  it('renders its four competition format blocks', async () => {
-    const res = await page('/freestyle/about');
-    expect(res.status).toBe(200);
-    expect(res.text.match(/<h3 class="content-subheading">/g) ?? []).toHaveLength(4);
-  });
-
-  // Defect caught: the routine judging axes again list variety as an axis of
-  // its own, which the rules score inside composition.
-  it('renders without listing variety as a separate judging axis', async () => {
-    const res = await page('/freestyle/about');
-    expect(res.text).toContain('<h3 class="content-subheading">');
-    expect(res.text).not.toContain('variety (breadth of tricks');
-  });
-});
-
-// ---------------------------------------------------------------------------
-
 describe('GET /freestyle/sets — the Historical Move-Set Reference section (Holden table)', () => {
   // ── cross-link moves → dictionary ───────────────────────────────
   // Strict rule: slugify(label) must exactly equal a public freestyle_tricks

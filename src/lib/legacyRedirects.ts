@@ -41,7 +41,7 @@ const LEGACY_REDIRECTS: Readonly<Record<string, string>> = Object.freeze({
   // The FAQ on where footbag came from: the 1972 origin and the Hacky Sack brand.
   '/faq/show/941272106': '/hof',
   // The FAQ on what freestyle is: routines to music, alone or in pairs.
-  '/faq/show/941275559': '/freestyle/about',
+  '/faq/show/941275559': '/freestyle/competition#competition-formats',
   // The FAQ on world records, which are the consecutive-kicks records.
   '/faq/show/941274599': '/consecutives',
   // The short tutorial on reading Jobs notation.
