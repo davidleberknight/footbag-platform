@@ -2574,7 +2574,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2009_east_coast,by_request_contest,By Request Contest,freestyle,singles,1,complete,,0
 2009_east_coast,circle,Circle,freestyle,singles,2,complete,,0
 2009_east_coast,doubles_net,Doubles Net,net,doubles,3,complete,,0
-2009_east_coast,intermediate_net,Intermediate Net,net,singles,4,complete,,0
+2009_east_coast,open_golf,Open Golf,golf,singles,4,complete,,0
 2009_east_coast,routines,Routines,freestyle,singles,5,complete,,0
 2009_east_coast,singles_net,Singles Net,net,singles,6,complete,,0
 2009_french,mixed_doubles_net,Mixed Doubles Net,net,doubles,1,complete,,0
