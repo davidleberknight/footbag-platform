@@ -2388,7 +2388,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1079605499,2004,Intermediate Single Net,net,3,player,6e43f6db-7d45-5068-ac3d-5c150d250323,,Michael Müller,,complete,,michael muller,
 1079605499,2004,Intermediate Single Net,net,4,player,fc767e35-5ca6-5aec-9080-269c6846e7fb,,Eurik Lindner,,complete,,eurik liundner,
 1079605499,2004,Intermediate Singles Freestyle,freestyle,1,player,4d352728-74b6-51db-aa04-1cf6d24b7cc7,,Damian Piechocki,,complete,,piechocki damian,
-1079605499,2004,Intermediate Singles Freestyle,freestyle,2,player,17e97371-06f2-5d3e-9434-f80f4d6bc9c8,,Ignaczak Woicieck,,complete,,ignaczak woicieck,
+1079605499,2004,Intermediate Singles Freestyle,freestyle,2,player,56ecef47-5ea7-5d81-8de8-3efb1e66c81b,,Wojciech Ignaczak,,complete,,ignaczak woicieck,
 1079605499,2004,Intermediate Singles Freestyle,freestyle,3,player,2d8be0d2-af88-5902-92be-5e6171bee781,,Nikolai Lorenzen,,complete,,lorenzen nikolai,
 1079605499,2004,Intermediate Singles Freestyle,freestyle,4,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,complete,,debski wiktor,
 1079605499,2004,Intermediate Singles Freestyle,freestyle,5,player,57477659-5d12-5993-a43e-5a03384ccdff,,Adam Dziewior,,complete,,dziewior adam,
@@ -2398,7 +2398,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1079605499,2004,Intermediate Singles Freestyle,freestyle,9,player,d9aecda1-b6f6-5445-9a48-4a47f0f66bd4,,Jakob Mai,,complete,,mai jakob,
 1079605499,2004,Open Doubles Freestyle,freestyle,1,team,,1e09ba09-ec4b-5961-8b95-e0d638dc4f5c,__NON_PERSON__,Klouda Vasek / Jan Weber,partial,,,
 1079605499,2004,Open Doubles Freestyle,freestyle,2,team,,da3fbe76-ba2d-51ee-a019-97e7ba93089a,__NON_PERSON__,Ostrowski Michal / Ostrowski Tomas,partial,,,
-1079605499,2004,Open Doubles Freestyle,freestyle,3,team,,a3781ac2-c529-5316-b22b-2bdcfa67bb67|e86a1f8c-d705-5f4e-9f9e-ec85f0e07509,__NON_PERSON__,Abrahmovicz Piotr / Damian Budzik,complete,,,
+1079605499,2004,Open Doubles Freestyle,freestyle,3,team,,a3781ac2-c529-5316-b22b-2bdcfa67bb67|8148fc37-49be-528a-9c17-5461bb17e7f0,__NON_PERSON__,Abrahmovicz Piotr / Damian Budzik,complete,,,
 1079605499,2004,Open Doubles Freestyle,freestyle,4,team,,ace0f85a-fff5-5fc2-b175-bea0fc903043|eb025239-b9ab-5cef-9307-7639f88a225a,__NON_PERSON__,Daouk Karim / Vlad Eskenasy,complete,,,
 1079605499,2004,Open Doubles Freestyle,freestyle,5,team,,d3f99c1e-fd05-5579-b3eb-34da912c3256|ec1d5118-cd4b-591f-a84a-04bbe20868bc,__NON_PERSON__,Chabannes David / Grischa Tellenbach,complete,,,
 1079605499,2004,Open Doubles Freestyle,freestyle,6,team,,2147dbe3-da70-55cd-a988-43bcec841389|ea605f22-107e-5bb7-9a85-a608e167038e,__NON_PERSON__,Locher Nora / Johanna Nigisch,complete,,,
@@ -2411,7 +2411,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1079605499,2004,Open Golf,golf,2,player,c90a00eb-95d7-5375-a769-b71cbce34d87,,Jakob Wagner,,mostly_complete,,wagner jakob,
 1079605499,2004,Open Golf,golf,3,player,b900e004-b073-5b0c-98c0-97d653483a27,,Nielsen Janus,,mostly_complete,,nielsen janus,
 1079605499,2004,Open Golf,golf,4,player,2cf525b7-ae53-56ff-98f2-0f845d6d998f,,David Kaufmann,,mostly_complete,,kaufmann david,
-1079605499,2004,Open Golf,golf,6,player,3f12bec8-1846-5146-893e-8593419d618f,,Boehme Rico,,mostly_complete,,boehme rico,
+1079605499,2004,Open Golf,golf,6,player,7615cbad-eda1-5a2a-bff6-f63e883433e9,,Rico Böhme,,mostly_complete,,boehme rico,
 1079605499,2004,Open Golf,golf,7,player,,,Ulisse,,unresolved,1,ulisse,Open Golf
 1079605499,2004,Open Golf,golf,8,player,3b206903-80cd-556e-b8d9-72e91b9ff200,,Vilalba Martin,,mostly_complete,,vilalba martin,
 1079605499,2004,Open Golf,golf,9,player,5303f0a9-da47-597c-8498-52095b048df2,,Nielsen Michael,,mostly_complete,,nielsen michael,
@@ -2427,17 +2427,17 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1079605499,2004,Open Singles Freestyle,freestyle,5,player,2e38a1c4-a7c1-5cd6-81a2-f84c532211b3,,Matthias Lino Schmidt,,complete,,schmidt matthias,
 1079605499,2004,Open Singles Freestyle,freestyle,6,player,78d0c91f-b1ec-572e-855b-a7d3f706f8b7,,Stefan Siegert,,complete,,siegert stefan,
 1079605499,2004,Open Singles Freestyle,freestyle,7,player,5c134542-d0b3-55f2-8c4c-413ccb2e9d15,,Ilja Mitrofanov,,complete,,mitrofanov ilja,
-1079605499,2004,Open Singles Freestyle,freestyle,8,player,baac615b-2db0-55a0-af2f-664109661d98,,Dastrandj Ali,,complete,,dastrandj ali,
+1079605499,2004,Open Singles Freestyle,freestyle,8,player,e2a90d21-3f84-5e96-b568-8750b69ca493,,Ali Djastranj,,complete,,dastrandj ali,
 1079605499,2004,Shred30,freestyle,2,team,,9279d052-75e1-560f-a8e7-54dd56183f22|02ee090e-2635-5858-8a6e-89ef59b4d845,__NON_PERSON__,Weber Honza (Alpine Legbeater / Fog - Pixie same Blender),unresolved,,,Shred30
 1079605499,2004,Shred30,freestyle,4,player,fc3f381a-650e-5582-910d-6a83702e9dae,,Jere Linnanen,,unresolved,1,linnanen jere,Shred30
 1079605499,2004,Womens Shred30,freestyle,1,player,205ca842-1055-506b-8c48-118afc6ae681,,Verena Lenneis,,complete,,lenneis verena,
-1079605499,2004,Womens Shred30,freestyle,2,player,d9173a63-b38b-593a-b534-9b1a3291b6fe,,Mickiewicz Hanna,,complete,,mickiewicz hanna,
+1079605499,2004,Womens Shred30,freestyle,2,player,d31ec18e-4fa1-5538-8eac-b7d5fcab24c6,,Hannia Mickiewicz,,complete,,mickiewicz hanna,
 1079605499,2004,Womens Shred30,freestyle,3,player,43e31230-b102-5a58-a636-9da126870284,,Lise Thygesen,,complete,,thygesen lise,
 1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,1,player,205ca842-1055-506b-8c48-118afc6ae681,,Verena Lenneis,,unresolved,1,lenneis verena,"Womens Singles Freestyle [very, very close (1-4)]"
-1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,2,player,968503ff-4e51-5a66-beb0-05f6ccff4587,,Boehm Jule,,unresolved,1,boehm jule,"Womens Singles Freestyle [very, very close (1-4)]"
-1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,3,player,d9173a63-b38b-593a-b534-9b1a3291b6fe,,Mickiewicz Hanna,,unresolved,1,mickiewicz hanna,"Womens Singles Freestyle [very, very close (1-4)]"
+1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,2,player,1cf1eda3-ba6d-5074-aaa7-85e6c5bb6567,,Jule Böhm,,unresolved,,boehm jule,"Womens Singles Freestyle [very, very close (1-4)]"
+1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,3,player,d31ec18e-4fa1-5538-8eac-b7d5fcab24c6,,Hannia Mickiewicz,,unresolved,,mickiewicz hanna,"Womens Singles Freestyle [very, very close (1-4)]"
 1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,4,player,43e31230-b102-5a58-a636-9da126870284,,Lise Thygesen,,unresolved,1,thygesen lise,"Womens Singles Freestyle [very, very close (1-4)]"
-1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,5,player,beed13f8-2a6d-580b-beff-448a8a792a0e,,Prikhosko Oxana,,unresolved,1,prihodko oxana,"Womens Singles Freestyle [very, very close (1-4)]"
+1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,5,player,4e02fcd5-e3dd-540d-aa12-776f79332aa7,,Oxana Prikhodko,,unresolved,,prihodko oxana,"Womens Singles Freestyle [very, very close (1-4)]"
 1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,6,player,c7308982-a2af-598b-baf9-a0515c121cf7,,Anne Busch,,unresolved,1,busch anne,"Womens Singles Freestyle [very, very close (1-4)]"
 1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,7,player,2147dbe3-da70-55cd-a988-43bcec841389,,Nora Locher,,unresolved,1,locher nora,"Womens Singles Freestyle [very, very close (1-4)]"
 1079605499,2004,"Womens Singles Freestyle [Very, Very Close (1-4)]",freestyle,8,player,17d8713a-1bac-5d57-a4d9-8f6bf0fd644c,,Mader Nina,,unresolved,1,mader nina,"Womens Singles Freestyle [very, very close (1-4)]"
@@ -6546,11 +6546,11 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1185458086,2007,Circle Contest,freestyle,2,player,4ae1304e-960b-554f-8ce7-c59e0d7607b2,,Szymon Kalwak,,complete,,ka wak szymon,
 1185458086,2007,Circle Contest,freestyle,3,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,bujko marcin,
 1185458086,2007,Doubles Net,net,1,team,,c81b3b72-dcd0-5759-9fd8-bf26b5e0aad9|392ef8ff-d969-5917-8bc5-176805ecb787,__NON_PERSON__,Róg Michał / Pachucki Bartosz,complete,,,
-1185458086,2007,Doubles Net,net,2,team,,897f89db-a4cb-5f5b-acf8-a33a5842ed11|439c6a58-6d99-58fb-94ea-de9857583794,__NON_PERSON__,Kirchner Viktor / Skocki Aleksander,complete,,,
+1185458086,2007,Doubles Net,net,2,team,,897f89db-a4cb-5f5b-acf8-a33a5842ed11|6abcb214-a4fa-5f53-942c-2a603a68bb0c,__NON_PERSON__,Kirchner Viktor / Skocki Aleksander,complete,,,
 1185458086,2007,Doubles Net,net,3,team,,71d01ef1-b161-5cec-8a7b-0dad8dfa06d9|71d9c0ca-ac16-53a7-b604-d4ee36eaee28,__NON_PERSON__,Król Tomasz / Gadziński Marcin,complete,,,
 1185458086,2007,Intermediate Freestyle,freestyle,1,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,complete,,wilk mariusz,
 1185458086,2007,Intermediate Freestyle,freestyle,2,player,3a1c6340-f958-5b6d-8048-32b32e05130c,,Cezary Śmigulski,,complete,False,smigulski cezary,
-1185458086,2007,Intermediate Freestyle,freestyle,3,player,1a9cd549-92f8-5a48-a5e5-f1e808879667,,Kutyniuk Kacper,,complete,,kutyniuk kacper,
+1185458086,2007,Intermediate Freestyle,freestyle,3,player,3058e63d-f79f-58de-a433-2732a7caca12,,Kacper Kudyniuk,,complete,,kutyniuk kacper,
 1185458086,2007,Intermediate Freestyle,freestyle,4,player,509aadba-dc64-537a-b98b-ca71889c9f2c,,Marek Zalewski,,complete,,zalewski marek,
 1185458086,2007,Intermediate Freestyle,freestyle,5,player,68248357-f8c2-555c-acf9-2c42d9e9fb82,,Michal Miszkiel,,complete,,miszkiel micha ,
 1185458086,2007,Intermediate Freestyle,freestyle,6,player,71d9c0ca-ac16-53a7-b604-d4ee36eaee28,,Król Tomasz,,complete,,krol tomasz,
@@ -6613,7 +6613,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1185556078,2007,Open Freestyle,freestyle,4,player,9585ffd8-cc96-528e-ba4a-4211da8cef00,,Rene Ruehr,,complete,,rene ruehr,
 1185556078,2007,Open Freestyle,freestyle,5,player,394a211f-8a34-5966-9187-defb845177d3,,Christopher Larndorfer,,complete,,christopher larndorfer,
 1185556078,2007,Open Freestyle,freestyle,5,player,ea605f22-107e-5bb7-9a85-a608e167038e,,Johanna Nigisch,,complete,,johanna nigisch,
-1185556078,2007,Open Freestyle,freestyle,5,player,a50d8966-7d12-51d9-b9f7-95eb38ad235c,,Prokop Laurenz,,complete,,prokop laurenz,
+1185556078,2007,Open Freestyle,freestyle,5,player,1967548f-4126-53f1-94c4-50d766d54878,,Laurenz Prokopp,,complete,,prokop laurenz,
 1185556078,2007,Open Freestyle,freestyle,6,player,0e5b3e44-9bcc-57e4-bdf0-e2c23269ec2a,,Markus Neuweg,,complete,,markus neuweg,
 1185556078,2007,Open Freestyle,freestyle,6,player,03487554-fdf3-5957-9a44-6f5e6bf0518e,,Nenad Kovjenic,,complete,,nenad kovjenic,
 1185556078,2007,Open Freestyle,freestyle,6,player,9585ffd8-cc96-528e-ba4a-4211da8cef00,,Rene Ruehr,,complete,,rene ruehr,
@@ -8094,8 +8094,8 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1219405634,2008,Sick3,freestyle,2,player,3568ce18-bf1b-55b6-aefd-61f65f55b08c,,Jakub Grabarczyk,,complete,,jakub grabarczyk,
 1219405634,2008,Sick3,freestyle,3,player,9a45d2ec-cf90-5686-9e97-65d0b06918ae,,Pawel Fraczek,,partial,1,paweł frączek,
 1219405634,2008,Woman Freestyle Routines,freestyle,1,player,b05824d4-4a6f-5132-828d-51d1da0a1845,,Karolina Modrzejewska,,complete,,modrzejewska karolina,
-1219405634,2008,Woman Freestyle Routines,freestyle,2,player,d9173a63-b38b-593a-b534-9b1a3291b6fe,,Mickiewicz Hanna,,complete,,mickiewicz hanna,
-1219405634,2008,Woman Freestyle Routines,freestyle,3,player,,,Olędzka Gosia,,partial,1,olędzka gosia,
+1219405634,2008,Woman Freestyle Routines,freestyle,2,player,d31ec18e-4fa1-5538-8eac-b7d5fcab24c6,,Hannia Mickiewicz,,complete,,mickiewicz hanna,
+1219405634,2008,Woman Freestyle Routines,freestyle,3,player,21e3e2db-cc50-541f-9ce9-928da111bb6a,,Malgorzata Oledzka,,partial,,olędzka gosia,
 1219405634,2008,Woman Freestyle Routines,freestyle,4,player,7ba24b75-0e48-57c1-9d92-c146b0427c36,,Kocyk Sylwia,,complete,,kocyk sylwia,
 1219405634,2008,Woman Freestyle Routines,freestyle,5,player,7a8c8b83-9ae8-5b65-8f1f-6923058cc237,,Dorota Wojtasiuk,,complete,,wojtasiuk dorota,
 1220466807,2008,Circle,freestyle,1,player,47154f87-aba0-517d-bea8-7b1c1dcc6faf,,Andrew Bohlin,,complete,,andrew bohlin,
@@ -9428,10 +9428,10 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1241031822,2009,Circle,freestyle,7,player,13272576-5e70-5828-89eb-5068ad59ace5,,Kuharenko Evgeniy,,mostly_complete,,kuharenko evgeniy,
 1241031822,2009,Circle,freestyle,8,player,32ae86df-2f5b-5916-9c74-2d87cb0e8182,,Ionov Daniil,,mostly_complete,,ionov daniil,
 1241031822,2009,Net Doubles,net,1,team,,920bf962-a6d7-5c1f-8c08-1fb51be48ec8|aa3e62a4-4b55-5371-92cd-43de279f1d71,__NON_PERSON__,Shikin Sergey / Kayanov Mikhail,complete,,,
-1241031822,2009,Net Doubles,net,2,team,,0a532382-ac0a-582e-903d-9a00c1499cca|9b0f06c8-7ef6-5145-9e2b-e80c48a06615,__NON_PERSON__,Smirnov Alexander / Shiriaev Evgeniy,complete,,,
-1241031822,2009,Net Doubles,net,3,team,,59f616c3-2b63-5aa1-a64a-cd022c67c562|f8eccce1-c36f-5f9c-aad2-7ce3460e48c6,__NON_PERSON__,Kobec Nikita / Frolov Nikolay,complete,,,
+1241031822,2009,Net Doubles,net,2,team,,24fb402d-fa5a-53c4-9d1a-e2c4667ccd4d|9b0f06c8-7ef6-5145-9e2b-e80c48a06615,__NON_PERSON__,Smirnov Alexander / Shiriaev Evgeniy,complete,,,
+1241031822,2009,Net Doubles,net,3,team,,dc6d3de3-319d-547b-b9b1-c8229ee59588|f8eccce1-c36f-5f9c-aad2-7ce3460e48c6,__NON_PERSON__,Kobec Nikita / Frolov Nikolay,complete,,,
 1241031822,2009,Net Doubles,net,4,team,,dcb12f9f-d7ed-5913-99e7-dbd1ea0a074c|e3d77e89-731e-53b0-998e-31948d9522f8,__NON_PERSON__,Lobankov Arkadiy / Tikhomirova Yulia,complete,,,
-1241031822,2009,Net Doubles,net,5,team,,aa1f000c-0272-51a9-9056-6cece74cf5d3|beed13f8-2a6d-580b-beff-448a8a792a0e,__NON_PERSON__,Prikhosko Oxana / Trudovoi Maxim,complete,,,
+1241031822,2009,Net Doubles,net,5,team,,aa1f000c-0272-51a9-9056-6cece74cf5d3|4e02fcd5-e3dd-540d-aa12-776f79332aa7,__NON_PERSON__,Prikhosko Oxana / Trudovoi Maxim,complete,,,
 1241031822,2009,Routine,freestyle,1,player,9d12fe41-0154-57a6-b312-5f3b46f621b5,,Pavel Motorov,,complete,,pavel motorov,
 1241031822,2009,Routine,freestyle,2,player,d114b01e-b1b3-5b88-81f2-ac15f275ff37,,Artem Zabolotniy,,complete,,artem zabolotniy,
 1241031822,2009,Routine,freestyle,3,player,1b6fef39-315b-5b21-9a35-79fa14111082,,Andrey Pomanov,,complete,,andrey pomanov,
@@ -9444,10 +9444,10 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1241031822,2009,Big 1,freestyle,3,player,9d12fe41-0154-57a6-b312-5f3b46f621b5,,Pavel Motorov,,complete,,pavel motorov,
 1241031822,2009,Singles,net,1,player,920bf962-a6d7-5c1f-8c08-1fb51be48ec8,,Sergey Shikin,,complete,,shikin sergey,
 1241031822,2009,Singles,net,2,player,aa3e62a4-4b55-5371-92cd-43de279f1d71,,Kayanov Mikhail,,complete,,kayanov mikhail,
-1241031822,2009,Singles,net,3,player,59f616c3-2b63-5aa1-a64a-cd022c67c562,,Kobec Nikita,,complete,,kobec nikita,
+1241031822,2009,Singles,net,3,player,dc6d3de3-319d-547b-b9b1-c8229ee59588,,Nikita Kobets,,complete,,kobec nikita,
 1241031822,2009,Singles,net,4,player,dcb12f9f-d7ed-5913-99e7-dbd1ea0a074c,,Lobankov Arkadiy,,complete,,lobankov arkadiy,
 1241031822,2009,Singles,net,5,player,e3d77e89-731e-53b0-998e-31948d9522f8,,Tikhomirova Yulia,,complete,,tikhomirova yulia,
-1241031822,2009,Singles,net,6,player,beed13f8-2a6d-580b-beff-448a8a792a0e,,Prikhosko Oxana,,complete,,prikhosko oxana,
+1241031822,2009,Singles,net,6,player,4e02fcd5-e3dd-540d-aa12-776f79332aa7,,Oxana Prikhodko,,complete,,prikhosko oxana,
 1241031822,2009,Singles,net,7,player,aa1f000c-0272-51a9-9056-6cece74cf5d3,,Trudovoi Maxim,,complete,,trudovoi maxim,
 1242210886,2009,Open Doubles Net,net,1,team,,99c34237-0b11-5547-975b-038ff70b8b13|ddffefad-c620-55ab-b1bc-ca01939671c6,__NON_PERSON__,Matti Pohjola / Oskari Forstén,complete,,,
 1242210886,2009,Open Doubles Net,net,2,team,,bd8f51fb-7188-58b6-96ef-720edd7c8a61|e7937047-c7f1-5739-bb84-aceb23c17dd7,__NON_PERSON__,Jani Markkanen / Tuomas Kärki,complete,,,
@@ -11742,7 +11742,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1286381599,2010,Intermediate Doubles,net,2,team,,8502cc6a-31ce-54a0-a901-0bd29e6096b3|8e89bfc3-7fa3-5334-aba4-ba44fe79ae6d,__NON_PERSON__,Carlos Maldonado / Jorge Ramirez,unresolved,,,Intermediate Doubles
 1286381599,2010,Intermediate Doubles,net,2,player,8d6469b0-5c33-55cb-a1ea-bd8968112bfb,,Carlos Maldonado,,complete,,carlos maldonado,
 1286381599,2010,Intermediate Doubles,net,3,team,,19f4b500-0dbb-5206-989c-c889a1c9448e|f35430ca-616e-5a29-beaf-910e96a16117,__NON_PERSON__,Jhon Orace / Andreina Peña,unresolved,,,Intermediate Doubles
-1286381599,2010,Intermediate Doubles,net,3,player,5ee8d6a7-309d-5dec-aa80-5f051fc4fe72,,Orace Jhon,,complete,,jhon orace andreina pena,
+1286381599,2010,Intermediate Doubles,net,3,player,267a2b93-5e5f-5298-9712-a30b4177a6ac,,Jhon Orace Valera,,complete,,jhon orace andreina pena,
 1286381599,2010,Intermediate Doubles,net,4,team,,53efdddd-a4f3-50a6-8171-c09e91b002be|93d05b4e-1e9f-5ae4-a18d-6f183e55a0aa,__NON_PERSON__,Martin Gomez / Juan Torres,complete,,,
 1286381599,2010,Intermediate Doubles,net,5,team,,9c10e580-e097-5caa-afff-3f9760ac6cf9|b68c4988-01ad-50bc-9cae-d1f4043c5330,__NON_PERSON__,Astrid Archila / Yalis Iasenzaniro,unresolved,,,Intermediate Doubles
 1286381599,2010,Intermediate Doubles,net,5,player,ed89d93e-e79d-5a17-abe4-24fc6538bbac,,Astrid Archila,,complete,,astrid archila,
@@ -18287,7 +18287,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1435784719,2015,Open Doubles,net,7,team,,bcc9d508-2ab1-5967-b462-c80b30bc1173|d763068b-f92e-5f62-8bcc-4e6704259b4a,__NON_PERSON__,Jairo Lagos / Gonzalez Alan,mostly_complete,,,
 1435784719,2015,Open Doubles,net,8,team,,0c49d5fc-016d-55c4-80d0-8f643a195b05|ccbb4b15-2d0f-5982-8801-9e891ad3205a,__NON_PERSON__,Reinaldo Cardozo / Eduardo Vetromille,mostly_complete,,,
 1435784719,2015,Open Doubles,net,9,team,,60a591e7-f33b-51d4-ba2f-a43c58c03c77|c683cb86-d6c9-5934-a233-52fe46b39a6e,__NON_PERSON__,Leiner Hevia / Andrés Vivas,mostly_complete,,,
-1435784719,2015,Open Doubles,net,10,team,,99026947-f309-52d9-b7ae-2cf32e9c8ffc|5ee8d6a7-309d-5dec-aa80-5f051fc4fe72,__NON_PERSON__,Orace Jhon / Maduro Franklin,mostly_complete,,,
+1435784719,2015,Open Doubles,net,10,team,,99026947-f309-52d9-b7ae-2cf32e9c8ffc|267a2b93-5e5f-5298-9712-a30b4177a6ac,__NON_PERSON__,Orace Jhon / Maduro Franklin,mostly_complete,,,
 1435784719,2015,Open Doubles,net,11,team,,22ccea51-7ede-5848-b549-d7ab2d1f1dbe|eb2c89c2-429a-566f-b895-591450bddade,__NON_PERSON__,Carlos Medina / Saint Palencia,mostly_complete,,,
 1435784719,2015,Open Doubles,net,12,team,,99110263-91d7-5018-bc5e-49661655a293|da5c610b-299f-521a-8d5a-8281ddb1810c,__NON_PERSON__,Acosta Iván / Carlos Acosta,mostly_complete,,,
 1435784719,2015,Open Doubles,net,13,team,,16d5fc2d-5888-50ad-ba93-7a52670039c3|d05edd33-4666-571b-966a-13d729f1a32a,__NON_PERSON__,Jessica Cedeńo / Wilmer Rojas,mostly_complete,,,
@@ -27075,7 +27075,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 980502839,2001,European Singles Net,net,2,player,bd8f51fb-7188-58b6-96ef-720edd7c8a61,,Jani Säntti,,complete,,jani säntti,
 980502839,2001,European Singles Net,net,3,player,75ffbeae-598c-5593-8e64-b3163c809b9c,,Jukka Peltola,,complete,,jukka peltola,
 980502839,2001,Intermediate Doubles Net,net,1,player,f38e2f8e-cba6-5fff-8b20-90791fd0d794,,Torben Wigger,,complete,,torben wigger,
-980502839,2001,Intermediate Doubles Net,net,1,team,,58cca5c0-0120-5bf1-a40e-ae4f46712dc1|e6ade89a-d527-5d6e-bd47-057487a8b2d6,__NON_PERSON__,Inkinen Jaakko / Inkinen Miko,complete,,,
+980502839,2001,Intermediate Doubles Net,net,1,team,,58cca5c0-0120-5bf1-a40e-ae4f46712dc1|ddde2829-943a-5c04-8e95-ac2f34305b13,__NON_PERSON__,Inkinen Jaakko / Inkinen Miko,complete,,,
 980502839,2001,Intermediate Doubles Net,net,2,player,a03090dc-7534-5454-aab3-f3a074f67d33,,Andreas Wolff,,complete,,andreas wolff,
 980502839,2001,Intermediate Doubles Net,net,2,team,,0c3a857f-fe99-5fba-8a8b-2596b08435b0|0673ea51-3333-589c-8a73-54108c27e180,__NON_PERSON__,Laine Miikka / Tamme Enzy,complete,,,
 980502839,2001,Intermediate Doubles Net,net,3,player,f6e8bbc6-d43b-5e8d-a0b7-1b426b5e7dee,,Henning Goetzke,,complete,,henning goetzke,
