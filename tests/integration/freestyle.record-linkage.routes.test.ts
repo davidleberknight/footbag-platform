@@ -16,7 +16,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertFreestyleTrick, insertFreestyleTrickAlias, insertFreestyleRecord } from '../fixtures/factories';
+import { insertFreestyleTrick, insertFreestyleTrickAlias, insertFreestyleRecord, insertHistoricalPerson } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3175');
 let createApp: Awaited<ReturnType<typeof importApp>>;
@@ -112,6 +112,40 @@ beforeAll(async () => {
     display_name: 'Variant Holder', value_numeric: 200,
   });
 
+  // Hidden-alias cases: an alias kept off the trick page still names its trick, so
+  // a record filed under it links there. "Shown Nick" is displayed; "quiet nick"
+  // and "silent nick" are not, and only "quiet nick" names a record.
+  insertFreestyleTrick(db, { slug: 'hush_whirl', canonical_name: 'hush whirl', category: 'compound', adds: '5' });
+  insertFreestyleTrickAlias(db, 'shown_nick', 'hush_whirl', 'shown nick');
+  insertFreestyleTrickAlias(db, 'quiet_nick', 'hush_whirl', 'quiet nick', { alias_type: 'technical', alias_display: 0 });
+  insertFreestyleTrickAlias(db, 'silent_nick', 'hush_whirl', 'silent nick', { alias_type: 'technical', alias_display: 0 });
+  insertHistoricalPerson(db, { person_id: 'person-quiet-holder', person_name: 'Quiet Holder' });
+  insertFreestyleRecord(db, {
+    trick_name: 'Quiet Nick', record_type: 'trick_consecutive', person_id: 'person-quiet-holder',
+    display_name: 'Quiet Holder', value_numeric: 12,
+  });
+  insertFreestyleRecord(db, {
+    trick_name: 'Quiet Nick', record_type: 'trick_consecutive_dex',
+    display_name: 'Reviewed Holder', value_numeric: 11,
+    curator_review_note: 'identity not settled',
+  });
+
+  // A hidden alias of a trick held out of the dictionary leads to no page.
+  insertFreestyleTrick(db, { slug: 'held_out', canonical_name: 'held out', category: 'compound', adds: '4', is_active: 0 });
+  insertFreestyleTrickAlias(db, 'held_nick', 'held_out', 'held nick', { alias_type: 'technical', alias_display: 0 });
+  insertFreestyleRecord(db, {
+    trick_name: 'Held Nick', record_type: 'trick_consecutive',
+    display_name: 'Held Holder', value_numeric: 10,
+  });
+
+  // A trick's own name outranks another trick's hidden alias of the same spelling.
+  insertFreestyleTrick(db, { slug: 'contested', canonical_name: 'contested', category: 'compound', adds: '3' });
+  insertFreestyleTrickAlias(db, 'contested', 'hush_whirl', 'contested', { alias_type: 'technical', alias_display: 0 });
+  insertFreestyleRecord(db, {
+    trick_name: 'Contested', record_type: 'trick_consecutive',
+    display_name: 'Contested Holder', value_numeric: 9,
+  });
+
   db.close();
   createApp = await importApp();
 });
@@ -133,6 +167,48 @@ describe('Record-to-trick linkage', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('href="/freestyle/tricks/winged"');
     expect(res.text).not.toContain('href="/freestyle/tricks/infinity_variant"');
+  });
+
+  // The one table row on a page that names this holder.
+  function rowFor(html: string, holder: string): string {
+    const rows = (html.match(/<tr[\s>][\s\S]*?<\/tr>/g) ?? []).filter(r => r.includes(holder));
+    expect(rows).toHaveLength(1);
+    return rows[0]!;
+  }
+
+  it('a record named by a hidden alias links to its trick and keeps the name it was filed with', async () => {
+    const row = rowFor((await page('/freestyle/records')).text, 'Quiet Holder');
+    expect(row).toContain('<a href="/freestyle/tricks/hush_whirl" class="trick-name">Quiet Nick</a>');
+  });
+
+  it('the same record links from its holder\'s player page', async () => {
+    const res = await page('/history/person-quiet-holder');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('<a href="/freestyle/tricks/hush_whirl" class="trick-name">Quiet Nick</a>');
+  });
+
+  it('a record under curator review stays unlinked though a hidden alias resolves its name', async () => {
+    const row = rowFor((await page('/freestyle/records')).text, 'Reviewed Holder');
+    expect(row).toContain('Quiet Nick');
+    expect(row).not.toContain('/freestyle/tricks/');
+  });
+
+  it('a hidden alias of an inactive trick gives its record no link', async () => {
+    const row = rowFor((await page('/freestyle/records')).text, 'Held Holder');
+    expect(row).toContain('Held Nick');
+    expect(row).not.toContain('/freestyle/tricks/');
+  });
+
+  it('a trick\'s own name outranks another trick\'s hidden alias of the same spelling', async () => {
+    const row = rowFor((await page('/freestyle/records')).text, 'Contested Holder');
+    expect(row).toContain('href="/freestyle/tricks/contested"');
+  });
+
+  it('the trick page shows its displayed alias and never a hidden one', async () => {
+    const res = await page('/freestyle/tricks/hush_whirl');
+    expect(res.status).toBe(200);
+    expect(res.text).toMatch(/shown nick/i);
+    expect(res.text).not.toMatch(/silent nick/i);
   });
 
   it('the alias URL 2-bag-juggle 301-redirects to the canonical trick page', async () => {

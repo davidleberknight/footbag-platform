@@ -761,7 +761,7 @@ Success Criteria:
 
 - `/freestyle/records` lists the curated freestyle world records, the passback records among them, and names who holds the most of them.
 - A record links to a canonical trick detail page when its recorded trick name resolves to a canonical trick, directly or through an alias; a legacy name that resolves to nothing renders as plain text, never a broken link.
-- Where a record's recorded difficulty differs from the trick's canonical ADD, both are presented honestly as distinct facts; neither silently overwrites the other.
+- The trick dictionary is the authority on ADD. A record linked to a canonical trick shows that trick's ADD only; a record linked to none shows the ADD it was recorded with, if any. The recorded figure stays stored with the record for provenance.
 - Provenance and verification status are stated plainly. Unknown data stays unknown: no fabricated dates, names, or values, and placeholder source dates are never displayed as real dates.
 
 ### V_View_Freestyle_Reference

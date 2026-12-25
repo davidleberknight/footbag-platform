@@ -12,7 +12,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertFreestyleTrick, insertFreestyleRecord } from '../fixtures/factories';
+import {
+  insertFreestyleTrick, insertFreestyleTrickAlias, insertFreestyleRecord, insertHistoricalPerson,
+} from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3494');
 
@@ -34,17 +36,29 @@ beforeAll(async () => {
     trick_name: 'Bladerunner', adds_count: 6, display_name: 'Review Holder', value_numeric: 20,
     curator_review_note: 'Which trick this run was is under review.',
   });
+  // One player holding a record filed under a hidden alias, and one whose trick
+  // the dictionary does not hold.
+  insertFreestyleTrickAlias(db, 'quiet_blade', 'bladerunner', 'quiet blade', { alias_type: 'technical', alias_display: 0 });
+  insertHistoricalPerson(db, { person_id: 'person-alias-holder', person_name: 'Alias Holder' });
+  insertFreestyleRecord(db, {
+    trick_name: 'Quiet Blade', adds_count: 5, person_id: 'person-alias-holder',
+    display_name: 'Alias Holder', value_numeric: 15,
+  });
+  insertFreestyleRecord(db, {
+    trick_name: 'Uncharted Move', adds_count: 8, person_id: 'person-alias-holder',
+    display_name: 'Alias Holder', value_numeric: 14,
+  });
   db.close();
   createApp = await importApp();
 });
 
 afterAll(() => cleanupTestDb(dbPath));
 
-/** The ADD cell of the table row that names the given holder. */
-function addsCellFor(html: string, holder: string): string | null {
+/** The ADD cell of the table row that names the given holder or trick. */
+function addsCellFor(html: string, name: string): string | null {
   // A holder is also named in the records page's leaders line, above the
   // tables, so the row is the one that carries an ADD cell.
-  const row = html.split('<tr').find(chunk => chunk.includes('class="col-adds"') && chunk.includes(holder));
+  const row = html.split('<tr').find(chunk => chunk.includes('class="col-adds"') && chunk.includes(name));
   return row?.match(/class="col-adds">\s*([^<\s]+)\s*</)?.[1] ?? null;
 }
 
@@ -79,5 +93,21 @@ describe('record tables show the dictionary ADD', () => {
   it('keeps the filed figure while the record is under curator review', async () => {
     const res = await request(createApp()).get('/freestyle/records');
     expect(addsCellFor(res.text, 'Review Holder')).toBe('6');
+  });
+
+  // Defect caught: a record filed under an alias links to its trick but still
+  // shows the source's figure, so the row disagrees with the page it leads to.
+  it('a record filed under a hidden alias shows its trick ADD', async () => {
+    const res = await request(createApp()).get('/freestyle/records');
+    expect(addsCellFor(res.text, 'Quiet Blade')).toBe('4');
+  });
+
+  // Defect caught: a player's page and the records page give one record two
+  // different ADD values.
+  it('a player page follows the same rule for linked and unlinked records', async () => {
+    const res = await request(createApp()).get('/history/person-alias-holder');
+    expect(res.status).toBe(200);
+    expect(addsCellFor(res.text, 'Quiet Blade')).toBe('4');
+    expect(addsCellFor(res.text, 'Uncharted Move')).toBe('8');
   });
 });

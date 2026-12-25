@@ -35,6 +35,9 @@ export function getResolvableTrickSlugs(): ReadonlySet<string> {
  *     (internal links stay canonical);
  *   - anything else resolves to null.
  *
+ * Every alias counts, displayed or not: the display setting decides only what a
+ * trick page prints as its other names, never whether a name leads to its trick.
+ *
  * Built fresh per call, like getResolvableTrickSlugs above, so per-test
  * databases never leak into each other through a module-level cache.
  */
@@ -43,11 +46,11 @@ export function buildActiveTrickSlugResolver(): (slug: string) => string | null 
     (freestyleTricks.listAll.all() as FreestyleTrickRow[]).map(r => r.slug),
   ));
   const aliasTarget = new Map<string, string>();
-  const aliasRows = runSqliteRead('freestyleTrickAliases.listAll', () =>
-    freestyleTrickAliases.listAll.all() as FreestyleTrickAliasRow[],
+  const aliasRows = runSqliteRead('freestyleTrickAliases.listAllAliasSlugs', () =>
+    freestyleTrickAliases.listAllAliasSlugs.all() as { alias_slug: string; trick_slug: string }[],
   );
   for (const r of aliasRows) {
-    if (active.has(r.trick_slug)) aliasTarget.set(trickNameToSlug(r.alias_text), r.trick_slug);
+    if (active.has(r.trick_slug)) aliasTarget.set(trickNameToSlug(r.alias_slug), r.trick_slug);
   }
   return (slug: string) => {
     if (active.has(slug)) return slug;
