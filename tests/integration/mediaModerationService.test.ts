@@ -16,6 +16,7 @@ import {
   insertMember,
   completeOnboarding,
   insertMediaItem,
+  insertVideoMediaItem,
   insertMediaFlag,
 } from '../fixtures/factories';
 import type { MediaStorageAdapter } from '../../src/adapters/mediaStorageAdapter';
@@ -213,6 +214,29 @@ describe('decideDelete — the stored objects', () => {
     expect(result).toMatchObject({ storageRemoved: true });
     expect(storage.deleted.sort()).toEqual([`${ITEM_FAILS}/display.jpg`, `${ITEM_FAILS}/thumb.jpg`]);
     expect(auditCount(ITEM_FAILS)).toBe(auditBefore);
+  });
+
+  // Defect caught: an uploaded video an administrator took down keeps playing
+  // at its stored address, and both its poster pictures stay readable, while
+  // the queue reports the files removed.
+  it('removes an uploaded video\'s file and both its posters, and nothing for a linked video', async () => {
+    const conn = new BetterSqlite3(dbPath);
+    const uploaded = insertVideoMediaItem(conn, {
+      uploader_member_id: UPLOADER_ID, video_platform: 's3', video_id: 'curator/clip-video.mp4',
+      thumbnail_url: '/media-store/curator/clip-poster-display.jpg',
+    });
+    const linked = insertVideoMediaItem(conn, {
+      uploader_member_id: UPLOADER_ID, video_platform: 'youtube', video_id: 'dQw4w9WgXcQ',
+      video_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+    });
+    conn.close();
+    const svc = svcModule.createMediaModerationService({ storage });
+    for (const mediaId of [uploaded, linked]) {
+      await svc.decideDelete({ mediaId, adminMemberId: ADMIN_ID, reason: 'Reported and removed.' });
+    }
+    expect(storage.deleted.sort()).toEqual([
+      'curator/clip-poster-display.jpg', 'curator/clip-poster-thumb.jpg', 'curator/clip-video.mp4',
+    ]);
   });
 });
 

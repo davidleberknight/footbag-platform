@@ -291,6 +291,7 @@ describe('validateExternalUrl', () => {
   describe('SSRF block: literal IPv6', () => {
     it.each([
       ['loopback ::1', 'http://[::1]/'],
+      ['unspecified ::, which connects to the local host', 'http://[::]/'],
       ['unique local fc00:: prefix', 'http://[fc00::1]/'],
       ['unique local fd00:: prefix', 'http://[fd00::1]/'],
       ['link-local fe80::', 'http://[fe80::1]/'],

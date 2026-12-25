@@ -184,7 +184,7 @@
           {{#each evidence.candidates.legacyAccounts}}
             <li class="claim-evidence-item">
               <p class="claim-evidence-outcome">{{this.displayName}}</p>
-              <p class="card-meta">{{#each this.facts}}{{this}} &middot; {{/each}}</p>
+              <p class="card-meta">{{#each this.facts}}{{this}}{{#unless @last}} &middot; {{/unless}}{{/each}}</p>
               {{#if this.birthDate}}
                 <p class="card-meta claim-evidence-revealed">Date of birth on that account: <strong>{{this.birthDate}}</strong></p>
               {{/if}}

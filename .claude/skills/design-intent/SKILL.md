@@ -71,7 +71,8 @@ nothing contradicts it, or when the purpose leaves only one reasonable reading.
    remaining risk; an unstated one fails step 4.
 8. Minimal special logic: a member state (restricted, deceased, in deletion grace, unverified)
    gets only the special handling its own story or data-governance passage names, ideally none;
-   a restricted member is still a member (maintainer ruling).
+   a restricted member is still a member, except that a board suspension leaves them off the
+   Official IFPA Roster until it ends (maintainer rulings).
 
 ## Router (read only the matching row)
 

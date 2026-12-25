@@ -16,7 +16,11 @@
  *     and its audit row, and the one message that tells the member what was
  *     deleted and how long their personal details are held before erasure. An
  *     administrator's deletion names the administrator and their reason in the
- *     audit row, and sends the message that gives the member that reason.
+ *     audit row, sends the message that gives the member that reason, and says
+ *     on the closed queue items and withdrawn registrations that an
+ *     administrator deleted the account.
+ *   - The end of a director's board standing, in the deletion's transaction,
+ *     through MembershipTieringService, which owns the tier ledger.
  *
  * Does not own:
  *   - Row-level PII clearing after the grace period (MemberService owns
@@ -37,15 +41,19 @@
  *     the only step that cannot be reconsidered.
  *   - The account-level writes are one transaction, so an account is never half
  *     deleted.
+ *   - An administrator's deletion re-reads that its actor is an administrator
+ *     before anything is cancelled or removed.
  *
  * Persistence:
+ *   member_tier_grants (a director's board standing ended),
  *   members (soft-delete columns), media_items, media_tags, member_galleries,
  *   registrations, outbox_emails, work_queue_items, member_announcements,
  *   news_items (the member's Community posts and blog posts, deleted),
  *   audit_entries.
  *
  * Side effects:
- *   - audit_entries append (`auth.account_deleted`)
+ *   - audit_entries append (`auth.account_deleted`; `tier.governance_removed`
+ *     for a director)
  *   - outbox enqueue (the deletion confirmation, the administrator's
  *     deletion notice, or the expulsion notice when the deletion carries out a
  *     board expulsion)
@@ -75,6 +83,8 @@ import { readIntConfig } from './configReader';
 import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
 import { paymentService } from './paymentService';
+import { assertAdministrator } from './adminActGuards';
+import { endBoardStandingOnDeletionInTx } from './membershipTieringService';
 import { workQueueService } from './workQueueService';
 import { hashtagDiscoveryService } from './hashtagDiscoveryService';
 import { getMediaStorageAdapter, MediaStorageAdapter } from '../adapters/mediaStorageAdapter';
@@ -110,6 +120,7 @@ interface DeletionMediaRow {
   id: string;
   s3_key_thumb: string | null;
   s3_key_display: string | null;
+  counts_in_tag_stats: number;
 }
 
 interface DeletionMemberRow {
@@ -174,6 +185,7 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
       const row = account.readForDeletionRequest.get(input.memberId) as DeletionMemberRow | undefined;
       const graceDays = readIntConfig('member_cleanup_grace_days', 90);
       const byAdmin = input.byAdmin;
+      if (byAdmin) assertAdministrator(byAdmin.adminMemberId);
       if (!row) return { status: 'not_found' };
       if (row.deleted_at !== null) return { status: 'already_deleted', graceDays };
       // An administrator cannot drop their own role, so an administrator who
@@ -223,7 +235,9 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
           mediaTags.deleteMediaTagsByMediaId.run(item.id);
           media.deleteMediaItem.run(item.id);
         });
-        deletedTagIds.push(...tagIds);
+        // An item already taken down, or a profile picture, was never in its
+        // hashtag's count, so subtracting it would lower somebody else's.
+        if (item.counts_in_tag_stats === 1) deletedTagIds.push(...tagIds);
         mediaDeleted += 1;
       }
 
@@ -237,6 +251,8 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
 
       const committed = transaction(() => {
         const actorId = byAdmin ? byAdmin.adminMemberId : input.memberId;
+        // Who deleted the account, as the records closed with it say.
+        const deletedBy = byAdmin ? 'an administrator deleted the account' : 'the member deleted their account';
         if (byAdmin) {
           // A deletion that landed while the media went is the first outcome;
           // checked before the notice below, which must not be queued for it.
@@ -271,6 +287,13 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
             });
           }
         }
+        // While the row is still live, because a director's standing is read
+        // and written through the views of current members. No tier notice goes
+        // out: the member is being told the account is gone.
+        endBoardStandingOnDeletionInTx(
+          byAdmin ? { type: 'admin', id: actorId } : { type: 'member', id: actorId },
+          input.memberId, byAdmin ? byAdmin.reason : null,
+        );
         const res = account.softDeleteMember.run(
           nowIso, actorId, nowIso, graceExpiresAt, nowIso, byAdmin ? actorId : 'member', input.memberId,
         );
@@ -280,13 +303,14 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
           media.deleteMemberGalleryById.run(galleryId);
         }
         const withdrawn = deceasedMarking.cancelUpcomingRegistrations.run(
-          'Account deleted', nowIso, nowIso, input.memberId, input.memberId, nowIso.slice(0, 10),
+          byAdmin ? 'Account deleted by an administrator' : 'Account deleted',
+          nowIso, nowIso, actorId, input.memberId, nowIso.slice(0, 10),
         );
         // A deleted account has no restore, so an announcement still waiting
         // for review will never be sent: its review closes and it is withdrawn,
         // with no email, since the member has just been told what deletion does.
         workQueue.closeOpenAnnouncementReviewsForMember.run(
-          nowIso, 'Closed: the member deleted their account; the announcement was not sent.',
+          nowIso, `Closed: ${deletedBy}; the announcement was not sent.`,
           nowIso, actorId, input.memberId,
         );
         memberAnnouncements.withdrawPendingForMember.run(nowIso, actorId, input.memberId);
@@ -296,7 +320,7 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
         // post's open after-publication review closes first, found through
         // the posts while they still exist.
         workQueue.closeOpenMemberPostReviewsForMember.run(
-          nowIso, 'Closed: the member deleted their account; the post was deleted.',
+          nowIso, `Closed: ${deletedBy}; the post was deleted.`,
           nowIso, actorId, input.memberId,
         );
         newsItems.deleteMemberPostsForMember.run(input.memberId);

@@ -180,6 +180,14 @@ describe('who may create an event', () => {
     expect(forced.status).toBe(403);
     expect(eventByTag(`#event_${YEAR}_forced_sanction`)).toBeUndefined();
   });
+
+  // Defect caught: the page asks for a tier by a name the member's own profile
+  // and badge never use, so they cannot tell whether they hold it.
+  it('names the tiers it asks for as every other page names them', async () => {
+    const { TIER_NAMES } = await import('../../src/lib/tierNames');
+    expect((await page('/events/create', tier1)).text)
+      .toContain(`takes ${TIER_NAMES.tier2} or ${TIER_NAMES.tier3}.`);
+  });
 });
 
 describe('what each form asks', () => {

@@ -440,8 +440,11 @@ function attachCandidateToClub(
     throw new ConflictError('That old record already belongs to a club. Please start again.');
   }
   // A member who said Yes to this record before anyone could say which club it
-  // was has been waiting for this; their answer is applied as if given now. One
-  // whose member has since gone returns to the old roster with the rest.
+  // was has been waiting for this; their answer is applied as if given now. A row
+  // nobody holds any more, its link having been undone, joins the old roster with
+  // the rest. So does the row of a deleted account that still holds its record,
+  // but the rosters and counts leave that one out; an erasure that lets go of the
+  // record retires the row, so it never reaches here.
   const waiting = legacyPersonClubAffiliations.listAwaitingReviewByCandidate.all(candidateId) as Array<{
     affiliation_id: string; member_id: string | null;
   }>;

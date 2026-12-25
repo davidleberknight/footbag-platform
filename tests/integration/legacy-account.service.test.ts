@@ -160,3 +160,35 @@ describe('claimLegacyAccount', () => {
     );
   });
 });
+
+describe('the administrator\'s search over unclaimed old accounts', () => {
+  // Defect caught: the picker answers "nobody" for a name typed exactly as
+  // recorded, and the administrator concludes the person had no old account.
+  it('finds a name or username opening with an accented capital, typed as recorded or in lower case', async () => {
+    const db = new BetterSqlite3(dbPath);
+    // One accented value each, so no column's match can stand in for another's.
+    insertLegacyMember(db, { legacy_member_id: 'legmem-acc-real', real_name: 'Émile Accentreal', display_name: 'Plain One' });
+    insertLegacyMember(db, { legacy_member_id: 'legmem-acc-shown', real_name: 'Plain Two', display_name: 'Øyvind Accentshown' });
+    insertLegacyMember(db, {
+      legacy_member_id: 'legmem-acc-user', real_name: 'Plain Three', display_name: 'Plain Three', legacy_user_id: 'Åkeuser',
+    });
+    insertLegacyMember(db, { legacy_member_id: 'legmem-acc-plain', real_name: 'Walter Unaccented', legacy_user_id: 'waltuser' });
+    db.close();
+    const { adminLegacyAccountService } = await import('../../src/services/adminLegacyAccountService');
+
+    for (const [query, id] of [
+      ['Émile Accentreal', 'legmem-acc-real'],
+      ['émile', 'legmem-acc-real'],
+      ['Øyvind Accentshown', 'legmem-acc-shown'],
+      ['øyvind', 'legmem-acc-shown'],
+      ['Åkeuser', 'legmem-acc-user'],
+      ['åkeuser', 'legmem-acc-user'],
+      ['walter una', 'legmem-acc-plain'],
+      ['waltuser', 'legmem-acc-plain'],
+      ['legmem-acc-plain', 'legmem-acc-plain'],
+    ] as const) {
+      const found = adminLegacyAccountService.lookupAccountsForPicker(query, 5).results.map((r) => r.id);
+      expect.soft(found, query).toEqual([id]);
+    }
+  });
+});

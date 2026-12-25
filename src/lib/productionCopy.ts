@@ -40,10 +40,14 @@ export const PROVIDER_ID_PLACEHOLDER = 'removed_in_copy';
 
 /**
  * Templates whose sent body carries a link holding a plaintext one-time token:
- * the verification link and the password-reset link. A copy clears the body of
- * every sent message made from one of them.
+ * the verification link, the link confirming a bounced address works again and
+ * the password-reset link. Such a message loses its text when it is sent, a
+ * copy clears it again, and the email log never shows its real text, whatever
+ * its status.
  */
-export const TOKEN_LINK_TEMPLATE_KEYS: readonly string[] = ['account_verify', 'password_reset_request'];
+export const TOKEN_LINK_TEMPLATE_KEYS: readonly string[] = [
+  'account_verify', 'address_recovery', 'password_reset_request',
+];
 
 /**
  * A payment-provider object identifier: the provider's lowercase type prefix,

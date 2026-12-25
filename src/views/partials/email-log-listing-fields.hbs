@@ -1,0 +1,10 @@
+{{!-- The filtered email log a message's form was submitted from, carried so the
+      answer can lead back to the same listing. --}}
+<input type="hidden" name="status" value="{{@root.content.filters.status}}" />
+<input type="hidden" name="recipient" value="{{@root.content.filters.recipient}}" />
+<input type="hidden" name="template" value="{{@root.content.filters.templateKey}}" />
+<input type="hidden" name="from" value="{{@root.content.filters.fromDate}}" />
+<input type="hidden" name="to" value="{{@root.content.filters.toDate}}" />
+<input type="hidden" name="filled_from" value="{{@root.content.filters.filledFrom}}" />
+<input type="hidden" name="filled_to" value="{{@root.content.filters.filledTo}}" />
+<input type="hidden" name="page" value="{{@root.content.page}}" />

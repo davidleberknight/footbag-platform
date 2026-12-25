@@ -237,7 +237,7 @@ The platform supports four lifetime IFPA membership tiers plus a temporary Activ
 **Official IFPA Roster:**
 
 - Includes Tier 1, Tier 2, Tier 3 members, plus Tier 0 members with current Active Player status.
-- Excludes Tier 0 members without current Active Player status; excludes deceased members.
+- Excludes Tier 0 members without current Active Player status; excludes deceased members and members under a board suspension.
 - Not public. Tier 2 or Tier 3 members may access it for official IFPA event and organizer purposes.
 
 Standardized member attributes: membership tier (Tier 0, Tier 1, Tier 2, or Tier 3), Active Player status (where applicable), clubLeader (per club), eventOrganizer (per event), HoF (Hall of Fame), BAP (Big Add Posse), is_admin (Site Administrator).

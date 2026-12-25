@@ -55,8 +55,11 @@
  * Required patterns:
  *   - Outbox pattern: no service calls SES directly; every send rides an
  *     outbox row drained here.
- *   - body_text is scrubbed to NULL after a successful send so receipt
- *     tokens never persist in DB backups.
+ *   - A successful send clears body_text only for a message made from a
+ *     live-link template (account verification, password reset), so no backup
+ *     holds a usable sign-in link. Every other sent message keeps its text for
+ *     the email log until retention or erasure removes it. A dead-lettered
+ *     message loses its text whatever its template.
  *   - Idempotency key uniqueness collapses duplicate enqueues onto the
  *     original row id. A single-recipient audience uses the caller's key
  *     verbatim; a broadcast audience extends it with the member id, keyed off
@@ -91,8 +94,8 @@
  *     send can be called off without holding back anybody's password reset.
  *     Both switches are read here and written only by operator script.
  *   - A host holding the stub sender drains into it exactly as staging does,
- *     production while email is dark included: each row is marked sent and its
- *     body cleared, and the message is never delivered later. Stopping mail
+ *     production while email is dark included: each row is marked sent as a
+ *     delivered one is, and the message is never delivered later. Stopping mail
  *     while keeping it for later is the pause flag's job, not disarming's.
  *   - A delivered row keeps the identifier the provider returned for the send,
  *     stamped by the same statement that marks it sent. It is what a later
@@ -310,11 +313,12 @@ function per10k(numerator: number, denominator: number): number {
  * Whether a bulk run should stop, judged on the bounce and complaint feedback
  * of the recent window.
  *
- * The thresholds default to the figures the provider itself acts on: a bounce
- * rate of five per cent puts an account under review, and the complaint line is
- * set tighter still, at a quarter of one per cent against the provider's own
- * tenth-of-a-per-cent review point, because this list is small enough that a
- * handful of complaints is already a signal. Both are stored in ten-thousandths
+ * The thresholds default to figures set against the provider's own: a bounce
+ * rate of five per cent, at which it puts an account under review, and a
+ * complaint rate of a quarter of one per cent, between its tenth-of-a-per-cent
+ * review point and the half of one per cent at which it may pause sending. On a
+ * list this small a lower line would let the first complaint stop a run; this
+ * one still stops well before a pause. Both are stored in ten-thousandths
  * because runtime configuration here is whole numbers, and both carry that unit
  * in their key names so nobody reads 500 as five hundred per cent.
  *

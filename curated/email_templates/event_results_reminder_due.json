@@ -1,7 +1,7 @@
 {
   "templateKey": "event_results_reminder_due",
   "subjectTemplate": "Results due for {eventTitle} by {deadlineDate}",
-  "bodyTemplate": "{eventTitle} ({eventDates}) is an IFPA-sanctioned event, and its complete results are due on footbag.org by {deadlineDate}, 20 days after its last day. Uploading them on time is a sanctioning requirement.\n\nUpload the results here: {resultsUrl}\n\n-- IFPA platform",
+  "bodyTemplate": "{eventTitle} ({eventDates}) is an IFPA-sanctioned event, and its complete results are due on footbag.org by {deadlineDate}, 20 days after its last day. Uploading them on time is a sanctioning requirement.\n\nUpload the results here: {resultsUrl}\n\nYou do not need to click this link. If you are worried about security, go to footbag.org, log in and choose your name at the top of the page. Upload Results is under Waiting on You.\n\n-- IFPA platform",
   "piiClassification": "internal",
   "isEnabled": true
 }

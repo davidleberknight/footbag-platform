@@ -82,6 +82,11 @@ describe('ipBlocklist', () => {
     it('blocks ::1 loopback', () => {
       expect(isBlockedIpv6('::1')).toBe(true);
     });
+    it('blocks the unspecified address, which connects to the local host', () => {
+      expect(isBlockedIpv6('::')).toBe(true);
+      expect(isBlockedIpv6('0:0:0:0:0:0:0:0')).toBe(true);
+      expect(isBlockedIpv6('::2')).toBe(false);
+    });
     it('blocks fc00::/7 unique local', () => {
       expect(isBlockedIpv6('fc00::1')).toBe(true);
       expect(isBlockedIpv6('fd12:3456::1')).toBe(true);

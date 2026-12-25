@@ -253,6 +253,7 @@ import { PUBLIC_EVENT_DETAIL_VISIBLE_STATUSES } from './eventVisibility';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { cleanUserText } from '../lib/textSanitizer';
 import { describeCharge } from '../lib/money';
+import { slugInProfileAddress } from '../lib/profileAddress';
 import { withFilledDates } from '../lib/filledDates';
 import { emailService } from './emailService';
 import { workQueueService } from './workQueueService';
@@ -2333,18 +2334,18 @@ function inclusiveToBound(to: string | undefined): string | undefined {
   return next.toISOString().slice(0, 10);
 }
 
-// Resolves what an administrator would say about a donor (an id, a slug, a login
-// email, or part of a display name) to the member ids the payments filter reads.
-// A cap bounds the id list a very broad name fragment can produce; beyond it the
-// administrator narrows the search.
+// Resolves what an administrator would say about a donor (an id, a slug, a pasted
+// profile address, a login email, or part of a display name) to the member ids
+// the payments filter reads. A cap bounds the id list a very broad name fragment
+// can produce; beyond it the administrator narrows the search.
 function resolveMemberIdsForPaymentSearch(input: string): string[] {
-  const normalized = input.toLowerCase();
+  const normalized = slugInProfileAddress(input) ?? input.toLowerCase();
   const escaped = normalized
     .replace(/\\/g, '\\\\')
     .replace(/%/g, '\\%')
     .replace(/_/g, '\\_');
-  // A profile address is stored lowercase, so a pasted one is compared lowercased,
-  // as the member lookup compares it.
+  // A slug is stored lowercase, so a typed one is compared lowercased, as the
+  // member lookup compares it.
   const rows = account.findMemberIdsForAdminSearch.all(
     input,
     normalized,

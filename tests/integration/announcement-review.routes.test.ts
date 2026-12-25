@@ -596,6 +596,57 @@ describe('sending back', () => {
   });
 });
 
+describe('what the administrator is told about the member\'s email', () => {
+  const setMailbox = (status: 'ok' | 'bounced') =>
+    db.prepare('UPDATE members SET email_status = ? WHERE id = ?').run(status, AUTHOR);
+  const decisions = [
+    ['approval', 'announce_approved', (itemId: string) => approve(itemId, UNTICKED)],
+    ['send-back', 'announce_returned', (itemId: string) => sendBack(itemId, 'Please add the date.')],
+  ] as const;
+
+  // Defect caught: the administrator is told the member was emailed when the
+  // member's address bounces and nothing was queued, so nobody follows up; or
+  // the repeat answers from the address as it is now, not from what the first
+  // submit left.
+  it.each(decisions)('claims no email when the author\'s address bounces: %s, and its repeat', async (_name, template, decide) => {
+    setMailbox('bounced');
+    const { itemId } = seedHeld(AUTHOR);
+    const first = await decide(itemId);
+    expect(first.status).toBe(303);
+    expect(memberMail(template)).toHaveLength(0);
+    expect(flashValueOf(first)).toBe('work_queue_resolved:quiet');
+
+    setMailbox('ok');
+    expect(flashValueOf(await decide(itemId))).toBe('work_queue_resolved:quiet');
+    expect(memberMail(template)).toHaveLength(0);
+  });
+
+  // Defect caught: an email that was queued goes unreported, or its repeat
+  // denies it once the address starts to bounce.
+  it.each(decisions)('reports the email when one was queued: %s, and its repeat', async (_name, template, decide) => {
+    const { itemId } = seedHeld(AUTHOR);
+    expect(flashValueOf(await decide(itemId))).toBe('work_queue_resolved:notified');
+    expect(memberMail(template)).toHaveLength(1);
+
+    setMailbox('bounced');
+    expect(flashValueOf(await decide(itemId))).toBe('work_queue_resolved:notified');
+    expect(memberMail(template)).toHaveLength(1);
+  });
+
+  // Defect caught: with the email switched off, the administrator is still
+  // told the member received their note.
+  it('claims no email when the send-back email is switched off', async () => {
+    db.prepare("UPDATE email_templates SET is_enabled = 0 WHERE template_key = 'announce_returned'").run();
+    try {
+      const { itemId } = seedHeld(AUTHOR);
+      expect(flashValueOf(await sendBack(itemId, 'Please add the date.'))).toBe('work_queue_resolved:quiet');
+      expect(memberMail('announce_returned')).toHaveLength(0);
+    } finally {
+      db.prepare("UPDATE email_templates SET is_enabled = 1 WHERE template_key = 'announce_returned'").run();
+    }
+  });
+});
+
 describe('the shared resolve rate limit', () => {
   // Defect caught: a repeat spends a slot, so the administrator is throttled
   // for clicking twice; or the limit is not enforced on these decisions.

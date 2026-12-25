@@ -35,6 +35,8 @@ import { createHash } from 'node:crypto';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { spawnAtTerminal } from '../fixtures/ptySession';
 import { createScratchDir } from '../fixtures/scratchDir';
+import { createTestDb } from '../fixtures/testDb';
+import { insertMember } from '../fixtures/factories';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { NO_AWS_CREDENTIALS } from '../fixtures/awsIsolation';
 
@@ -3583,6 +3585,28 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
         expect(r.out).toMatch(/^DB_ADMINS=2$/m);
         expect(r.out).not.toMatch(/---FOOTBAG-PROBLEM--- WARN sqlite3/);
         expect(logged()).toMatch(/^sqlite3 -readonly /m);
+      });
+
+      it('counts only the administrators who can sign in', () => {
+        // Defect caught: a restricted, deceased, deleted or never-verified
+        // administrator is counted, so the first-admin row reads done on a host
+        // nobody can administer.
+        runHalf(STATUS_HALF, '', { FOOTBAG_TEST_DB_DIR: dbTools(SCHEMA_SHA, '2') });
+        const query = /(SELECT COUNT\(\*\) FROM members_active .*;)/.exec(logged())?.[1];
+        expect(query).toBeDefined();
+        const path = join(work, 'members.db');
+        const db = createTestDb(path);
+        try {
+          insertMember(db, { id: 'adm_ok', slug: 'adm_ok', is_admin: 1 });
+          insertMember(db, { id: 'adm_plain', slug: 'adm_plain' });
+          insertMember(db, { id: 'adm_restricted', slug: 'adm_restricted', is_admin: 1, restricted_at: '2026-01-01T00:00:00.000Z' });
+          insertMember(db, { id: 'adm_deceased', slug: 'adm_deceased', is_admin: 1, is_deceased: 1 });
+          insertMember(db, { id: 'adm_deleted', slug: 'adm_deleted', is_admin: 1, deleted_at: '2026-01-01T00:00:00.000Z' });
+          insertMember(db, { id: 'adm_unverified', slug: 'adm_unverified', is_admin: 1, email_verified_at: null });
+          expect(db.prepare(query!).pluck().get()).toBe(1);
+        } finally {
+          db.close();
+        }
       });
 
       it('reports a failed read as unread with the tool\'s reason, never as zero or none', () => {

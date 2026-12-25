@@ -73,6 +73,7 @@
   <section>
     <div class="section-heading"><h2>Corrections</h2></div>
 
+    {{#if content.canCorrectIdentity}}
     <details class="admin-action-disclosure" {{#if content.openForm.name}}open{{/if}}>
       <summary>Correct the Name</summary>
       <p class="fs-sm">A corrected name is held to every rule a name is held to at registration. The profile URL is left alone, because correcting one is a separate action.</p>
@@ -119,6 +120,7 @@
         <button type="submit" class="btn btn-primary">Review the Profile URL Correction</button>
       </form>
     </details>
+    {{/if}}
 
     {{#if content.canChangeLoginEmail}}
       <details class="admin-action-disclosure" {{#if content.openForm.loginEmail}}open{{/if}}>
@@ -140,6 +142,16 @@
       </details>
     {{/if}}
 
+    {{#if content.canSendResetLink}}
+      <details class="admin-action-disclosure">
+        <summary>Send a Password Reset Link</summary>
+        <p class="fs-sm">For a member who cannot log in because mail to their address was stopped. This lifts the mail provider's block and emails them a password reset link. Their mailings stay paused until they act.</p>
+        <form method="POST" action="{{content.resetLinkAction}}" class="form-block">
+          <button type="submit" class="btn btn-primary">Send the Reset Link</button>
+        </form>
+      </details>
+    {{/if}}
+
     {{#if content.hasIdentityLinks}}
       <details class="admin-action-disclosure" {{#if content.openForm.claimUndo}}open{{/if}}>
         <summary>Undo a Claim</summary>
@@ -155,12 +167,13 @@
       </details>
     {{/if}}
 
+    {{#if content.canChangeStanding}}
     <details class="admin-action-disclosure" {{#if content.openForm.tier}}open{{/if}}>
       <summary>Change the Membership Tier</summary>
       {{#if content.isCurrentDirector}}
       <p class="fs-sm">This member is a current director. Change their standing on the <a href="/admin/honor-grants">Honor Tier Grants page</a>.</p>
       {{else}}
-      <p class="fs-sm">The member is emailed when their membership status changes. Active Player standing is managed separately, and director standing is set on the Honor Tier Grants page, because it carries a badge and a record of the tier the member returns to.</p>
+      <p class="fs-sm">{{#if content.memberIsEmailed}}The member is emailed when their membership status changes.{{else}}The member is not emailed.{{/if}} Raising a Tier 0 Active Player ends their Active Player period. Director standing is set on the Honor Tier Grants page, because it carries a badge and a record of the tier the member returns to.</p>
       <form method="POST" action="{{content.tierAction}}" class="form-block">
         <div class="form-field">
           <label for="tier">Membership tier</label>
@@ -183,7 +196,7 @@
 
     <details class="admin-action-disclosure" {{#if content.openForm.activePlayer}}open{{/if}}>
       <summary>Correct the Active Player Expiry</summary>
-      <p class="fs-sm">Active Player is a Tier 0 standing. Leave the date blank to end the standing, which is how one granted in error is taken back. The member is emailed that their standing was corrected, and told the reason you give.</p>
+      <p class="fs-sm">Active Player is a Tier 0 standing. Leave the date blank to end the standing, which is how one granted in error is taken back. {{#if content.memberIsEmailed}}The member is emailed that their standing was corrected, and told the reason you give.{{else}}The member is not emailed.{{/if}}</p>
       <form method="POST" action="{{content.activePlayerAction}}" class="form-block">
         <div class="form-field">
           <label for="expires_on">Runs to the end of this date</label>
@@ -198,6 +211,7 @@
         <button type="submit" class="btn btn-primary">Review the Expiry Correction</button>
       </form>
     </details>
+    {{/if}}
 
     {{#if content.canCorrectProfile}}
     <details class="admin-action-disclosure" {{#if content.openForm.profile}}open{{/if}}>
@@ -263,6 +277,9 @@
               <option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>
             {{/each}}
           </select>
+          {{#if content.profileForm.emailVisibilityLocked}}
+            <small class="form-hint">Required while they co-lead a club.</small>
+          {{/if}}
           {{#if content.fieldErrors.profile.emailVisibility}}<p class="form-field-error" role="alert">{{content.fieldErrors.profile.emailVisibility}}</p>{{/if}}
         </div>
         <div class="form-field">
@@ -282,11 +299,13 @@
         </div>
         <div class="form-field">
           <label for="p_show_results">Show competition results</label>
+          <input type="hidden" name="showCompetitiveResults" value="0" />
           <input type="checkbox" id="p_show_results" name="showCompetitiveResults" value="1" {{#if content.profileForm.showCompetitiveResults}}checked{{/if}} />
           {{#if content.fieldErrors.profile.showCompetitiveResults}}<p class="form-field-error" role="alert">{{content.fieldErrors.profile.showCompetitiveResults}}</p>{{/if}}
         </div>
         <div class="form-field">
           <label for="p_show_year">Show the first competition year</label>
+          <input type="hidden" name="showFirstCompetitionYear" value="0" />
           <input type="checkbox" id="p_show_year" name="showFirstCompetitionYear" value="1" {{#if content.profileForm.showFirstCompetitionYear}}checked{{/if}} />
           {{#if content.fieldErrors.profile.showFirstCompetitionYear}}<p class="form-field-error" role="alert">{{content.fieldErrors.profile.showFirstCompetitionYear}}</p>{{/if}}
         </div>
@@ -318,7 +337,7 @@
     {{#if content.hasAvatar}}
       <details class="admin-action-disclosure" {{#if content.openForm.avatar}}open{{/if}}>
         <summary>Remove the Profile Picture</summary>
-        <p class="fs-sm">The picture comes off the profile and its stored files are deleted. The account, the membership and everything else on the record are untouched, and the member is emailed the reason you give. They can upload another.</p>
+        <p class="fs-sm">The picture comes off the profile and its stored files are deleted. The account, the membership and everything else on the record are untouched{{#if content.memberIsEmailed}}, and the member is emailed the reason you give.{{else}}. The member is not emailed.{{/if}} They can upload another.</p>
         <form method="POST" action="{{content.avatarRemoveAction}}" class="form-block">
           <div class="form-field">
             <label for="avatar_reason">Reason, naming the Community Standard it broke (required)</label>
@@ -333,7 +352,7 @@
     {{#if content.canClearBio}}
       <details class="admin-action-disclosure" {{#if content.openForm.bio}}open{{/if}}>
         <summary>Clear the Biography</summary>
-        <p class="fs-sm">The biography is the member's own words, so it is cleared, never rewritten. The text is kept in the audit log, and the member is emailed the reason you give. They can write a new one.</p>
+        <p class="fs-sm">The biography is the member's own words, so it is cleared, never rewritten. The text is kept in the audit log{{#if content.memberIsEmailed}}, and the member is emailed the reason you give. They can write a new one.{{else}}. The member is not emailed.{{/if}}</p>
         <form method="POST" action="{{content.bioClearAction}}" class="form-block">
           <div class="form-field">
             <label for="bio_reason">Reason (required)</label>
@@ -345,7 +364,7 @@
       </details>
     {{/if}}
 
-    {{#if content.isDeceasedMarked}}
+    {{#if content.canRevertDeceased}}
       <details class="admin-action-disclosure">
         <summary>Remove the Deceased Marking</summary>
         <p class="fs-sm">{{content.deceasedGraceNote}}</p>
@@ -353,7 +372,8 @@
           <button type="submit" class="btn btn-outline">Review Removing the Marking</button>
         </form>
       </details>
-    {{else}}
+    {{/if}}
+    {{#if content.canMarkDeceased}}
       <details class="admin-action-disclosure">
         <summary>Mark the Member Deceased</summary>
         <p class="fs-sm">Honours, uploaded media, competition results and club history are all preserved. A linked historical record is marked to match, the member is withdrawn from events that have not happened yet, and the platform sends them nothing.</p>
@@ -367,7 +387,7 @@
     {{#if content.canDeleteAccount}}
       <details class="admin-action-disclosure" {{#if content.openForm.delete}}open{{/if}}>
         <summary>Delete the Account</summary>
-        <p class="fs-sm">For a registration that breaks the rules, such as a fake name or a bogus location. The member's photos, videos and galleries are deleted at once, they are withdrawn from upcoming events, any recurring donation is cancelled, and they can no longer sign in. The member is emailed the reason you give. Deletion cannot be undone.</p>
+        <p class="fs-sm">For a registration that breaks the rules, such as a fake name or a bogus location. The member's photos, videos, galleries, Community posts and blog posts are deleted at once, they are withdrawn from upcoming events, any recurring donation is cancelled, and they can no longer sign in. {{content.reasonEmailNote}} Deletion cannot be undone.</p>
         <form method="POST" action="{{content.deleteAccountAction}}" class="form-block">
           <div class="form-field">
             <label for="delete_reason">Reason (required)</label>
@@ -389,7 +409,7 @@
     {{#if content.canRestrict}}
       <details class="admin-action-disclosure" {{#if content.openForm.restrict}}open{{/if}}>
         <summary>Restrict the Account</summary>
-        <p class="fs-sm">The member is signed out at once and cannot sign in. Their membership, tier, profile, media and results stay as they are. The member is emailed the reason you give.</p>
+        <p class="fs-sm">The member is signed out at once and cannot sign in. Their membership, tier, profile, media and results stay as they are. {{content.reasonEmailNote}}</p>
         <form method="POST" action="{{content.restrictAction}}" class="form-block">
           <div class="form-field">
             <label for="restrict_reason">Reason (required)</label>
@@ -404,7 +424,7 @@
     {{#if content.canLift}}
       <details class="admin-action-disclosure" {{#if content.openForm.lift}}open{{/if}}>
         <summary>Lift the Restriction</summary>
-        <p class="fs-sm">The member can sign in again at once, and is emailed the reason you give.</p>
+        <p class="fs-sm">The member can sign in again at once{{#if content.memberIsEmailed}}, and is emailed the reason you give.{{else}}. The member is not emailed.{{/if}}</p>
         <form method="POST" action="{{content.liftAction}}" class="form-block">
           <div class="form-field">
             <label for="lift_reason">Reason (required)</label>
@@ -419,7 +439,7 @@
     {{#if content.canRecordDiscipline}}
       <details class="admin-action-disclosure" {{#if content.openForm.discipline}}open{{/if}}>
         <summary>Record the Board's Decision</summary>
-        <p class="fs-sm">Only a decision the IFPA board, or a committee or person it authorized, has already made. A suspension or expulsion needs at least 15 days between the notice and the decision, and the member's response must be due at least 5 days before those 15 days end.</p>
+        <p class="fs-sm">Only a decision the IFPA board, or a committee or person it authorized, has already made. A suspension or expulsion needs at least 15 days between the notice and the decision, and the opportunity to be heard must be at least 5 days before the decision date.</p>
         <form method="POST" action="{{content.disciplineAction}}" class="form-block">
           <div class="form-field">
             <label for="d_outcome">Outcome</label>

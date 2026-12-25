@@ -31,7 +31,7 @@
 #              values file (scripts/internal/bootstrap-host-steps.sh)
 #   aws        with --profile: Stripe key parameter mode (placeholder, test
 #              or live; the value itself is never printed), first-admin
-#              bootstrap-token presence, BackupAgeMinutes datapoint recency,
+#              bootstrap-token presence and age, BackupAgeMinutes datapoint recency,
 #              the state of the environment's two encryption keys, the
 #              production-live marker, the container-monitor heartbeat, the
 #              alarm email subscriptions, the GuardDuty detectors and whether
@@ -435,7 +435,22 @@ else
       fi
       unset STRIPE_VAL
 
+      # A token is good for a fixed time after it was written, so the date of
+      # writing tells an expired one apart without decrypting it. A date that
+      # cannot be read leaves the token present.
       P[SSM_BOOTSTRAP_TOKEN]="$(probe_param "/footbag/$TARGET/app/bootstrap/admin_token")"
+      if [[ "${P[SSM_BOOTSTRAP_TOKEN]}" == present ]]; then
+        TOKEN_WRITTEN="$(aws ssm get-parameter --name "/footbag/$TARGET/app/bootstrap/admin_token" \
+          --query Parameter.LastModifiedDate --output text \
+          --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
+        TOKEN_HOURS="$(grep -m1 -oE '^CLAIM_HOURS=[0-9]+' "$SCRIPT_DIR/admin-bootstrap-token.sh" | cut -d= -f2 || true)"
+        # `date` reads an empty string as today, so the shape is checked first.
+        if [[ "$TOKEN_WRITTEN" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T && -n "$TOKEN_HOURS" ]] \
+           && TOKEN_WRITTEN_S="$(date -d "$TOKEN_WRITTEN" +%s 2>/dev/null)" \
+           && (( TOKEN_WRITTEN_S + TOKEN_HOURS * 3600 <= $(date +%s) )); then
+          P[SSM_BOOTSTRAP_TOKEN]=expired
+        fi
+      fi
 
       DATAPOINTS="$(aws cloudwatch get-metric-statistics \
         --namespace "Footbag/$TARGET" --metric-name BackupAgeMinutes \
@@ -758,6 +773,9 @@ else
     row 6 "First admin" DONE "${P[DB_ADMINS]} administrator(s) on the host database can sign in and act"
   elif [[ "${P[SSM_BOOTSTRAP_TOKEN]}" == "present" ]]; then
     row 6 "First admin" PENDING "bootstrap token provisioned, awaiting claim at /admin/bootstrap-claim"
+  elif [[ "${P[SSM_BOOTSTRAP_TOKEN]}" == "expired" ]]; then
+    row 6 "First admin" PENDING "the bootstrap token expired unclaimed"
+    next_cmd "bash scripts/admin-bootstrap-token.sh --target production --profile <profile> cleanup   (then provision again)"
   elif [[ "${P[DB_ADMINS]}" == "0" || "${P[DB_ADMINS]}" == "none" ]]; then
     row 6 "First admin" PENDING "no administrator on the host database can sign in, and no claim is waiting"
     next_cmd "$PROVISION_CMD"

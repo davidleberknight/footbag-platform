@@ -12,9 +12,17 @@
  *     page has to create them
  *     (MemberOnboardingService owns everything those rows do afterwards)
  *   - Re-verifying a bounced address on its member's request: the verification
- *     link that proves the address works, and the call, inside the
- *     token-consume transaction, that clears the bounce (EmailSubscriptionService
- *     owns what clearing it changes)
+ *     link that proves the address works, in a message of its own, and the call,
+ *     inside the token-consume transaction, that clears the bounce
+ *     (EmailSubscriptionService owns what clearing it changes). A completed
+ *     password reset proves the address the same way and clears a bounce too;
+ *     neither touches a spam report
+ *   - The password reset link an administrator sends to a member who cannot log
+ *     in because a bounce or a spam report stopped their mail. Refused for
+ *     anyone else, whoever posts. The provider's block is lifted first; the
+ *     token, the strict mail and one audit row holding no address then commit
+ *     together. A further press within seconds, by any administrator, sends and
+ *     records nothing more. The mark and the paused lists are left as they are
  *   - The member name rules, and every write of a member's recorded legal name
  *     and display name: the registration write and an administrator's
  *     correction both reach them through one shared validator, so a correction
@@ -76,6 +84,7 @@
  *     record) with admin-vetted evidence and resolves the item atomically;
  *     admin-vetted evidence bypasses the self-serve surname gate, never the
  *     deceased or already-claimed integrity gates; reject records the reason.
+ *     Both report whether the member's reply was queued.
  *     Only a member files a help request, and every admin action on one
  *     refuses a subject who is a prospective member.
  *     The approval is previewed before it is applied: the preview runs the same
@@ -134,14 +143,26 @@
  *     A revert acts on a full member and never re-opens onboarding.
  *   - The administrator's undo of a member's claims with no dispute open: the
  *     same revert, writing the same claim.revert_applied row with no queue item,
- *     and mailing the member. Refused on the administrator's own account.
+ *     and mailing the member the tier they hold now and any honor that went.
+ *     Refused on the administrator's own account. An upheld dispute mails the
+ *     holder nothing.
+ *   - The administrator's acts here (name, profile URL and login email
+ *     corrections, the undo) re-read that their actor is an administrator. The
+ *     name, the profile URL, the undo and an upheld dispute reach a deceased
+ *     member whose contact details were cleared; an erased account, which the
+ *     erasure ledger names, is refused everywhere.
+ *   - A profile URL correction carries the member's uploader and player hashtags
+ *     with it, and is refused where the new player hashtag credits somebody
+ *     else.
  *   - The dispute revert and the undo apply only behind a confirm page that
  *     rehearses the real revert in a rolled-back transaction and lists what it
  *     would remove, so the page cannot drift from what the revert does.
  *   - The administrator's replacement of a member's login email, for a member
  *     who has lost the old mailbox: the address, the version bump that ends every
  *     session, the cancelling of unused reset and verification links, the resuming
- *     of lists a bounce paused, and both notices, in one transaction. It takes no
+ *     of lists a bounce paused, and both notices, in one transaction. The mail
+ *     provider's block on the new address is lifted before it opens, and a
+ *     failure there changes nothing. It takes no
  *     address registration would refuse, none another account uses, and is refused
  *     on the administrator's own, a deceased, a deleted and the platform's
  *     account. No address reaches the audit row.
@@ -160,6 +181,8 @@
  *     short-circuit around an earlier existence check.
  *   - Rate limiting is in-service; controllers map RateLimitedError to HTTP 429
  *     with Retry-After from retryAfterSeconds.
+ *   - A reset or verification link is mailed to the address stored on the
+ *     account, never to the spelling the visitor typed.
  *   - Tokens stored as SHA-256 hashes only; plaintext never persisted.
  *   - JWT payload embeds password_version; bumping it invalidates all outstanding JWTs.
  *   - A completed reset or password change cancels the account's other unused reset
@@ -295,13 +318,14 @@
  *     claim refused, claim step answered, anchor declared, claim revert,
  *     dispute opened / revert applied, help request approved / rejected,
  *     administrator name and profile-URL corrections, login email replaced,
- *     address recovery requested, and the failure rows for a password notice and for a
- *     recovery link)
- *   - SES suppression lift for a bounced address, on its member's request,
- *     through EmailSubscriptionService
+ *     reset link sent by an administrator, address recovery requested, and the
+ *     failure rows for a password notice and for a recovery link)
+ *   - SES suppression lift through EmailSubscriptionService: for a bounced
+ *     address on its member's request, and for an administrator's reset link or
+ *     new login email
  *   - outbox_emails enqueue (verification, account-exists notice on a duplicate
  *     registration, the barred-address notice on a registration an expulsion
- *     barred, reset, password-change confirmation, resend,
+ *     barred, address recovery, reset, password-change confirmation, resend,
  *     and the reply telling a
  *     member their link request was answered, which carries the decision and,
  *     on a refusal, the administrator's reason, and the notice telling a member
@@ -336,8 +360,10 @@ import { transaction, rehearse, auditEntries, mailingListSubscriptions } from '.
 import { accountTokenService } from './accountTokenService';
 import { emailService } from './emailService';
 import {
-  applyMemberRenameInTx, memberRenameAudit, memberRenameLines, resolveMemberRename,
+  applyMemberRenameInTx, applyPlayerTagMoveInTx, memberRenameAudit, memberRenameLines,
+  playerTagMoveLines, resolveMemberRename, resolveMemberTagMove, type PlayerTagMove,
 } from './personRename';
+import { assertAdministrator } from './adminActGuards';
 import { workQueueService } from './workQueueService';
 import { clearAll as rateLimitClearAll, hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
 import { readIntConfig } from './configReader';
@@ -351,7 +377,7 @@ import { getCaptchaAdapter } from '../adapters/captchaAdapter';
 // from being set in production, where the single-shot SSM-token claim is the
 // first-admin (and break-glass recovery) path.
 import { applyDevStagingBootstrapAdmin } from '../dev-bootstrap/runtime';
-import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError, ServiceUnavailableError, ValidationError } from './serviceErrors';
+import { ConflictError, ForbiddenError, isServiceError, NotFoundError, RateLimitedError, ServiceUnavailableError, ValidationError } from './serviceErrors';
 import { createSessionJwt } from './jwtService';
 import { cleanUserText } from '../lib/textSanitizer';
 import { isUniqueConstraintError } from './sqliteRetry';
@@ -364,10 +390,12 @@ import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct, isMember, typ
  */
 export type AuditSink = (input: AuditAppendInput) => void;
 import { logOperationalError, recordOperationalError } from './operationalErrors';
-import { liftOwnAddressSuppression, recoverBouncedAddressInTx } from './emailSubscriptionService';
+import {
+  liftAddressSuppressionByAdministrator, liftOwnAddressSuppression, recoverBouncedAddressInTx,
+} from './emailSubscriptionService';
 import {
   applyAutoLinkRevertGrantInTx, applyLegacyClaimBoardGrantInTx, applyLegacyClaimGrantInTx,
-  hasHonorGrant, type MemberTier,
+  getTierStatus, hasHonorGrant, type MemberTier,
 } from './membershipTieringService';
 import { createHash } from 'crypto';
 import { logger } from '../config/logger';
@@ -1412,6 +1440,8 @@ export interface VerifyEmailResult {
   slug: string;
   passwordVersion: number;
   isAdmin: number;
+  /** The link cleared a bounce on the address, whether or not it also verified it. */
+  addressRecovered: boolean;
 }
 
 /** The verification link's lifetime: the one setting both the link's expiry
@@ -1453,14 +1483,17 @@ function getVerifyResultPage(
 }
 
 /**
- * Issue a verify token and queue its link. Throws on a token-store or enqueue
- * failure and records nothing: who the failure is about decides how it is
- * recorded, so each caller records it. `progress.tokenRowId` is set once the
- * token exists, for the caller's record.
+ * Issue a verify token and queue its link, in the message that fits why the
+ * person is getting it: verifying a new account, or confirming that a bounced
+ * address works again. Throws on a token-store or enqueue failure and records
+ * nothing: who the failure is about decides how it is recorded, so each caller
+ * records it. `progress.tokenRowId` is set once the token exists, for the
+ * caller's record.
  */
 function queueVerifyLink(
   memberId: string,
   recipientEmail: string,
+  purpose: 'new_account' | 'address_recovery',
   progress: { tokenRowId?: string } = {},
 ): void {
   const ttlHours = verifyLinkHours();
@@ -1472,15 +1505,27 @@ function queueVerifyLink(
   progress.tokenRowId = issued.tokenRowId;
   const baseUrl = config.publicBaseUrl.replace(/\/+$/, '');
   const verifyUrl = `${baseUrl}/verify?t=${issued.rawToken}`;
+  // tokenRowId is the natural single-use key: re-issuing on a worker
+  // restart between SES-send and outbox-mark-sent collapses to the same
+  // outbox row instead of double-delivering.
+  const idempotencyKey = `verify:${issued.tokenRowId}`;
+  if (purpose === 'address_recovery') {
+    emailService.send({
+      template: 'address_recovery',
+      params: { verifyUrl, ttlHours },
+      recipientEmail,
+      recipientMemberId: memberId,
+      idempotencyKey,
+      strict: true,
+    });
+    return;
+  }
   emailService.send({
     template: 'account_verify',
     params: { verifyUrl, ttlHours },
     recipientEmail,
     recipientMemberId: memberId,
-    // tokenRowId is the natural single-use key: re-issuing on a worker
-    // restart between SES-send and outbox-mark-sent collapses to the same
-    // outbox row instead of double-delivering.
-    idempotencyKey: `verify:${issued.tokenRowId}`,
+    idempotencyKey,
     strict: true,
   });
 }
@@ -1492,7 +1537,7 @@ async function issueAndEnqueueVerifyEmail(memberId: string, recipientEmail: stri
   // would otherwise vanish silently.
   const progress: { tokenRowId?: string } = {};
   try {
-    queueVerifyLink(memberId, recipientEmail, progress);
+    queueVerifyLink(memberId, recipientEmail, 'new_account', progress);
   } catch (err) {
     // Member row (or, for resend, the existing unverified member) committed
     // but no verify email was queued. Operator review should treat this as
@@ -1563,7 +1608,7 @@ async function verifyEmailByToken(rawToken: string): Promise<VerifyEmailResult |
     // Opening a link sent to the address proves it receives mail, so a bounce
     // on it clears here, in the same transaction that spends the proof.
     const recovered = recoverBouncedAddressInTx(c.memberId, now);
-    return { ...c, didItsWork: newlyVerified || recovered };
+    return { ...c, didItsWork: newlyVerified || recovered, recovered };
   });
   if (!consumed?.didItsWork) return null;
 
@@ -1577,6 +1622,7 @@ async function verifyEmailByToken(rawToken: string): Promise<VerifyEmailResult |
     slug: row.slug ?? row.id,
     passwordVersion: row.password_version,
     isAdmin: row.is_admin,
+    addressRecovered: consumed.recovered,
   };
 }
 
@@ -1865,7 +1911,8 @@ function candidateBirthDate(personId: string): string | null {
 /**
  * Re-send an email_verify token to an unverified member. Rate-limited per
  * normalized email; silently no-ops when the bucket is exceeded or no
- * unverified member matches (identical response for anti-enumeration).
+ * unverified member matches (identical response for anti-enumeration). The link
+ * goes to the address on file, never to the spelling the visitor typed.
  */
 async function resendVerifyEmail(email: string): Promise<void> {
   const normalized = normalizeEmail(email);
@@ -1874,7 +1921,7 @@ async function resendVerifyEmail(email: string): Promise<void> {
   const rl = rateLimitHit(`verify-resend:${normalized}`, maxAttempts, windowMinutes);
   if (!rl.allowed) return;
   const row = auth.findUnverifiedMemberByEmail.get(normalized) as
-    | { id: string }
+    | { id: string; login_email: string }
     | undefined;
   // No match, or the same request submitted twice within seconds (its verify
   // email is already on its way): either way nothing is issued, and the same
@@ -1884,7 +1931,7 @@ async function resendVerifyEmail(email: string): Promise<void> {
     return;
   }
   try {
-    await issueAndEnqueueVerifyEmail(row.id, email.trim());
+    await issueAndEnqueueVerifyEmail(row.id, row.login_email);
   } catch {
     // Anti-enumeration: registered-but-unverified and unknown emails must return
     // identical UX. issueAndEnqueueVerifyEmail already recorded
@@ -1935,11 +1982,22 @@ async function requestAddressRecovery(memberId: string): Promise<AddressRecovery
   }
 
   await liftOwnAddressSuppression(memberId, row.login_email);
+  // Asked again after the wait on the provider: the account may have closed,
+  // the address may have moved or recovered, and an overlapping press may have
+  // sent the link. A link must never go to a mailbox the account has left.
+  const current = account.emailRecoveryStateById.get(memberId) as typeof row | undefined;
+  if (!current) throw new NotFoundError('Member not found.');
+  if (current.email_status !== 'bounced' || current.login_email !== row.login_email) {
+    return { status: 'noop', reason: 'deliverable' };
+  }
+  if (accountTokenService.hasFreshQueuedToken(memberId, 'email_verify', 'verify:', REPEAT_REQUEST_SECONDS)) {
+    return { status: 'sent' };
+  }
   // This person is a member, so a link that fails to issue or queue after the
   // unblock goes on their record and reaches them as a temporary outage, the
   // same answer the unblock itself gives when it fails.
   try {
-    queueVerifyLink(memberId, row.login_email);
+    queueVerifyLink(memberId, row.login_email, 'address_recovery');
   } catch (err) {
     recordOperationalError({
       actionType: 'email.recovery_link_failed',
@@ -3431,6 +3489,32 @@ export interface PasswordResetRequestResult {
   responseSent: true;
 }
 
+/**
+ * Issue a reset token and queue its link to the address given, which is always
+ * the one stored on the account. Throws on a token-store or enqueue failure and
+ * records nothing; each caller does. `progress.tokenRowId` is set once the token
+ * exists, for the caller's record. Returns whether the message was queued: a
+ * switched-off template queues nothing.
+ */
+function queueResetLink(
+  memberId: string, storedAddress: string, progress: { tokenRowId?: string } = {},
+): boolean {
+  const ttlHours = resetLinkHours();
+  const issued = accountTokenService.issueToken({ memberId, tokenType: 'password_reset', ttlHours });
+  progress.tokenRowId = issued.tokenRowId;
+  const baseUrl = config.publicBaseUrl.replace(/\/+$/, '');
+  const resetUrl = `${baseUrl}/password/reset?t=${issued.rawToken}`;
+  const sent = emailService.send({
+    template: 'password_reset_request',
+    params: { resetUrl, ttlHours },
+    recipientEmail: storedAddress,
+    recipientMemberId: memberId,
+    idempotencyKey: `pwreset:${issued.tokenRowId}`,
+    strict: true,
+  });
+  return sent.status !== 'suppressed';
+}
+
 async function requestPasswordReset(email: string): Promise<PasswordResetRequestResult> {
   const normalized = normalizeEmail(email);
   const maxAttempts = readIntConfig('password_reset_rate_limit_max_attempts', 5);
@@ -3439,7 +3523,9 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
   if (!rl.allowed) {
     return { responseSent: true };
   }
-  const row = auth.findAccountForPasswordReset.get(normalized) as MemberAuthRow | undefined;
+  const row = auth.findAccountForPasswordReset.get(normalized) as
+    | (MemberAuthRow & { login_email: string })
+    | undefined;
   // No match, or the same request submitted twice within seconds (its reset
   // email is already on its way): either way nothing is issued, and the same
   // token-generation work runs so the response time does not leak which.
@@ -3447,8 +3533,6 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
     burnTokenIssuanceTiming();
     return { responseSent: true };
   }
-  const ttlHours = resetLinkHours();
-  const baseUrl = config.publicBaseUrl.replace(/\/+$/, '');
   // Anti-enumeration contract: the exists-vs-not-exists branches of this
   // method must produce identical responses to the caller. If issuing the token
   // or the outbox enqueue fails (SQLite BUSY, schema mismatch, adapter outage),
@@ -3458,24 +3542,11 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
   // operator, naming the token when one was issued so its orphan row can be
   // matched to the failure, and still return responseSent so the caller renders
   // the uniform sent page.
-  let tokenRowId: string | null = null;
+  const progress: { tokenRowId?: string } = {};
   try {
-    const issued = accountTokenService.issueToken({
-      memberId: row.id,
-      tokenType: 'password_reset',
-      ttlHours,
-    });
-    tokenRowId = issued.tokenRowId;
-    const resetUrl = `${baseUrl}/password/reset?t=${issued.rawToken}`;
-    emailService.send({
-      template: 'password_reset_request',
-      params: { resetUrl, ttlHours },
-      recipientEmail: email.trim(),
-      recipientMemberId: row.id,
-      idempotencyKey: `pwreset:${tokenRowId}`,
-      strict: true,
-    });
+    queueResetLink(row.id, row.login_email, progress);
   } catch (err) {
+    const tokenRowId = progress.tokenRowId ?? null;
     // Swallow (do not re-throw) to preserve the anti-enumeration contract:
     // the exists/not-exists branches must return identical UX to the caller.
     alertResetMailFailure({
@@ -3490,9 +3561,112 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
   return { responseSent: true };
 }
 
+/** What the reset-link act reads of a member to decide whether it can help them. */
+interface ResetLinkTargetRow {
+  is_system: number;
+  is_deceased: number;
+  deleted_at: string | null;
+  account_erased: number;
+  login_email: string | null;
+  email_status: string;
+}
+
+/**
+ * Whether an administrator may send this member a reset link: someone who can
+ * log in, whose mail was stopped by a bounce or a spam report. A member whose
+ * mail arrives asks for their own link, and an address an administrator
+ * suppressed stays suppressed.
+ */
+function mayBeSentResetLink(row: ResetLinkTargetRow): boolean {
+  return row.is_system === 0 && row.is_deceased === 0 && row.deleted_at === null
+    && row.account_erased === 0 && Boolean(row.login_email)
+    && (row.email_status === 'bounced' || row.email_status === 'complained');
+}
+
+/** The address the reset link goes to, or a refusal for anyone it cannot help. */
+function resetLinkAddressOf(memberId: string): string {
+  const row = account.findMemberForAdminRecord.get(memberId) as ResetLinkTargetRow | undefined;
+  if (!row) throw new NotFoundError('No member with that id.');
+  if (!mayBeSentResetLink(row) || !row.login_email) {
+    throw new ValidationError('This action could not be applied because it conflicts with the current state.');
+  }
+  return row.login_email;
+}
+
+/**
+ * Whether an administrator's link to this member went out seconds ago and is
+ * still unused. The member's own request in the same seconds does not count:
+ * the provider was still dropping their mail, so that link never reached them.
+ */
+function resetLinkJustSent(memberId: string): boolean {
+  if (!accountTokenService.hasFreshQueuedToken(memberId, 'password_reset', 'pwreset:', REPEAT_REQUEST_SECONDS)) {
+    return false;
+  }
+  const act = 'auth.reset_link_sent';
+  const latest = auditEntries.findLatestForEntity.get('member', memberId, act, act) as
+    | { occurred_at: string }
+    | undefined;
+  return latest !== undefined
+    && Date.parse(latest.occurred_at) >= Date.now() - REPEAT_REQUEST_SECONDS * 1000;
+}
+
+export type SendResetLinkResult =
+  /** The provider's block is lifted and the link is on its way. */
+  | { status: 'sent' }
+  /** Pressed again within seconds of a link that went out: nothing more happened. */
+  | { status: 'repeat' }
+  /** The provider did not lift its block, so nothing was sent. */
+  | { status: 'provider_unreachable' };
+
+/**
+ * An administrator sends a password reset link to a member who cannot log in
+ * because mail to their address was stopped. The provider's block goes first,
+ * because it would drop the link too; the token, the mail and the audit row
+ * then land together or not at all.
+ *
+ * The mark on the address and the lists it paused are left as they are: the
+ * member's own use of the link is what proves the address and clears a bounce.
+ */
+async function sendResetLinkByAdministrator(
+  adminMemberId: string, memberId: string,
+): Promise<SendResetLinkResult> {
+  assertAdministrator(adminMemberId);
+  const address = resetLinkAddressOf(memberId);
+  if (resetLinkJustSent(memberId)) return { status: 'repeat' };
+  if (!(await liftAddressSuppressionByAdministrator(adminMemberId, memberId, address))) {
+    return { status: 'provider_unreachable' };
+  }
+  try {
+    return transaction((): SendResetLinkResult => {
+      // Asked again after the wait on the provider: an overlapping press may
+      // have sent the link, or the member may have recovered on their own.
+      if (resetLinkJustSent(memberId)) return { status: 'repeat' };
+      if (!queueResetLink(memberId, resetLinkAddressOf(memberId))) {
+        throw new Error('password_reset_request template disabled');
+      }
+      appendAuditEntry({
+        actionType: 'auth.reset_link_sent',
+        actorType: 'admin',
+        actorMemberId: adminMemberId,
+        entityType: 'member',
+        entityId: memberId,
+      });
+      return { status: 'sent' };
+    });
+  } catch (err) {
+    if (isServiceError(err)) throw err;
+    alertResetMailFailure({
+      memberId,
+      reasonText: 'The address came off the provider\'s suppression list, but the reset link an administrator asked for could not be issued or queued.',
+      cause: err,
+    });
+    throw new ServiceUnavailableError('The reset link could not be queued.');
+  }
+}
+
 /**
  * Tells the operator that a password-reset email was not sent. Never throws,
- * because both callers must still give their ordinary answer. A member's
+ * because its callers must still give their ordinary answer. A member's
  * failure gets the audit row and the alarm; an unfinished account's gets the
  * alarm alone, and so does a member's when the row itself cannot be written,
  * as when whatever stopped the email is a locked database.
@@ -3664,8 +3838,10 @@ async function completePasswordReset(
 
     // The reset link was emailed to the account's address, so spending it
     // proves the address as the verification link would: a registrant who
-    // never verified is verified here and starts onboarding.
+    // never verified is verified here and starts onboarding, and a bounce on
+    // the address clears. A spam report is not a bounce and stays.
     markAddressProvenInTx(consumed.memberId, now);
+    recoverBouncedAddressInTx(consumed.memberId, now);
 
     // An unfinished account can reset its password too; only a member's reset
     // is audited. The member is the one who acted: nobody else holds the link.
@@ -3797,14 +3973,21 @@ export type RevertAutoLinkResult =
  * alike, whichever the dispute named and whether or not the archive links the
  * two. Without it the record link clears only where it traces to the legacy
  * account being reverted.
+ *
+ * `reachDeleted` lets an administrator's undo reach an account inside its
+ * deletion grace period, whose records nobody else can claim until they are
+ * freed. Every other revert answers `not_found` there. Both administrator paths
+ * reach a deceased member whose contact details were cleared.
  */
 function revertAutoLinkInTx(
   memberId: string,
   originalClaimAuditId: string,
   actor: RevertAutoLinkActor,
   disputeUpheld = false,
+  reachDeleted = false,
 ): RevertAutoLinkResult {
-    const member = legacyClaim.findClaimingMember.get(memberId) as
+    const found = disputeUpheld || reachDeleted ? legacyClaim.findClaimingMemberForUndo : legacyClaim.findClaimingMember;
+    const member = found.get(memberId) as
       | {
           id: string;
           slug: string | null;
@@ -3815,9 +3998,10 @@ function revertAutoLinkInTx(
           email_verified_at: string | null;
           is_hof: number;
           is_bap: number;
+          deleted_at?: string | null;
         }
       | undefined;
-    if (!member) return { status: 'not_found' as const };
+    if (!member || (member.deleted_at && !reachDeleted)) return { status: 'not_found' as const };
     if (member.legacy_member_id === null && member.historical_person_id === null) {
       return { status: 'already_reverted' as const };
     }
@@ -3870,7 +4054,9 @@ function revertAutoLinkInTx(
       legacyMembers.restoreReplacedYear.run(now, actor.actorMemberId, memberId);
     }
     const filled = fieldsTheClaimsFilled(memberId, legacyMemberId, clearedRecordId);
+    let clearedFields: string[] = [];
     if (filled.size > 0) {
+      const beforeScrub = legacyMembers.findRevertSnapshot.get(memberId) as Record<string, unknown>;
       const legacyRow = legacyMemberId
         ? legacyMembers.findByLegacyMemberId.get(legacyMemberId) as LegacyMemberRow | undefined
         : undefined;
@@ -3905,6 +4091,8 @@ function revertAutoLinkInTx(
         actor.actorMemberId,
         memberId,
       );
+      const afterScrub = legacyMembers.findRevertSnapshot.get(memberId) as Record<string, unknown>;
+      clearedFields = Object.keys(REVERT_FIELD_LABELS).filter((k) => wasEmptied(beforeScrub, afterScrub, k));
     }
     // Marking a member deceased cascades the flag onto the record they hold.
     // When the claim that linked that record is reverted, the record was never
@@ -3995,9 +4183,10 @@ function revertAutoLinkInTx(
         original_claim_audit_id: originalClaimAuditId,
         legacy_member_id:        legacyMemberId,
         cleared_historical_person_id: clearedHp,
-        scrubbed_legacy_fields:  legacyMemberId !== null,
-        // What was actually cleared, not what the decision was about: the two
-        // honors are decided separately and either can survive alone.
+        // What was actually cleared, not what the decision was about. The fields
+        // go by name alone, because the old account still holds the values; the
+        // two honors are decided separately and either can survive alone.
+        cleared_fields:          clearedFields,
         cleared_derived_honors:  clearHof || clearBap,
         cleared_derived_hof:     clearHof,
         cleared_derived_bap:     clearBap,
@@ -4058,6 +4247,7 @@ function revertClaimForDispute(
   enforceWorkQueueResolveLimit(adminMemberId);
   const resolved = resolveDisputeRevert(adminMemberId, workQueueItemId, target, reason);
   if (resolved.status === 'nothing_to_revert') return resolved;
+  assertAdministrator(adminMemberId);
   return transaction(() => applyDisputeRevertInTx(adminMemberId, resolved));
 }
 
@@ -4179,11 +4369,15 @@ function applyDisputeRevertInTx(adminMemberId: string, r: ResolvedDisputeRevert)
 /**
  * Take back every identity link a member claimed, on an administrator's
  * decision, inside the caller's transaction: an upheld dispute, or a wrong
- * claim an administrator found without one.
+ * claim an administrator found without one, which also reaches a deleted
+ * account not yet erased (`reachDeleted`).
  */
 function applyClaimRevertInTx(
   adminMemberId: string,
-  r: { memberId: string; claimAuditId: string | null; workQueueItemId: string | null; reason: string },
+  r: {
+    memberId: string; claimAuditId: string | null; workQueueItemId: string | null; reason: string;
+    reachDeleted?: boolean;
+  },
 ): { status: 'reverted'; auditId: string } | { status: 'nothing_to_revert' } {
   // The revert runs before its audit row is written. The database wrapper
   // commits whatever the callback did unless it throws, so appending the row
@@ -4195,6 +4389,7 @@ function applyClaimRevertInTx(
     | undefined;
   const reverted = revertAutoLinkInTx(
     r.memberId, r.claimAuditId ?? 'unknown', { actorType: 'admin', actorMemberId: adminMemberId }, true,
+    r.reachDeleted,
   );
   if (reverted.status === 'not_found') {
     throw new NotFoundError('Member not found.');
@@ -4257,6 +4452,11 @@ const REVERT_FIELD_LABELS: Record<string, string> = {
   first_competition_year: 'First competition year',
 };
 
+/** Whether a member column held a value before a revert and holds none after. */
+function wasEmptied(before: Record<string, unknown>, after: Record<string, unknown>, column: string): boolean {
+  return before[column] !== null && before[column] !== '' && (after[column] === null || after[column] === '');
+}
+
 function recordNameOf(personId: string): string {
   const hp = legacyClaim.findHistoricalPersonById.get(personId) as { person_name?: string } | undefined;
   return hp?.person_name ?? personId;
@@ -4288,7 +4488,7 @@ function rehearseClaimRevert(memberId: string, revertInTx: () => { status: strin
   if (diff.outcome.status === 'nothing_to_revert') return null;
   const was = diff.before.member ?? {};
   const now = diff.after.member ?? {};
-  const emptied = (k: string) => was[k] !== null && was[k] !== '' && (now[k] === null || now[k] === '');
+  const emptied = (k: string) => wasEmptied(was, now, k);
   return {
     removesAccountId: emptied('legacy_member_id') ? String(was['legacy_member_id']) : null,
     removesRecordName: emptied('historical_person_id') ? recordNameOf(String(was['historical_person_id'])) : null,
@@ -4317,7 +4517,7 @@ function previewClaimDisputeRevert(
     resolved.targetMemberId, () => applyDisputeRevertInTx(adminMemberId, resolved),
   );
   if (!effects) return { status: 'nothing_to_revert' };
-  const holder = account.findContactInfoById.get(resolved.targetMemberId) as { display_name: string } | undefined;
+  const holder = legacyClaim.findHolderForAdmin.get(resolved.targetMemberId) as { display_name: string } | undefined;
   return {
     ...effects,
     holder: { memberId: resolved.targetMemberId, displayName: holder?.display_name ?? resolved.targetMemberId },
@@ -4341,12 +4541,12 @@ function resolveClaimUndo(
   }
   const row = account.findMemberForAdminRecord.get(memberId) as
     | {
-        display_name: string; personal_data_purged_at: string | null;
+        display_name: string; account_erased: number;
         legacy_member_id: string | null; historical_person_id: string | null;
       }
     | undefined;
   if (!row) throw new NotFoundError('No member with that id.');
-  assertNotErased(row.personal_data_purged_at);
+  assertNotErased(row);
   const recordId = row.legacy_member_id ?? row.historical_person_id;
   return { displayName: row.display_name, claimAuditId: recordId ? findClaimAuditId(memberId, recordId) : null };
 }
@@ -4355,7 +4555,7 @@ function resolveClaimUndo(
 function previewClaimUndo(adminMemberId: string, memberId: string, reasonText: string): ClaimRevertEffects | null {
   const { claimAuditId } = resolveClaimUndo(adminMemberId, memberId);
   return rehearseClaimRevert(memberId, () => applyClaimRevertInTx(adminMemberId, {
-    memberId, claimAuditId, workQueueItemId: null, reason: reasonText,
+    memberId, claimAuditId, workQueueItemId: null, reason: reasonText, reachDeleted: true,
   }));
 }
 
@@ -4368,11 +4568,14 @@ export type UndoClaimResult = { status: 'undone' } | { status: 'own_repeat' } | 
  * and each record is free to be claimed or linked again.
  */
 function undoClaim(adminMemberId: string, memberId: string, reasonText: string): UndoClaimResult {
+  assertAdministrator(adminMemberId);
   const reason = cleanCorrectionReason(reasonText);
   return transaction((): UndoClaimResult => {
     const { displayName, claimAuditId } = resolveClaimUndo(adminMemberId, memberId);
+    const honors = () => legacyMembers.findRevertSnapshot.get(memberId) as { is_hof: number; is_bap: number };
+    const before = honors();
     const reverted = applyClaimRevertInTx(adminMemberId, {
-      memberId, claimAuditId, workQueueItemId: null, reason,
+      memberId, claimAuditId, workQueueItemId: null, reason, reachDeleted: true,
     });
     if (reverted.status === 'nothing_to_revert') {
       const act = 'claim.revert_applied';
@@ -4380,7 +4583,19 @@ function undoClaim(adminMemberId: string, memberId: string, reasonText: string):
         ? { status: 'own_repeat' }
         : { status: 'already_held' };
     }
-    notifyRecordCorrected(memberId, displayName, 'the old records linked to your account', reason, reverted.auditId);
+    const after = honors();
+    emailService.sendActNotice({
+      template: 'claim_undone_by_admin',
+      params: {
+        memberName:  displayName,
+        tier:        getTierStatus(memberId).tier_status,
+        lostHof:     before.is_hof === 1 && after.is_hof === 0,
+        lostBap:     before.is_bap === 1 && after.is_bap === 0,
+        note:        reason,
+      },
+      memberId,
+      actId: reverted.auditId,
+    });
     return { status: 'undone' };
   });
 }
@@ -4955,6 +5170,12 @@ function appliedLinkEvidence(memberId: string, target: ClaimTarget): Record<stri
   );
 }
 
+/** A decided link-help request, and whether the member's reply was queued. */
+export interface LinkHelpDecisionResult {
+  status: 'approved' | 'rejected';
+  memberNotified: boolean;
+}
+
 /**
  * Admin approval: applies the link with admin-vetted evidence and resolves
  * the queue item, atomically. The target is exactly one of a legacy account
@@ -4968,7 +5189,7 @@ function approveLinkHelpRequest(
   adminMemberId: string,
   workQueueItemId: string,
   target: LinkHelpApproveTarget,
-): void {
+): LinkHelpDecisionResult {
   enforceWorkQueueResolveLimit(adminMemberId);
   const legacyId = target.legacyMemberId?.trim() ?? '';
   const personId = target.historicalPersonId?.trim() ?? '';
@@ -4989,6 +5210,7 @@ function approveLinkHelpRequest(
     );
   }
   const now = new Date().toISOString();
+  let memberNotified = false;
   transaction(() => {
     // The administrator applying the link is the actor on every row the claim
     // writes; the member is its subject.
@@ -5031,13 +5253,14 @@ function approveLinkHelpRequest(
         evidence_strength:  'admin_vetted_evidence',
       },
     });
-    notifyLinkHelpResolved({
+    memberNotified = notifyLinkHelpResolved({
       memberId:        item.entity_id,
       auditId,
       displayDecision: 'your records are now linked',
       note:            'Sign in and you will find them on your profile.',
     });
   });
+  return { status: 'approved', memberNotified };
 }
 
 /**
@@ -5050,19 +5273,19 @@ function approveLinkHelpRequest(
  * were linked or the request was refused.
  *
  * Queued inside the resolve's transaction, so the decision and its reply
- * commit together.
+ * commit together. Returns whether the reply was queued.
  */
 function notifyLinkHelpResolved(input: {
   memberId: string;
   auditId: string;
   displayDecision: string;
   note: string;
-}): void {
+}): boolean {
   const member = account.findContactInfoById.get(input.memberId) as
     | { display_name: string }
     | undefined;
-  if (!member) return;
-  emailService.sendActNotice({
+  if (!member) return false;
+  return emailService.sendActNotice({
     template: 'link_help_request_resolution',
     params: {
       memberName:      member.display_name,
@@ -5078,7 +5301,7 @@ function rejectLinkHelpRequest(
   adminMemberId: string,
   workQueueItemId: string,
   reason: string,
-): void {
+): LinkHelpDecisionResult {
   enforceWorkQueueResolveLimit(adminMemberId);
   const trimmed = cleanUserText(reason, 'multi_line', 'reason');
   if (!trimmed) {
@@ -5089,6 +5312,7 @@ function rejectLinkHelpRequest(
   }
   const item = loadOpenLinkHelpItem(workQueueItemId);
   const now = new Date().toISOString();
+  let memberNotified = false;
   transaction(() => {
     workQueue.resolve.run(
       now, adminMemberId, 'rejected',
@@ -5112,13 +5336,14 @@ function rejectLinkHelpRequest(
     // The administrator's reason travels, the way the contact-request resolution
     // reply already carries its note: a refusal a member cannot see the reason for
     // leaves them with no way to answer it.
-    notifyLinkHelpResolved({
+    memberNotified = notifyLinkHelpResolved({
       memberId:        item.entity_id,
       auditId,
       displayDecision: 'no link was applied',
       note:            trimmed,
     });
   });
+  return { status: 'rejected', memberNotified };
 }
 
 /** The member names an administrator correction may rewrite. */
@@ -5161,11 +5386,11 @@ function readNamesForCorrection(memberId: string): {
         display_name: string;
         is_system: number;
         historical_person_id: string | null;
-        personal_data_purged_at: string | null;
+        account_erased: number;
       }
     | undefined;
   if (!row) throw new NotFoundError('No member with that id.');
-  assertNotErased(row.personal_data_purged_at);
+  assertNotErased(row);
   return row;
 }
 
@@ -5177,10 +5402,11 @@ function readNamesForCorrection(memberId: string): {
  * was cleared. Writing a fresh legal name onto it would put personal data back
  * on a record that exists precisely to no longer carry any, and the audit row
  * for the correction would then hold that name permanently, since the ledger is
- * immutable and erasure cannot reach it.
+ * immutable and erasure cannot reach it. The erasure ledger decides: a deceased
+ * member whose contact details alone were cleared can still be corrected.
  */
-function assertNotErased(purgedAt: string | null): void {
-  if (purgedAt) {
+function assertNotErased(row: { account_erased: number }): void {
+  if (row.account_erased === 1) {
     throw new ConflictError(
       "This account's personal data has been erased, so it cannot be corrected.",
     );
@@ -5246,16 +5472,16 @@ function correctMemberNames(
   input: MemberNameCorrection,
   reasonText: string,
 ): CorrectMemberNamesResult {
+  assertAdministrator(actorId);
   const row = readNamesForCorrection(memberId);
   const reason = cleanCorrectionReason(reasonText);
 
   const names = normalizeMemberNames(input.givenNames, input.familyName, input.displayName);
   validateMemberNames(names, { isPlatformAccount: row.is_system === 1 });
 
-  // The three recorded names an administrator supplies. The assembled legal
-  // name and the normalized display name follow from them, so recording these
-  // three before and after is what makes the correction reversible from the
-  // trail alone.
+  // The three names an administrator supplies, and the legal name assembled from
+  // them. The legal name is recorded too because an account can hold one its
+  // name parts do not spell, so the trail alone would not show what it was.
   const before: Record<string, string> = {};
   const after:  Record<string, string> = {};
   const noteChange = (field: string, was: string, now: string): void => {
@@ -5266,6 +5492,7 @@ function correctMemberNames(
   noteChange('given_names',  row.given_names ?? '', names.givenNames);
   noteChange('family_name',  row.family_name ?? '', names.familyName);
   noteChange('display_name', row.display_name,      names.displayName);
+  noteChange('real_name',    row.real_name ?? '',   names.realName);
 
   const accountChanged = Object.keys(after).length > 0;
   const rename = resolveMemberRename(
@@ -5305,7 +5532,7 @@ function correctMemberNames(
     // likely to be wrong too.
     notifyRecordCorrected(
       memberId, names.displayName,
-      accountChanged ? 'the name on your account' : 'the name on your competition record',
+      accountChanged ? 'the name' : 'the name of the competition record',
       reason, correctionAuditId,
     );
   });
@@ -5336,19 +5563,38 @@ function notifyRecordCorrected(
  * the rules refuse is refused before they are asked to confirm it, the same way
  * the name correction behaves.
  */
-function previewMemberSlug(memberId: string, requestedSlug: string): string {
+function previewMemberSlug(
+  memberId: string, requestedSlug: string,
+): { slug: string; tagLines: Array<{ label: string; before: string; after: string }> } {
+  const { slug, playerTagMove } = resolveSlugCorrection(memberId, requestedSlug);
+  return { slug, tagLines: playerTagMoveLines(playerTagMove) };
+}
+
+const SLUG_TAKEN = 'Another member already holds that profile URL.';
+
+/** Every check a profile-URL correction makes, and what it carries. Writes nothing. */
+function resolveSlugCorrection(memberId: string, requestedSlug: string): {
+  before: string | null;
+  slug: string;
+  displayName: string;
+  playerTagMove: PlayerTagMove | null;
+} {
   const row = account.findMemberForAdminRecord.get(memberId) as
-    | { slug: string | null; is_system: number; personal_data_purged_at: string | null }
+    | {
+        slug: string | null; display_name: string; is_system: number; account_erased: number;
+        historical_person_id: string | null;
+      }
     | undefined;
   if (!row) throw new NotFoundError('No member with that id.');
-  assertNotErased(row.personal_data_purged_at);
+  assertNotErased(row);
 
   // Folded by the one rule, so the preview shows the URL that will be stored.
   if (!requestedSlug.trim()) throw new ValidationError('Enter the new profile URL.');
   const slugCheck = checkTypedSlug(requestedSlug.trim(), 'profile');
   if (!slugCheck.ok) throw new ValidationError(slugCheck.message);
   const slug = slugCheck.slug;
-  if (slug === row.slug) return slug;
+  const shaped = { before: row.slug, slug, displayName: row.display_name };
+  if (slug === row.slug) return { ...shaped, playerTagMove: null };
 
   const parts = account.findNamePartsById.get(memberId) as
     | { family_name: string | null; given_names: string | null; real_name: string | null }
@@ -5362,7 +5608,13 @@ function previewMemberSlug(memberId: string, requestedSlug: string): string {
     }),
     { isPlatformAccount: row.is_system === 1 },
   );
-  return slug;
+  // Asked before the hashtag, whose media would otherwise be named as what is in
+  // the way when the address itself belongs to the member they credit.
+  if (registration.checkSlugExists.get(slug)) throw new ConflictError(SLUG_TAKEN);
+  return {
+    ...shaped,
+    playerTagMove: resolveMemberTagMove({ slug: row.slug, personId: row.historical_person_id }, slug),
+  };
 }
 
 export type CorrectMemberSlugResult =
@@ -5381,7 +5633,9 @@ const UPLOADER_TAG_PREFIX = '#by_';
  * upload of theirs carries it, and their galleries key their criteria on it. The
  * tag is therefore renamed in place, keeping its id: every media and gallery row
  * references the tag by id, so all of them follow that one write. The copy of
- * the tag text that `media_tags` keeps for display is refreshed alongside it.
+ * the tag text that `media_tags` keeps for display is refreshed alongside it. The
+ * hashtag crediting them as a player, `#player_<slug>`, moves the same way
+ * (personRename), so media featuring them still credit them.
  *
  * Gallery identifiers keep the spelling they were created with. They were fixed
  * when each gallery was made, three tables reference them, and re-keying would
@@ -5398,41 +5652,12 @@ function correctMemberSlug(
   requestedSlug: string,
   reasonText: string,
 ): CorrectMemberSlugResult {
-  const row = account.findMemberForAdminRecord.get(memberId) as
-    | {
-        id: string;
-        slug: string | null;
-        display_name: string;
-        is_system: number;
-        personal_data_purged_at: string | null;
-      }
-    | undefined;
-  if (!row) throw new NotFoundError('No member with that id.');
-  assertNotErased(row.personal_data_purged_at);
-
+  assertAdministrator(actorId);
   const reason = cleanCorrectionReason(reasonText);
+  const { slug, displayName, playerTagMove, ...current } = resolveSlugCorrection(memberId, requestedSlug);
+  if (slug === current.before) return { status: 'unchanged' as const };
 
-  // Folded the same way as the preview, so a resubmitted preview value is unchanged.
-  if (!requestedSlug.trim()) throw new ValidationError('Enter the new profile URL.');
-  const slugCheck = checkTypedSlug(requestedSlug.trim(), 'profile');
-  if (!slugCheck.ok) throw new ValidationError(slugCheck.message);
-  const slug = slugCheck.slug;
-  if (slug === row.slug) return { status: 'unchanged' as const };
-
-  const parts = account.findNamePartsById.get(memberId) as
-    | { family_name: string | null; given_names: string | null; real_name: string | null }
-    | undefined;
-  validateSlug(
-    slug,
-    memberSurnameKey({
-      family_name: parts?.family_name ?? null,
-      given_names: parts?.given_names ?? null,
-      real_name:   parts?.real_name ?? '',
-    }),
-    { isPlatformAccount: row.is_system === 1 },
-  );
-
-  const before = row.slug ?? '';
+  const before = current.before ?? '';
   const now = new Date().toISOString();
 
   try {
@@ -5461,6 +5686,7 @@ function correctMemberSlug(
         account.renameUploaderTag.run(renamed, renamed, now, actorId, tag.id);
         mediaTagsMoved = account.refreshMediaTagDisplay.run(renamed, now, actorId, tag.id).changes;
       }
+      const playerMediaTagsMoved = playerTagMove ? applyPlayerTagMoveInTx(playerTagMove, actorId, now) : 0;
 
       const correctionAuditId = appendAuditEntry({
         actionType:    'member.slug_corrected',
@@ -5474,6 +5700,8 @@ function correctMemberSlug(
           after: slug,
           uploader_tag_moved: Boolean(tag),
           media_tags_moved: mediaTagsMoved,
+          player_tag_moved: Boolean(playerTagMove),
+          player_media_tags_moved: playerMediaTagsMoved,
         },
       });
 
@@ -5481,8 +5709,8 @@ function correctMemberSlug(
       // link they have already shared to the old address stops resolving the
       // moment this lands, and nothing redirects from it.
       notifyRecordCorrected(
-        memberId, row.display_name,
-        'your profile address, so links you have already shared to the old one no longer work',
+        memberId, displayName,
+        'your profile address (links you have already shared to the old one no longer work)',
         reason,
         correctionAuditId,
       );
@@ -5492,9 +5720,7 @@ function correctMemberSlug(
     // The uploader-tag collision is caught inside the transaction and reported
     // for what it is, so the only unique constraint that can reach here is the
     // profile URL's own.
-    if (isUniqueConstraintError(err)) {
-      throw new ConflictError('Another member already holds that profile URL.');
-    }
+    if (isUniqueConstraintError(err)) throw new ConflictError(SLUG_TAKEN);
     throw err;
   }
 }
@@ -5521,11 +5747,11 @@ function resolveLoginEmailChange(
   const row = account.findMemberForAdminRecord.get(memberId) as
     | {
         display_name: string; login_email: string | null; is_system: number; is_deceased: number;
-        deleted_at: string | null; personal_data_purged_at: string | null;
+        deleted_at: string | null; account_erased: number;
       }
     | undefined;
   if (!row) throw new NotFoundError('No member with that id.');
-  assertNotErased(row.personal_data_purged_at);
+  assertNotErased(row);
   if (row.is_system === 1) throw new ValidationError("The platform's own account has no login email to change.");
   if (row.is_deceased === 1) {
     throw new ValidationError('This member is marked deceased, so nobody can log in to the account.');
@@ -5550,7 +5776,10 @@ function resolveLoginEmailChange(
 
 const LOGIN_EMAIL_TAKEN = 'Another account already uses this email address.';
 
-export type ReplaceLoginEmailResult = { status: 'replaced' } | { status: 'own_repeat' } | { status: 'already_held' };
+export type ReplaceLoginEmailResult =
+  | { status: 'replaced' } | { status: 'own_repeat' } | { status: 'already_held' }
+  /** The provider did not lift its block on the new address, so nothing changed. */
+  | { status: 'provider_unreachable' };
 
 /**
  * Replace a member's login email at once, for a member who has lost the old
@@ -5564,15 +5793,27 @@ export type ReplaceLoginEmailResult = { status: 'replaced' } | { status: 'own_re
  * the new one has not bounced. Both addresses are told, so a member who never
  * asked finds out at the one they still read.
  *
+ * The mail provider's own block on the new address, if it holds one, is lifted
+ * once every check passes and before anything is written, because the member's
+ * only way back in is a link mailed there.
+ *
  * The audit row holds neither address, by the log's privacy rule; the notice to
  * the old address is what tells its holder.
  */
-function replaceLoginEmail(
+async function replaceLoginEmail(
   adminMemberId: string, memberId: string, requestedEmail: string, reasonText: string,
-): ReplaceLoginEmailResult {
+): Promise<ReplaceLoginEmailResult> {
+  assertAdministrator(adminMemberId);
   const reason = cleanCorrectionReason(reasonText);
+  const checked = resolveLoginEmailChange(adminMemberId, memberId, requestedEmail);
+  if (!checked.unchanged
+    && !(await liftAddressSuppressionByAdministrator(adminMemberId, memberId, checked.after))) {
+    return { status: 'provider_unreachable' };
+  }
   try {
     return transaction((): ReplaceLoginEmailResult => {
+      // Checked again: the account or the address may have moved while the
+      // provider was being asked.
       const change = resolveLoginEmailChange(adminMemberId, memberId, requestedEmail);
       if (change.unchanged) {
         const act = 'member.login_email_replaced';
@@ -5631,4 +5872,4 @@ async function verifyHumanChallenge(token: string, remoteIp?: string): Promise<b
   return result.outcome === 'passed';
 }
 
-export const identityAccessService = { verifyHumanChallenge, attemptLogin, registerMember, getCheckEmailPage, getVerifyResultPage, claimLegacyAccount, lookupHistoricalPersonForClaim, claimHistoricalPerson, claimHistoricalPersonInTx, claimCandidateInTx, claimWithFormerSurnameInTx, recordClaimRefused, recordClaimStepAnswered, changePassword, verifyEmailByToken, wasVerifiedByToken, resendVerifyEmail, requestAddressRecovery, requestPasswordReset, getPasswordForgotSentPage, getPasswordResetPage, getPasswordResetFormPage, getPasswordResetLinkDeadPage, completePasswordReset, recognisesResetRepeat, getLinkHistoryViewForWizard, revertAutoLink, revertClaimForDispute, previewClaimDisputeRevert, listClaimedLegacyIdentities, declareAnchor, listDeclaredAnchors, submitLinkHelpRequest, approveLinkHelpRequest, rejectLinkHelpRequest, enforceHistoricalPersonClaimLimit, getClaimEvidenceForMember, getLinkCandidatesForAdmin, previewLinkHelpApproval, previewMemberNames, correctMemberNames, previewMemberSlug, correctMemberSlug, previewClaimUndo, undoClaim, previewLoginEmail: resolveLoginEmailChange, replaceLoginEmail };
+export const identityAccessService = { verifyHumanChallenge, attemptLogin, registerMember, getCheckEmailPage, getVerifyResultPage, claimLegacyAccount, lookupHistoricalPersonForClaim, claimHistoricalPerson, claimHistoricalPersonInTx, claimCandidateInTx, claimWithFormerSurnameInTx, recordClaimRefused, recordClaimStepAnswered, changePassword, verifyEmailByToken, wasVerifiedByToken, resendVerifyEmail, requestAddressRecovery, requestPasswordReset, getPasswordForgotSentPage, getPasswordResetPage, getPasswordResetFormPage, getPasswordResetLinkDeadPage, completePasswordReset, recognisesResetRepeat, getLinkHistoryViewForWizard, revertAutoLink, revertClaimForDispute, previewClaimDisputeRevert, listClaimedLegacyIdentities, declareAnchor, listDeclaredAnchors, submitLinkHelpRequest, approveLinkHelpRequest, rejectLinkHelpRequest, enforceHistoricalPersonClaimLimit, getClaimEvidenceForMember, getLinkCandidatesForAdmin, previewLinkHelpApproval, previewMemberNames, correctMemberNames, previewMemberSlug, correctMemberSlug, previewClaimUndo, undoClaim, previewLoginEmail: resolveLoginEmailChange, replaceLoginEmail, mayBeSentResetLink, sendResetLinkByAdministrator };

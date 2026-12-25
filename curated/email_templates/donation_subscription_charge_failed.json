@@ -1,7 +1,7 @@
 {
   "templateKey": "donation_subscription_charge_failed",
   "subjectTemplate": "We could not process your recurring donation",
-  "bodyTemplate": "This year's charge for your recurring annual donation to IFPA did not go through.\n\nAmount:   {amountDisplay}\n\nStripe, our payment provider, will try again automatically. If your card has expired or changed, use the link in the email Stripe sends you about this charge to update it, so the donation can continue.\n\nReference: {referenceId}",
+  "bodyTemplate": "This year's charge for your recurring annual donation to IFPA did not go through.\n\nAmount:   {amountDisplay}\n\nStripe, our payment provider, will try again automatically. If your card has expired or changed, you can start again with a new card and do not need to click a link in any email. Go to footbag.org, log in, choose your name at the top of the page and open Payment History. Press Cancel Recurring Donation, which ends this donation at once, then press Donate to IFPA to set up a new one.\n\nReference: {referenceId}",
   "piiClassification": "confidential",
   "isEnabled": true
 }

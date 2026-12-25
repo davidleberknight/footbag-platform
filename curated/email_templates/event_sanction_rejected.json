@@ -1,7 +1,7 @@
 {
   "templateKey": "event_sanction_rejected",
   "subjectTemplate": "Sanction request not approved: {eventTitle}",
-  "bodyTemplate": "IFPA did not approve the sanction request for {eventTitle}. Reason: {reason}. The event is not public for now; you can revise it and resubmit from the event's manage page: {manageUrl}\n\n-- IFPA platform",
+  "bodyTemplate": "IFPA did not approve the sanction request for {eventTitle}. Reason: {reason}. The event is not public for now; you can revise it and resubmit from the event's manage page: {manageUrl}\n\nYou do not need to click this link. If you are worried about security, go to footbag.org, log in, choose your name at the top of the page, find the event under Events I Organize and press Manage Event.\n\n-- IFPA platform",
   "piiClassification": "internal",
   "isEnabled": true
 }

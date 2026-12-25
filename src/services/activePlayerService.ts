@@ -41,7 +41,8 @@
  *   - No-shorten rule: an older event, vouch, or club-join must not shorten an
  *     existing later expiry. An administrator's `correctExpiry` is the single
  *     entry point exempt from it, because taking back a standing granted in
- *     error is exactly what the rule is not meant to prevent.
+ *     error is exactly what the rule is not meant to prevent. It re-reads that
+ *     its actor is an administrator, and refuses a deleted or erased account.
  *   - Idempotency:
  *       - `ux_active_player_grants_registration_once` (per registration)
  *       - `ux_active_player_grants_vouch_once` (per vouch)
@@ -86,6 +87,7 @@ import { appendAuditEntry, type AuditActorType } from './auditService';
 import { emailService } from './emailService';
 import { readIntConfig } from './configReader';
 import { RateLimitedError, ValidationError } from './serviceErrors';
+import { assertAdministrator, assertStandingCorrectable } from './adminActGuards';
 import { uuidv7Hex } from './uuidv7';
 import { laterStamp } from '../lib/ledgerStamp';
 import { cleanUserText } from '../lib/textSanitizer';
@@ -216,14 +218,18 @@ function writeEndRow(ctx: EndContext): { ok: boolean; ended: boolean } {
  * row, so the pair lands atomically. Call this BEFORE writing the tier grant
  * (see writeEndRow comment).
  *
- * actor_member_id is set to the member themselves: a Tier 1/Tier 2 purchase
- * is the buyer's own action even when the originating signal arrives via the
- * Stripe webhook.
+ * actor_member_id is set to the member themselves by default: a Tier 1/Tier 2
+ * purchase is the buyer's own action even when the originating signal arrives
+ * via the Stripe webhook. An administrator's tier correction names its
+ * administrator instead.
  */
-export function endOnTierUpgrade(memberId: string, now: string): { ok: boolean; ended: boolean } {
+export function endOnTierUpgrade(
+  memberId: string, now: string,
+  actor: { type: AuditActorType; id: string } = { type: 'member', id: memberId },
+): { ok: boolean; ended: boolean } {
   return writeEndRow({
-    actorId: memberId,
-    actorType: 'member',
+    actorId: actor.id,
+    actorType: actor.type,
     memberId,
     reasonCode: 'membership_upgrade_ended_active_player',
     reasonText: null,
@@ -890,6 +896,8 @@ export function correctExpiry(
   if (!reason) {
     throw new ValidationError('Enter the reason for this correction.');
   }
+  assertAdministrator(actorId);
+  assertStandingCorrectable(memberId);
 
   const tier = readTier(memberId);
   if (tier && tier.tier_status !== 'tier0') {

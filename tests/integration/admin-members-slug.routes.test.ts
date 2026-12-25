@@ -18,7 +18,8 @@ import request from '../fixtures/supertestWithOrigin';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
-  insertMember, insertPersonaNamedGallery, createTestSessionJwt,
+  insertMember, insertPersonaNamedGallery, insertMediaItem, insertMemberGallery, insertGalleryCriterionTag,
+  createTestSessionJwt,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3435');
@@ -247,6 +248,22 @@ describe('correcting a profile URL', () => {
     expect(slugOf(HOLDER_ID)).toBe('hattie_holder_2');
   });
 
+  // Defect caught: the notice names the account twice, or the confirmation says a
+  // correction cannot be put back when correcting it back restores the address.
+  it('words the member\'s notice once and the caution as what really happens', async () => {
+    const mail = db((conn) => conn.prepare(
+      `SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'member_record_corrected'`,
+    ).get(MOVER_ID)) as { body_text: string };
+    expect(mail.body_text).toContain(
+      'has corrected your profile address (links you have already shared to the old one no longer work) on your account.');
+
+    const res = await request(createApp())
+      .post(`/admin/members/${PLAIN_ID}/slug`)
+      .set('Cookie', adminCookie()).type('form').send({ slug: 'percy_plainer', reason: 'member asked' });
+    expect(res.text).toContain('<p class="notice notice-warn" role="alert">The old address stops resolving the '
+      + 'moment this is applied, and links already shared to it lead nowhere.</p>');
+  });
+
   it('warns on the confirmation that the old address stops working', async () => {
     const res = await request(createApp())
       .post(`/admin/members/${PLAIN_ID}/slug`)
@@ -255,5 +272,90 @@ describe('correcting a profile URL', () => {
       .send({ slug: 'percy_plainer', reason: 'member asked' });
     expect(res.status).toBe(200);
     expect(res.text).toContain('lead nowhere');
+  });
+});
+
+describe('the hashtag crediting the member as a player', () => {
+  const VIEWER_ID = 'sl_viewer';
+  const get = (path: string) => request(createApp()).get(path)
+    .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: VIEWER_ID })}`);
+  const previewSlug = (memberId: string, slug: string) => request(createApp())
+    .post(`/admin/members/${memberId}/slug`).set('Cookie', adminCookie()).type('form').send({ slug, reason: 'member asked' });
+  const tagRow = (tag: string) => db((conn) => conn.prepare('SELECT id FROM tags WHERE tag_normalized = ?').get(tag));
+  const correctionOf = (memberId: string) => db((conn) => (conn.prepare(
+    `SELECT metadata_json FROM audit_entries WHERE action_type = 'member.slug_corrected' AND entity_id = ?`,
+  ).all(memberId) as Array<{ metadata_json: string }>).map((r) => JSON.parse(r.metadata_json) as Record<string, unknown>));
+
+  beforeAll(async () => {
+    db((conn) => {
+      const seed = (id: string, name: string) => insertMember(conn, {
+        id, slug: id, display_name: name, real_name: name, login_email: `${id}@example.com`,
+      });
+      seed(VIEWER_ID, 'Vic Viewer');
+      seed('pia_player', 'Pia Player');
+      seed('una_unfilmed', 'Una Unfilmed');
+      seed('rob_rival', 'Rob Rival');
+      insertMediaItem(conn, { uploader_member_id: VIEWER_ID, caption: 'Pia at Worlds', tags: ['#by_sl_viewer', '#player_pia_player'] });
+      insertMediaItem(conn, { uploader_member_id: VIEWER_ID, caption: 'Someone else', tags: ['#by_sl_viewer', '#player_robbie_rival'] });
+      const gallery = insertMemberGallery(conn, { id: 'gallery_sl_pia', owner_member_id: VIEWER_ID, name: 'All of Pia' });
+      insertGalleryCriterionTag(conn, gallery, (conn.prepare(
+        "SELECT id FROM tags WHERE tag_normalized = '#player_pia_player'",
+      ).get() as { id: string }).id);
+    });
+    const { hashtagDiscoveryService } = await import('../../src/services/hashtagDiscoveryService');
+    hashtagDiscoveryService.rebuildTagStats();
+  });
+
+  // Defect caught: correcting an address takes the player's media off their
+  // profile and empties every gallery built on their old hashtag, unannounced.
+  it('moves with the address, so every video and gallery crediting them still does', async () => {
+    const preview = await previewSlug('pia_player', 'pippa_player');
+    expect(preview.text).toContain('Player hashtag');
+    expect(preview.text).toContain('#player_pia_player');
+    expect(preview.text).toContain('#player_pippa_player');
+    expect(tagRow('#player_pia_player'), 'the preview writes nothing').toBeDefined();
+
+    const before = tagRow('#player_pia_player');
+    expect((await correctSlug('pia_player', 'pippa_player')).status).toBe(303);
+    expect(tagRow('#player_pippa_player')).toEqual(before);
+    expect(tagRow('#player_pia_player')).toBeUndefined();
+
+    const profile = await get('/members/pippa_player');
+    const href = /<a[^>]*href="([^"]*)"[^>]*>\s*View Player Gallery/.exec(profile.text)?.[1]?.replace(/&amp;/g, '&').replace(/&#x3D;/g, '=');
+    expect(href, 'the profile still leads to their media').toBeDefined();
+    const shown = await get(href!);
+    expect(shown.text).toContain('Pia at Worlds');
+    expect(shown.text).not.toContain('Someone else');
+    const gallery = await get('/media/gallery_sl_pia');
+    expect(gallery.text).toContain('Pia at Worlds');
+    expect(db((conn) => conn.prepare(
+      "SELECT COUNT(*) AS n FROM media_tags WHERE tag_display = '#player_pippa_player'",
+    ).get())).toEqual({ n: 1 });
+    expect(correctionOf('pia_player')).toEqual([expect.objectContaining({
+      before: 'pia_player', after: 'pippa_player', player_tag_moved: true, player_media_tags_moved: 1,
+    })]);
+  });
+
+  // Defect caught: a member with no player media cannot have their address
+  // corrected, or the log claims a hashtag moved.
+  it('changes nothing for a member no media credits', async () => {
+    expect((await previewSlug('una_unfilmed', 'ula_unfilmed')).text).not.toContain('Player hashtag');
+    expect((await correctSlug('una_unfilmed', 'ula_unfilmed')).status).toBe(303);
+    expect(slugOf('una_unfilmed')).toBe('ula_unfilmed');
+    expect(tagRow('#player_ula_unfilmed')).toBeUndefined();
+    expect(correctionOf('una_unfilmed')).toEqual([expect.objectContaining({
+      player_tag_moved: false, player_media_tags_moved: 0,
+    })]);
+  });
+
+  // Defect caught: one player's media are credited to another, for good.
+  it('is refused, in the review too, where the new hashtag credits somebody else', async () => {
+    const preview = await previewSlug('rob_rival', 'robbie_rival');
+    expect(preview.status).toBe(422);
+    expect(preview.text).toContain('The hashtag #player_robbie_rival is already in use');
+    const res = await correctSlug('rob_rival', 'robbie_rival');
+    expect(res.status).toBe(422);
+    expect(slugOf('rob_rival')).toBe('rob_rival');
+    expect(correctionOf('rob_rival')).toEqual([]);
   });
 });

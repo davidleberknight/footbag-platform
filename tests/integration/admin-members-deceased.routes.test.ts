@@ -21,8 +21,9 @@ import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/
 import {
   insertMember, insertHistoricalPerson, insertEvent, createTestSessionJwt,
   insertRegistration, insertOutboxEmail, insertRecurringDonationSubscription,
-  insertSystemConfig, insertEventOrganizer,
+  insertSystemConfig, insertEventOrganizer, insertErasureLog,
 } from '../fixtures/factories';
+import { isoDaysFromNow } from '../fixtures/clock';
 import { expectLoggedError } from '../setup-env';
 import { flashCookieOf } from '../fixtures/flashCookie';
 
@@ -310,6 +311,23 @@ describe('marking a member deceased', () => {
 });
 
 describe('the same flag on a record nobody has claimed', () => {
+  // Defect caught: the page an administrator confirms shows no value before and
+  // after, so which way the mark is about to move has to be guessed.
+  it('shows the mark before and after on the page that confirms it, both ways, and writes nothing', async () => {
+    const [living, gone] = db((conn) => ([0, 1] as const).map((is_deceased) =>
+      insertHistoricalPerson(conn, { person_name: `Preview Person ${is_deceased}`, is_deceased })));
+    for (const [id, path, change] of [
+      [living, 'deceased', 'No &rarr; Yes'], [gone, 'deceased/revert', 'Yes &rarr; No'],
+    ] as const) {
+      const res = await request(createApp())
+        .post(`/admin/historical-records/${id}/${path}`).set('Cookie', adminCookie()).type('form').send({});
+      expect(res.status).toBe(200);
+      expect(res.text, path).toContain(change);
+      expect(res.text).not.toContain('Reason:');
+      expect(auditRows(id)).toHaveLength(0);
+    }
+  });
+
   it('records and then removes it, auditing the record rather than a member', async () => {
     const setRes = await request(createApp())
       .post(`/admin/historical-records/${UNLINKED_PERSON_ID}/deceased/confirm`)
@@ -570,6 +588,65 @@ describe('reversing a marking made in error', () => {
     expect(await revert(STALE_ID)).toBe(303);
     expect(memberRow(STALE_ID).is_deceased).toBe(1);
     expect(auditCount('member.deceased_reverted', STALE_ID)).toBe(0);
+  });
+});
+
+describe('a marking whose window for reversal has passed', () => {
+  const page = async (memberId: string) => (await request(createApp())
+    .get(`/admin/members/${memberId}`).set('Cookie', adminCookie())).text;
+  const seedMarked = (id: string, days: number, purged: string | null = null) => db((conn) => insertMember(conn, {
+    id, slug: id, display_name: id, real_name: id, login_email: `${id}@example.com`,
+    is_deceased: 1, deceased_at: isoDaysFromNow(-days), personal_data_purged_at: purged,
+  }));
+
+  it('is neither offered for removal nor taken as far as a confirmation', async () => {
+    // Defect caught: the record offers a removal that is always refused at the
+    // last step, after the administrator has reviewed and confirmed it.
+    seedMarked('dm_inside', 5);
+    seedMarked('dm_outside', 45);
+    const revertForm = (id: string) => `action="/admin/members/${id}/deceased/revert"`;
+    const preview = (id: string) => request(createApp())
+      .post(`/admin/members/${id}/deceased/revert`).set('Cookie', adminCookie()).type('form').send({});
+
+    expect(await page('dm_inside')).toContain(revertForm('dm_inside'));
+    expect((await preview('dm_inside')).status).toBe(200);
+
+    const outside = await page('dm_outside');
+    expect(outside).not.toContain(revertForm('dm_outside'));
+    // Nor is a member already marked offered the marking in its place.
+    expect(outside).not.toContain('action="/admin/members/dm_outside/deceased"');
+    const refused = await preview('dm_outside');
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('The window for reversing this marking has passed, so nothing was changed.');
+  });
+
+  it('tells contact details cleared after a death apart from a whole account erased', async () => {
+    // Defect caught: the record of a member whose contact details alone were
+    // cleared says the account was erased, while its honors and media stand.
+    const purgedAt = isoDaysFromNow(-10);
+    seedMarked('dm_cleared', 45, purgedAt);
+    seedMarked('dm_erased', 45, purgedAt);
+    db((conn) => insertErasureLog(conn, 'dm_erased', { erasure_kind: 'account_pii_purge' }));
+    const cleared = 'This member is marked deceased. The platform sends them no email, and their contact details have been cleared.';
+    expect(await page('dm_cleared')).toContain(cleared);
+    expect(await page('dm_cleared')).not.toContain('This account has been through erasure.');
+    expect(await page('dm_erased')).toContain('This account has been through erasure.');
+    expect(await page('dm_erased')).not.toContain(cleared);
+  });
+});
+
+describe('the historical-record mark in the words of its own removal', () => {
+  it('names removing the mark, never removing the record', async () => {
+    // Defect caught: an administrator reads a button for removing a death mark
+    // as one that deletes the person's competition record.
+    db((conn) => insertHistoricalPerson(conn, { person_id: 'dm_person_mark', person_name: 'Marked Legend', is_deceased: 1 }));
+    const lookup = await request(createApp())
+      .get('/admin/historical-records?q=dm_person_mark').set('Cookie', adminCookie());
+    expect(lookup.text).toContain('>Review Removing the Deceased Marking</button>');
+    const confirm = await request(createApp())
+      .post('/admin/historical-records/dm_person_mark/deceased/revert').set('Cookie', adminCookie()).type('form').send({});
+    expect(confirm.text).toContain('<h1>Confirm: Remove the Deceased Marking</h1>');
+    expect(confirm.text).toContain('>Yes, Remove the Marking</button>');
   });
 });
 

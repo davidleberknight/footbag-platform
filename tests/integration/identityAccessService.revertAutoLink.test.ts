@@ -507,6 +507,16 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
       entityId: requesterId, isDispute: true, disputedLegacyMemberIds: [legacyId],
     });
 
+    // Defect caught: an ordinary member who reaches the service strips another
+    // member's claim.
+    const bystanderId = nextId('bystander');
+    const conn = open();
+    insertMember(conn, { id: bystanderId, login_email: `${bystanderId}@example.com` });
+    conn.close();
+    expect(() => svc.revertClaimForDispute(bystanderId, itemId, { legacyMemberId: legacyId }, 'not mine to uphold'))
+      .toThrow(/only an administrator/i);
+    expect(memberRow(memberId).legacy_member_id).toBe(legacyId);
+
     const result = svc.revertClaimForDispute(ADMIN_ID, itemId, { legacyMemberId: legacyId }, 'dispute upheld');
     expect(result.status).toBe('reverted');
 
@@ -654,8 +664,36 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
 
     const audits = listAuditEntries(memberId, 'legacy.auto_link_revert');
     const meta = JSON.parse(String(audits[audits.length - 1].metadata_json)) as Record<string, unknown>;
-    expect(meta.scrubbed_legacy_fields).toBe(true);
+    expect(meta.cleared_fields).toEqual([
+      'legacy_user_id', 'legacy_email', 'bio', 'birth_date', 'ifpa_join_date', 'first_competition_year',
+    ]);
     expect(meta.cleared_derived_honors).toBe(true);
+  });
+
+  // Defect caught: the trail says details were cleared from a member who lost
+  // none, or that some went without saying which.
+  it('records the name of each profile field it cleared, and none when it cleared none', () => {
+    const cleared = (accountDetails: Record<string, unknown>): unknown => {
+      const memberId = nextId('mem');
+      const legacyId = nextId('legmem');
+      const db = open();
+      insertMember(db, {
+        id: memberId, login_email: `${memberId}@example.com`, real_name: 'Field Player',
+        city: 'Hometown', bio: 'My own words.', birth_date: '1970-01-01',
+      });
+      insertLegacyMember(db, {
+        legacy_member_id: legacyId, real_name: 'Field Player', legacy_user_id: null, legacy_email: null,
+        ...accountDetails,
+      });
+      db.close();
+      svc.claimLegacyAccount(memberId, legacyId);
+      svc.revertAutoLink(memberId, 'audit-fields', { actorType: 'member', actorMemberId: memberId });
+      const row = listAuditEntries(memberId, 'legacy.auto_link_revert').at(-1)!;
+      return (JSON.parse(String(row.metadata_json)) as Record<string, unknown>).cleared_fields;
+    };
+    expect(cleared({ bio: 'account bio' })).toEqual([]);
+    expect(cleared({ ifpa_join_date: '2001-01-01', first_competition_year: 1999, bio: 'account bio' }))
+      .toEqual(['ifpa_join_date', 'first_competition_year']);
   });
 
   // A revert acts on a full member. It removes only what the claim added, so a

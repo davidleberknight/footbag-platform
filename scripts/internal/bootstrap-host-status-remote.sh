@@ -154,8 +154,9 @@ emit REPLAY_PENDING "$([[ -e "${db_dir}/.erasure-replay-pending" ]] && echo yes 
 # the checksum of the database/schema.sql the database was built from, recorded
 # by every rebuild, so a release whose schema file differs is visible before a
 # code-only deploy runs new code against old tables. The administrator count is
-# the condition the first-admin claim tests: an administrator who can sign in and
-# act. "none" is a database with no such row; a read that failed is "unread" with
+# of those who can sign in and act: a verified email address, not deceased and
+# not restricted. The first-admin claim tests no such count, because it is also
+# the recovery when no administrator can serve. "none" is a database with no such row; a read that failed is "unread" with
 # a marked warning, never a count of zero.
 db_baseline="none"
 db_admins="none"
@@ -166,7 +167,7 @@ if [[ -f "${db_dir}/footbag.db" ]]; then
     db_baseline="unread"
   fi
   [[ -n "$db_baseline" ]] || db_baseline="none"
-  if ! db_admins="$(sqlite3 -readonly "$db_file" "SELECT COUNT(*) FROM members_active WHERE is_admin = 1 AND is_deceased = 0;" 2>&1)" \
+  if ! db_admins="$(sqlite3 -readonly "$db_file" "SELECT COUNT(*) FROM members_active WHERE is_admin = 1 AND is_deceased = 0 AND restricted_at IS NULL AND email_verified_at IS NOT NULL;" 2>&1)" \
      || [[ ! "$db_admins" =~ ^[0-9]+$ ]]; then
     crr_warn "sqlite3 could not count the administrators in ${db_dir}/footbag.db: $(tail -n 1 <<< "$db_admins")"
     db_admins="unread"

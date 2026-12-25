@@ -420,23 +420,47 @@ describe('processSendQueue', () => {
     expect(row.provider_message_id).toBeNull();
   });
 
-  it('scrubs body_text to NULL after successful send (no token persistence in DB backups)', async () => {
+  // Defect caught: a usable sign-in link stays in the database and its backups
+  // after the message carrying it was sent.
+  it('clears the text of a message carrying a live sign-in link when it is sent', async () => {
     const stub = createStubSesAdapter();
     const svc = createCommunicationService(stub);
-    const { id } = callOne(svc, {
-      recipientEmail: 'scrub@example.com',
-      recipientMemberId: RECIPIENT_ID,
-      subject: 'Reset link',
-      bodyText: 'Visit https://example.com/password/reset?t=raw-token-abc-123 to continue.',
-    });
-    // Pre-send: body_text intact for the worker to read.
-    expect(readRow(id).body_text).toContain('raw-token-abc-123');
-    await svc.processSendQueue();
-    const row = readRow(id);
-    expect(row.status).toBe('sent');
-    expect(row.body_text).toBeNull();
-    // Subject is preserved (no token in subject by design).
-    expect(row.subject).toBe('Reset link');
+    for (const templateKey of ['account_verify', 'address_recovery', 'password_reset_request']) {
+      const { id } = callOne(svc, {
+        recipientEmail: 'scrub@example.com',
+        recipientMemberId: RECIPIENT_ID,
+        subject: 'Your link',
+        bodyText: 'Visit https://example.com/x?t=raw-token-abc-123 to continue.',
+        templateKey,
+      });
+      // Pre-send: body_text intact for the worker to read.
+      expect(readRow(id).body_text, templateKey).toContain('raw-token-abc-123');
+      await svc.processSendQueue();
+      const row = readRow(id);
+      expect(row.status, templateKey).toBe('sent');
+      expect(row.body_text, templateKey).toBeNull();
+      // Subject is preserved (no token in subject by design).
+      expect(row.subject, templateKey).toBe('Your link');
+    }
+  });
+
+  // Defect caught: an administrator helping a member cannot read what the
+  // member was sent, because sending threw the text away. A message written by
+  // hand has no template key, which a comparison with NULL would mishandle.
+  it('keeps the text of every other message when it is sent, with or without a template', async () => {
+    const stub = createStubSesAdapter();
+    const svc = createCommunicationService(stub);
+    for (const templateKey of ['vouch_confirmation', null]) {
+      const bodyText = `The text for ${templateKey ?? 'a message written by hand'}.`;
+      const { id } = callOne(svc, {
+        recipientEmail: 'kept@example.com', recipientMemberId: RECIPIENT_ID,
+        subject: 'Kept', bodyText, templateKey,
+      });
+      await svc.processSendQueue();
+      const row = readRow(id);
+      expect(row.status, String(templateKey)).toBe('sent');
+      expect(row.body_text, String(templateKey)).toBe(bodyText);
+    }
   });
 
   it('parks a crash-stranded sending row for manual review (its outcome is unknowable)', async () => {
@@ -563,12 +587,10 @@ describe('processSendQueue', () => {
     const row = readRow(id!);
     expect(row.status).toBe('dead_letter');
     expect(row.retry_count).toBe(12);
-    // Dead-letter scrubs the body, exactly as a successful send does. A
-    // rendered body can hold a live reset or verification token, and this
-    // ending has no resend behind it: nothing in the platform re-sends a
-    // dead-lettered row, so keeping the body only keeps the token. The
-    // manual-review endings are the ones that keep theirs, because an
-    // operator reads those to decide whether to resend.
+    // Dead-letter clears every body, unlike a send, which clears only one
+    // holding a live sign-in link: this message reached nobody, and nothing
+    // in the platform re-sends it. The manual-review endings keep theirs,
+    // because those messages may have been delivered.
     expect(row.body_text).toBeNull();
   });
 

@@ -1,0 +1,7 @@
+{
+  "templateKey": "admin_added_by_recovery",
+  "subjectTemplate": "An IFPA administrator was added by recovery",
+  "bodyTemplate": "A System Administrator used the recovery procedure to give a member the IFPA platform administrator role. Your own role has not changed.\n\nThe Admin Roles page lists every administrator. If you did not expect this, contact the System Administrator.",
+  "piiClassification": "internal",
+  "isEnabled": true
+}

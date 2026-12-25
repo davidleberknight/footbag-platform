@@ -1383,11 +1383,11 @@ Impact:
 
 Decision:
 
-The administrator role on `members.is_admin` is granted through two paths: the steady-state in-app path (`A_Manage_Admin_Role`) and an out-of-band bootstrap path used only at platform inception or after total admin loss. Both paths produce identical per-row DB write and audit shape; they differ in actor identity, source of the target identity, and the environment-specific mechanism that expresses operator intent for the bootstrap path.
+The administrator role on `members.is_admin` is granted through two paths: the steady-state in-app path (`A_Manage_Admin_Role`) and an out-of-band bootstrap path used only at platform inception or when no usable admin remains. Both paths produce identical per-row DB write and audit shape; they differ in actor identity, source of the target identity, and the environment-specific mechanism that expresses operator intent for the bootstrap path.
 
 Rationale:
 
-- The steady-state path is the lifetime path: an admin selects a member, supplies a reason, and the system writes `is_admin=1`, the role's Tier 2 invariant where the target holds less, and an `audit_entries` row with `actor_type='admin'` recording the tier movement.
+- The steady-state path is the lifetime path: an admin selects a member, may give a reason, and the system writes `is_admin=1`, the role's Tier 2 invariant where the target holds less, and an `audit_entries` row with `actor_type='admin'` recording the tier movement.
 
 - The bootstrap path covers the chicken-and-egg case: no app UI can produce the initial admins because no admin can authorize them. The grant therefore crosses the role boundary set in the "Role and boundary matrix" section of DEVOPS_GUIDE.md (private GitHub repo): a System Administrator with host or AWS-console access acts on behalf of the system to provision initial Application Administrators.
 
@@ -1397,15 +1397,15 @@ Rationale:
 
 Requirements:
 
-- Two grant paths exist: in-app `A_Manage_Admin_Role` (steady state) and out-of-band bootstrap (initial admins only). No third path.
+- Two grant paths exist: in-app `A_Manage_Admin_Role` (steady state) and out-of-band bootstrap (the first admin, and recovery when no usable admin remains). No third path.
 
 - Both paths write, in one transaction, `is_admin=1`, an `audit_entries` row, the `admin-alerts` subscription, and, where the target holds less than Tier 2, a `member_tier_grants` row establishing the role's Tier 2 invariant; a target already at Tier 2 or Tier 3 keeps the tier they hold. One rule and one implementation serve every grant path, so no path turns away a grant it would then have to enable by hand through a tier override. Bootstrap uses `actor_type='system'` for both the admin flag and the tier grant, with the mechanism-specific action_type described above; steady-state uses `actor_type='admin'`.
 
 - Dev and staging bootstrap is an email allowlist matched at registration time. Source: an operator-local file in the maintainers' private operations checkout, reached through the canonical repo-root symlink because it carries maintainer email addresses, parsed by the deploy pipeline into the `FOOTBAG_DEV_INITIAL_ADMIN_EMAILS` env var written to `/srv/footbag/env` on the target host. A deploy from a machine without that checkout leaves the host's value as it is. The env-config layer fails fast at boot if the var is set on a production host, and the deploy pipeline refuses to write the value to a production host. The runtime mechanism lives in `src/dev-bootstrap/runtime.ts`.
 
-- Production bootstrap is a single-shot SSM-stored claim token. Source: `/footbag/production/app/bootstrap/admin_token` as a SecureString parameter, generated and stored by a System Administrator during initial provisioning. A logged-in member submits the token at `/admin/bootstrap-claim`; the endpoint reads the SSM value via `SecretsAdapter`, performs constant-time comparison, writes the `is_admin=1` plus Tier 2 grant plus audit row atomically, then deletes the SSM parameter as cleanup. The in-database invariant closes the bootstrap, not the deletion: the grant fires only while no admin exists, so a later claim changes no rows, grants nothing and leaves the token in place for the operator. A second claim attempt returns the same response shape regardless of token validity.
+- Production bootstrap is a single-shot SSM-stored claim token. Source: `/footbag/production/app/bootstrap/admin_token` as a SecureString parameter, generated and stored by a System Administrator at initial provisioning or for a recovery, together with the one member who may claim it, the reason and a 24-hour expiry. That member, logged in, submits the token at `/admin/bootstrap-claim`; the endpoint reads the SSM value via `SecretsAdapter`, performs constant-time comparison, writes the `is_admin=1` plus Tier 2 grant plus audit row atomically, then deletes the SSM parameter as cleanup. The named member and the expiry close the bootstrap even if the deletion fails: only that member can use the token, and only for 24 hours. The grant does not depend on there being no admin, because an admin who can no longer serve still holds the role, and that is when recovery is needed. A refused claim grants nothing and leaves the token for the operator. A second claim attempt returns the same response shape regardless of token validity.
 
-- Revocation is steady-state only via `A_Manage_Admin_Role`. There is no bootstrap revocation path.
+- Revocation is steady-state only via `A_Manage_Admin_Role`. There is no bootstrap revocation path: recovery only adds an admin, so a mistaken recovery removes nobody and a failed one leaves the site as it was.
 
 - The bootstrap mechanism's input is operator-supplied at runtime and is never committed to the repository. Canonical docs, plans, code, and tests refer to the input by role only.
 
@@ -1413,19 +1413,19 @@ Requirements:
 
 Trade-offs:
 
-- Total admin loss requires SysAdmin re-bootstrap rather than self-service recovery. Acceptable because total admin loss is a recovery scenario and the audit-row mitigation is identical to inception.
+- Losing every usable admin requires SysAdmin re-bootstrap rather than self-service recovery. Acceptable because it is a recovery scenario and the audit-row mitigation is identical to inception.
 
 - Environment-isolated bootstrap mechanisms cost one additional code surface (SSM-token claim endpoint) compared to a single shared mechanism. Acceptable because the alternative is sharing a privileged env-var allowlist across dev/staging/production, where an operator typo or workstation-file leak could land an unintended admin on production.
 
 Impact:
 
-- `A_Manage_Admin_Role` (US §6.6) covers the steady-state grant flow and is enforced in the app.
+- `A_Manage_Admin_Role` (US §7.6) covers the steady-state grant flow and is enforced in the app.
 
 - Dev/staging bootstrap mechanism is operator-facing; the workstation file and deploy-pipeline plumbing are documented in AWS_OPERATIONS.md (private GitHub repo).
 
 - Production bootstrap mechanism is operator-facing; the SSM-token provisioning and claim flow are documented in DEVOPS_GUIDE.md (private GitHub repo).
 
-- The bootstrap grant satisfies the "could be done also by a System Administrator (a developer role not a user role)" clause in US §6.
+- The bootstrap grant satisfies the "could be done also by a System Administrator (a developer role not a user role)" clause in US §7.
 
 ## 2.10 Member Name Model
 
@@ -1539,7 +1539,7 @@ An administrator path matters most where one of six things is true:
 - A dispute between members needs a neutral decision. A report sets a reporter against an uploader, and an identity claim sets two members against one record.
 - The platform itself left the row wrong. That is repair rather than correction, and it touches no member-generated data.
 
-Every administrative write onto somebody else's record carries an audit row recording each changed field's value before and after, the administrator's identity, and the timestamp, and a mandatory reason wherever the act has more than one possible motive. The reason exists to make the write reviewable, so an act with exactly one motive collects none: marking a member deceased is the case, where a required note about a named person's death would be stored where no erasure path can reach it and read back nowhere. An act whose motive a reviewer could not otherwise guess always collects one.
+Every administrative write onto somebody else's record carries an audit row recording each changed field's value before and after, the administrator's identity, and the timestamp. A reason is optional, at the administrator's discretion, and mandatory in three cases only. The first is an act that takes something from a person or refuses them something, where the notice to them carries the reason so they can put it right or contest it. The second is a serious act whose reason is the only record of why it was done: replacing a login email, taking a claimed record off an account, taking away a lifetime honor or the administrator role, correcting a competition result, or changing dues. The third is a board discipline decision, because the bylaws require the member to be given the reasons. Marking a member deceased collects no reason at all, because a note about a named person's death would be stored where no erasure path can reach it and read back nowhere.
 
 Two limits on administrative action are specified in the administrative stories, each of which names the decisions and fields it covers: no administrator decides a case they are the subject of, and a member's own words are removed or redacted, never rewritten under their name. A small administrative team makes the first more necessary rather than less, because the alternative is a privileged role with no check on it at all.
 
@@ -3253,7 +3253,7 @@ Trade-offs:
 
 - Two sending streams mean two reputations to watch rather than one, and a deliverability question now starts with which stream the message rode.
 
-- Transport security to the receiving server is opportunistic, not required. Both configuration sets leave the SES TLS policy at its default, so SES negotiates STARTTLS where the receiving server offers it and delivers in the clear where it does not. Requiring it was considered and declined: a required policy bounces mail to any member whose provider cannot negotiate TLS, and the transactional stream is the one carrying password-reset, email-verification and data-export links, so the failure mode is a member locked out of their own account and unable to request another link. Against a general membership on whatever mail providers they happen to use, that is both likelier and worse than the interception it would prevent.
+- Transport security to the receiving server is opportunistic, not required. Both configuration sets leave the SES TLS policy at its default, so SES negotiates STARTTLS where the receiving server offers it and delivers in the clear where it does not. Requiring it was considered and declined: a required policy bounces mail to any member whose provider cannot negotiate TLS, and the transactional stream is the one carrying password-reset and email-verification links, so the failure mode is a member locked out of their own account and unable to request another link. Against a general membership on whatever mail providers they happen to use, that is both likelier and worse than the interception it would prevent.
 - Email delivery is not instantaneous; there can be a delay due to polling and retries.
 
 - No advanced email marketing features like A/B testing, detailed open/click tracking, or sophisticated segmentation.
@@ -3274,7 +3274,7 @@ Impact:
 
 - Email templates are logic-less plain text stored in the database (`email_templates`), one template per distinct message: a template carries `{token}` merge fields but no conditional syntax, and an email type whose wording genuinely branches (a payment receipt's succeeded and failed forms, a join and a leave notice) is registered as separate variant template keys, with code selecting the key and computing every merge value. A template's existence, merge fields, and send site are code; only its wording, enabled flag, and PII classification are administrator-editable (`A_Manage_Email_Templates`). Template content follows the Curator Content Source of Truth model: committed JSON sidecars under `/curated/email_templates/` seed `email_templates` before go-live, and the persistent production database is the sole source after.
 
-- Each registered template carries a PII classification, a property of the template rather than of the individual message, that bounds how much of a sent message an admin may view (tiers in `A_Manage_Email_Templates`). A restricted, token-bearing body is never shown, because its `body_text` holds a live credential token until the post-send scrub.
+- Each registered template carries a PII classification, a property of the template rather than of the individual message, that records how private its content is. An administrator may read a sent message as the recipient received it, and each opening is audit-logged (`A_View_System_Health`). A token-bearing body is never shown, because it holds a live credential token; its template is shown with example data instead.
 
 - Every outbound message, single or bulk, is enqueued through one path that takes an **audience**: one address, one member, a mailing list, or an event's confirmed participants, and in v2 a group's roster. The path resolves the audience to recipients and writes one outbox row each. Everything that must hold for every message is applied there and only there: the mailbox suppression gate, the verified-and-deliverable filter, the stream, the broadcast archive row, and the unsubscribe headers. The audience is a value rather than a row or a method per shape, so a further audience later is one more resolver behind the same contract, and no second send mechanism exists to drift from the first.
 
@@ -3296,7 +3296,7 @@ Impact:
 
 - Bounce and complaint notifications update MailingListSubscription records (status, bounce/complaint fields) and any global member email status as needed, and the projection in Member.subscriptions is updated accordingly so future sends skip problematic addresses. One-to-one mail honors the same fact at the outbox enqueue: a best-effort send whose target address is a member's current notification mailbox with a non-ok email status is suppressed, so a bounced or complained mailbox never receives routine mail again. Strict security sends (password reset, verification, account-change confirmations, and the account-exists and barred-registration notices) bypass the suppression gate: they are rare, each answers an act on the account's own address, and refusing them would either strand the member or let an anti-enumeration surface answer differently for a bounced address. The bypass costs no sending reputation: the provider's account-level suppression list drops a send to a listed address without counting it toward the bounce or complaint rate. SES bounce and complaint notifications are published to an SNS topic and read from an SQS queue that the background worker polls; the platform exposes no endpoint for them. The read is authorized by the host's runtime IAM role, so the feed carries no shared secret and nothing about it reaches a proxy log. The worker rejects any message whose publishing topic is not the one configured for the feed, which is what remains worth asserting once the transport itself is authenticated: it establishes that the message belongs to this feed rather than to another subscription onto the same queue. A message the platform fails to record is left on the queue and delivered again; the queue's own dead-letter policy is what stops one the platform can never handle from blocking the rest, and the dead-letter queue is alarmed, because a notification sitting there is one that never reached the member's record. A queue rather than a pushed endpoint because an undelivered push is discarded once its retry window closes, and the notification most worth having is the one that arrived while the platform was down.
 
-- Bounce state transitions: hard bounces (SES permanent-failure type) mark the member's address `bounced` and pause every list the member was subscribed to, so nothing but strict mail is sent to it. Soft bounces (SES transient-failure type) are ignored: they self-heal, and the provider's own account-level suppression list already stops sending to an address that keeps failing, so the platform keeps no per-address soft-bounce count. Complaints mark the address and pause all lists immediately, except a `not-spam` feedback type, which reports the opposite and is ignored. Neither mark is permanent, and neither shuts off the account. The way back is always the member's own act on their own address: a bounced member asks to resume mail from their email-preferences screen and opens a verification link sent to the same address and confirms on the page it opens, which clears the bounce and turns back on the lists it paused; a member who reported spam turns a mailing back on, which withdraws the report and resumes that list alone, every other paused list waiting for its own choice. The provider's account-level suppression list drops every send to a listed address, strict mail included, so each of these acts first takes that one address off the provider's list through the runtime role's single lift permission; a provider failure there changes nothing on the platform side. The `suppressed` state is reserved for an explicit administrator block, written by neither the feedback path nor any member action and lifted by no member action.
+- Bounce state transitions: hard bounces (SES permanent-failure type) mark the member's address `bounced` and pause every list the member was subscribed to, so nothing but strict mail is sent to it. Soft bounces (SES transient-failure type) are ignored: they self-heal, and the provider's own account-level suppression list already stops sending to an address that keeps failing, so the platform keeps no per-address soft-bounce count. Complaints mark the address and pause all lists immediately, except a `not-spam` feedback type, which reports the opposite and is ignored. Neither mark is permanent, and neither shuts off the account. The way back is always the member's own act on their own address: a bounced member asks to resume mail from their email-preferences screen and opens a verification link sent to the same address, which clears the bounce and turns back on the lists it paused; a member who reported spam turns a mailing back on, which withdraws the report and resumes that list alone, every other paused list waiting for its own choice. The provider's account-level suppression list drops every send to a listed address, strict mail included, so each of these acts first takes that one address off the provider's list through the runtime role's single lift permission; a provider failure there changes nothing on the platform side. A member who cannot log in cannot ask, so an administrator may lift the provider's block and send them the ordinary password reset link; the mark stays until the member completes the reset, which clears a bounce, or withdraws the spam report. The `suppressed` state is reserved for an explicit administrator block, written by neither the feedback path nor any member action and lifted by no member action.
 
 - Bounce and complaint idempotency: inbound SNS messages carry a `messageId`; the feed handler claims processed `messageId` values in a `ses_events` table with `messageId` as primary key, inside the same transaction as the status write. A redelivery leaves the record exactly as it stands. This is not an optimisation: the queue promises at-least-once delivery, so the same notification arriving twice is ordinary rather than exceptional. Parallel to the `stripe_events` idempotency in §6.1. The same row records the provider's identifier for the original message and the outbox row it resolved to, which is what lets a bounce name the send that produced it; resolving to nothing is ordinary, because the per-recipient outbox copy ages out on the outbox retention window while the notification record keeps the identifier after it.
 
@@ -3309,9 +3309,9 @@ Impact:
 
 - Email records are inserted into the outbox table within the same transaction as the business operation that triggers the email. This guarantees that if the transaction commits, the email is queued; if the transaction rolls back, neither the event nor the email record exists.
 
-- Outbox body scrub (APP-019): security-sensitive emails (account verification, password reset, voting receipt tokens) carry single-use tokens in the body text. After successful send, the worker MUST set `outbox_emails.body_text = NULL` so the raw token does not persist in the live DB or in DB backups beyond the moment of delivery. The schema column is nullable specifically to support this scrub. Subject lines never contain tokens by design, so they are preserved.
+- Outbox body scrub (APP-019): security-sensitive emails (account verification, password reset, bounced-address recovery, voting receipt tokens) carry single-use tokens in the body text. After successful send of one of these, the worker MUST set `outbox_emails.body_text = NULL` so the raw token does not persist in the live DB or in DB backups beyond the moment of delivery. The schema column is nullable specifically to support this scrub. Subject lines never contain tokens by design, so they are preserved. Every other delivered message keeps its body until its row is deleted under `outbox_retention_days` or the recipient's account is erased, so an administrator can read what the member received.
 
-- Link policy (anti-phishing): notification emails carry no clickable links in their body. They name the action and give precise log-in-and-navigate instructions, so members are never trained to click links arriving in mail. A body link appears only in an email-verification flow, where the link itself is the proof of mailbox control (account verification and password reset); the verification link verifies when opened, and the password-reset link opens the form whose button performs the reset (Every GET Is Read-only). The one-click unsubscribe URL is not a body link: it lives in the `List-Unsubscribe` headers, which the mail client renders as its own control, so the reader is never taught to click a link in the message. Relationship and nudge emails such as co-leader invitations and the admin contact-members prompt route the recipient to the standing on-site affordance by instruction, never by embedded link.
+- Link policy (anti-phishing): the platform's email teaches members good practice, because phishing is so common. No email the platform writes contains a link to anywhere outside footbag.org. Ordinary member mail carries no link: it names the action and gives precise log-in-and-navigate instructions. Mail to organizers about their event, mail to administrators and the Treasurer about work they owe, and the notice that a member's announcement was approved, may link to the page on footbag.org; beside the link it says in plain English that the reader need not click it: if worried about security, they can log in to footbag.org and go to the page, and it explains how to get there. A link without those instructions appears only in an email-verification flow, where the link itself is the proof of mailbox control (account verification, password reset and bounced-address recovery); the verification link verifies when opened, and the password-reset link opens the form whose button performs the reset (Every GET Is Read-only). The one-click unsubscribe URL is not a body link: it lives in the `List-Unsubscribe` headers, which the mail client renders as its own control, so the reader is never taught to click a link in the message. Relationship and nudge emails such as co-leader invitations and the admin contact-members prompt route the recipient to the standing on-site affordance by instruction, never by embedded link.
 
 ## 5.5 Canonical Email Addresses
 
@@ -3392,10 +3392,11 @@ Rationale:
   traffic against the production domain's sender reputation, since the
   environments share one AWS account and one sender identity. The
   in-page card avoids that entirely.
-- The §5.4 outbox_emails.body_text scrub stays immediate and mandatory
-  in all environments. Dev and staging previews read from the in-
-  memory StubSesAdapter buffer, not from outbox_emails, preserving
-  the body-scrub contract via the in-memory adapter pattern.
+- The §5.4 scrub of a token-bearing outbox_emails.body_text stays
+  immediate and mandatory in all environments. Dev and staging
+  previews read from the in-memory StubSesAdapter buffer, not from
+  outbox_emails, preserving the body-scrub contract via the in-memory
+  adapter pattern.
 - Stub on staging keeps deliverability testing out of the application
   path. Real-email deliverability is reserved for single-purpose
   tools (mail-tester.com, GlockApps, Litmus) against a canonical
@@ -3448,7 +3449,7 @@ Impact:
   fails boot.
 - The in-page preview card on email-gated landing pages serves as
   the captured-email surface for dev, staging, and dark production.
-- Future link-bearing email categories (Stripe payment receipts,
+- Future email categories (payment receipts,
   event registration confirmations, donation acknowledgements)
   inherit the card on dev and staging at zero plumbing cost.
 
@@ -3567,7 +3568,7 @@ Requirements:
 
 - A dark payment side carries its own generated stub webhook signing secret, as staging does, so the committed stub constant never signs a reachable endpoint.
 
-- The simulated-email card follows the stub adapter, so a dark production renders it after registration, for the address that browser just registered. A dark production never renders it on the forgot-password or verification-resend pages, because there the address is only what a visitor typed, not one they have shown they control. A dark production drains its outbox into the stub exactly as staging does, so a sent row keeps its recipient, subject and status but not its body, which every send clears. A notification with no host page is therefore seen while dark only as that outbox row: the production image strips the dev testkit, so the catch-all dev outbox viewer exists only below production.
+- The simulated-email card follows the stub adapter, so a dark production renders it after registration, for the address that browser just registered. A dark production never renders it on the forgot-password or verification-resend pages, because there the address is only what a visitor typed, not one they have shown they control. A dark production drains its outbox into the stub exactly as staging does, so a sent row keeps its recipient, subject, status and body, except a body carrying a live token, which the send clears. A notification with no host page is therefore seen while dark only as that outbox row: the production image strips the dev testkit, so the catch-all dev outbox viewer exists only below production.
 
 Trade-offs:
 
@@ -3778,7 +3779,7 @@ Impact:
 
 Decision:
 
-Stripe handles all credit card processing with separate Live/Test API keys per environment. IFPA acts as intermediary: platform collects event registration payments, holds funds, distributes to organizers post-event. No Stripe Connect automated payouts.
+Stripe handles all credit card processing with separate Live/Test API keys per environment. IFPA acts as intermediary: platform collects event registration payments, holds funds, distributes to organizers post-event, or earlier by arrangement with the IFPA Treasurer. No Stripe Connect automated payouts.
 
 Rationale:
 

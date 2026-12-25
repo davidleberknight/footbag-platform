@@ -76,6 +76,8 @@
  *     administrator who organizes the event cannot decide it. A Board-awarded
  *     World Championships is sanctioned by an administrator recording the
  *     Board's decision on the draft, with no request.
+ *   - A sanction or results exception decision reports whether at least one
+ *     organizer's email was queued; its repeat reads that from the outbox.
  *   - Every competition category of a sanctioned event offers a Women's and an
  *     Intermediate division, as IFPA's sanctioning guidelines require. The rule
  *     is checked when the request is submitted, when it is approved and when a
@@ -381,7 +383,7 @@ import type { DatedItemView } from '../types/datedItem';
 import { CURRENT_SPORTS, sportLabel, sportOptions } from './sportCategories';
 import { medalClass } from './playerShaping';
 import { COUNTRY_CHOICE_MESSAGE } from './memberLocationRules';
-import { emailService } from './emailService';
+import { actNoticeQueued, emailService } from './emailService';
 import { eventItemText, newsService } from './newsService';
 import { locationPickers, memberService } from './memberService';
 import {
@@ -1192,10 +1194,11 @@ export type SanctionSubmitResult =
   /** The request is already in, or the event is already sanctioned. */
   | { branch: 'already_held'; text: string };
 
+/** `memberNotified`: whether the decision queued an email to at least one organizer. */
 export type SanctionDecisionResult =
-  | { status: 'approved' | 'rejected' }
-  /** This administrator's own decision, submitted again. */
-  | { status: 'own_repeat' }
+  | { status: 'approved' | 'rejected'; memberNotified: boolean }
+  /** This administrator's own decision, submitted again: what the first submit left. */
+  | { status: 'own_repeat'; memberNotified: boolean }
   /** Another decision already settled it. */
   | { status: 'already_held' };
 
@@ -1206,10 +1209,11 @@ export interface ResultsExceptionEvidence {
   facts: Array<{ label: string; value: string }>;
 }
 
+/** `memberNotified`: whether the decision queued an email to at least one organizer. */
 export type ResultsExceptionDecisionResult =
-  | { status: 'granted' | 'declined' }
-  /** This administrator's own decision, submitted again. */
-  | { status: 'own_repeat' }
+  | { status: 'granted' | 'declined'; memberNotified: boolean }
+  /** This administrator's own decision, submitted again: what the first submit left. */
+  | { status: 'own_repeat'; memberNotified: boolean }
   /** Another decision already settled it. */
   | { status: 'already_held' };
 
@@ -2425,7 +2429,7 @@ const SANCTION_GUIDELINES_PATH = '/ifpa/sanctioning-guidelines';
 const SANCTION_LONG_TEXT_MAX = 2000;
 const SANCTION_SHORT_TEXT_MAX = 500;
 const SANCTION_DECISION_TEXT_MAX = 500;
-const SANCTION_TIER_NOTE = 'Requesting sanction takes Tier 2 (IFPA Organizer Member) or Tier 3 (IFPA Director).';
+const SANCTION_TIER_NOTE = `Requesting sanction takes ${TIER_NAMES.tier2} or ${TIER_NAMES.tier3}.`;
 const SANCTION_SELF_DECIDE =
   'You organize this event, so you cannot decide its sanction request. Another administrator must decide.';
 const SANCTION_TIER_LAPSED =
@@ -4144,7 +4148,7 @@ export class EventService {
       content: {
         freeHref: '/events/create/free',
         sanctionedHref: maySanction ? '/events/create/sanctioned' : null,
-        sanctionedTierNote: maySanction ? null : 'A sanctioned event takes Tier 2 (IFPA Organizer Member) or Tier 3 (IFPA Director).',
+        sanctionedTierNote: maySanction ? null : `A sanctioned event takes ${TIER_NAMES.tier2} or ${TIER_NAMES.tier3}.`,
         guidelinesHref: SANCTION_GUIDELINES_PATH,
       },
     };
@@ -4189,7 +4193,7 @@ export class EventService {
    */
   createEvent(actorMemberId: string, submitted: EventFormValues): CreateEventResult {
     if (!hasTier1Benefits(actorMemberId)) {
-      throw new ForbiddenError('Creating an event is a Tier 1 (IFPA Member) benefit.');
+      throw new ForbiddenError(`Creating an event is a ${TIER_NAMES.tier1} benefit.`);
     }
     // The free form asks only the basics: a free event is never a Worlds, and
     // its registration options are set later on the manage page.
@@ -4202,7 +4206,7 @@ export class EventService {
     if (values.eventType !== 'free' && values.eventType !== 'sanctioned') {
       fieldErrors.event_type = 'Choose a free event or a sanctioned event.';
     } else if (isSanctioned && !isTier2Plus(actorMemberId)) {
-      fieldErrors.event_type = 'A sanctioned event, and any registration fee, takes Tier 2 (IFPA Organizer Member) or Tier 3 (IFPA Director).';
+      fieldErrors.event_type = `A sanctioned event, and any registration fee, takes ${TIER_NAMES.tier2} or ${TIER_NAMES.tier3}.`;
     }
     const details = readEventDetails(values, isSanctioned, fieldErrors);
 
@@ -5109,10 +5113,21 @@ export class EventService {
     const found = item.reason_text ? this.loadResultsException(item.reason_text) : null;
     if (!found) throw new NotFoundError('That queue item is no longer open.');
     const { exception, event, divisionName: division } = found;
+    const actionType = status === 'granted' ? 'event.results_exception_granted' : 'event.results_exception_declined';
     if (exception.status !== 'requested') {
       const own = exception.status === status && exception.decided_by_member_id === adminMemberId
         && (exception.decline_reason ?? null) === declineReason;
-      return { status: own ? 'own_repeat' : 'already_held' };
+      if (!own) return { status: 'already_held' };
+      // The decision is found by its request, since the event may have others.
+      // A decided request is never decided again, so the act is passed as its
+      // own reversing action.
+      const act = findStandingOwnAct(
+        adminMemberId, actionType, actionType, 'event', event.id, { metadataKey: 'exception_id', id: exception.id },
+      );
+      return {
+        status: 'own_repeat',
+        memberNotified: act !== null && actNoticeQueued('event_results_exception_decision', act.id),
+      };
     }
     enforceWorkQueueResolveLimit(adminMemberId);
     // An administrator who organizes the event would be deciding their own request.
@@ -5120,7 +5135,7 @@ export class EventService {
       throw new ValidationError(RESULTS_EXCEPTION_SELF_DECIDE);
     }
     const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string }>;
-    const actionType = status === 'granted' ? 'event.results_exception_granted' : 'event.results_exception_declined';
+    let memberNotified = false;
     transaction(() => {
       const now = new Date().toISOString();
       if (eventResultsExceptions.decide.run(status, now, adminMemberId, declineReason, now, adminMemberId, exception.id).changes !== 1) {
@@ -5138,15 +5153,16 @@ export class EventService {
         metadata: { exception_id: exception.id, discipline_id: exception.discipline_id, work_queue_item_id: item.id },
       });
       for (const o of organizers) {
-        emailService.sendActNotice({
+        const sent = emailService.sendActNotice({
           template: 'event_results_exception_decision',
           params: { eventTitle: event.title, division, reason: declineReason ?? '', isGranted: status === 'granted' },
           memberId: o.member_id,
           actId: auditId,
         });
+        if (sent) memberNotified = true;
       }
     });
-    return { status };
+    return { status, memberNotified };
   }
 
   /**
@@ -5323,10 +5339,13 @@ export class EventService {
       throw new ValidationError(`This request can't be approved: the event no longer offers ${gaps.join('; ')}. Reject it with that reason, or ask the organizers to add them.`);
     }
 
+    let memberNotified = false;
     transaction(() => {
-      this.grantSanctionInTx(event, input.adminMemberId, note || null, 'event.sanction_approved', item.id);
+      memberNotified = this.grantSanctionInTx(
+        event, input.adminMemberId, note || null, 'event.sanction_approved', item.id,
+      );
     });
-    return { status: 'approved' };
+    return { status: 'approved', memberNotified };
   }
 
   /**
@@ -5345,6 +5364,7 @@ export class EventService {
     }
     const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string }>;
     const base = `/events/${encodeURIComponent(event.tag_normalized.slice(1))}`;
+    let memberNotified = false;
     transaction(() => {
       const now = new Date().toISOString();
       if (eventWrites.rejectSanction.run(
@@ -5363,7 +5383,7 @@ export class EventService {
         metadata: { work_queue_item_id: item.id },
       });
       for (const o of organizers) {
-        emailService.sendActNotice({
+        const sent = emailService.sendActNotice({
           template: 'event_sanction_rejected',
           params: {
             eventTitle: event.title,
@@ -5373,9 +5393,10 @@ export class EventService {
           memberId: o.member_id,
           actId: auditId,
         });
+        if (sent) memberNotified = true;
       }
     });
-    return { status: 'rejected' };
+    return { status: 'rejected', memberNotified };
   }
 
   /**
@@ -5463,7 +5484,7 @@ export class EventService {
       { label: 'Dates', value: eventDatesPhrase(event.start_date, event.end_date) },
       { label: 'Location', value: [event.city, event.region, event.country].filter((p) => p).join(', ') },
       { label: 'Requested by', value: submitterName },
-      { label: 'Requester holds Tier 2 (IFPA Organizer Member) or Tier 3 (IFPA Director)', value: submitter && isTier2Plus(submitter) ? 'Yes' : 'No' },
+      { label: `Requester holds ${TIER_NAMES.tier2} or ${TIER_NAMES.tier3}`, value: submitter && isTier2Plus(submitter) ? 'Yes' : 'No' },
       { label: 'Competitor fee', value: money(event.competitor_fee_cents, event.currency) },
       { label: 'Spectator fee', value: money(event.attendee_fee_cents, event.currency) },
       { label: 'Fee justification', value: event.sanction_justification ?? 'None given' },
@@ -5526,11 +5547,12 @@ export class EventService {
 
   // The decision every grant shares, approved request or Board award: the event
   // is sanctioned and opens, the queue item (if any) resolves, the act is
-  // audited, and every organizer is emailed.
+  // audited, and every organizer is emailed. Returns whether an email to at
+  // least one of them was queued.
   private grantSanctionInTx(
     event: EventRow, adminMemberId: string, reason: string | null,
     actionType: 'event.sanction_approved' | 'event.sanction_awarded', queueItemId: string | null,
-  ): void {
+  ): boolean {
     const now = new Date().toISOString();
     const paymentEnabled = hasFees(event) ? 1 : 0;
     if (eventWrites.grantSanction.run(
@@ -5560,14 +5582,17 @@ export class EventService {
       nowIso: now,
     });
     const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string }>;
+    let memberNotified = false;
     for (const o of organizers) {
-      emailService.sendActNotice({
+      const sent = emailService.sendActNotice({
         template: 'event_sanctioned',
         params: { eventTitle: event.title, guidelinesUrl: absoluteUrl(SANCTION_GUIDELINES_PATH), note: reason },
         memberId: o.member_id,
         actId: auditId,
       });
+      if (sent) memberNotified = true;
     }
+    return memberNotified;
   }
 
   // The review item and the event it names. Anything else is not found: no
@@ -5594,7 +5619,9 @@ export class EventService {
     if (event.sanction_status === 'pending') return null;
     const own = findStandingOwnAct(adminMemberId, actionType, 'event.sanction_requested', 'event', event.id);
     const sameText = (event.sanction_decision_reason ?? '') === text;
-    return own && sameText ? { status: 'own_repeat' } : { status: 'already_held' };
+    if (!own || !sameText) return { status: 'already_held' };
+    const template = actionType === 'event.sanction_approved' ? 'event_sanctioned' : 'event_sanction_rejected';
+    return { status: 'own_repeat', memberNotified: actNoticeQueued(template, own.id) };
   }
 
   // Why an event has no request to make, or null while it can make one.

@@ -26,16 +26,28 @@
  * Required patterns:
  *   - An administrator cannot act on their own account, another
  *     administrator, the platform's own account, or a deleted account.
+ *   - Restricting, lifting and recording a decision each re-read that their
+ *     actor is an administrator.
+ *   - The decision's notice says what the decision did to the restriction and
+ *     no more: that it was lifted only when this decision lifted one, and that
+ *     the member cannot sign in only when a suspension runs now.
  *   - A restriction is protective and changes nothing else: no tier, no
  *     cancellation, no public content.
  *   - A board suspension's restriction is the board's final decision, so an
- *     administrator cannot lift it; it lifts on its end date.
+ *     administrator cannot lift it; it lifts on its end date. Nor can they lift
+ *     an expelled member's, whose deletion the storage refused; recording the
+ *     same decision again finishes it.
  *   - The decision's audit row names neither the login address nor who
  *     decided, which may be a person, and carries neither the reasons the
  *     notice gave nor the member's response; all stay on the decision row.
  *   - Each act's writes, audit row and notice are one transaction.
- *   - A resubmitted decision identical to the member's latest is a repeat: it
- *     writes no second row and carries on from where the first stopped.
+ *   - A resubmitted decision identical to any on the member's file is a repeat:
+ *     it writes no second row and carries on from where the first stopped.
+ *   - A decision dated before another on file, entered late, is recorded,
+ *     audited and emailed but changes no restriction: the later decision
+ *     stands. An expulsion always takes effect.
+ *   - Once an expulsion is on file every decision but the same one again is
+ *     refused, and the daily pass never lifts that member's restriction.
  *
  * Persistence: members (restriction columns, password_version),
  *   membership_discipline_decisions, barred_email_hashes, work_queue_items and
@@ -57,6 +69,7 @@ import {
 } from '../db/db';
 import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
+import { assertAdministrator } from './adminActGuards';
 import { getDefaultAccountDeletionService } from './accountDeletionService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { barredEmailHash } from '../lib/barredEmailHash';
@@ -70,12 +83,19 @@ const OUTCOMES: readonly DisciplineOutcome[] = ['suspended', 'expelled', 'other_
 /** The bylaws' notice period before a suspension or expulsion. */
 const NOTICE_DAYS = 15;
 /**
- * How long before the notice period ends the member's response is due. The
- * opportunity to be heard falls no later than this many days before the end of
- * the notice period, so it always comes at least this long before a suspension
- * or expulsion takes effect.
+ * How long before a suspension or expulsion takes effect the member's
+ * opportunity to be heard must come, counted back from the decision date.
  */
 const RESPONSE_LEAD_DAYS = 5;
+
+/** Why a running board suspension cannot be lifted by an administrator. */
+const SUSPENSION_LIFT_BLOCKED =
+  "This restriction is a suspension the board decided, and the board's decision is final. "
+  + 'It lifts by itself on its end date.';
+/** Why an expelled member's restriction cannot be lifted, and what to do instead. */
+export const EXPELLED_LIFT_BLOCKED =
+  "This member was expelled, and the board's decision is final. "
+  + 'Record the same decision again to finish deleting the account.';
 /** The longest reasons the board's notice gives, as pasted from it. */
 const NOTICE_REASONS_MAX = 2000;
 /** The longest member's response, as pasted from their email or letter. */
@@ -215,11 +235,11 @@ export function checkDecision(input: DecisionInput, now: Date = new Date()): Che
     throw new ValidationError(`The member's response must be ${MEMBER_RESPONSE_MAX} characters or fewer.`);
   }
   const noticeDate = parseDate(input.noticeDate, 'notice date');
-  const hearingDate = parseDate(input.hearingDate, 'hearing date');
+  const hearingDate = parseDate(input.hearingDate, 'opportunity to be heard');
   const decisionDate = parseDate(input.decisionDate, 'decision date');
   if (decisionDate > todayIso(now)) throw new ValidationError('The decision date cannot be in the future.');
-  if (hearingDate < noticeDate) throw new ValidationError('The hearing cannot come before the notice.');
-  if (decisionDate < hearingDate) throw new ValidationError('The decision cannot come before the hearing.');
+  if (hearingDate < noticeDate) throw new ValidationError('The opportunity to be heard cannot come before the notice.');
+  if (decisionDate < hearingDate) throw new ValidationError('The decision cannot come before the opportunity to be heard.');
   if ((outcome === 'suspended' || outcome === 'expelled') && daysBetween(noticeDate, decisionDate) < NOTICE_DAYS) {
     throw new ValidationError(
       `The bylaws give a member ${NOTICE_DAYS} days' notice before a suspension or expulsion, `
@@ -227,11 +247,11 @@ export function checkDecision(input: DecisionInput, now: Date = new Date()): Che
     );
   }
   if ((outcome === 'suspended' || outcome === 'expelled')
-    && daysBetween(noticeDate, hearingDate) > NOTICE_DAYS - RESPONSE_LEAD_DAYS) {
+    && daysBetween(hearingDate, decisionDate) < RESPONSE_LEAD_DAYS) {
     throw new ValidationError(
-      `The bylaws give the member until at least ${RESPONSE_LEAD_DAYS} days before the ${NOTICE_DAYS} days' `
-      + 'notice ends to respond, so the date of the opportunity to be heard must be no more than '
-      + `${NOTICE_DAYS - RESPONSE_LEAD_DAYS} days after the notice date.`,
+      `The bylaws give the member an opportunity to be heard at least ${RESPONSE_LEAD_DAYS} days before a `
+      + 'suspension or expulsion takes effect, so the opportunity to be heard must be at least '
+      + `${RESPONSE_LEAD_DAYS} days before the decision date.`,
     );
   }
   let suspendedUntil: string | null = null;
@@ -253,6 +273,41 @@ function sameDecision(row: DecisionRow, d: CheckedDecision): boolean {
     && row.decision_date === d.decisionDate && row.suspended_until === d.suspendedUntil
     && row.reason === d.reason && row.notice_reasons === d.noticeReasons
     && row.member_response === d.memberResponse;
+}
+
+function decisionsOnFile(memberId: string): DecisionRow[] {
+  return memberDiscipline.listDecisionsForMember.all(memberId) as DecisionRow[];
+}
+
+/**
+ * How a decision stands against those on file: a repeat of one of them, or
+ * superseded by one the board decided later. Every one is compared, because a
+ * decision dated earlier than another is recorded beside it, not on top. An
+ * expulsion is never superseded.
+ */
+function againstDecisionsOnFile(memberId: string, d: CheckedDecision): { repeat: boolean; superseded: boolean } {
+  const onFile = decisionsOnFile(memberId);
+  return {
+    repeat:     onFile.some((row) => sameDecision(row, d)),
+    superseded: d.outcome !== 'expelled' && onFile.some((row) => row.decision_date > d.decisionDate),
+  };
+}
+
+function isExpelled(memberId: string): boolean {
+  return decisionsOnFile(memberId).some((d) => d.outcome === 'expelled');
+}
+
+/** Nothing follows an expulsion but the same decision again, which finishes the deletion. */
+function refuseFurtherDecision(memberId: string): void {
+  if (isExpelled(memberId)) throw new ValidationError(EXPELLED_LIFT_BLOCKED);
+}
+
+export type RestrictionEffect = 'restricts' | 'lifts' | 'none';
+
+/** What a decision other than an expulsion does to the member's restriction. */
+function restrictionEffect(d: CheckedDecision, superseded: boolean, now: Date): RestrictionEffect {
+  if (superseded) return 'none';
+  return d.outcome === 'suspended' && d.suspendedUntil! > todayIso(now) ? 'restricts' : 'lifts';
 }
 
 /** Return an announcement the member has waiting for approval, unsent. */
@@ -286,16 +341,26 @@ export const memberDisciplineService = {
   },
 
   listDecisions(memberId: string): DecisionRow[] {
-    return memberDiscipline.listDecisionsForMember.all(memberId) as DecisionRow[];
+    return decisionsOnFile(memberId);
+  },
+
+  /**
+   * Why no administrator may lift this member's restriction, or null when one
+   * may. An expulsion outranks a suspension: it has no end date to wait for.
+   */
+  liftBlockedReason(row: { id: string; restricted_until: string | null }, now: Date = new Date()): string | null {
+    if (isExpelled(row.id)) return EXPELLED_LIFT_BLOCKED;
+    return boardSuspensionRuns(row, now) ? SUSPENSION_LIFT_BLOCKED : null;
   },
 
   /** Whether an administrator may lift this member's restriction now. */
-  canLift(row: { restricted_at: string | null; restricted_until: string | null }, now: Date = new Date()): boolean {
-    return row.restricted_at !== null && !boardSuspensionRuns(row, now);
+  canLift(row: { id: string; restricted_at: string | null; restricted_until: string | null }, now: Date = new Date()): boolean {
+    return row.restricted_at !== null && this.liftBlockedReason(row, now) === null;
   },
 
   restrict(actorId: string, memberId: string, reason: string): RestrictResult {
     return transaction(() => {
+      assertAdministrator(actorId);
       const row = readRow(memberId);
       refuseDisciplineTarget(actorId, row);
       if (row.restricted_at) return { status: 'already_restricted' } as const;
@@ -322,15 +387,12 @@ export const memberDisciplineService = {
 
   lift(actorId: string, memberId: string, reason: string): LiftResult {
     return transaction(() => {
+      assertAdministrator(actorId);
       const row = readRow(memberId);
       refuseDisciplineTarget(actorId, row);
       if (!row.restricted_at) return { status: 'not_restricted' } as const;
-      if (boardSuspensionRuns(row, new Date())) {
-        throw new ValidationError(
-          'This restriction is a suspension the board decided, and the board\'s decision is final. '
-          + 'It lifts by itself on its end date.',
-        );
-      }
+      const blocked = this.liftBlockedReason(row);
+      if (blocked) throw new ValidationError(blocked);
       const nowIso = new Date().toISOString();
       const auditId = liftInTx(memberId, { id: actorId, type: 'admin' }, reason, nowIso);
       if (auditId) {
@@ -346,10 +408,25 @@ export const memberDisciplineService = {
   },
 
   /**
+   * Check a decision as recording it would, writing nothing, and say what it
+   * would do to the member's restriction.
+   */
+  previewDecision(
+    actorId: string, memberId: string, input: DecisionInput, now: Date = new Date(),
+  ): { decision: CheckedDecision; effect: RestrictionEffect } {
+    refuseDisciplineTarget(actorId, readRow(memberId));
+    const decision = checkDecision(input, now);
+    const { repeat, superseded } = againstDecisionsOnFile(memberId, decision);
+    if (!repeat) refuseFurtherDecision(memberId);
+    return { decision, effect: restrictionEffect(decision, superseded, now) };
+  },
+
+  /**
    * Record the board's decision and carry it out. A suspension restricts the
    * account until its end date; an expulsion bars the address and deletes the
    * account; any other outcome lifts a standing restriction, since the board
-   * has ruled.
+   * has ruled. A decision older than one on file changes no restriction, and
+   * an expelled member takes no further decision.
    */
   async recordDecision(actorId: string, memberId: string, input: DecisionInput): Promise<DecisionResult> {
     const decision = checkDecision(input);
@@ -357,13 +434,15 @@ export const memberDisciplineService = {
     const nowIso = now.toISOString();
 
     const committed = transaction(() => {
+      assertAdministrator(actorId);
       const row = readRow(memberId);
       // A repeat of an expulsion whose deletion failed part-way finds the
       // account restricted and its decision already standing, and carries on
       // to the deletion rather than writing the decision twice.
-      const latest = (memberDiscipline.listDecisionsForMember.all(memberId) as DecisionRow[])[0];
-      if (latest !== undefined && sameDecision(latest, decision)) return { row, repeat: true };
+      const { repeat, superseded } = againstDecisionsOnFile(memberId, decision);
+      if (repeat) return { row, repeat };
       refuseDisciplineTarget(actorId, row);
+      refuseFurtherDecision(memberId);
 
       const decisionId = `discipline_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
       memberDiscipline.insertDecision.run(
@@ -402,13 +481,15 @@ export const memberDisciplineService = {
         return { row, repeat: false };
       }
 
-      if (decision.outcome === 'suspended' && decision.suspendedUntil! > todayIso(now)) {
+      const effect = restrictionEffect(decision, superseded, now);
+      let restrictionLifted = false;
+      if (effect === 'restricts') {
         memberDiscipline.restrict.run(
           nowIso, actorId, decision.reason, decision.suspendedUntil, nowIso, actorId, memberId,
         );
         if (!row.restricted_at) returnHeldAnnouncements(memberId, actorId, nowIso);
-      } else {
-        liftInTx(memberId, { id: actorId, type: 'admin' }, decision.reason, nowIso);
+      } else if (effect === 'lifts') {
+        restrictionLifted = liftInTx(memberId, { id: actorId, type: 'admin' }, decision.reason, nowIso) !== null;
       }
       emailService.sendActNotice({
         template: 'membership_discipline_decided',
@@ -417,6 +498,8 @@ export const memberDisciplineService = {
           outcome:    decision.outcome,
           untilDate:  decision.suspendedUntil ? formatDateDisplay(decision.suspendedUntil) : '',
           note:       decision.reason,
+          isRestrictedNow: effect === 'restricts',
+          restrictionLifted,
         },
         memberId,
         actId: auditId,
@@ -461,6 +544,7 @@ export const memberDisciplineService = {
         const done = transaction(() => {
           const row = readRow(memberId);
           if (row.restricted_until === null || row.restricted_until > today || row.deleted_at) return false;
+          if (isExpelled(memberId)) return false;
           const auditId = liftInTx(memberId, { id: null, type: 'system' }, 'The board suspension ended.', nowIso);
           if (!auditId) return false;
           emailService.sendActNotice({

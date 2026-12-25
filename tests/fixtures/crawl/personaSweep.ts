@@ -36,7 +36,7 @@ import { CRAWL_MEDIA_ITEM_ID, shouldSkip } from './seedCrawlFixture';
 const ONBOARDING_TASKS = ['personal_details', 'legacy_claim', 'club_affiliations'] as const;
 
 export function canHoldSession(p: PersonaSpec): boolean {
-  return p.emailVerified !== false && !p.isDeceased && !p.deletionState;
+  return p.emailVerified !== false && !p.isDeceased && !p.restriction && !p.deletionState;
 }
 
 export function isOnboarded(p: PersonaSpec): boolean {

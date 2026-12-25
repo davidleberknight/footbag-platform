@@ -23,9 +23,9 @@
 #
 # Disarming email (scripts/arming.sh --target <env> --switch email --state dark) is NOT a
 # pause. A dark production runs the stub sender exactly like staging, so the
-# drain keeps going: every queued message is reported delivered, marked sent and
-# its body cleared, and none of it is delivered once email is armed again. A
-# pause keeps the queue intact and sends it when lifted.
+# drain keeps going: every queued message is reported delivered and marked sent,
+# and none of it is delivered once email is armed again. A pause keeps the queue
+# intact and sends it when lifted.
 #
 # Disarming is also slow: a values-file edit, an apply and a full deploy, so it
 # takes minutes rather than seconds, and coming back costs the same again. This

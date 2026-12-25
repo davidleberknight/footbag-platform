@@ -15,6 +15,12 @@
  *     no subscription change, because its membership is the group roster
  *   - a group-backed list offers no archive action and refuses a direct one,
  *     because it is retired with its group's mail
+ *   - the administrator alerts list offers no archive action and refuses a
+ *     direct one, because urgent alerts go to it
+ *   - a list's sender is a send-only address or the platform default
+ *   - a subscription a bounce or a spam report paused is the member's own to
+ *     resume; an administrators-only list can be filled from its page, and the
+ *     administrator alerts list takes current administrators only
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
@@ -90,6 +96,9 @@ afterAll(() => cleanupTestDb(dbPath));
 
 beforeEach(() => {
   withDb((db) => {
+    // A send refers to its list, so its rows go before the list does.
+    db.prepare('DELETE FROM outbox_emails').run();
+    db.prepare('DELETE FROM email_archives').run();
     db.prepare('DELETE FROM mailing_list_subscriptions').run();
     db.prepare(
       `DELETE FROM mailing_lists WHERE slug NOT IN (${SEEDED_LISTS.map(() => '?').join(',')})`,
@@ -402,6 +411,33 @@ describe('editing a list through the surface', () => {
     expect(listRow('bad-sender')!.from_identity).toBeNull();
   });
 
+  // Defect caught: a list is saved with a sender that people read, so replies to
+  // a broadcast land in a working inbox, or that the mail provider refuses, so
+  // every copy is lost after the send appeared to succeed.
+  it('accepts only a send-only address as the sender, on create and on edit, stored in one form', async () => {
+    withDb((db) => insertMailingList(db, { slug: 'sender-list', name: 'Sender List' }));
+    const post = (path: string, fields: Record<string, string>) => request(createApp())
+      .post(path).set('Cookie', adminCookie()).type('form').send(fields);
+
+    for (const read of ['admin@footbag.org', 'noreply@footbag.org.example.com', 'xnoreply@footbag.org']) {
+      const created = await post('/admin/mailing-lists/new', { name: 'Read Inbox', fromIdentity: read });
+      expect(created.status, read).toBe(422);
+      expect(created.text, read).toContain('use noreply@footbag.org or announce@footbag.org');
+      // What was typed stays in the box to be corrected.
+      expect(created.text, read).toContain(`value="${read}"`);
+      const edited = await post('/admin/mailing-lists/sender-list/edit', { name: 'Sender List', fromIdentity: read });
+      expect(edited.status, read).toBe(422);
+      expect(edited.text, read).toContain('use noreply@footbag.org or announce@footbag.org');
+    }
+    expect(listRow('read-inbox')).toBeUndefined();
+    expect(listRow('sender-list')!.from_identity).toBeNull();
+
+    expect((await post('/admin/mailing-lists/new', { name: 'Mixed Case', fromIdentity: ' NoReply@Footbag.ORG ' })).status).toBe(303);
+    expect(listRow('mixed-case')!.from_identity).toBe('noreply@footbag.org');
+    expect((await post('/admin/mailing-lists/sender-list/edit', { name: 'Sender List', fromIdentity: 'Announce@footbag.org' })).status).toBe(303);
+    expect(listRow('sender-list')!.from_identity).toBe('announce@footbag.org');
+  });
+
   it('404s the form and the save for an unknown list', async () => {
     const app = createApp();
     expect((await request(app).get('/admin/mailing-lists/no-such-list/edit').set('Cookie', adminCookie())).status)
@@ -480,6 +516,42 @@ describe('archiving a list through the surface', () => {
     expect(listRow('board-list')!.status).toBe('active');
   });
 
+  // Defect caught: an administrator archives the list urgent alerts go to, from
+  // its page or by posting its address, and no alert reaches anybody again.
+  it('offers no archive action on the administrator alerts list, and refuses a direct archive of it', async () => {
+    const res = await request(createApp())
+      .post('/admin/mailing-lists/admin-alerts/archive')
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({});
+
+    expect(res.status).toBe(303);
+    expect(flashValueOf(res)).toBe('mailing_list_result:admin_alerts');
+    expect(listRow('admin-alerts')!.status).toBe('active');
+    const detail = await request(createApp())
+      .get(res.headers.location)
+      .set('Cookie', `${adminCookie()}; ${flashCookieOf(res)}`);
+    expect(detail.text).toContain('form-error-banner');
+    expect(detail.text).not.toContain('action="/admin/mailing-lists/admin-alerts/archive"');
+  });
+
+  // Defect caught: a working list tells the administrator it is archived and
+  // that nothing further is sent to it.
+  it('tells only an archived list that it is archived', async () => {
+    withDb((db) => {
+      insertMailingList(db, { slug: 'live-group', name: 'Live Group', recipient_source: 'group', source_group_id: 'group_4' });
+      insertMailingList(db, { slug: 'retired-list', name: 'Retired List', status: 'archived' });
+    });
+    const claimsArchived = async (slug: string): Promise<boolean> => {
+      const res = await request(createApp()).get(`/admin/mailing-lists/${slug}`).set('Cookie', adminCookie());
+      return res.text.includes('This list is archived. ');
+    };
+
+    expect(await claimsArchived('retired-list')).toBe(true);
+    expect(await claimsArchived('live-group')).toBe(false);
+    expect(await claimsArchived('admin-alerts')).toBe(false);
+  });
+
   it('404s an unknown list', async () => {
     const res = await request(createApp())
       .post('/admin/mailing-lists/no-such-list/archive')
@@ -494,7 +566,7 @@ describe('changing one member\'s subscription through the surface', () => {
   it('applies the change and says so on the page it returns to', async () => {
     withDb((db) => {
       insertMailingList(db, { slug: 'adjust-list', name: 'Adjust List' });
-      insertMailingListSubscription(db, { member_id: MEMBER_ID, list_slug: 'adjust-list', status: 'bounced' });
+      insertMailingListSubscription(db, { member_id: MEMBER_ID, list_slug: 'adjust-list', status: 'unsubscribed' });
     });
 
     const res = await request(createApp())
@@ -507,12 +579,117 @@ describe('changing one member\'s subscription through the surface', () => {
     expect(res.headers.location).toBe('/admin/mailing-lists/adjust-list');
     expect(flashValueOf(res)).toBe('mailing_list_result:adjusted');
     expect(subscriptionStatus('adjust-list', MEMBER_ID)).toBe('subscribed');
-    // Without the state it left, a released bounce reads the same as a member
-    // put back on a list they had unsubscribed from.
+    // Without the state it left, a member put back on a list they had
+    // unsubscribed from reads the same as one an administrator had held off it.
     const { metadata_json } = withDb((db) => db.prepare(
       "SELECT metadata_json FROM audit_entries WHERE action_type = 'mailing_list.subscription_adjusted' AND entity_id = 'adjust-list'",
     ).get()) as { metadata_json: string };
-    expect(JSON.parse(metadata_json)).toEqual({ memberId: MEMBER_ID, before: 'bounced', after: 'subscribed' });
+    expect(JSON.parse(metadata_json)).toEqual({ memberId: MEMBER_ID, before: 'unsubscribed', after: 'subscribed' });
+  });
+
+  // Defect caught: an administrator puts back a member whose mail bounced or
+  // who reported spam, in one step or by unsubscribing them first, so the next
+  // send reaches someone who said no.
+  it.each(['bounced', 'complained'] as const)(
+    'never releases a %s subscription on a list members manage, directly or by way of another state',
+    async (paused) => {
+      withDb((db) => {
+        insertMailingList(db, { slug: 'paused-list', name: 'Paused List' });
+        insertMailingListSubscription(db, { member_id: MEMBER_ID, list_slug: 'paused-list', status: paused });
+      });
+      const adjust = (status: string, reason = 'They asked by phone') => request(createApp())
+        .post('/admin/mailing-lists/paused-list/subscriptions/adjust')
+        .set('Cookie', adminCookie())
+        .type('form')
+        .send({ member_id: MEMBER_ID, status, reason });
+
+      for (const status of ['subscribed', 'unsubscribed', 'suppressed', 'subscribed']) {
+        const res = await adjust(status);
+        expect(res.status, status).toBe(422);
+        expect(res.text, status).toContain('This subscription is paused because mail bounced or was reported as spam.');
+        expect(subscriptionStatus('paused-list', MEMBER_ID), status).toBe(paused);
+      }
+
+      // Both problems are named at once, so fixing the reason alone is not
+      // answered by a second, different refusal.
+      const both = await adjust('subscribed', '');
+      expect(both.status).toBe(422);
+      expect(both.text).toContain('This subscription is paused because');
+      expect(both.text).toMatch(/Reason: required/);
+
+      const ledger = withDb((db) => db.prepare(
+        `SELECT COUNT(*) AS c FROM audit_entries
+          WHERE action_type = 'mailing_list.subscription_adjusted' AND entity_id = 'paused-list'`,
+      ).get() as { c: number });
+      expect(ledger.c).toBe(0);
+    },
+  );
+
+  // Defect caught: a list created for administrators to run can never have a
+  // subscriber, because nobody holds a subscription on it to change.
+  it('adds a member to a new administrators-only list through the page, and the next send reaches them', async () => {
+    const app = createApp();
+    const post = (path: string, fields: Record<string, string>) => request(app)
+      .post(path).set('Cookie', adminCookie()).type('form').send(fields);
+    const adjustPath = '/admin/mailing-lists/site-leads/subscriptions/adjust';
+
+    // The manageability box left unchecked is what makes it administrators-only.
+    expect((await post('/admin/mailing-lists/new', { name: 'Site Leads' })).status).toBe(303);
+
+    const found = await post(adjustPath, { pick: 'search:subscriber', pick_q: 'aml-member@example.com', status: '', reason: '' });
+    expect(found.text).toContain(`value="choose:subscriber:${MEMBER_ID}"`);
+    const chose = await post(adjustPath, { pick: `choose:subscriber:${MEMBER_ID}`, pick_q: '', status: 'subscribed', reason: 'Leads the site' });
+    expect(chose.text).toContain(`name="member_id" value="${MEMBER_ID}"`);
+
+    // A member never on the list has no subscription to withdraw or hold.
+    const withdrawn = await post(adjustPath, { member_id: MEMBER_ID, status: 'unsubscribed', reason: 'Leads the site' });
+    expect(withdrawn.status).toBe(422);
+    expect(withdrawn.text).toContain('This member is not on the list yet');
+
+    const added = await post(adjustPath, { member_id: MEMBER_ID, status: 'subscribed', reason: 'Leads the site' });
+    expect(added.status).toBe(303);
+    expect(flashValueOf(added)).toBe('mailing_list_result:adjusted');
+
+    const form = await request(app).get('/admin/mailing-lists/site-leads/compose').set('Cookie', adminCookie());
+    const token = /name="sendToken" value="([^"]+)"/.exec(form.text)?.[1];
+    expect(token).toBeTruthy();
+    const sent = await post('/admin/mailing-lists/site-leads/compose', { subject: 'Leads', bodyText: 'Meeting on Friday.', sendToken: token! });
+    expect(sent.status).toBe(303);
+    const copies = withDb((db) => db.prepare(
+      "SELECT recipient_member_id FROM outbox_emails WHERE mailing_list_id = 'site-leads'",
+    ).all());
+    expect(copies).toEqual([{ recipient_member_id: MEMBER_ID }]);
+  });
+
+  // Defect caught: someone who is not an administrator, a former one included,
+  // is put on the list that carries the platform's internal alerts.
+  it('puts only a current administrator on the administrator alerts list, in the search and the change alike', async () => {
+    const { former } = withDb((db) => {
+      const id = insertMember(db, { login_email: 'aml-former-admin@example.com' });
+      insertMailingListSubscription(db, { member_id: id, list_slug: 'admin-alerts', status: 'unsubscribed' });
+      return { former: id };
+    });
+    const post = (fields: Record<string, string>) => request(createApp())
+      .post('/admin/mailing-lists/admin-alerts/subscriptions/adjust')
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send(fields);
+    const search = (email: string) => post({ pick: 'search:subscriber', pick_q: email, status: '', reason: '' });
+
+    for (const [id, email, held] of [
+      [MEMBER_ID, 'aml-member@example.com', undefined],
+      [former, 'aml-former-admin@example.com', 'unsubscribed'],
+    ] as const) {
+      expect((await search(email)).text, email).not.toContain(`value="choose:subscriber:${id}"`);
+      const chose = await post({ pick: `choose:subscriber:${id}`, pick_q: '', status: 'subscribed', reason: 'x' });
+      expect(chose.text, email).not.toContain(`name="member_id" value="${id}"`);
+      expect((await post({ member_id: id, status: 'subscribed', reason: 'Alerts please' })).status, email).toBe(422);
+      expect(subscriptionStatus('admin-alerts', id), email).toBe(held);
+    }
+
+    expect((await search('aml-admin2@example.com')).text).toContain(`value="choose:subscriber:${ADMIN2_ID}"`);
+    expect((await post({ member_id: ADMIN2_ID, status: 'subscribed', reason: 'Alerts please' })).status).toBe(303);
+    expect(subscriptionStatus('admin-alerts', ADMIN2_ID)).toBe('subscribed');
   });
 
   it('re-renders the page with the error when no reason is given, and changes nothing', async () => {
@@ -538,7 +715,7 @@ describe('changing one member\'s subscription through the surface', () => {
   it('records the reason cleaned, and refuses one that is only markup', async () => {
     withDb((db) => {
       insertMailingList(db, { slug: 'reason-list', name: 'Reason List' });
-      insertMailingListSubscription(db, { member_id: MEMBER_ID, list_slug: 'reason-list', status: 'bounced' });
+      insertMailingListSubscription(db, { member_id: MEMBER_ID, list_slug: 'reason-list', status: 'unsubscribed' });
     });
     const adjust = (reason: string) => request(createApp())
       .post('/admin/mailing-lists/reason-list/subscriptions/adjust')
@@ -549,7 +726,7 @@ describe('changing one member\'s subscription through the surface', () => {
     const refused = await adjust('<b></b>');
     expect(refused.status).toBe(422);
     expect(refused.text).toMatch(/Reason: required/);
-    expect(subscriptionStatus('reason-list', MEMBER_ID)).toBe('bounced');
+    expect(subscriptionStatus('reason-list', MEMBER_ID)).toBe('unsubscribed');
 
     expect((await adjust('Mailbox <i>fixed</i>\u009b Café\r\nnow')).status).toBe(303);
     const ledger = withDb((db) => db.prepare(
@@ -632,6 +809,28 @@ describe('changing one member\'s subscription through the surface', () => {
     expect(chose.text).toContain('<option value="suppressed" selected>');
     expect(chose.text).toMatch(/name="reason" value="Held"/);
     expect(subscriptionStatus('pick-list', MEMBER_ID)).toBe('bounced');
+  });
+
+  // Defect caught: a search that finds nobody gives another kind of list's
+  // rule, so an administrator is told a list they may fill takes subscribers only.
+  it('a search that finds nobody explains who that kind of list takes', async () => {
+    withDb((db) => {
+      insertMailingList(db, { slug: 'hint-member', name: 'Hint Member', is_member_manageable: 1 });
+      insertMailingList(db, { slug: 'hint-admin', name: 'Hint Admin', is_member_manageable: 0 });
+    });
+    const hintOn = async (slug: string): Promise<string> => {
+      const res = await request(createApp())
+        .post(`/admin/mailing-lists/${slug}/subscriptions/adjust`)
+        .set('Cookie', adminCookie())
+        .type('form')
+        .send({ pick: 'search:subscriber', pick_q: 'nobody-here@example.com', status: '', reason: '' });
+      const hint = /class="empty-state">No [^<]*nobody-here@example\.com[^\s]*\s+([^<]+)</.exec(res.text)?.[1];
+      expect(hint, `${slug} explains nothing`).toBeTruthy();
+      return hint!;
+    };
+
+    const hints = [await hintOn('hint-member'), await hintOn('hint-admin'), await hintOn('admin-alerts')];
+    expect(new Set(hints).size, hints.join(' | ')).toBe(3);
   });
 
   it('refuses the change on a group-backed list', async () => {

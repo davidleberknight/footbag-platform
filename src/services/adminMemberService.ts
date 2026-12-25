@@ -5,7 +5,9 @@
  * view-models for every correction reached from that record. Writes nothing
  * itself: each correction is resolved and validated here, previewed with
  * nothing written, and committed by the service that owns the data. The name,
- * the profile URL, the login email and the undoing of a wrong claim go to
+ * the profile URL, the login email, the password reset link sent to a member
+ * whose mail was stopped (one press, with no preview, because it changes
+ * nothing on the record) and the undoing of a wrong claim go to
  * IdentityAccessService, the tier change and the honor and
  * governance flags to MembershipTieringService, the Active Player expiry to
  * ActivePlayerService, the profile-picture removal to MediaModerationService,
@@ -39,8 +41,15 @@
  *
  * Reading a record writes nothing. The corrections each write one audit row
  * through their owning service.
+ *
+ * A page here promises only what will happen: a confirmation that would change
+ * nothing offers no confirm button (the tier change excepted, which records its
+ * reason either way), a control the write would refuse for this account's state
+ * is not offered, and no page says the member is emailed unless the notice
+ * reaches them. A deceased member whose contact details were cleared can still be
+ * corrected; an erased account cannot, which the erasure log decides.
  */
-import { account, media } from '../db/db';
+import { account, auditEntries, clubLeaders, media } from '../db/db';
 import {
   adminOverride, getTierStatus, tierBadgeShort, TIER_NAMES, type MemberTier,
 } from './membershipTieringService';
@@ -53,9 +62,10 @@ import { locationPickers, memberService, type ProfileEditInput, type RegionOptio
 import { deceasedMarkingService } from './deceasedMarkingService';
 import { getDefaultAccountDeletionService } from './accountDeletionService';
 import {
-  checkDecision, memberDisciplineService, refuseDisciplineTarget,
-  type CheckedDecision, type DecisionInput, type DisciplineOutcome,
+  EXPELLED_LIFT_BLOCKED, memberDisciplineService, refuseDisciplineTarget,
+  type CheckedDecision, type DecisionInput, type DisciplineOutcome, type RestrictionEffect,
 } from './memberDisciplineService';
+import { assertAdministrator, assertStandingCorrectable } from './adminActGuards';
 import { findOwnLatestAudit } from './auditService';
 import { memberOnboardingService } from './memberOnboardingService';
 import { buildAvatarUrl } from './avatarService';
@@ -66,12 +76,15 @@ import { formatDateDisplay } from './dateFormat';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
 import { cleanUserText } from '../lib/textSanitizer';
+import { slugInProfileAddress } from '../lib/profileAddress';
 import { personLocation } from './countryUtils';
 import { nicknameQueryVariants } from './nameVariantsService';
 import { adminLegacyAccountService, type AdminLegacyAccountView } from './adminLegacyAccountService';
 import { adminHistoricalRecordService, type MemberFindRecordView } from './adminHistoricalRecordService';
 
 const LOOKUP_LIMIT = 25;
+/** SQLite reads a negative LIMIT as none. */
+const NO_LIMIT = -1;
 const MIN_LOOKUP_QUERY = 2;
 
 const TIER_LABEL: Record<MemberTier, string> = TIER_NAMES;
@@ -116,6 +129,9 @@ export type CorrectionOutcome =
   | 'member_expelled_storage_failed'
   | 'login_email_replaced'
   | 'login_email_unchanged'
+  | 'login_email_provider_unreachable'
+  | 'reset_link_sent'
+  | 'reset_link_provider_unreachable'
   | 'claim_undone'
   | 'claim_nothing_to_undo';
 
@@ -163,7 +179,7 @@ const OUTCOME_NOTICE: Record<CorrectionOutcome, [OutcomeTone, string]> = {
     ['ok', 'The restriction is lifted. The member can sign in again and has been emailed your reason.'],
   account_not_restricted: ['info', 'This account was not restricted, so nothing changed.'],
   discipline_recorded:
-    ['ok', "The board's decision is recorded and carried out, and the member has been emailed it."],
+    ['ok', "The board's decision is recorded, and the member has been emailed it."],
   member_expelled:
     ['ok', 'The expulsion is recorded. The account is deleted, its email address cannot register again, and the member has been emailed the decision.'],
   member_expelled_storage_failed:
@@ -171,12 +187,40 @@ const OUTCOME_NOTICE: Record<CorrectionOutcome, [OutcomeTone, string]> = {
   login_email_replaced:
     ['ok', 'The login email has been changed. The member is logged out everywhere, and both addresses have been emailed.'],
   login_email_unchanged: ['info', 'That is the login email the account already had, so nothing changed.'],
+  login_email_provider_unreachable:
+    ['no', 'The mail provider could not be reached, so nothing was changed. Please try again in a few minutes.'],
+  reset_link_sent: ['ok', 'A password reset link is on its way to the member.'],
+  reset_link_provider_unreachable:
+    ['no', 'The mail provider could not be reached, so nothing was sent. Please try again in a few minutes.'],
   claim_undone:
     ['ok', 'The claim has been undone, and the member has been emailed your reason. The records can be claimed or linked again.'],
   claim_nothing_to_undo: ['info', 'This member holds no claimed record, so nothing changed.'],
   avatar_already_removed: ['info', 'That picture has already been taken down.'],
   avatar_removed_storage_pending:
     ['ok', 'The profile picture has been removed and the member has been told. Its stored files could not be deleted and the failure is logged for an operator; the member\'s next upload writes over them.'],
+};
+
+/** The outcomes whose notice says the member was emailed, as they read when the member was not. */
+const NOT_EMAILED_NOTICE: Partial<Record<CorrectionOutcome, string>> = {
+  account_deleted:
+    'The account is deleted. The member was not emailed. Their media is gone, and their '
+    + 'personal details are erased when the grace period ends.',
+  avatar_removed:
+    'The profile picture has been removed and its stored files are deleted. The member was not emailed. They can upload another.',
+  avatar_removed_storage_pending:
+    'The profile picture has been removed. The member was not emailed. Its stored files could not be deleted and the failure is logged for an operator; the member\'s next upload writes over them.',
+  bio_cleared:
+    "The member's biography has been cleared, and the text is recorded in the audit log. The member was not emailed.",
+  account_restricted:
+    'The account is restricted. The member is signed out and cannot sign in. The member was not emailed.',
+  restriction_lifted:
+    'The restriction is lifted. The member can sign in again. The member was not emailed.',
+  discipline_recorded:
+    "The board's decision is recorded. The member was not emailed.",
+  member_expelled:
+    'The expulsion is recorded. The account is deleted, and its email address cannot register again. The member was not emailed.',
+  claim_undone:
+    'The claim has been undone. The member was not emailed. The records can be claimed or linked again.',
 };
 
 function isCorrectionOutcome(value: string): value is CorrectionOutcome {
@@ -260,7 +304,10 @@ interface AdminMemberRow {
   restricted_until: string | null;
   deleted_at: string | null;
   deletion_grace_expires_at: string | null;
+  /** Set by a full erasure and by a deceased member's contact cleanup alike. */
   personal_data_purged_at: string | null;
+  /** 1 only once a full erasure ran. */
+  account_erased: number;
   legacy_member_id: string | null;
   historical_person_id: string | null;
   ifpa_join_date: string | null;
@@ -371,6 +418,9 @@ export interface AdminMemberRecordContent {
   /** False where nobody can log in: a deceased, deleted, erased or platform account. */
   canChangeLoginEmail: boolean;
   loginEmailAction: string;
+  /** Offered only where the write would send it: a member who can log in and whose mail was stopped. */
+  canSendResetLink: boolean;
+  resetLinkAction: string;
   claimUndoAction: string;
   /**
    * The member's current profile details, so the correction form opens on what
@@ -396,6 +446,7 @@ export interface AdminMemberRecordContent {
     /** Pre-shaped with the current value marked, so the template selects
      *  nothing itself and never compares a stored code. */
     emailVisibilityOptions: Array<{ value: string; label: string; selected: boolean }>;
+    emailVisibilityLocked: boolean;
     genderOptions: Array<{ value: string; label: string; selected: boolean }>;
     firstCompetitionYear: string;
     phoneVisible: boolean;
@@ -408,8 +459,12 @@ export interface AdminMemberRecordContent {
      *  a template does no arithmetic. */
     links: Array<{ slot: number; label: string; url: string }>;
   };
+  /** False once the account is erased: a corrected name or address would be personal data written back. */
+  canCorrectIdentity: boolean;
+  /** False once the account is deleted or erased: no standing is left to change. */
+  canChangeStanding: boolean;
   /**
-   * False once the account is deleted or its personal data purged. Deletion is
+   * False once the account is deleted or erased. Deletion is
    * final: the member opens a new account and an administrator links it out of
    * band. Offering a correction form on one of those records would let an
    * administrator write personal data back onto a record the platform has
@@ -433,8 +488,10 @@ export interface AdminMemberRecordContent {
    *  the control is absent otherwise rather than offered and then refused. */
   canClearBio: boolean;
   bioClearAction: string;
-  /** Which of the two deceased controls this record offers, and where it posts. */
-  isDeceasedMarked: boolean;
+  /** Which of the two deceased controls this record offers, and where it posts.
+   *  Neither, once the window for undoing a marking has passed. */
+  canMarkDeceased: boolean;
+  canRevertDeceased: boolean;
   deceasedMarkAction: string;
   deceasedRevertAction: string;
   deceasedGraceNote: string;
@@ -444,6 +501,10 @@ export interface AdminMemberRecordContent {
    * already deleted or erased.
    */
   canDeleteAccount: boolean;
+  /** Whether an act's notice reaches this member, so no panel promises one that does not. */
+  memberIsEmailed: boolean;
+  /** The same answer as one sentence, for an act that emails its reason. */
+  reasonEmailNote: string;
   deleteAccountAction: string;
   /**
    * The restriction and the board's decisions. Offered only for an account an
@@ -507,6 +568,8 @@ export interface AdminMemberConfirmContent {
   changes: ChangeRow[];
   hasChanges: boolean;
   noChangeMessage: string | null;
+  /** False where confirming would do nothing, so the page offers only the way back. */
+  canConfirm: boolean;
   /**
    * Null on the actions that collect no reason. A tier change and an expiry
    * correction each have several possible motives, so the administrator's own
@@ -592,7 +655,24 @@ const EMAIL_STATUS_LABEL: Record<string, string> = {
   complained: 'Marked as spam by the recipient, so sending has stopped',
 };
 
-function emailStatusLabel(status: string): string {
+/** For each stop, the audit act that recorded it and the words once its date is known. */
+const DATED_EMAIL_STATUS: Record<string, { act: string; label: (date: string) => string }> = {
+  bounced: {
+    act: 'email.bounce_recorded',
+    label: (date) => `Bounced on ${date}, so the platform no longer sends to it`,
+  },
+  complained: {
+    act: 'email.complaint_recorded',
+    label: (date) => `Marked as spam by the recipient on ${date}, so sending has stopped`,
+  },
+};
+
+function emailStatusLabel(memberId: string, status: string): string {
+  const dated = DATED_EMAIL_STATUS[status];
+  const recorded = dated && auditEntries.findLatestForEntity.get('member', memberId, dated.act, dated.act) as
+    | { occurred_at: string }
+    | undefined;
+  if (dated && recorded) return dated.label(dateOrDash(recorded.occurred_at));
   return EMAIL_STATUS_LABEL[status] ?? status;
 }
 
@@ -613,6 +693,12 @@ function genderLabel(gender: string | null): string {
  * administrator who misses it would otherwise read the record as ordinary.
  */
 function recordNotice(row: AdminMemberRow): string | undefined {
+  // A deceased member's contact cleanup and a full erasure both stamp the purge
+  // date; only the erasure log tells which of the two ran.
+  if (row.is_deceased === 1 && row.personal_data_purged_at && row.account_erased === 0) {
+    return 'This member is marked deceased. The platform sends them no email, and their contact '
+      + 'details have been cleared.';
+  }
   if (row.personal_data_purged_at) {
     return 'This account has been through erasure. Its personal data is gone and cannot be restored.';
   }
@@ -627,10 +713,41 @@ function recordNotice(row: AdminMemberRow): string | undefined {
   return undefined;
 }
 
+/**
+ * Whether an act's notice reaches this member: the mailer skips a deceased,
+ * deleted or erased member, an account with no address, and a mailbox that
+ * bounced or complained. A page that promises an email asks this first.
+ */
+function getsEmail(row: AdminMemberRow): boolean {
+  return row.is_deceased === 0 && !row.deleted_at && !row.personal_data_purged_at
+    && Boolean(row.login_email) && row.email_status === 'ok';
+}
+
+/** A sentence that promises the member an email, or what is true where none reaches them. */
+function emailNote(row: AdminMemberRow, promise: string): string {
+  return getsEmail(row) ? promise : 'The member is not emailed.';
+}
+
+/** The notice for an outcome, in the words that are true of this member. */
+function outcomeNoticeFor(row: AdminMemberRow, outcome: CorrectionOutcome): [OutcomeTone, string] {
+  const [tone, text] = OUTCOME_NOTICE[outcome];
+  // The deletion's own notice goes out before the account closes, so an outcome
+  // that deleted the account asks about the member as they stood then.
+  const closedByThis = outcome === 'account_deleted' || outcome === 'member_expelled';
+  const reached = getsEmail(closedByThis ? { ...row, deleted_at: null } : row);
+  return [tone, reached ? text : NOT_EMAILED_NOTICE[outcome] ?? text];
+}
+
+/**
+ * Every confirmation page. One that would change nothing offers no confirm
+ * button, unless confirming still records something (`recordsReason`).
+ */
 function confirmEnvelope(
   title: string,
-  content: AdminMemberConfirmContent,
+  shaped: Omit<AdminMemberConfirmContent, 'canConfirm'>,
+  opts: { recordsReason?: boolean } = {},
 ): PageViewModel<AdminMemberConfirmContent> {
+  const content = { ...shaped, canConfirm: shaped.hasChanges || opts.recordsReason === true };
   return {
     seo:  { title, noindex: true },
     page: {
@@ -655,10 +772,11 @@ function deceasedGraceNote(): string {
  * Whether this account may be deleted by an administrator. An administrator
  * hands their role to someone else first, the platform's own account attributes
  * curated media, and an account already deleted or erased has nothing left to
- * delete.
+ * delete. A deceased member whose contact details alone were cleared can still
+ * be deleted: the rest of their account is still held.
  */
 function accountIsDeletable(row: AdminMemberRow): boolean {
-  return row.is_admin === 0 && row.is_system === 0 && !row.deleted_at && !row.personal_data_purged_at;
+  return row.is_admin === 0 && row.is_system === 0 && !row.deleted_at && row.account_erased === 0;
 }
 
 function refuseUndeletable(row: AdminMemberRow): void {
@@ -668,7 +786,7 @@ function refuseUndeletable(row: AdminMemberRow): void {
   if (row.is_system === 1) {
     throw new ValidationError("The platform's own account cannot be deleted.");
   }
-  if (row.deleted_at || row.personal_data_purged_at) {
+  if (row.deleted_at || row.account_erased === 1) {
     throw new ValidationError('This account is already deleted.');
   }
 }
@@ -693,18 +811,20 @@ function requireReason(raw: string): string {
  *
  * A deleted account is gone: the member opens a new one and an administrator
  * links it out of band, rather than the old record being edited back to life.
- * A purged account has had its personal data erased, and a correction that
+ * An erased account has had its personal data erased, and a correction that
  * filled those fields in again would undo an erasure the platform has already
  * carried out. Neither is a validation failure to report; the control is simply
- * not offered, and the write refuses if one is crafted anyway.
+ * not offered, and the write refuses if one is crafted anyway. A deceased member
+ * whose contact details were cleared is neither: their record stays published,
+ * so it can still be put right.
  */
 function profileIsCorrectable(row: AdminMemberRow): boolean {
-  return row.deleted_at === null && row.personal_data_purged_at === null && row.slug !== null;
+  return row.deleted_at === null && row.account_erased === 0 && row.slug !== null;
 }
 
 /** The same rule at the write, so a crafted submission cannot reach past it. */
 function requireCorrectableProfile(row: AdminMemberRow): void {
-  if (row.personal_data_purged_at !== null) {
+  if (row.account_erased === 1) {
     throw new ValidationError(
       "This account's personal data has been erased. Correcting it would write that data back, so "
       + 'there is nothing to correct here.',
@@ -733,14 +853,41 @@ const EMAIL_VISIBILITY_OPTIONS = [
   { value: 'members', label: 'Signed-in members' },
 ];
 
+/** Members reach a club through its co-leaders, so a co-leader's email stays
+ *  visible to them for as long as they lead one. */
+function emailVisibilityLocked(memberId: string): boolean {
+  return clubLeaders.memberCoLeadsAnyClub.get(memberId) !== undefined;
+}
+
+/** The choices the save would keep: a co-leader has only the one. */
+function emailVisibilityOptionsFor(
+  memberId: string, chosen: string,
+): AdminMemberRecordContent['profileForm']['emailVisibilityOptions'] {
+  const options = emailVisibilityLocked(memberId)
+    ? EMAIL_VISIBILITY_OPTIONS.filter((o) => o.value === 'members')
+    : EMAIL_VISIBILITY_OPTIONS;
+  return options.map((o) => ({ ...o, selected: o.value === chosen }));
+}
+
 const GENDER_OPTIONS = [
   { value: 'undisclosed', label: 'Undisclosed' },
   { value: 'female', label: 'Female' },
   { value: 'male', label: 'Male' },
 ];
 
+/**
+ * The gender choices. A member who never gave one starts on a blank choice that
+ * posts back as blank, so saving the form untouched records nothing for them.
+ */
+function genderOptionsFor(row: AdminMemberRow, chosen: string): AdminMemberRecordContent['profileForm']['genderOptions'] {
+  const options = row.gender === null
+    ? [{ value: '', label: 'Not recorded' }, ...GENDER_OPTIONS]
+    : GENDER_OPTIONS;
+  return options.map((o) => ({ ...o, selected: o.value === chosen }));
+}
+
 function profileFormFor(row: AdminMemberRow, submitted?: ProfileEditInput): AdminMemberRecordContent['profileForm'] {
-  if (submitted) return submittedProfileForm(submitted);
+  if (submitted) return submittedProfileForm(row, submitted);
   const parts = memberService.getBirthDateParts(row.id);
   const pickers = locationPickers(row.country ?? '', row.region ?? '');
   return {
@@ -756,10 +903,9 @@ function profileFormFor(row: AdminMemberRow, submitted?: ProfileEditInput): Admi
     birthDay:             parts.day,
     birthMonth:           parts.month,
     birthYear:            parts.year,
-    emailVisibilityOptions: EMAIL_VISIBILITY_OPTIONS
-      .map((o) => ({ ...o, selected: o.value === row.email_visibility })),
-    genderOptions: GENDER_OPTIONS
-      .map((o) => ({ ...o, selected: o.value === (row.gender ?? 'undisclosed') })),
+    emailVisibilityOptions: emailVisibilityOptionsFor(row.id, row.email_visibility),
+    emailVisibilityLocked: emailVisibilityLocked(row.id),
+    genderOptions: genderOptionsFor(row, row.gender ?? ''),
     firstCompetitionYear: row.first_competition_year === null ? '' : String(row.first_competition_year),
     phoneVisible:            row.phone_visible === 1,
     whatsappVisible:         row.whatsapp_visible === 1,
@@ -767,7 +913,7 @@ function profileFormFor(row: AdminMemberRow, submitted?: ProfileEditInput): Admi
     showCompetitiveResults:  row.show_competitive_results === 1,
     showFirstCompetitionYear: row.show_first_competition_year === 1,
     showGender:              row.show_gender === 1,
-    links: memberService.listMemberLinks(row.id)
+    links: memberService.listMemberLinkSlots(row.id)
       .map((l, i) => ({ slot: i + 1, label: l.label, url: l.url })),
   };
 }
@@ -775,7 +921,7 @@ function profileFormFor(row: AdminMemberRow, submitted?: ProfileEditInput): Admi
 // The profile form as the administrator submitted it, so a refused correction
 // comes back holding every value they typed rather than the stored record. A
 // box is ticked exactly when its submission would store it ticked.
-function submittedProfileForm(input: ProfileEditInput): AdminMemberRecordContent['profileForm'] {
+function submittedProfileForm(row: AdminMemberRow, input: ProfileEditInput): AdminMemberRecordContent['profileForm'] {
   const ticked = (value: string | string[]): boolean =>
     (Array.isArray(value) ? value[value.length - 1] : value) === '1';
   const pickers = locationPickers(input.country, input.region);
@@ -792,10 +938,9 @@ function submittedProfileForm(input: ProfileEditInput): AdminMemberRecordContent
     birthDay:              input.birthDay,
     birthMonth:            input.birthMonth,
     birthYear:             input.birthYear,
-    emailVisibilityOptions: EMAIL_VISIBILITY_OPTIONS
-      .map((o) => ({ ...o, selected: o.value === input.emailVisibility })),
-    genderOptions: GENDER_OPTIONS
-      .map((o) => ({ ...o, selected: o.value === input.gender })),
+    emailVisibilityOptions: emailVisibilityOptionsFor(row.id, input.emailVisibility),
+    emailVisibilityLocked: emailVisibilityLocked(row.id),
+    genderOptions: genderOptionsFor(row, input.gender),
     firstCompetitionYear:     input.firstCompetitionYear,
     phoneVisible:             ticked(input.phoneVisible),
     whatsappVisible:          ticked(input.whatsappVisible),
@@ -943,6 +1088,13 @@ function accountIsDisciplinable(row: AdminMemberRow): boolean {
   return row.is_admin === 0 && row.is_system === 0 && !row.deleted_at && !row.personal_data_purged_at;
 }
 
+/** Why this account's standing restriction cannot be lifted, as the record says it, or null. */
+function liftBlockedNoteFor(row: AdminMemberRow): string | null {
+  const reason = row.restricted_at && !row.deleted_at ? memberDisciplineService.liftBlockedReason(row) : null;
+  if (reason === null || reason === EXPELLED_LIFT_BLOCKED) return reason;
+  return `This restriction is a suspension the board decided. It lifts by itself on ${dateOrDash(row.restricted_until)}, and no administrator can lift it sooner.`;
+}
+
 const DISCIPLINE_OUTCOME_LABEL: Record<DisciplineOutcome, string> = {
   suspended:      'Suspended',
   expelled:       'Expelled',
@@ -970,29 +1122,44 @@ function outcomeLabel(d: { outcome: DisciplineOutcome; suspendedUntil: string | 
 }
 
 /** What recording each outcome does to the account, said before it is done. */
-function decisionSummary(d: CheckedDecision): string {
+function decisionSummary(row: AdminMemberRow, d: CheckedDecision, effect: RestrictionEffect): string {
+  if (effect === 'none') {
+    return 'A later decision is already on file, so this one is recorded and changes no restriction. '
+      + emailNote(row, 'The member is emailed the decision.');
+  }
   switch (d.outcome) {
     case 'suspended':
+      if (effect === 'lifts') {
+        return 'The end date has passed, so the decision is recorded and any restriction on the account '
+          + `is lifted. ${emailNote(row, 'The member is emailed the decision.')}`;
+      }
       return 'The account is restricted until the end date: the member is signed out and cannot sign '
         + 'in, and the restriction lifts by itself on that date. No administrator can lift it sooner, '
-        + "because the board's decision is final. The member is emailed the decision, the reason, and "
-        + 'that any challenge must be brought within one year.';
+        + `because the board's decision is final. ${emailNote(row,
+          'The member is emailed the decision, the reason, and that any challenge must be brought within one year.')}`;
     case 'expelled':
       return "The member's email address is barred from registering again, and the account is deleted "
-        + 'as an administrator deletion deletes it: media at once, upcoming registrations withdrawn, any '
+        + 'as an administrator deletion deletes it: media, Community posts and blog posts at once, '
+        + 'upcoming registrations withdrawn, any '
         + 'recurring donation cancelled, and personal details erased after the grace period. Past '
-        + 'competition results stay. The member is emailed the decision in place of the ordinary deletion notice.';
+        + `competition results stay. ${emailNote(row,
+          'The member is emailed the decision in place of the ordinary deletion notice.')}`;
     case 'other_sanction':
       return 'The decision is recorded and any restriction on the account is lifted, since the board has '
-        + 'ruled. Carry out the sanction itself with the corrections on the record. The member is emailed '
-        + 'the decision.';
+        + 'ruled. Carry out the sanction itself with the corrections on the record. '
+        + emailNote(row, 'The member is emailed the decision.');
     case 'no_action':
       return 'The decision is recorded and any restriction on the account is lifted, since the board has '
-        + 'ruled. The member is emailed that no action is taken.';
+        + `ruled. ${emailNote(row, 'The member is emailed that no action is taken.')}`;
   }
 }
 
 export const adminMemberService = {
+  /** Whether an act's notice reaches this member, for another administrator page that promises one. */
+  memberGetsEmail(memberId: string): boolean {
+    return getsEmail(readMember(memberId));
+  },
+
   /**
    * The lookup. An administrator names a member by exact id, profile URL or
    * login email, or by part of their display name in any of its nickname forms.
@@ -1016,8 +1183,9 @@ export const adminMemberService = {
       // set that was truncated. The extra row is dropped before rendering.
       // The profile URL is stored lowercase, so the exact-key comparison is made
       // against the lowered query; otherwise an administrator who types it with
-      // any capital misses the member entirely.
-      const key = query.toLowerCase();
+      // any capital misses the member entirely. A pasted profile address is
+      // searched as the slug it holds.
+      const key = slugInProfileAddress(query) ?? query.toLowerCase();
       const found = new Set<string>();
       for (const variant of variants) {
         const escaped = variant.replace(/[\\%_]/g, (ch) => `\\${ch}`);
@@ -1110,11 +1278,16 @@ export const adminMemberService = {
   ): { tooShort: boolean; hasMore: boolean; results: Array<{ memberId: string; displayName: string; location: string | null }> } {
     const query = rawQuery.trim();
     if (query.length < MIN_LOOKUP_QUERY) return { tooShort: true, hasMore: false, results: [] };
-    const escaped = query.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`);
-    const key = query.toLowerCase();
-    const ids = (account.findMemberIdsForAdminSearch.all(query, key, key, escaped, LOOKUP_LIMIT + 1) as Array<{ id: string }>)
-      .map(({ id }) => id)
-      .filter((id) => opts.accept(id));
+    const key = slugInProfileAddress(query) ?? query.toLowerCase();
+    const escaped = key.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+    // Every match is read, not the first page of them: `accept` turns matches
+    // away, and a member sorting after many it turns away is still offered.
+    const matches = account.findMemberIdsForAdminSearch.all(query, key, key, escaped, NO_LIMIT) as Array<{ id: string }>;
+    const ids: string[] = [];
+    for (const { id } of matches) {
+      if (ids.length > opts.limit) break;
+      if (opts.accept(id)) ids.push(id);
+    }
     const rows = ids.slice(0, opts.limit).map((id) => {
       const row = readMember(id);
       return {
@@ -1166,7 +1339,7 @@ export const adminMemberService = {
     // A correction just applied outranks the account's standing state, because
     // it is the answer to what the administrator did a moment ago.
     const outcomeNotice = opts.outcome && isCorrectionOutcome(opts.outcome)
-      ? OUTCOME_NOTICE[opts.outcome]
+      ? outcomeNoticeFor(row, opts.outcome)
       : undefined;
 
     return {
@@ -1189,11 +1362,18 @@ export const adminMemberService = {
           headsUp: [
             'Every correction except marking someone deceased takes a reason.',
             'Every correction is recorded in the member\'s audit history.',
-            'Correcting the name, profile address, tier, Active Player standing or profile, undoing a claim, or removing the profile photo, emails the member, and the email includes the reason you give.',
+            emailNote(row, 'Correcting the name, profile address, tier, Active Player standing or profile, undoing a claim, or removing the profile photo, emails the member, and the email includes the reason you give.')
+              + (identityAccessService.mayBeSentResetLink(row)
+                ? ' The one exception is the password reset link, which takes no reason.'
+                : ''),
             'Changing the login email logs the member out everywhere and emails both addresses, without your reason.',
             'Removing a profile photo deletes the files for good.',
-            'Deleting an account is permanent: their media goes at once, and the member is emailed your reason.',
-            'Restricting an account signs the member out at once and emails them your reason. Record a suspension or expulsion only once the IFPA board has decided it.',
+            getsEmail(row)
+              ? 'Deleting an account is permanent: their media goes at once, and the member is emailed your reason.'
+              : 'Deleting an account is permanent: their media goes at once. The member is not emailed.',
+            getsEmail(row)
+              ? 'Restricting an account signs the member out at once and emails them your reason. Record a suspension or expulsion only once the IFPA board has decided it.'
+              : 'Restricting an account signs the member out at once. The member is not emailed. Record a suspension or expulsion only once the IFPA board has decided it.',
             'Marking someone deceased sends nothing.',
           ],
         },
@@ -1247,7 +1427,7 @@ export const adminMemberService = {
         accountState: [
           { label: 'Registered', value: dateOrDash(row.created_at) },
           { label: 'Email verified', value: dateOrDash(row.email_verified_at) },
-          { label: 'Email delivery', value: emailStatusLabel(row.email_status) },
+          { label: 'Email delivery', value: emailStatusLabel(row.id, row.email_status) },
           { label: 'Last signed in', value: dateOrDash(row.last_login_at) },
           { label: 'Deceased', value: row.is_deceased === 1 ? dateOrDash(row.deceased_at) : 'No' },
           { label: 'Restricted', value: row.restricted_at ? dateOrDash(row.restricted_at) : 'No' },
@@ -1284,12 +1464,16 @@ export const adminMemberService = {
         canChangeLoginEmail: row.is_system === 0 && row.is_deceased === 0
           && !row.deleted_at && !row.personal_data_purged_at,
         loginEmailAction:   `/admin/members/${row.id}/login-email`,
+        canSendResetLink:   identityAccessService.mayBeSentResetLink(row),
+        resetLinkAction:    `/admin/members/${row.id}/reset-link`,
         claimUndoAction:    `/admin/members/${row.id}/claim/undo`,
         nameAction:         `/admin/members/${row.id}/name`,
         slugAction:         `/admin/members/${row.id}/slug`,
         tierAction:         `/admin/members/${row.id}/tier`,
         isCurrentDirector:  tier.tier_status === 'tier3',
         profileForm:        profileFormFor(row, refusal?.form === 'profile' ? refusal.profile : undefined),
+        canCorrectIdentity: row.account_erased === 0,
+        canChangeStanding:  !row.deleted_at && row.account_erased === 0,
         canCorrectProfile:  profileIsCorrectable(row),
         profileAction:      `/admin/members/${row.id}/profile`,
         activePlayerAction: `/admin/members/${row.id}/active-player`,
@@ -1297,19 +1481,20 @@ export const adminMemberService = {
         avatarRemoveAction: `/admin/members/${row.id}/avatar/remove`,
         canClearBio:        profileIsCorrectable(row) && (row.bio ?? '') !== '',
         bioClearAction:     `/admin/members/${row.id}/bio/clear`,
-        isDeceasedMarked:    row.is_deceased === 1,
+        canMarkDeceased:     row.is_deceased === 0 && row.is_system === 0 && row.account_erased === 0,
+        canRevertDeceased:   row.is_deceased === 1 && !deceasedMarkingService.reversalWindowPassed(row),
         deceasedMarkAction:   `/admin/members/${row.id}/deceased`,
         deceasedRevertAction: `/admin/members/${row.id}/deceased/revert`,
         deceasedGraceNote:    deceasedGraceNote(),
         canDeleteAccount:     accountIsDeletable(row),
+        memberIsEmailed:      getsEmail(row),
+        reasonEmailNote:      emailNote(row, 'The member is emailed the reason you give.'),
         deleteAccountAction:  `/admin/members/${row.id}/delete`,
         canRestrict:          accountIsDisciplinable(row) && !row.restricted_at,
         restrictAction:       `/admin/members/${row.id}/restrict`,
         canLift:              accountIsDisciplinable(row) && memberDisciplineService.canLift(row),
         liftAction:           `/admin/members/${row.id}/restrict/lift`,
-        liftBlockedNote:      row.restricted_at && !memberDisciplineService.canLift(row)
-          ? `This restriction is a suspension the board decided. It lifts by itself on ${dateOrDash(row.restricted_until)}, and no administrator can lift it sooner.`
-          : null,
+        liftBlockedNote:      liftBlockedNoteFor(row),
         canRecordDiscipline:  accountIsDisciplinable(row),
         disciplineAction:     `/admin/members/${row.id}/discipline`,
         disciplineForm: {
@@ -1456,10 +1641,21 @@ export const adminMemberService = {
   },
 
   /** Commit a new login email. Re-resolves and re-validates before writing. */
-  applyLoginEmailChange(actorId: string, memberId: string, rawEmail: string, rawReason: string): CorrectionOutcome {
+  async applyLoginEmailChange(
+    actorId: string, memberId: string, rawEmail: string, rawReason: string,
+  ): Promise<CorrectionOutcome> {
     const row = readMember(memberId);
-    const result = identityAccessService.replaceLoginEmail(actorId, row.id, rawEmail, requireReason(rawReason));
+    const result = await identityAccessService.replaceLoginEmail(actorId, row.id, rawEmail, requireReason(rawReason));
+    if (result.status === 'provider_unreachable') return 'login_email_provider_unreachable';
     return result.status === 'already_held' ? 'login_email_unchanged' : 'login_email_replaced';
+  },
+
+  /** Send a reset link to a member whose mail was stopped. A press that repeats
+   *  one from seconds ago reports what that one did. */
+  async sendResetLink(actorId: string, memberId: string): Promise<CorrectionOutcome> {
+    const row = readMember(memberId);
+    const result = await identityAccessService.sendResetLinkByAdministrator(actorId, row.id);
+    return result.status === 'provider_unreachable' ? 'reset_link_provider_unreachable' : 'reset_link_sent';
   },
 
   /**
@@ -1491,7 +1687,8 @@ export const adminMemberService = {
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
       summary: 'Every record this member claimed is taken off their account and can be claimed or linked again. '
-        + 'They stay a member, and the details they entered themselves stay as they are. They are emailed your reason.',
+        + 'They stay a member, and the details they entered themselves stay as they are. '
+        + emailNote(row, 'They are emailed your reason.'),
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'This member holds no claimed record. Nothing would change.',
@@ -1524,8 +1721,11 @@ export const adminMemberService = {
         'Choose one of the three membership tiers. Director standing is set on the Honor Tier Grants page.',
       );
     }
+    assertStandingCorrectable(row.id);
     const current = getTierStatus(row.id);
     refuseDirectorTierChange(current.tier_status);
+    const endsActivePlayer = current.tier_status === 'tier0' && tier !== 'tier0'
+      && getActivePlayerStatus(row.id).is_active_player === 1;
 
     const changes: ChangeRow[] = current.tier_status === tier
       ? []
@@ -1535,8 +1735,9 @@ export const adminMemberService = {
       memberId:    row.id,
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
-      summary: 'The member is emailed about a change to their membership status. '
-        + 'Active Player standing is managed separately from the membership tier.',
+      summary: `${emailNote(row, 'The member is emailed about a change to their membership status.')} ${endsActivePlayer
+        ? 'This ends their Active Player period.'
+        : 'Active Player standing is managed separately from the membership tier.'}`,
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0
@@ -1550,7 +1751,7 @@ export const adminMemberService = {
       confirmAction: `/admin/members/${row.id}/tier/confirm`,
       confirmLabel:  'Yes, Change the Tier',
       cancelHref:    recordHref(row.id),
-    });
+    }, { recordsReason: true });
   },
 
   /** Commit a tier change through the service that owns the tier ledger. */
@@ -1579,8 +1780,7 @@ export const adminMemberService = {
 
   /**
    * Preview a profile-URL correction. Nothing is written, and the confirmation
-   * states the one consequence that cannot be undone from here: the old address
-   * stops working.
+   * states what the member's shared links meet: the old address stops working.
    */
   previewSlugCorrection(
     memberId: string,
@@ -1591,11 +1791,11 @@ export const adminMemberService = {
     const reason = requireReason(rawReason);
     // Runs the rules the commit runs, so an address the rules refuse never
     // reaches a confirmation screen.
-    const slug = identityAccessService.previewMemberSlug(memberId, rawSlug);
+    const { slug, tagLines } = identityAccessService.previewMemberSlug(memberId, rawSlug);
 
     const changes: ChangeRow[] = slug === row.slug
       ? []
-      : [{ label: 'Profile URL', before: displayOrDash(row.slug), after: slug }];
+      : [{ label: 'Profile URL', before: displayOrDash(row.slug), after: slug }, ...tagLines];
 
     return confirmEnvelope('Confirm: Correct the Profile URL', {
       memberId:    row.id,
@@ -1608,8 +1808,8 @@ export const adminMemberService = {
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'That is the profile URL the record already holds. Nothing would change.',
-      caution: 'This cannot be undone by correcting it back: the old address stops resolving the '
-        + 'moment this is applied, and every link already shared to it is dead from then on.',
+      caution: 'The old address stops resolving the moment this is applied, and links already shared '
+        + 'to it lead nowhere.',
       reason,
       hiddenFields: [
         { name: 'slug',   value: slug },
@@ -1644,9 +1844,13 @@ export const adminMemberService = {
   ): PageViewModel<AdminMemberConfirmContent> {
     const row = readMember(memberId);
     const alreadyMarked = row.is_deceased === 1;
+    if (!reverting) deceasedMarkingService.assertMarkable(row.id);
 
     if (reverting && !alreadyMarked) {
       throw new ValidationError('This member is not marked deceased.');
+    }
+    if (reverting && deceasedMarkingService.reversalWindowPassed(row)) {
+      throw new ValidationError(OUTCOME_NOTICE.deceased_grace_elapsed[1]);
     }
     if (!reverting && alreadyMarked) {
       throw new ValidationError('This member is already marked deceased.');
@@ -1665,7 +1869,9 @@ export const adminMemberService = {
       : "The member's honours, uploaded media, competition results and club history all stay exactly as "
         + 'they are. A linked historical record is marked to match, the member is withdrawn from events '
         + 'that have not happened yet, sign-in stops, and the platform sends them nothing. Their contact '
-        + `details are cleared after ${deceasedGraceDays()} days.`;
+        + `details are cleared after ${deceasedGraceDays()} days. Any recurring donation is cancelled, `
+        + 'and removing the marking does not restart it. The member no longer appears on club rosters '
+        + 'or in member search.';
 
     return confirmEnvelope(
       reverting ? 'Confirm: Remove the Deceased Marking' : 'Confirm: Mark the Member Deceased',
@@ -1730,15 +1936,16 @@ export const adminMemberService = {
       memberId:    row.id,
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
-      summary: "The member's photos, videos and galleries are deleted now. They are withdrawn from "
+      summary: "The member's photos, videos, galleries, Community posts and blog posts are deleted "
+        + 'now, and any announcement waiting for approval is withdrawn. They are withdrawn from '
         + 'events that have not happened yet, any recurring donation is cancelled, and they can no '
         + 'longer sign in. Their past competition results stay on the site. Their personal details '
         + `are erased after ${graceDays} days, and their email address cannot register again until `
-        + 'then. The member is emailed that an administrator deleted the account, with your reason.',
+        + `then. ${emailNote(row, 'The member is emailed that an administrator deleted the account, with your reason.')}`,
       changes: [{ label: 'Account', before: 'Active', after: 'Deleted' }],
       hasChanges:      true,
       noChangeMessage: null,
-      caution: 'This cannot be undone. The media is gone the moment this is applied, and the '
+      caution: 'This cannot be undone. The media and posts are gone the moment this is applied, and the '
         + 'platform has no way to bring the account back.',
       reason,
       hiddenFields: [{ name: 'reason', value: reason }],
@@ -1797,8 +2004,8 @@ export const adminMemberService = {
       slugLabel:   displayOrDash(row.slug),
       summary: 'The member is signed out at once and cannot sign in while the restriction stands. '
         + 'Their membership, tier, profile, media and results are unchanged, and an announcement '
-        + 'waiting for approval is returned unsent. The member is emailed your reason, that the IFPA '
-        + 'board decides any further action under Article X of the bylaws, and how to respond.',
+        + `waiting for approval is returned unsent. ${emailNote(row, 'The member is emailed your reason, that the IFPA '
+          + 'board decides any further action under Article X of the bylaws, and how to respond.')}`,
       changes: [{ label: 'Account', before: 'Active', after: 'Restricted' }],
       hasChanges:      true,
       noChangeMessage: null,
@@ -1827,18 +2034,14 @@ export const adminMemberService = {
     const reason = requireReason(rawReason);
     refuseDisciplineTarget(actorId, row);
     if (!row.restricted_at) throw new ValidationError('This account is not restricted.');
-    if (!memberDisciplineService.canLift(row)) {
-      throw new ValidationError(
-        "This restriction is a suspension the board decided, and the board's decision is final. "
-        + 'It lifts by itself on its end date.',
-      );
-    }
+    const blocked = memberDisciplineService.liftBlockedReason(row);
+    if (blocked) throw new ValidationError(blocked);
     return confirmEnvelope('Confirm: Lift the Restriction', {
       memberId:    row.id,
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
-      summary: 'The member can sign in again at once. The member is emailed that the restriction is '
-        + 'lifted, with your reason.',
+      summary: `The member can sign in again at once. ${emailNote(row,
+        'The member is emailed that the restriction is lifted, with your reason.')}`,
       changes: [{ label: 'Account', before: 'Restricted', after: 'Active' }],
       hasChanges:      true,
       noChangeMessage: null,
@@ -1868,13 +2071,14 @@ export const adminMemberService = {
     input: DecisionInput,
   ): PageViewModel<AdminMemberConfirmContent> {
     const row = readMember(memberId);
-    refuseDisciplineTarget(actorId, row);
-    const d = checkDecision(cleanDecisionInput(input));
+    const { decision: d, effect } = memberDisciplineService.previewDecision(
+      actorId, row.id, cleanDecisionInput(input),
+    );
     return confirmEnvelope("Confirm: Record the Board's Decision", {
       memberId:    row.id,
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
-      summary:     decisionSummary(d),
+      summary:     decisionSummary(row, d, effect),
       changes: [
         { label: 'Outcome', before: '—', after: outcomeLabel(d) },
         { label: 'Decided by', before: '—', after: d.decidedBy },
@@ -1927,6 +2131,7 @@ export const adminMemberService = {
     const row = readMember(memberId);
     const reason = requireReason(rawReason);
     const newMoment = expiryDateToMoment(rawExpiryDate);
+    assertStandingCorrectable(row.id);
     const current = getActivePlayerStatus(row.id);
     const currentMoment = current.active_player_expires_at;
 
@@ -1946,8 +2151,8 @@ export const adminMemberService = {
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
       summary: 'A correction is the one path that may move an expiry earlier, which is how a '
-        + 'standing granted in error is taken back. Active Player is a Tier 0 status. The member '
-        + 'is emailed that their standing was corrected, and told the reason you give here.',
+        + `standing granted in error is taken back. Active Player is a Tier 0 status. ${emailNote(row,
+          'The member is emailed that their standing was corrected, and told the reason you give here.')}`,
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'That is the expiry the record already holds. Nothing would change.',
@@ -2043,8 +2248,10 @@ export const adminMemberService = {
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
       summary: 'The biography is the member\'s own words, so it is cleared rather than rewritten. '
-        + 'The text is kept in the audit log with your reason, the member is emailed the reason, '
-        + 'and they can write a new one.',
+        + (getsEmail(row)
+          ? 'The text is kept in the audit log with your reason, the member is emailed the reason, '
+            + 'and they can write a new one.'
+          : 'The text is kept in the audit log with your reason. The member is not emailed.'),
       changes: hasChanges ? [{ label: 'Biography', before, after: '(empty)' }] : [],
       hasChanges,
       noChangeMessage: hasChanges ? null : 'The biography is already empty. Nothing would change.',
@@ -2091,8 +2298,9 @@ export const adminMemberService = {
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
       summary: 'The picture comes off the profile and its stored files are deleted. The account, '
-        + 'the membership and everything else on the record are untouched, and the member is '
-        + 'emailed the reason you give here. They can upload another, so this stops a picture '
+        + `the membership and everything else on the record are untouched${getsEmail(row)
+          ? ', and the member is emailed the reason you give here.'
+          : '. The member is not emailed.'} They can upload another, so this stops a picture `
         + 'rather than a person.',
       changes,
       hasChanges:      true,
@@ -2129,6 +2337,7 @@ export const adminMemberService = {
     memberId: string,
     rawReason: string,
   ): Promise<CorrectionOutcome> {
+    assertAdministrator(actorId);
     const row = readMember(memberId);
     const reason = requireReason(rawReason);
     const avatar = currentAvatar(row.id);

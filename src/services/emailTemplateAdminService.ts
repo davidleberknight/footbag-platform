@@ -32,8 +32,8 @@
  * silently send a broken email, for example a verification email with no
  * link; an unknown token would reach members as literal braces), and the
  * classification enum. Disabling a template suppresses that email type at
- * send time; the edit page carries warning copy, strongest for restricted
- * (credential-link) templates.
+ * send time; the edit page carries warning copy, strongest for a template
+ * that carries a live credential link.
  */
 import { emailTemplates, transaction, type EmailTemplateRow } from '../db/db';
 import { emailTemplateSidecarPath, formatEmailTemplateSidecar } from '../lib/emailTemplateSidecar';
@@ -44,6 +44,7 @@ import { appendAuditEntry } from './auditService';
 import { auditChangesBetween } from '../lib/auditChanges';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { isSeededTestPersonaMemberId } from '../lib/personaGuards';
+import { TOKEN_LINK_TEMPLATE_KEYS } from '../lib/productionCopy';
 import {
   INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText, type TextShape,
 } from '../lib/textSanitizer';
@@ -88,7 +89,7 @@ export interface EmailTemplateEditContent {
   mergeFieldList: string[];
   hasMergeFields: boolean;
   classificationOptions: Array<{ value: string; label: string; selected: boolean }>;
-  isRestricted: boolean;
+  carriesCredentialLink: boolean;
   backHref: string;
   saved: boolean;
   unchanged: boolean;
@@ -249,7 +250,7 @@ export const emailTemplateAdminService = {
           label: c,
           selected: c === fields.piiClassification,
         })),
-        isRestricted: row.pii_classification === 'restricted',
+        carriesCredentialLink: TOKEN_LINK_TEMPLATE_KEYS.includes(row.template_key),
         backHref: '/admin/email-templates',
         saved: opts.saved === true,
         unchanged: opts.unchanged === true,

@@ -7,8 +7,8 @@ the code does is not evidence of what is right.
 
 Use the site your task names, on this machine only. Sign in through `/dev/switch?as=<slug>`;
 `/dev/personas` lists the people and their states. Use the Playwright MCP tools. Save each snapshot
-to a file in the folder your task names and search it, rather than reading whole pages. Take a
-screenshot only for a layout doubt.
+to a file in the folder your task names and search it, rather than reading whole pages.
+Never take a screenshot.
 
 1. **Arrive as this person would**, from the home page or the mail that brings them, not by typing
    the address. If you cannot find the way, that is a finding.
@@ -21,13 +21,13 @@ screenshot only for a layout doubt.
    site? Is one thing called by one name on every page and in the mail? Does the page promise what
    actually happens?
 4. **Compare with the outcomes.** For each success criterion: does the page show it, and is it true? Check what
-   was saved with `sqlite3 -readonly` on the local database: the rows, the audit entry and the
+   was saved with `sqlite3 -readonly` on the database your task names: the rows, the audit entry and the
    queued mail. A page that says it worked while nothing was saved is the worst kind of finding.
    An idea for making a page better is not a finding. Type a malformed address only where your task
    asks for it.
 5. **Other member states** the criteria reach: repeat only the steps where that state should differ.
 6. **Phone width** (390): repeat the main path. Note anything cut off, hidden or hard to press, and
-   measure a doubt with `npm run style -- url <path> --as <persona>`.
+   measure a doubt with `npm run style -- url <path> --as <persona> --base <the site's address>`.
 7. **The console**: note any error.
 
 Change nothing but through the pages, and never rebuild the database. If something surprises you,

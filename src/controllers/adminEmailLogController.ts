@@ -7,10 +7,9 @@ import type { OutcomeTone } from '../lib/outcomeNotice';
 import { z } from 'zod';
 import { parseFormBody, formOptionalText } from '../lib/parseFormBody';
 
-// The review's own field, then the listing it was made from, which the form
-// carries under the names the listing's address uses.
-const reviewForm = z.object({
-  note: formOptionalText('Note'),
+// The listing a message's form was submitted from, carried under the names the
+// listing's address uses.
+const listingFields = {
   recipient: formOptionalText('Recipient'),
   template: formOptionalText('Template'),
   status: formOptionalText('Status'),
@@ -19,14 +18,16 @@ const reviewForm = z.object({
   filled_from: formOptionalText('From'),
   filled_to: formOptionalText('To'),
   page: formOptionalText('Page'),
-});
+};
+const reviewForm = z.object({ note: formOptionalText('Note'), ...listingFields });
+const openForm = z.object({ reason: formOptionalText('Reason'), ...listingFields });
 
 /** Trim a query value to a non-empty string, or undefined. */
 function str(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 }
 
-/** The listing named by an address's query or by a review form's fields. */
+/** The listing named by an address's query or by a message form's fields. */
 function parseListing(source: Record<string, unknown>): EmailLogQuery {
   const pageRaw = parseInt(String(source.page ?? '1'), 10);
   return {
@@ -64,6 +65,32 @@ export const adminEmailLogController = {
       if (flash) clearFlash(res, req);
       res.render('admin/email-log/index', emailLogService.getEmailLogPage(parseListing(req.query), notice));
     } catch (err) {
+      handleControllerError(err, res, next, 'admin email-log controller');
+    }
+  },
+
+  /** POST /admin/email-log/:id/open
+   *
+   *  Answers with the message itself, not a redirect: a page read may write
+   *  nothing, so an address that showed the message would show it unrecorded. */
+  open(req: Request, res: Response, next: NextFunction): void {
+    const outboxId = req.params['id'] ?? '';
+    const parsed = parseFormBody(openForm, req.body);
+    const fields = parsed.ok ? parsed.data : parsed.submitted;
+    const listing = parseListing(fields);
+    try {
+      if (!parsed.ok) throw new ValidationError(parsed.message);
+      res.render('admin/email-log/message', emailLogService.openMessage({
+        outboxId, adminMemberId: req.user!.userId, reason: parsed.data.reason, listing,
+      }));
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        res.status(422).render(
+          'admin/email-log/index',
+          emailLogService.getEmailLogPage(listing, ['no', err.message], { outboxId, reason: fields.reason ?? '' }),
+        );
+        return;
+      }
       handleControllerError(err, res, next, 'admin email-log controller');
     }
   },

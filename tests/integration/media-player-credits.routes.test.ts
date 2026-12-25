@@ -22,6 +22,7 @@ let createApp: typeof import('../../src/app').createApp;
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import { spendMemberSearchAllowance, retryAfterIsAWait } from '../fixtures/memberSearchLimit';
+import { isoDaysFromNow } from '../fixtures/clock';
 import BetterSqlite3 from 'better-sqlite3';
 
 import {
@@ -179,6 +180,72 @@ describe('item viewer player credits', () => {
     expect(res.status).toBe(200);
     expect(res.text).not.toContain('/history/');
     expect(creditParagraphs(res.text).join('\n')).not.toContain('player_');
+  });
+});
+
+describe('credits after the scheduled clear-out of personal data', () => {
+  const DECEASED_ID = 'member-pc-deceased-001';
+  const DECEASED_SLUG = 'pc_deceased';
+  const DECEASED_NAME = 'Pcdeceased Uploader';
+  const HP_DECEASED = 'hp-pc-deceased';
+  const HP_DECEASED_NAME = 'Dee Pcrecorded';
+  const ERASED_ID = 'member-pc-erased-001';
+  const ERASED_NAME = 'Pcerased Honoree';
+  let itemId = '';
+
+  beforeAll(async () => {
+    const db = new BetterSqlite3(dbPath);
+    db.pragma('foreign_keys = ON');
+    insertHistoricalPerson(db, { person_id: HP_DECEASED, person_name: HP_DECEASED_NAME, source_scope: 'CANONICAL' });
+    insertMember(db, {
+      id: DECEASED_ID, slug: DECEASED_SLUG, display_name: DECEASED_NAME, historical_person_id: HP_DECEASED,
+    });
+    // An honoree keeps their name and address through a full erasure, so their
+    // tag still reaches a row that could be credited.
+    insertMember(db, {
+      id: ERASED_ID, slug: 'pc_erased', display_name: ERASED_NAME, is_hof: 1, deleted_at: '2026-01-01T00:00:00.000Z',
+    });
+    itemId = insertMediaItem(db, { uploader_member_id: DECEASED_ID, source_filename: 'pc-deceased.jpg', caption: 'kept' });
+    attachTags(db, itemId, [
+      `#by_${DECEASED_SLUG}`, `#player_${DECEASED_SLUG}`, '#player_dee_pcrecorded',
+      '#player_pc_erased', `#player_${PLAYER_SLUG}`,
+    ]);
+    db.close();
+
+    const { deceasedMarkingService } = await import('../../src/services/deceasedMarkingService');
+    const { JOBS } = await import('../../src/services/jobRegistry');
+    await deceasedMarkingService.markDeceased(ADMIN_ID, DECEASED_ID);
+    const cleanup = JOBS.find((job) => job.name === 'SYS_Cleanup_Soft_Deleted_Records')!;
+    await cleanup.run({ reapExpiredMediaJobs: async () => ({ reclaimedIds: [] }), now:new Date(Date.parse(isoDaysFromNow(400))) });
+
+    const after = new BetterSqlite3(dbPath, { readonly: true });
+    const applied = after.prepare('SELECT entity_id, erasure_kind FROM erasure_log').all() as
+      { entity_id: string; erasure_kind: string }[];
+    after.close();
+    expect(new Map(applied.map((row) => [row.entity_id, row.erasure_kind]))).toEqual(new Map([
+      [DECEASED_ID, 'deceased_contact_scrub'], [ERASED_ID, 'account_pii_purge'],
+    ]));
+  });
+
+  // Defect caught: a photo stays public but stops saying whose it is once the
+  // contact details of the member who died are cleared.
+  it('still names a deceased member as uploader and as player, and never an erased one', async () => {
+    const res = await request(createApp()).get(`/media/item/${itemId}`);
+    expect(res.status).toBe(200);
+    const credits = creditParagraphs(res.text).join('\n');
+    expect(credits).toContain(PLAYER_NAME);
+    expect(res.text).not.toContain(ERASED_NAME);
+    expect(credits.split(DECEASED_NAME).length - 1).toBe(2);
+  });
+
+  // Defect caught: a credit through the member's competition record stops
+  // leading to their profile, which the site keeps for them.
+  it('still leads a member from the deceased member\'s record to their profile', async () => {
+    const res = await request(createApp()).get(`/media/item/${itemId}`).set('Cookie', cookieFor(OWNER_ID));
+    const credit = creditParagraphs(res.text).join('\n').split('<a ').find((a) => a.includes(HP_DECEASED_NAME));
+    expect(credit).toContain(`href="/members/${DECEASED_SLUG}"`);
+    const profile = await request(createApp()).get(`/members/${DECEASED_SLUG}`).set('Cookie', cookieFor(OWNER_ID));
+    expect(profile.status).toBe(200);
   });
 });
 

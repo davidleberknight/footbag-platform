@@ -14,7 +14,8 @@ import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, completeOnboarding, createTestSessionJwt } from '../fixtures/factories';
+import { insertMember, insertMemberLink, insertErasureLog, completeOnboarding, createTestSessionJwt } from '../fixtures/factories';
+import { Browser, theForm } from '../fixtures/formBrowser';
 import { regionPickerEntries } from '../../src/services/memberLocationRules';
 
 const { dbPath } = setTestEnv('3439');
@@ -169,6 +170,69 @@ describe('the record offers the correction form on the current values', () => {
   });
 });
 
+describe('a correction sent through the rendered form', () => {
+  const facts = { city: 'Helsinki', region: null, country: 'Finland', birth_date: '1980-04-05', gender: 'undisclosed' as const };
+  const page = (id: string) => `/admin/members/${id}`;
+  let n = 0;
+
+  function subject(over: Partial<Parameters<typeof insertMember>[1]> = {}): string {
+    n += 1;
+    return db((conn) => insertMember(conn, { ...facts, slug: `pc_form_${n}`, login_email: `pc-form-${n}@example.com`, ...over }));
+  }
+  function stored(id: string): Record<string, unknown> {
+    return db((conn) => conn.prepare(
+      'SELECT show_competitive_results, show_first_competition_year, phone, bio FROM members WHERE id = ?',
+    ).get(id)) as Record<string, unknown>;
+  }
+  async function send(id: string, values: Record<string, string>, untick: string[] = []) {
+    const admin = new Browser(createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+    const form = theForm(await admin.visit(page(id)), `${page(id)}/profile`);
+    for (const field of form.fields) if (untick.includes(field.name) && field.type === 'checkbox') field.on = false;
+    const preview = await admin.submit(form, { ...values, reason: 'The member asked.' });
+    expect(preview.status, preview.html.match(/role="alert">[^<]*/g)?.join()).toBe(200);
+    await admin.submit(theForm(preview, `${page(id)}/profile/confirm`));
+    return [...preview.html.matchAll(/<dd>([^<]*) &rarr; ([^<]*)<\/dd>/g)].map(([, before, after]) => [before, after]);
+  }
+
+  // Defect caught: an administrator correcting only the phone of a member who
+  // hides their competition history is told it is about to be published, or one
+  // asked to hide it is told nothing would change.
+  it('previews and stores the two competition boxes as the page shows them, ticked or not', async () => {
+    const hidden = subject({ show_competitive_results: 0, show_first_competition_year: 0 });
+    expect(await send(hidden, { phone: '+358 40 1' })).toEqual([['(none)', '+358 40 1']]);
+    expect(stored(hidden)).toMatchObject({ phone: '+358 40 1', show_competitive_results: 0, show_first_competition_year: 0 });
+
+    const shown = subject();
+    expect(await send(shown, {}, ['showCompetitiveResults', 'showFirstCompetitionYear']))
+      .toEqual([['Yes', 'No'], ['Yes', 'No']]);
+    expect(stored(shown)).toMatchObject({ show_competitive_results: 0, show_first_competition_year: 0 });
+  });
+
+  // Defect caught: a biography carried over from the old site, longer than the
+  // member's own form allows, refuses every correction an administrator makes.
+  // The longest one held is about 15,000 characters.
+  it('corrects a member whose stored biography is over the member form\'s limit, leaving their words', async () => {
+    const bio = 'a'.repeat(15300);
+    const id = subject({ bio });
+    await send(id, { phone: '+358 40 5' });
+    expect(stored(id)).toMatchObject({ phone: '+358 40 5', bio });
+  });
+
+  // Defect caught: a member with no links gives the administrator no box to
+  // add one in, though the page says links can be corrected.
+  it('offers an empty row for each link the member could still add', async () => {
+    const linkRows = async (id: string) => {
+      const admin = new Browser(createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+      return theForm(await admin.visit(page(id)), `${page(id)}/profile`).fields
+        .filter((f) => f.name === 'link_url').map((f) => f.value);
+    };
+    expect(await linkRows(subject())).toEqual(['', '', '']);
+    const one = subject();
+    db((conn) => insertMemberLink(conn, one, { label: 'My club', url: 'https://example.com/club' }));
+    expect(await linkRows(one)).toEqual(['https://example.com/club', '', '']);
+  });
+});
+
 describe('the preview writes nothing and reports what would move', () => {
   it('names the changed field with its value before and after', async () => {
     const res = await request(createApp())
@@ -193,6 +257,17 @@ describe('the preview writes nothing and reports what would move', () => {
       .send(submission({ city: 'Aukland' }));
     expect(res.status).toBe(200);
     expect(res.text).toContain('Nothing would change');
+  });
+
+  // Defect caught: a review that found nothing to change still offers the
+  // button that applies it.
+  it('offers the confirm button only when something would change', async () => {
+    const review = async (city: string) => (await request(createApp())
+      .post(`/admin/members/${TARGET_ID}/profile`)
+      .set('Cookie', adminCookie()).type('form').send(submission({ city }))).text;
+    const button = `action="/admin/members/${TARGET_ID}/profile/confirm"`;
+    expect(await review('Aukland')).not.toContain(button);
+    expect(await review('Dunedin')).toContain(button);
   });
 });
 
@@ -377,6 +452,7 @@ describe('a deleted or erased account is not correctable', () => {
         + ' password_changed_at = NULL, city = NULL, region = NULL, phone = NULL,'
         + " whatsapp = NULL, birth_date = NULL, bio = '' WHERE id = ?",
       ).run(PURGED_ID);
+      insertErasureLog(conn, PURGED_ID, { erasure_kind: 'account_pii_purge' });
     });
   });
 

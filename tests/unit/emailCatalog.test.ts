@@ -29,6 +29,9 @@ const CATALOG: CatalogEntry[] = [
   { template: 'account_verify', services: ['identityAccessService'], samples: [
     { params: { verifyUrl: 'https://x/verify?t=t', ttlHours: 24 }, variant: 'account_verify' },
   ] },
+  { template: 'address_recovery', services: ['identityAccessService'], samples: [
+    { params: { verifyUrl: 'https://x/verify?t=t', ttlHours: 24 }, variant: 'address_recovery' },
+  ] },
   { template: 'account_exists_notice', services: ['identityAccessService'], samples: [
     { params: {}, variant: 'account_exists_notice' },
   ] },
@@ -64,9 +67,10 @@ const CATALOG: CatalogEntry[] = [
     { params: { memberName: 'M', note: 'n' }, variant: 'account_restriction_lifted' },
   ] },
   { template: 'membership_discipline_decided', services: ['memberDisciplineService'], samples: [
-    { params: { memberName: 'M', outcome: 'suspended', untilDate: '1 March 2027', note: 'n' }, variant: 'membership_discipline_suspended' },
-    { params: { memberName: 'M', outcome: 'other_sanction', untilDate: '', note: 'n' }, variant: 'membership_discipline_other' },
-    { params: { memberName: 'M', outcome: 'no_action', untilDate: '', note: 'n' }, variant: 'membership_discipline_no_action' },
+    { params: { memberName: 'M', outcome: 'suspended', untilDate: '1 March 2027', note: 'n', isRestrictedNow: true, restrictionLifted: false }, variant: 'membership_discipline_suspended' },
+    { params: { memberName: 'M', outcome: 'suspended', untilDate: '1 March 2020', note: 'n', isRestrictedNow: false, restrictionLifted: true }, variant: 'membership_discipline_suspended_past' },
+    { params: { memberName: 'M', outcome: 'other_sanction', untilDate: '', note: 'n', isRestrictedNow: false, restrictionLifted: true }, variant: 'membership_discipline_other' },
+    { params: { memberName: 'M', outcome: 'no_action', untilDate: '', note: 'n', isRestrictedNow: false, restrictionLifted: true }, variant: 'membership_discipline_no_action' },
   ] },
   { template: 'membership_expelled', services: ['accountDeletionService'], samples: [
     { params: { memberName: 'M', note: 'n' }, variant: 'membership_expelled' },
@@ -124,6 +128,10 @@ const CATALOG: CatalogEntry[] = [
       { params: { memberName: 'M', whatChanged: 'your city', note: 'n' },
         variant: 'member_record_corrected' },
     ] },
+  // identityAccessService — an administrator undid a claim to old records.
+  { template: 'claim_undone_by_admin', services: ['identityAccessService'], samples: [
+    { params: { memberName: 'M', tier: 'tier0', lostHof: true, lostBap: false, note: 'n' }, variant: 'claim_undone_by_admin' },
+  ] },
   // clubService — the same notice for a club, sent to every current co-leader
   // when an administrator corrects the club's own details or moves its hashtag.
   // It needs its own wording because what moved is not on the reader's account
@@ -309,6 +317,9 @@ const CATALOG: CatalogEntry[] = [
     { params: { action: 'granted' }, variant: 'admin_role_granted' },
     { params: { action: 'revoked' }, variant: 'admin_role_revoked' },
   ] },
+  { template: 'admin_added_by_recovery', services: ['adminBootstrapService'], samples: [
+    { params: {}, variant: 'admin_added_by_recovery' },
+  ] },
 ];
 
 function serviceSource(name: string): string {
@@ -390,6 +401,69 @@ describe('email catalog', () => {
       expect(byOrganizer.reasonNote, template).toBe('');
       expect(byAdmin.reasonNote, template).toContain('Organizer is away');
     }
+  });
+
+  // The exact words the maintainer approved, rendered from the shaper through
+  // the curated body. Defect caught: a member is told their account is no longer
+  // restricted when it never was, or nothing when it was lifted; an omitted
+  // sentence leaves a blank gap; or a past suspension says they cannot sign in.
+  const rendered = (shaped: { variant: string; merge: Record<string, string> }) => {
+    const sidecar = JSON.parse(
+      readFileSync(join(process.cwd(), 'curated/email_templates', `${shaped.variant}.json`), 'utf-8'),
+    ) as { subjectTemplate: string; bodyTemplate: string };
+    const fill = (text: string) => text.replace(/\{(\w+)\}/g, (_m, token: string) => shaped.merge[token]);
+    return { subject: fill(sidecar.subjectTemplate), body: fill(sidecar.bodyTemplate) };
+  };
+  const CHALLENGE = 'Under the IFPA bylaws, any challenge to this decision must be brought within one year.';
+
+  it('words each board decision by what it did to the restriction', () => {
+    const body = (
+      outcome: 'suspended' | 'other_sanction' | 'no_action', isRestrictedNow: boolean, restrictionLifted: boolean,
+    ) => rendered(shapeEmail('membership_discipline_decided', {
+      memberName: 'Pat', outcome, untilDate: '1 March 2027', note: 'A written warning.', isRestrictedNow, restrictionLifted,
+    })).body;
+
+    const other = 'Hi Pat,\n\nThe IFPA board has decided on your membership. The decision: A written warning.\n\n';
+    expect(body('other_sanction', false, false)).toBe(`${other}${CHALLENGE}`);
+    expect(body('other_sanction', false, true)).toBe(`${other}Your account is no longer restricted. ${CHALLENGE}`);
+
+    const none = 'Hi Pat,\n\nThe IFPA board has decided to take no action on your membership. The reason given: A written warning.';
+    expect(body('no_action', false, false)).toBe(none);
+    expect(body('no_action', false, true)).toBe(`${none}\n\nYour account is no longer restricted.`);
+
+    expect(body('suspended', true, false)).toBe(
+      'Hi Pat,\n\nThe IFPA board has suspended your membership until 1 March 2027. The reason given: A written warning.\n\n'
+      + 'While suspended you are not an IFPA member and cannot sign in; your account is restored on 1 March 2027. '
+      + CHALLENGE,
+    );
+    const past = 'Hi Pat,\n\nThe IFPA board suspended your membership until 1 March 2027. The reason given: A written warning.\n\n';
+    expect(body('suspended', false, false)).toBe(`${past}${CHALLENGE}`);
+    expect(body('suspended', false, true)).toBe(`${past}Your account is no longer restricted. ${CHALLENGE}`);
+  });
+
+  // Defect caught: a member whose honor went is not told, one who had none is
+  // told they lost it, or the wrong tier is named.
+  it('words an undone claim by the tier now held and the honors taken back', () => {
+    const undone = (lostHof: boolean, lostBap: boolean) => rendered(shapeEmail('claim_undone_by_admin', {
+      memberName: 'Pat', tier: 'tier1', lostHof, lostBap, note: 'A namesake.',
+    }));
+    const letter = (honors: string) => 'Hi Pat,\n\n'
+      + 'An IFPA administrator has removed old records that were linked to your account. '
+      + 'Anything your profile took from those records was removed with them.\n\n'
+      + `Your membership is now Tier 1 IFPA Member.\n\n${honors}`
+      + "Administrator's note:\nA namesake.\n\n"
+      + 'You can see your record by logging in to footbag.org and opening your profile. '
+      + 'If you believe this was done in error, submit a contact request from your profile edit page.\n\n'
+      + 'International Footbag Players Association';
+    expect(undone(false, false)).toEqual({
+      subject: 'Old records were removed from your footbag.org account', body: letter(''),
+    });
+    expect(undone(true, false).body)
+      .toBe(letter('Your Hall of Fame honor came from those records and was removed too.\n\n'));
+    expect(undone(false, true).body)
+      .toBe(letter('Your Big Add Posse honor came from those records and was removed too.\n\n'));
+    expect(undone(true, true).body)
+      .toBe(letter('Your Hall of Fame and Big Add Posse honors came from those records and were removed too.\n\n'));
   });
 
   it('no donation mail carries the donor note, even when a caller hands it one', () => {

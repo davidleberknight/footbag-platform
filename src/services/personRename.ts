@@ -12,8 +12,11 @@
  *     text alone cannot say which of two people it means.
  *   - the player hashtag (`#player_` and the name as a tag slug) and each media
  *     item's copy of its display form. A tag another record's name also spells
- *     stays, because it still credits that record; a move onto a tag already in
- *     use is refused rather than merging two tags.
+ *     stays, because it still credits that record, and so does a tag a member's
+ *     profile address spells, the holder's own included: a member's player
+ *     hashtag is their address, which a name correction leaves alone. It moves
+ *     when an administrator corrects that address (`resolveMemberTagMove`). A
+ *     move onto a tag already in use is refused rather than merging two tags.
  *   - the name variants claim matching reads, which tie the old name to the new
  *     one, so a person known by the published name still finds the record.
  *
@@ -29,7 +32,7 @@
  */
 import { historicalRecordCorrection, mediaTags, nameVariants, personRename } from '../db/db';
 import { normalizeForMatch, wholeNameVariants } from './nameVariantsService';
-import { playerTagForName as playerTag } from './slugify';
+import { PLAYER_TAG_PREFIX, playerTagForMemberSlug, playerTagForName as playerTag } from './slugify';
 import { ValidationError } from './serviceErrors';
 
 /** Whose name it is: the competition record, the member credited, or both. */
@@ -38,34 +41,84 @@ export interface RenamedPerson {
   memberId: string | null;
 }
 
+/** A player hashtag that changes its spelling, keeping its id. */
+export interface PlayerTagMove {
+  tagId: string;
+  oldTag: string;
+  newTag: string;
+}
+
 export interface PersonRename {
   who: RenamedPerson;
   oldName: string;
   newName: string;
   results: number;
   kicksRecords: number;
-  tagMove: { tagId: string; oldTag: string; newTag: string } | null;
+  tagMove: PlayerTagMove | null;
+}
+
+function refuseTagInUse(newTag: string): never {
+  throw new ValidationError(
+    `The hashtag ${newTag} is already in use, so this correction would merge two hashtags. `
+    + 'Resolve the hashtags first, then correct the name.',
+  );
+}
+
+/**
+ * Rename the tag in place, inside the caller's transaction. Every media item
+ * and gallery references it by id, so all of them follow; each media item's copy
+ * of the display form is refreshed. Returns how many media items carried it.
+ */
+export function applyPlayerTagMoveInTx(move: PlayerTagMove, actorId: string, now: string): number {
+  mediaTags.updateTagDisplay.run(move.newTag, move.newTag, now, actorId, move.tagId);
+  return mediaTags.updateMediaTagDisplayForTag.run(move.newTag, now, actorId, move.tagId).changes;
+}
+
+/** The move as a line for the page an administrator confirms: nothing for nothing. */
+export function playerTagMoveLines(move: PlayerTagMove | null): Array<{ label: string; before: string; after: string }> {
+  return move ? [{ label: 'Player hashtag', before: move.oldTag, after: move.newTag }] : [];
+}
+
+/**
+ * The player-hashtag move a corrected profile address carries, or null when no
+ * media or gallery uses the old one. The tag spelled by a member's address is
+ * theirs, so it always follows them. An address whose tag already credits
+ * somebody else is refused even with nothing to move, or the member would take
+ * those credits; the tag of the competition record the member holds is their own.
+ */
+export function resolveMemberTagMove(
+  who: { slug: string | null; personId: string | null }, newSlug: string,
+): PlayerTagMove | null {
+  const oldTag = playerTagForMemberSlug(who.slug ?? '');
+  const newTag = playerTagForMemberSlug(newSlug);
+  const old = mediaTags.findTagByNormalized.get(oldTag) as { id: string } | undefined;
+  const taken = mediaTags.findTagByNormalized.get(newTag) as { id: string } | undefined;
+  if (taken) {
+    const record = who.personId === null
+      ? undefined
+      : historicalRecordCorrection.findRecord.get(who.personId) as { person_name: string } | undefined;
+    const isOwn = record !== undefined && playerTag(record.person_name) === newTag;
+    if (old || (!isOwn && count(personRename.countMediaWithTag.get(taken.id)) > 0)) refuseTagInUse(newTag);
+  }
+  return old ? { tagId: old.id, oldTag, newTag } : null;
 }
 
 /**
  * The player-hashtag move a name correction carries, or null when there is
  * nothing to move: the spelling is unchanged, no media carry the old tag, or
- * another record's name spells the same tag and it stays theirs.
+ * another record's name or any member's profile address spells the same tag and
+ * it stays theirs.
  */
-function resolveTagMove(personId: string, oldName: string, newName: string): PersonRename['tagMove'] {
+function resolveTagMove(personId: string, oldName: string, newName: string): PlayerTagMove | null {
   const oldTag = playerTag(oldName);
   const newTag = playerTag(newName);
   if (oldTag === newTag) return null;
   const existing = mediaTags.findTagByNormalized.get(oldTag) as { id: string } | undefined;
   if (!existing) return null;
+  if (count(personRename.countMembersWithSlug.get(oldTag.slice(PLAYER_TAG_PREFIX.length))) > 0) return null;
   const people = nameVariants.listHistoricalPersonNames.all() as Array<{ person_id: string; person_name: string }>;
   if (people.some((p) => p.person_id !== personId && playerTag(p.person_name) === oldTag)) return null;
-  if (mediaTags.findTagByNormalized.get(newTag)) {
-    throw new ValidationError(
-      `The hashtag ${newTag} is already in use, so this correction would merge two hashtags. `
-      + 'Resolve the hashtags first, then correct the name.',
-    );
-  }
+  if (mediaTags.findTagByNormalized.get(newTag)) refuseTagInUse(newTag);
   return { tagId: existing.id, oldTag, newTag };
 }
 
@@ -93,10 +146,7 @@ export function applyPersonRenameInTx(rename: PersonRename, actorId: string, now
   if (rename.kicksRecords > 0) {
     personRename.updateHolderNames.run(oldName, newName, oldName, newName, now, oldName, oldName);
   }
-  if (tagMove) {
-    mediaTags.updateTagDisplay.run(tagMove.newTag, tagMove.newTag, now, actorId, tagMove.tagId);
-    mediaTags.updateMediaTagDisplayForTag.run(tagMove.newTag, now, actorId, tagMove.tagId);
-  }
+  if (tagMove) applyPlayerTagMoveInTx(tagMove, actorId, now);
   if (who.personId !== null) {
     const canonical = normalizeForMatch(newName);
     const variant = normalizeForMatch(oldName);
@@ -183,8 +233,6 @@ export function personRenameLines(rename: PersonRename): Array<{ label: string; 
     ...(rename.kicksRecords > 0
       ? [line(`Name on ${rename.kicksRecords === 1 ? '1 consecutive kicks record' : `${rename.kicksRecords} consecutive kicks records`}`)]
       : []),
-    ...(rename.tagMove
-      ? [{ label: 'Player hashtag', before: rename.tagMove.oldTag, after: rename.tagMove.newTag }]
-      : []),
+    ...playerTagMoveLines(rename.tagMove),
   ];
 }

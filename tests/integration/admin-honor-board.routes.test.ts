@@ -15,7 +15,7 @@ import request from '../fixtures/supertestWithOrigin';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
-  insertMember, insertHistoricalPerson, createMemberAtTier, createTestSessionJwt,
+  insertMember, insertHistoricalPerson, createMemberAtTier, createTier3WithUnderlying, createTestSessionJwt,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3433');
@@ -341,6 +341,29 @@ describe('board standing', () => {
     });
     expect(res.status).toBe(200);
     expect(res.text).toContain('Reverts to on leaving the board');
+  });
+
+  // Defect caught: an administrator on the board is told they return to Tier 1,
+  // when their role keeps them at Tier 2 and that is what is saved.
+  it('shows a sitting administrator returning to Tier 2, which is what they get', async () => {
+    const id = 'hb_board_admin';
+    db((conn) => createTier3WithUnderlying(conn, {
+      id, slug: id, underlying_tier_status: 'tier1',
+      memberOverrides: { display_name: 'Bea Both', real_name: 'Bea Both', login_email: 'hb-both@example.com', is_admin: 1, is_board: 1 },
+    }));
+    const factOf = (text: string, label: string) =>
+      new RegExp(`<dt>${label}</dt>\\s*<dd>([^<]*)</dd>`).exec(text)?.[1];
+
+    const preview = await post('/admin/honor-grants/board/remove', { member_id: id, reason: 'term ended' });
+    expect(preview.status).toBe(200);
+    expect(factOf(preview.text, 'Returns to')).toContain('Tier 2');
+    const profile = await request(createApp()).get(`/members/${id}`)
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: id })}`);
+    expect(profile.text).toContain('Reverts to Tier 2');
+    expect(profile.text).not.toContain('Reverts to Tier 1');
+
+    expect((await post('/admin/honor-grants/board/remove/confirm', { member_id: id, reason: 'term ended' })).status).toBe(303);
+    expect(tierOf(id)).toBe('tier2');
   });
 
   // The page offers to take a director off the board, keyed on a member id

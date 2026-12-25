@@ -29,7 +29,7 @@
         <div class="card-title">{{personName}}
           {{#if isDeceased}}<span class="badge badge-tier">Recorded as deceased</span>{{/if}}
         </div>
-        <p class="m-0 text-muted fs-sm">{{#each facts}}{{this}} &middot; {{/each}}</p>
+        <p class="m-0 text-muted fs-sm">{{#each facts}}{{this}}{{#unless @last}} &middot; {{/unless}}{{/each}}</p>
         {{#if isClaimed}}
           <p class="m-0 mt-1 fs-sm">{{claimedNote}}</p>
           <div class="card-actions">
@@ -41,7 +41,7 @@
             <a href="{{correctHref}}" class="btn btn-outline btn-sm">Correct the Record</a>
             {{#if isDeceased}}
               <form method="POST" action="{{revertAction}}">
-                <button type="submit" class="btn btn-outline btn-sm">Review Removing the Record</button>
+                <button type="submit" class="btn btn-outline btn-sm">Review Removing the Deceased Marking</button>
               </form>
             {{else}}
               <form method="POST" action="{{markAction}}">

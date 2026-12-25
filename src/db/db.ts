@@ -92,6 +92,8 @@ const PUBLIC_UPCOMING_VISIBLE_STATUS_SQL = PUBLIC_UPCOMING_VISIBLE_STATUSES
   .map((status) => `'${status}'`)
   .join(', ');
 
+const TOKEN_LINK_TEMPLATE_SQL = TOKEN_LINK_TEMPLATE_KEYS.map((k) => `'${k}'`).join(', ');
+
 // A news item is public when it is not hidden, its publication time has come
 // (the one `?`, the current instant), and, when it is about an event, that
 // event is publicly visible. Every public news read applies it, joined to the
@@ -126,6 +128,14 @@ function notPendingSql(alias: string): string {
   return `(${alias}.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM members_onboarded mo WHERE mo.id = ${alias}.id))`;
 }
 
+// The member aliased `alias` has not been through a full erasure. A deceased
+// member's contact cleanup stamps personal_data_purged_at too, so only the
+// erasure ledger says which of the two ran.
+function notErasedSql(alias: string): string {
+  return `NOT EXISTS (SELECT 1 FROM erasure_log el WHERE el.entity_type = 'member'
+    AND el.entity_id = ${alias}.id AND el.erasure_kind = 'account_pii_purge')`;
+}
+
 // The historical person aliased `alias` has a page worth linking: a result, a
 // public freestyle record (superseded ones count, since trick progression shows
 // them), an honor, or a live linked member. A record holding only a name makes
@@ -145,6 +155,33 @@ function rosterMemberIdSql(alias: string): string {
   return `COALESCE(
     (SELECT rm.id FROM members_onboarded AS rm WHERE rm.historical_person_id = ${alias}.historical_person_id),
     (SELECT rm.id FROM members_onboarded AS rm WHERE rm.legacy_member_id = ${alias}.legacy_member_id))`;
+}
+
+// The imported roster row aliased `alias` does not stand for someone who has
+// died or deleted their account; a row nobody holds passes. It reads the members
+// table because members_onboarded hides a deleted account, which would make its
+// holder look like nobody. The competition record decides before the old account,
+// as above. A record can have a deleted holder and a living one who claimed it
+// afterwards, so a link counts as departed only when every holder of it is.
+function rosterHolderPresentSql(alias: string): string {
+  return `COALESCE(
+    (SELECT MIN(rd.is_deceased = 1 OR rd.deleted_at IS NOT NULL) FROM members AS rd
+      WHERE rd.historical_person_id = ${alias}.historical_person_id),
+    (SELECT MIN(rd.is_deceased = 1 OR rd.deleted_at IS NOT NULL) FROM members AS rd
+      WHERE rd.legacy_member_id = ${alias}.legacy_member_id),
+    0) = 0`;
+}
+
+// The same for the imported leader row aliased `alias`: the member who claimed
+// the leadership decides, else the one who holds the old account it names. Each
+// link reaches at most one member.
+function bootstrapLeaderPresentSql(alias: string): string {
+  return `COALESCE(
+    (SELECT ld.is_deceased = 1 OR ld.deleted_at IS NOT NULL FROM members AS ld
+      WHERE ld.id = ${alias}.claimed_member_id),
+    (SELECT ld.is_deceased = 1 OR ld.deleted_at IS NOT NULL FROM members AS ld
+      WHERE ld.legacy_member_id = ${alias}.legacy_member_id),
+    0) = 0`;
 }
 
 const ARCHIVE_YEAR_SQL = `CAST(substr(e.start_date, 1, 4) AS INTEGER)`;
@@ -946,7 +983,8 @@ export const clubs = {
   // have been promoted. It counts the same statuses every other membership read
   // counts, so a row a member declined, an admin de-listed, or a later answer
   // superseded stops being counted the moment it is resolved; without that
-  // filter the tile could only ever rise, however much cleanup happened.
+  // filter the tile could only ever rise, however much cleanup happened. A
+  // member who has died or deleted their account is counted in neither half.
   //
   // Members who joined on the platform aggregate by their club's own country,
   // which is the only country attribution such a club has.
@@ -964,6 +1002,7 @@ export const clubs = {
       WHERE
         lcc.country IS NOT NULL AND lcc.country != ''
         AND lpca.resolution_status IN ('confirmed_current', 'promoted', 'pending')
+        AND ${rosterHolderPresentSql('lpca')}
 
       UNION
 
@@ -977,6 +1016,7 @@ export const clubs = {
         ON m2.id = mca.member_id
       WHERE
         mca.is_current = 1
+        AND m2.is_deceased = 0
         AND c.country IS NOT NULL AND c.country != ''
     )
     GROUP BY country
@@ -1015,10 +1055,11 @@ export const clubs = {
   // laundered into current membership. A 'pending' row leaves the roster when
   // its member confirms or declines it in onboarding, or when an admin
   // de-lists club residue (which transitions it to 'former_only').
-  // inferred_role lets the service also split out leaders and contacts.
-  // member_slug and the other member columns are NULL unless a member holds the
-  // identity and is neither deceased nor erased. A member who turned off member
-  // search is shown like any other: that choice governs search alone.
+  // inferred_role lets the service also split out leaders and contacts. A row
+  // held by a member who has died or deleted their account is left out; one
+  // nobody holds stays, with member_slug and the other member columns NULL. A
+  // member who turned off member search is shown like any other: that choice
+  // governs search alone.
   get listMembersByClubId() { return db.prepare(`
     SELECT
       lpca.historical_person_id AS person_id,
@@ -1054,6 +1095,7 @@ export const clubs = {
     WHERE
       lcc.mapped_club_id = ?
       AND lpca.resolution_status IN ('confirmed_current', 'promoted', 'pending')
+      AND ${rosterHolderPresentSql('lpca')}
     ORDER BY person_name ASC
   `); },
 
@@ -1107,8 +1149,9 @@ export const clubs = {
   // so leaders without an HP row still surface (HP-less leaders fall back to
   // legacy_members.real_name; service-side COALESCE picks the displayName and
   // only sets personId when an HP row exists). Filters out 'superseded' and
-  // 'rejected' leaders since they should not surface publicly. Sort: 'leader'
-  // role before 'co-leader', alphabetical within role using the same COALESCE.
+  // 'rejected' leaders since they should not surface publicly, and a leader who
+  // has died or deleted their account. Sort: 'leader' role before 'co-leader',
+  // alphabetical within role using the same COALESCE.
   get listBootstrapLeadersByClubId() { return db.prepare(`
     SELECT
       hp.person_id            AS person_id,
@@ -1128,6 +1171,7 @@ export const clubs = {
     WHERE
       cbl.club_id = ?
       AND cbl.status IN ('provisional', 'claimed')
+      AND ${bootstrapLeaderPresentSql('cbl')}
     ORDER BY
       CASE cbl.role WHEN 'leader' THEN 0 ELSE 1 END,
       COALESCE(hp.person_name, NULLIF(lm.real_name, ''), NULLIF(lm.display_name, '')) COLLATE NOCASE
@@ -1144,9 +1188,10 @@ export const clubs = {
   // imported roster and the members who joined here, so the count and the
   // auth-gated list agree. A person counts once even when they hold both an
   // imported row and a live affiliation to the same club: the UNION dedupes on
-  // their member id, and an imported row with no live account falls back to
-  // its own row id, which can never collide with one. Clubs with no members
-  // are simply absent; the service treats absence as count = 0.
+  // their member id, and an imported row nobody holds falls back to its own row
+  // id, which can never collide with one. A member who has died or deleted
+  // their account is counted in neither half. Clubs with no members are simply
+  // absent; the service treats absence as count = 0.
   get listMemberCountsForAllClubs() { return db.prepare(`
     SELECT club_id, COUNT(*) AS member_count
     FROM (
@@ -1159,6 +1204,7 @@ export const clubs = {
       WHERE
         lpca.resolution_status IN ('confirmed_current', 'promoted', 'pending')
         AND lcc.mapped_club_id IS NOT NULL
+        AND ${rosterHolderPresentSql('lpca')}
 
       UNION
 
@@ -1169,6 +1215,7 @@ export const clubs = {
       INNER JOIN members_onboarded AS m2
         ON m2.id = mca.member_id
       WHERE mca.is_current = 1
+        AND m2.is_deceased = 0
     )
     GROUP BY club_id
   `); },
@@ -1191,6 +1238,7 @@ export const clubs = {
       ON lm.legacy_member_id = cbl.legacy_member_id
     WHERE
       cbl.status IN ('provisional', 'claimed')
+      AND ${bootstrapLeaderPresentSql('cbl')}
     ORDER BY
       cbl.club_id,
       CASE cbl.role WHEN 'leader' THEN 0 ELSE 1 END,
@@ -1508,6 +1556,29 @@ export const legacyPersonClubAffiliations = {
        )
   `); },
 
+  // The erased member's roster rows become former membership. The erasure lets
+  // go of the links that were hiding them, so without this they would be listed
+  // in their old clubs again as people nobody holds. A Yes still waiting on an
+  // administrator goes too, or settling the old record would list them. A row a
+  // living member's record or old account also names is that member's, and stays.
+  // Params: updatedAt, updatedBy, legacyMemberId x2, historicalPersonId x2.
+  get retireRosterRowsForErasedAnchors() { return db.prepare(`
+    UPDATE legacy_person_club_affiliations
+       SET resolution_status = 'former_only',
+           updated_at        = ?,
+           updated_by        = ?,
+           version           = version + 1
+     WHERE resolution_status IN ('confirmed_current', 'promoted', 'pending', 'needs_review')
+       AND ((? IS NOT NULL AND legacy_member_id = ?)
+         OR (? IS NOT NULL AND historical_person_id = ?))
+       AND NOT EXISTS (
+         SELECT 1 FROM members AS m
+          WHERE m.deleted_at IS NULL AND m.is_deceased = 0
+            AND (m.historical_person_id = legacy_person_club_affiliations.historical_person_id
+              OR m.legacy_member_id = legacy_person_club_affiliations.legacy_member_id)
+       )
+  `); },
+
   // Pending -> rejected transition for the 'decline' wizard branch. Guarded
   // by status='pending' so a concurrent transition (admin override, replay)
   // is a no-op rather than an overwrite.
@@ -1766,6 +1837,27 @@ export const clubBootstrapLeaders = {
        AND status = 'provisional'
   `); },
 
+  // Close the erased member's unclaimed leaderships. The erasure lets go of the
+  // old account that was hiding them, so without this they would be named as
+  // leaders again. One whose competition record a living member holds is that
+  // member's, and stays; no other member can hold the old account itself.
+  // Params: updatedAt, updatedBy, legacyMemberId.
+  get supersedeProvisionalForErasedAccount() { return db.prepare(`
+    UPDATE club_bootstrap_leaders
+       SET status      = 'superseded',
+           updated_at  = ?,
+           updated_by  = ?,
+           version     = version + 1
+     WHERE legacy_member_id = ?
+       AND status = 'provisional'
+       AND NOT EXISTS (
+         SELECT 1 FROM members AS m
+           JOIN historical_persons AS hp ON hp.person_id = m.historical_person_id
+          WHERE hp.legacy_member_id = club_bootstrap_leaders.legacy_member_id
+            AND m.deleted_at IS NULL AND m.is_deceased = 0
+       )
+  `); },
+
   // Provisional leadership candidates for a legacy member, joined to the
   // club to surface club metadata for the wizard card. Only 'provisional'
   // rows surface; claimed/rejected/superseded are filtered, and so is an
@@ -1943,12 +2035,14 @@ export const clubLeaders = {
     ORDER BY m.display_name COLLATE NOCASE
   `); },
 
+  // The members an administrator can choose as a co-leader, so a member recorded
+  // as deceased is left out though their affiliation row stays.
   get listAffiliatedMembersForAdmin() { return db.prepare(`
     SELECT a.member_id, m.display_name, m.slug,
            EXISTS (SELECT 1 FROM club_leaders_current l WHERE l.club_id = a.club_id AND l.member_id = a.member_id) AS is_leader
     FROM member_club_affiliations a
     JOIN members_onboarded m ON m.id = a.member_id
-    WHERE a.club_id = ? AND a.is_current = 1
+    WHERE a.club_id = ? AND a.is_current = 1 AND m.is_deceased = 0
     ORDER BY m.display_name
   `); },
 
@@ -4573,17 +4667,21 @@ export const account = {
     WHERE id = ?
   `); },
 
-  get listAdminMemberIds() { return db.prepare(`
-    SELECT id FROM members_active
-    WHERE is_admin = 1
-      AND personal_data_purged_at IS NULL
-  `); },
-
   // Current admins for the admin-roles management page: id plus the fields the
   // page renders (display name and the profile slug), ordered for a stable list.
-  // An admin still onboarding is not yet a member, so is not named here.
+  // Everyone who holds the role, a deceased administrator whose contact details
+  // are cleared included, because this list is where the role is revoked. An
+  // admin still onboarding is not yet a member, so is not named here.
   get listAdminsForDisplay() { return db.prepare(`
     SELECT id, slug, display_name FROM members_onboarded
+    WHERE is_admin = 1
+    ORDER BY display_name COLLATE NOCASE
+  `); },
+
+  // The administrators a work area may be given to. Unlike the role list above
+  // it leaves out one whose personal data is erased: nobody is there to own it.
+  get listAdminsForAreaOwner() { return db.prepare(`
+    SELECT id, display_name FROM members_onboarded
     WHERE is_admin = 1
       AND personal_data_purged_at IS NULL
     ORDER BY display_name COLLATE NOCASE
@@ -4622,8 +4720,16 @@ export const account = {
   // names its correction rewrites. Reads the bare members table rather than a
   // visibility view: the record exists to reach members the member-facing views
   // exclude by design, including opted-out, deceased, and soft-deleted accounts.
+  // `account_erased` tells a full erasure from the contact cleanup a deceased
+  // member's record also gets: both stamp personal_data_purged_at, and only the
+  // erasure ledger says which one ran.
   get findMemberForAdminRecord() { return db.prepare(`
     SELECT id, slug, created_at,
+           EXISTS (
+             SELECT 1 FROM erasure_log el
+             WHERE el.entity_type = 'member' AND el.entity_id = members.id
+               AND el.erasure_kind = 'account_pii_purge'
+           ) AS account_erased,
            login_email, email_verified_at, email_status, last_login_at,
            family_name, given_names, real_name, display_name,
            city, region, country, gender, birth_date, phone, whatsapp,
@@ -4728,15 +4834,15 @@ export const account = {
     -- Reads every member, not only live ones. A soft-deleted account is one of
     -- the states the administrator member record exists to reach, and its
     -- identity links are part of what an administrator opens that record to see.
-    -- An erased account has no links left to show, which the purge condition
-    -- below keeps true rather than assumed.
+    -- An erased account has no links left to show, which the erasure condition
+    -- below keeps true rather than assumed. A deceased member whose contact
+    -- details alone were cleared still holds theirs.
     FROM members AS m
     LEFT JOIN legacy_members AS lm
       ON lm.legacy_member_id = m.legacy_member_id
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = m.historical_person_id
-    WHERE m.id = ?
-      AND m.personal_data_purged_at IS NULL
+    WHERE m.id = ? AND ${notErasedSql('m')}
   `); },
 
   get listResultsByMemberId() { return db.prepare(`
@@ -5035,9 +5141,11 @@ export const account = {
   // remove from storage. Unfiltered by moderation state or avatar flag on
   // purpose: the member is taking all of it with them, including an item an
   // administrator has hidden, whose bytes are still stored and still served to
-  // anyone holding their address.
+  // anyone holding their address. `counts_in_tag_stats` marks the items a
+  // hashtag's usage count includes, the only ones deletion may subtract.
   get listOwnedMediaForDeletion() { return db.prepare(`
-    SELECT id, s3_key_thumb, s3_key_display
+    SELECT id, s3_key_thumb, s3_key_display,
+           (moderation_status = 'active' AND is_avatar = 0) AS counts_in_tag_stats
     FROM media_items
     WHERE uploader_member_id = ?
     ORDER BY id
@@ -5119,18 +5227,11 @@ export const registration = {
      WHERE id = ?
   `); },
 
-  // Production bootstrap grant. The NOT EXISTS clause makes the grant the
-  // single-shot gate: it fires only while no admin exists, so a second
-  // concurrent claim finds an admin already present and changes zero rows.
-  // This holds the single-admin-creation invariant in the database rather than
-  // relying on the external SSM-token deletion winning the race.
-  //
-  // "An admin exists" means one who can actually sign in and act. Nothing ever
-  // clears the flag except another admin's revoke, so a sole administrator who
-  // dies or deletes their account leaves the row behind carrying is_admin = 1,
-  // and reading the bare table would wedge the break-glass path shut in exactly
-  // the total-admin-loss case it exists for, with the deliberately
-  // non-revealing failure giving the operator nothing to go on.
+  // Production bootstrap grant to the one member the operator named. It does not
+  // ask whether anyone else holds the role: nothing clears the flag except
+  // another admin's revoke, so an administrator who is lost still holds it, and
+  // that is when this grant is needed. A claimant who already holds the role
+  // changes zero rows, so a second concurrent claim grants nothing.
   get grantFirstAdmin() { return db.prepare(`
     UPDATE members
        SET is_admin   = 1,
@@ -5138,15 +5239,16 @@ export const registration = {
            updated_by = 'register_admin_bootstrap',
            version    = version + 1
      WHERE id = ?
-       AND NOT EXISTS (
-         SELECT 1 FROM members_active WHERE is_admin = 1 AND is_deceased = 0
-       )
+       AND is_admin = 0
+       AND deleted_at IS NULL
+       AND is_deceased = 0
+       AND restricted_at IS NULL
   `); },
 };
 
 export const auth = {
   get findUnverifiedMemberByEmail() { return db.prepare(`
-    SELECT m.id
+    SELECT m.id, m.login_email
     FROM members_active AS m
     WHERE m.login_email_normalized = ?
       AND m.email_verified_at IS NULL
@@ -5209,10 +5311,12 @@ export const auth = {
   // includes an account whose email is not verified yet: the reset link is
   // emailed to that address, so completing the reset proves the address the
   // same way the verification link does, and it is how a registrant who lost
-  // the verification email gets back in.
+  // the verification email gets back in. The link goes to the address stored
+  // here, never to the spelling the visitor typed.
   get findAccountForPasswordReset() { return db.prepare(`
     SELECT
       m.id,
+      m.login_email,
       m.slug,
       m.display_name,
       m.password_hash,
@@ -5619,7 +5723,7 @@ export const auditEntries = {
   // JSON path. Without it an act on another member of the same club or event
   // would read as the latest act on this one.
   get findLatestForEntitySubject() { return db.prepare(`
-    SELECT id, occurred_at, actor_member_id, action_type, metadata_json
+    SELECT id, occurred_at, actor_member_id, action_type, reason_text, metadata_json
     FROM audit_entries
     WHERE entity_type = ?
       AND entity_id = ?
@@ -5632,7 +5736,7 @@ export const auditEntries = {
   // The latest row for any of a set of actions on one entity, whoever did it.
   // The caller compares its actor with the current one.
   get findLatestForEntity() { return db.prepare(`
-    SELECT id, occurred_at, actor_member_id, action_type, metadata_json
+    SELECT id, occurred_at, actor_member_id, action_type, reason_text, metadata_json
     FROM audit_entries
     WHERE entity_type = ?
       AND entity_id = ?
@@ -5657,6 +5761,7 @@ export interface AuditLogFilters {
   fromDate?: string | null;      // occurred_at >= (inclusive)
   toDate?: string | null;        // occurred_at <= (inclusive)
   selfActionOnly?: boolean;      // the acting administrator is the affected member (self-dealing lens)
+  oldestFirst?: boolean;         // reading order of the list and the export; newest first without it
 }
 
 export interface AuditLogQueryRow {
@@ -5761,7 +5866,7 @@ function buildAuditLogWhere(f: AuditLogFilters): { sql: string; params: unknown[
 
 export function queryAuditLog(filters: AuditLogFilters, limit: number, offset: number): AuditLogQueryRow[] {
   const { sql, params } = buildAuditLogWhere(filters);
-  return db.prepare(`${auditLogSelect(sql)} LIMIT ? OFFSET ?`)
+  return db.prepare(`${auditLogSelect(sql, filters.oldestFirst)} LIMIT ? OFFSET ?`)
     .all(...params, limit, offset) as AuditLogQueryRow[];
 }
 
@@ -5773,10 +5878,11 @@ export function queryAuditLog(filters: AuditLogFilters, limit: number, offset: n
  */
 export function iterateAuditLog(filters: AuditLogFilters): IterableIterator<AuditLogQueryRow> {
   const { sql, params } = buildAuditLogWhere(filters);
-  return db.prepare(auditLogSelect(sql)).iterate(...params) as IterableIterator<AuditLogQueryRow>;
+  return db.prepare(auditLogSelect(sql, filters.oldestFirst)).iterate(...params) as IterableIterator<AuditLogQueryRow>;
 }
 
-function auditLogSelect(where: string): string {
+function auditLogSelect(where: string, oldestFirst = false): string {
+  const direction = oldestFirst ? 'ASC' : 'DESC';
   return `
     SELECT
       a.id, a.occurred_at, a.actor_type, a.actor_member_id, a.action_type,
@@ -5792,7 +5898,7 @@ function auditLogSelect(where: string): string {
     LEFT JOIN members_onboarded am ON am.id = a.actor_member_id
     LEFT JOIN members_onboarded em ON em.id = a.entity_id AND a.entity_type = 'member'
     ${where}
-    ORDER BY a.occurred_at DESC, a.id DESC`;
+    ORDER BY a.occurred_at ${direction}, a.id ${direction}`;
 }
 
 export interface AuditLogSummaryRow {
@@ -5935,7 +6041,7 @@ export interface EmailTemplateRow {
 // Reads target the bare table, not the email_templates_enabled view: the
 // render path must distinguish a disabled row (suppress the send) from a
 // missing row (a seed invariant violation), and the admin editor and the
-// email-log template preview must see disabled rows too.
+// email log's example must see disabled rows too.
 export const emailTemplates = {
   get getByKey() { return db.prepare(`
     SELECT id, created_at, updated_at, updated_by, version,
@@ -6054,6 +6160,19 @@ export const outbox = {
     WHERE id = ?
   `); },
 
+  // One message with its text, for an administrator opening it. The listing
+  // query leaves the text out, so this is the only read that shows it to a
+  // person. The recipient joins through members_onboarded for the listing's
+  // reason: nobody without a profile gets a profile link.
+  get findWithText() { return db.prepare(`
+    SELECT o.id, o.created_at, o.sent_at, o.recipient_email, o.recipient_member_id,
+           o.mailing_list_id, o.subject, o.body_text, o.template_key, o.status,
+           rm.slug AS recipient_slug
+    FROM outbox_emails o
+    LEFT JOIN members_onboarded rm ON rm.id = o.recipient_member_id
+    WHERE o.id = ?
+  `); },
+
   // Retention cleanup: a delivered copy is one message to one recipient,
   // carrying that recipient's address and the rendered body, and it is kept
   // only as long as bounce correlation and delivery questions can still use
@@ -6159,14 +6278,17 @@ export const outbox = {
 
   // The provider's identifier for the send rides the same statement that stamps
   // the row sent, rather than a second write, so no window exists in which a row
-  // is sent and the thing that identifies what was sent is missing.
+  // is sent and the thing that identifies what was sent is missing. The text of a
+  // message carrying a live sign-in link goes in that statement too, so no backup
+  // holds a usable link; every other sent message keeps its text, which is what
+  // an administrator reads to resolve a member's problem.
   get markSent() { return db.prepare(`
     UPDATE outbox_emails
     SET status = 'sent',
         sent_at = ?,
         updated_at = ?,
         updated_by = 'system',
-        body_text = NULL,
+        body_text = CASE WHEN template_key IN (${TOKEN_LINK_TEMPLATE_SQL}) THEN NULL ELSE body_text END,
         provider_message_id = ?,
         version = version + 1
     WHERE id = ?
@@ -6222,11 +6344,11 @@ export const outbox = {
   `); },
 
   // Dead-letter is the one terminal ending with no resend behind it, so the
-  // body goes the same way it does on a successful send: a rendered body can
-  // hold a live reset or verification token, and a dead-lettered row would
-  // otherwise keep it indefinitely. The manual-review endings deliberately
-  // keep theirs, because that status exists for an operator to read the
-  // message and decide whether to resend it.
+  // body goes whatever the template, unlike a successful send, which clears only
+  // a message with a live sign-in link: a rendered body can hold a live reset or
+  // verification token, and a dead-lettered row would otherwise keep it
+  // indefinitely. The manual-review endings deliberately keep theirs, because
+  // that status is an open question about whether the member got the message.
   // Withheld at send because the recipient's mailbox stopped accepting mail
   // after the message was queued. It is a dead letter rather than a failure:
   // nothing was attempted, no retry could succeed, and the reason belongs on
@@ -7125,7 +7247,7 @@ export const media = {
   // retried. Carries the storage keys so the decision can remove the bytes.
   get getMediaItemForModeration() { return db.prepare(`
     SELECT mi.id, mi.uploader_member_id, mi.media_type, mi.caption,
-           mi.s3_key_thumb, mi.s3_key_display, mi.video_platform, mi.video_url,
+           mi.s3_key_thumb, mi.s3_key_display, mi.video_platform, mi.video_id, mi.video_url,
            mi.thumbnail_url, mi.is_avatar, mi.uploaded_at,
            mi.moderation_status, mi.moderation_reason,
            m.display_name AS uploader_display_name,
@@ -7800,7 +7922,7 @@ export function queryMemberDisplayNamesBySlugs(slugs: string[]): MemberByTagRow[
     FROM members_onboarded m
     LEFT JOIN member_membership_status_current s ON s.member_id = m.id
     WHERE m.slug IN (${placeholders})
-      AND m.personal_data_purged_at IS NULL
+      AND ${notErasedSql('m')}
   `).all(...slugs) as MemberByTagRow[];
 }
 
@@ -7821,7 +7943,7 @@ export const mediaPlayerCredits = {
            (SELECT m.slug
             FROM members_onboarded AS m
             WHERE m.historical_person_id = hp.person_id
-              AND m.personal_data_purged_at IS NULL
+              AND ${notErasedSql('m')}
             LIMIT 1
            ) AS linked_member_slug,
            -- Every record is kept, so a name two records share stays ambiguous;
@@ -8939,6 +9061,18 @@ export const legacyClaim = {
       AND personal_data_purged_at IS NULL
   `); },
 
+  // The same fields for an administrator taking a claim back. It also reaches a
+  // deceased member whose contact details were cleared, and an account inside its
+  // deletion grace period: until the records they hold are freed, their real
+  // owner cannot claim them.
+  get findClaimingMemberForUndo() { return db.prepare(`
+    SELECT m.id, m.slug, m.real_name, m.legacy_member_id, m.historical_person_id,
+           m.login_email_normalized, m.email_verified_at, m.birth_date, m.country,
+           m.is_hof, m.is_bap, m.deleted_at
+    FROM members AS m
+    WHERE m.id = ? AND ${notErasedSql('m')}
+  `); },
+
   // Who holds a record, as an administrator adjudicating a link reads it.
   get findHolderForAdmin() { return db.prepare(`
     SELECT m.id, m.slug, m.display_name, m.is_deceased, ${notPendingSql('m')} AS is_nameable
@@ -9275,9 +9409,9 @@ export const legacyMembers = {
     WHERE claimed_by_member_id IS NULL
       AND (
         legacy_member_id = ?
-        OR legacy_user_id = ?
-        OR LOWER(COALESCE(real_name, '')) LIKE '%' || ? || '%' ESCAPE '\\'
-        OR LOWER(COALESCE(display_name, '')) LIKE '%' || ? || '%' ESCAPE '\\'
+        OR lower_unicode(legacy_user_id) = ?
+        OR lower_unicode(real_name) LIKE '%' || ? || '%' ESCAPE '\\'
+        OR lower_unicode(display_name) LIKE '%' || ? || '%' ESCAPE '\\'
         OR LOWER(COALESCE(legacy_email, '')) = ?
         OR LOWER(COALESCE(legacy_email2, '')) = ?
         OR LOWER(COALESCE(legacy_email3, '')) = ?
@@ -9299,9 +9433,9 @@ export const legacyMembers = {
     LEFT JOIN members AS m
       ON m.id = lm.claimed_by_member_id
     WHERE lm.legacy_member_id = ?
-       OR lm.legacy_user_id = ?
-       OR LOWER(COALESCE(lm.real_name, '')) LIKE '%' || ? || '%' ESCAPE '\\'
-       OR LOWER(COALESCE(lm.display_name, '')) LIKE '%' || ? || '%' ESCAPE '\\'
+       OR lower_unicode(lm.legacy_user_id) = ?
+       OR lower_unicode(lm.real_name) LIKE '%' || ? || '%' ESCAPE '\\'
+       OR lower_unicode(lm.display_name) LIKE '%' || ? || '%' ESCAPE '\\'
        OR LOWER(COALESCE(lm.legacy_email, '')) = ?
        OR LOWER(COALESCE(lm.legacy_email2, '')) = ?
        OR LOWER(COALESCE(lm.legacy_email3, '')) = ?
@@ -9965,19 +10099,14 @@ export const memberTier = {
     LIMIT 1
   `); },
 
-  // Latest grant excluding the legacy claim's own rows (its tier grant and, for a
-  // director, its board grant), used by the auto-link revert to restore the tier
-  // the member would hold without the legacy claim. member_tier_current is
-  // last-write-wins, so the revert writes a fresh row carrying this tier; a
-  // member whose only tier came from the legacy claim has no such row and falls
-  // back to tier0.
-  get getLatestNonLegacyClaimGrant() { return db.prepare(`
-    SELECT new_tier_status, new_underlying_tier_status
+  // The member's whole tier ledger, oldest first, which the claim revert replays
+  // without the claim's own rows to find the tier the member would hold today.
+  // Unpaginated: one member's rows, whose stamps are written strictly rising.
+  get listGrantsInOrder() { return db.prepare(`
+    SELECT change_type, old_tier_status, new_tier_status, new_underlying_tier_status, reason_code
     FROM member_tier_grants
     WHERE member_id = ?
-      AND reason_code NOT IN ('legacy.claim_tier_grant', 'legacy.claim_board_grant')
-    ORDER BY created_at DESC, id DESC
-    LIMIT 1
+    ORDER BY created_at, id
   `); },
 
   // Set the badge and its induction year alongside an administrator's honor
@@ -10552,15 +10681,17 @@ export const mailingListSubscriptions = {
   `); },
 
   // One-click unsubscribe: the member is not signed in, so this writes the one
-  // row the signed token names and nothing else. Only a currently-subscribed
-  // row moves; a bounced, complained or admin-suppressed row keeps the state an
-  // operator or the provider put it in, and an already-unsubscribed row is
-  // left alone so the action stays idempotent when a mail client fires twice.
+  // row the signed token names and nothing else. A subscribed row moves, and so
+  // does one a bounce paused, or confirming the address later would turn back on
+  // a list its member had left; the bounce stays recorded on the address. A
+  // complained or admin-suppressed row keeps the state it was put in, and an
+  // already-unsubscribed row is left alone so the action stays idempotent when a
+  // mail client fires twice.
   get markUnsubscribed() { return db.prepare(`
     UPDATE mailing_list_subscriptions
     SET status = 'unsubscribed', status_updated_at = ?,
         updated_at = ?, updated_by = 'one_click_unsubscribe', version = version + 1
-    WHERE mailing_list_id = ? AND member_id = ? AND status = 'subscribed'
+    WHERE mailing_list_id = ? AND member_id = ? AND status IN ('subscribed', 'bounced')
   `); },
 
   // A list's own row, read by the send path to learn where the list's
@@ -10719,14 +10850,25 @@ export const mailingListSubscriptions = {
 
   // The member withdrawing themselves, leaving a suppressed row as it stands for
   // the same reason, and an already-withdrawn row for the no-op reason. A member
-  // with no row for the list is already not on it, so the update matches nothing
-  // and the action is a no-op there too.
+  // with no row matches nothing. On most lists they are not on it, so that is
+  // the no-op it should be; on the one list that is on by default the caller
+  // inserts the withdrawal below instead.
   get memberUnsubscribe() { return db.prepare(`
     UPDATE mailing_list_subscriptions
     SET status = 'unsubscribed', status_updated_at = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE mailing_list_id = ? AND member_id = ?
       AND status NOT IN ('suppressed', 'unsubscribed')
+  `); },
+
+  // The member's own withdrawal from a list that is on until they turn it off,
+  // where they hold no row to move. A row that already exists is never touched.
+  get insertMemberUnsubscribed() { return db.prepare(`
+    INSERT INTO mailing_list_subscriptions (
+      id, created_at, created_by, updated_at, updated_by, version,
+      mailing_list_id, member_id, status, status_updated_at
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'unsubscribed', ?)
+    ON CONFLICT(mailing_list_id, member_id) DO NOTHING
   `); },
 };
 
@@ -10844,10 +10986,11 @@ export const mailingLists = {
   `); },
 
   // The exceptional manual adjustment an administrator makes on a member's
-  // behalf, most often to release an address the provider marked bounced once
-  // the member has fixed it. Distinct from the member's own writes and from the
-  // provider feedback flips, and stamped with the acting administrator so the
-  // row itself says an administrator moved it.
+  // behalf, to a row that exists. Distinct from the member's own writes and from
+  // the provider feedback flips, and stamped with the acting administrator so
+  // the row itself says an administrator moved it. The statement does not judge
+  // which rows an administrator may move; the service refuses to release one a
+  // bounce or a spam report paused on a list members manage.
   get adminSetSubscriptionStatus() { return db.prepare(`
     UPDATE mailing_list_subscriptions
     SET status = ?, status_updated_at = ?,
@@ -10961,12 +11104,33 @@ export const adminRole = {
     SELECT is_admin FROM members_active WHERE id = ?
   `); },
 
-  // Administrators who can still sign in and act: the same definition of "an
-  // admin exists" the bootstrap grant's gate uses, so the platform reports total
-  // admin loss on exactly the condition that re-opens the break-glass path. An
-  // inactive administrator still counts, because they can sign in.
+  // Administrators who can sign in (not deleted, deceased or restricted) and
+  // have done so since the caller's cutoff. One who has never signed in is
+  // measured from account creation, as the lost-administrator listing below
+  // measures them. Zero means nobody on the site is there to act.
   get countServingAdministrators() { return db.prepare(`
-    SELECT COUNT(*) AS n FROM members_active WHERE is_admin = 1 AND is_deceased = 0
+    SELECT COUNT(*) AS n FROM members_active
+    WHERE is_admin = 1
+      AND is_deceased = 0
+      AND restricted_at IS NULL
+      AND COALESCE(last_login_at, created_at) >= ?
+  `); },
+
+  // Every administrator who can sign in, other than the member named: who is
+  // told that a recovery grant was made. Unpaginated.
+  get listOtherAdministratorsAbleToSignIn() { return db.prepare(`
+    SELECT id FROM members_active
+    WHERE is_admin = 1
+      AND is_deceased = 0
+      AND restricted_at IS NULL
+      AND id <> ?
+    ORDER BY id
+  `); },
+
+  // Every member row carrying the role, whatever state the account is in, for
+  // the record of who held it when a recovery grant was made. Unpaginated.
+  get listAllHolderIds() { return db.prepare(`
+    SELECT id FROM members_all WHERE is_admin = 1 ORDER BY id
   `); },
 
   // Administrators who can no longer serve while still holding the role: the
@@ -11729,7 +11893,7 @@ export const memberMessages = {
   // and a working mailbox for days, and nothing else would stop a question and
   // a nudge email reaching them.
   get findQuestionRecipient() { return db.prepare(`
-    SELECT id, is_deceased
+    SELECT id, is_deceased, restricted_at
     FROM members_active
     WHERE id = ? AND personal_data_purged_at IS NULL
   `); },
@@ -11871,8 +12035,9 @@ export const deceasedMarking = {
   // of the name. The claimed-by column tells the administrator which records
   // are already somebody's account, because those are marked through the member
   // record instead and the flag would otherwise be set in two places. A
-  // soft-deleted claimant still counts as holding the record: their account can
-  // be restored, and the record is not free to be marked independently of them.
+  // soft-deleted claimant still counts as holding the record: their row keeps
+  // the link until an administrator undoes the claim or the account is erased,
+  // so the record is not free to be marked independently of them.
   // Params: (personId, escapedNameFragment, limit).
   get searchHistoricalPersons() { return db.prepare(`
     SELECT hp.person_id, hp.person_name, hp.country, hp.first_year, hp.last_year,
@@ -11884,7 +12049,7 @@ export const deceasedMarking = {
       ON m.historical_person_id = hp.person_id
     WHERE hp.person_id = ?
        OR hp.legacy_member_id = ?
-       OR LOWER(hp.person_name) LIKE '%' || ? || '%' ESCAPE '\\'
+       OR lower_unicode(hp.person_name) LIKE '%' || ? || '%' ESCAPE '\\'
     ORDER BY hp.person_name COLLATE NOCASE, hp.person_id
     LIMIT ?
   `); },
@@ -11922,7 +12087,7 @@ export const historicalRecordCorrection = {
            ${notPendingSql('m')} AS claimed_by_is_nameable
     FROM historical_persons AS hp
     LEFT JOIN members AS m ON m.historical_person_id = hp.person_id
-      AND m.personal_data_purged_at IS NULL
+      AND ${notErasedSql('m')}
     WHERE hp.person_id = ?
   `); },
 
@@ -11947,6 +12112,16 @@ export const historicalRecordCorrection = {
 export const personRename = {
   get countOtherRecordsNamed() { return db.prepare(`
     SELECT COUNT(*) AS n FROM historical_persons WHERE person_name = ? AND person_id <> ?
+  `); },
+
+  // Whether a member's profile address is this slug, which makes the player
+  // hashtag of the same spelling theirs. Slugs are stored lowercase.
+  get countMembersWithSlug() { return db.prepare(`
+    SELECT COUNT(*) AS n FROM members WHERE slug = ?
+  `); },
+
+  get countMediaWithTag() { return db.prepare(`
+    SELECT COUNT(*) AS n FROM media_tags WHERE tag_id = ?
   `); },
 
   get countResultNames() { return db.prepare(`
@@ -12493,14 +12668,20 @@ export const officialRoster = {
   // Tier 0 members without current Active Player status, which are excluded
   // from the roster view itself. Excludes purged accounts and registrants still
   // onboarding, because a count shown to anyone counts members only, and
-  // deceased members and the system account, because neither can be on the
-  // roster this figure is compared with.
+  // deceased members, members under a board suspension, members the board
+  // expelled whose account is not deleted yet and the system account, because
+  // none of them can be on the roster this figure is compared with.
   get totalRegisteredAccounts() { return db.prepare(`
     SELECT COUNT(*) AS n
-    FROM members_onboarded
-    WHERE personal_data_purged_at IS NULL
-      AND is_deceased = 0
-      AND is_system = 0
+    FROM members_onboarded AS m
+    WHERE m.personal_data_purged_at IS NULL
+      AND m.is_deceased = 0
+      AND m.restricted_until IS NULL
+      AND m.is_system = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM membership_discipline_decisions AS d
+        WHERE d.member_id = m.id AND d.outcome = 'expelled'
+      )
   `); },
 };
 
@@ -15745,8 +15926,6 @@ function copyIdent(name: string): string {
   return `"${name}"`;
 }
 
-const COPY_TOKEN_TEMPLATE_SQL = TOKEN_LINK_TEMPLATE_KEYS.map((k) => `'${k}'`).join(', ');
-
 // A row that names a payment-provider object by its identifier: a payout,
 // dispute, refund or payment intent, recorded under a provider entity type.
 const COPY_PROVIDER_ENTITY_ROW = `entity_type LIKE 'stripe\\_%' ESCAPE '\\'`;
@@ -15776,7 +15955,7 @@ export const PRODUCTION_COPY_REWRITES: Readonly<Record<string, Readonly<Record<s
     // Unsent rows are left behind by the row filter, so every row reaching the
     // copy was sent and keeps its recipient.
     recipient_email: 'recipient_email',
-    body_text: `CASE WHEN template_key IN (${COPY_TOKEN_TEMPLATE_SQL}) THEN NULL ELSE body_text END`,
+    body_text: `CASE WHEN template_key IN (${TOKEN_LINK_TEMPLATE_SQL}) THEN NULL ELSE body_text END`,
   },
   payment_status_transitions: {
     metadata_json: 'copy_strip_provider_ids(metadata_json)',
@@ -15827,7 +16006,7 @@ export const PRODUCTION_COPY_RESIDUE_CHECKS: ReadonlyArray<{ label: string; tabl
     offending: `password_hash IS NOT NULL AND password_hash <> '${NEVER_VERIFYING_PASSWORD_HASH}'` },
   { label: 'an unsent message', table: 'outbox_emails', offending: `status <> 'sent'` },
   { label: 'a sent body carrying a one-time link', table: 'outbox_emails',
-    offending: `body_text IS NOT NULL AND (template_key IN (${COPY_TOKEN_TEMPLATE_SQL})
+    offending: `body_text IS NOT NULL AND (template_key IN (${TOKEN_LINK_TEMPLATE_SQL})
       OR body_text LIKE '%/verify?t=%' OR body_text LIKE '%/password/reset?t=%'
       OR body_text LIKE '%/verify/%' OR body_text LIKE '%/password/reset/%')` },
   { label: 'a provider object named in the audit log', table: 'audit_entries',

@@ -6,8 +6,6 @@
  *   - The `members.is_deceased` write and its timestamp
  *   - The cascade to a linked `historical_persons` row
  *   - Withdrawal from events that have not yet happened
- *   - Withdrawal of the member's open suggested matches, which they can no
- *     longer answer (IdentityAccessService performs it, in this transaction)
  *   - The same flag on an unlinked historical record, set or unset
  *   - Deciding that the member's active recurring donations end (PaymentService
  *     performs each cancellation, after the marking commits, attributed to the
@@ -39,6 +37,8 @@
  *     the event lost its last organizer.
  *   - The member write, the cascade, the withdrawals and the work-queue items
  *     land in one transaction, so a record can never be half-marked.
+ *   - Each act re-reads that its actor is an administrator, and a marking is
+ *     refused on an erased account and on the platform's own account.
  *   - Both writes are guarded on the flag's current value, which makes a repeat
  *     a no-op rather than a second audit row.
  *   - No free text is collected on any of these actions, and none reaches the
@@ -76,6 +76,7 @@ import {
   transaction, workQueue,
 } from '../db/db';
 import { logger } from '../config/logger';
+import { assertAdministrator } from './adminActGuards';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { readIntConfig } from './configReader';
 import { paymentService } from './paymentService';
@@ -129,6 +130,7 @@ interface MemberRow {
   id: string;
   display_name: string;
   is_deceased: number;
+  is_system: number;
   deceased_at: string | null;
   historical_person_id: string | null;
   personal_data_purged_at: string | null;
@@ -145,6 +147,35 @@ function graceDays(): number {
 }
 
 export const deceasedMarkingService = {
+  /**
+   * Whether a marking can no longer be undone: the contact details are already
+   * cleared, or the window has run out. The pages that offer the reversal ask
+   * this too, so none offers what the reversal would refuse.
+   */
+  reversalWindowPassed(row: Pick<MemberRow, 'deceased_at' | 'personal_data_purged_at'>): boolean {
+    const markedAt = row.deceased_at ? Date.parse(row.deceased_at) : Number.NaN;
+    const elapsedDays = Number.isNaN(markedAt) ? 0 : (Date.now() - markedAt) / MS_PER_DAY;
+    return Boolean(row.personal_data_purged_at) || elapsedDays > graceDays();
+  },
+
+  /**
+   * Refuse a marking that would say nothing true. An erased account is an
+   * anonymized stub: marking it would assert something about a person the record
+   * no longer identifies, and leave a permanent audit row pointing at them. The
+   * platform's own account is nobody. The confirm page asks this too.
+   */
+  assertMarkable(memberId: string): void {
+    const row = readMember(memberId);
+    if (row.personal_data_purged_at) {
+      throw new ConflictError(
+        "This account's personal data has been erased, so it cannot be marked.",
+      );
+    }
+    if (row.is_system === 1) {
+      throw new ConflictError("The platform's own account cannot be marked deceased.");
+    }
+  },
+
   /**
    * Record that a member has died.
    *
@@ -167,6 +198,7 @@ export const deceasedMarkingService = {
     actorId: string,
     memberId: string,
   ): Promise<MarkDeceasedRepeatResult | MarkDeceasedResult> {
+    assertAdministrator(actorId);
     const row = readMember(memberId);
     if (row.is_deceased === 1) {
       // The marking already holds, so nothing is written. It is this actor's own
@@ -182,14 +214,7 @@ export const deceasedMarkingService = {
         recurringDonationCancelFailures: donationsStillCharging(memberId, standing.metadata_json),
       };
     }
-    // An erased account is an anonymized stub. Marking it deceased would assert
-    // something about a person the record no longer identifies, and would leave
-    // a permanent audit row pointing at them.
-    if (row.personal_data_purged_at) {
-      throw new ConflictError(
-        "This account's personal data has been erased, so it cannot be marked.",
-      );
-    }
+    this.assertMarkable(memberId);
 
     const now = new Date().toISOString();
     const today = now.slice(0, 10);
@@ -302,18 +327,14 @@ export const deceasedMarkingService = {
    * theirs, and a member returning to an event registers again.
    */
   revertDeceased(actorId: string, memberId: string): RevertDeceasedResult {
+    assertAdministrator(actorId);
     const row = readMember(memberId);
     if (row.is_deceased !== 1) {
       throw new ConflictError('This member is not marked deceased.');
     }
 
-    const days = graceDays();
-    const markedAt = row.deceased_at ? Date.parse(row.deceased_at) : Number.NaN;
-    const elapsedDays = Number.isNaN(markedAt)
-      ? 0
-      : (Date.now() - markedAt) / MS_PER_DAY;
-    if (row.personal_data_purged_at || elapsedDays > days) {
-      return { status: 'grace_elapsed' as const, graceDays: days };
+    if (this.reversalWindowPassed(row)) {
+      return { status: 'grace_elapsed' as const, graceDays: graceDays() };
     }
 
     const now = new Date().toISOString();
@@ -369,6 +390,7 @@ export const deceasedMarkingService = {
     personId: string,
     isDeceased: boolean,
   ): HistoricalPersonDeceasedResult {
+    assertAdministrator(actorId);
     const person = deceasedMarking.findHistoricalPerson.get(personId) as
       | {
           person_id: string;

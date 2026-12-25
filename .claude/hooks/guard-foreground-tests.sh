@@ -18,6 +18,14 @@ COMMAND="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/nu
 BG="$(printf '%s' "$INPUT" | jq -r '.tool_input.run_in_background // false' 2>/dev/null)" || exit 0
 [ "$BG" = "true" ] && exit 0
 
+# A long foreground sleep polls: each one blocks the session and re-sends its whole context.
+# A short one (under 30 seconds, a server coming up) passes.
+if printf '%s' "$COMMAND" | grep -Eq '(^|[;&|(])[[:space:]]*sleep[[:space:]]+(([3-9][0-9]|[0-9]{3,})s?|[0-9]+m)([[:space:];&|)]|$)'; then
+  jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+    permissionDecisionReason: "LONG SLEEP: do not wait by sleeping. A command started with run_in_background sends a notice when it finishes, to a subagent too. Do other work, or if none is left end the turn with one line saying what you are waiting for; the notice resumes you. Then read its log once."}}'
+  exit 0
+fi
+
 S='[[:space:]]'
 N='[^[:space:]]'
 WRAP="^$S*\\(*$S*(([A-Za-z_][A-Za-z0-9_]*=$N*|env|time|nice|command|exec|timeout($S+-$N+)*$S+[0-9.]+[smhd]?)$S+)*"

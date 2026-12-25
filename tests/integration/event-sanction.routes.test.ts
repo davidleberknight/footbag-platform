@@ -22,7 +22,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { flashCookieOf } from '../fixtures/flashCookie';
+import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 import {
   createMemberAtTier,
   completeOnboarding,
@@ -536,6 +536,54 @@ describe('the administrator\'s decision', () => {
     const itemId = openItem(event.id);
     expect((await post(outsider, `/admin/work-queue/${itemId}/sanction/approve`, { note: '' })).status).toBe(403);
     expect(eventRow(event.id).sanction_status).toBe('pending');
+  });
+});
+
+describe('what the administrator is told about the organizers\' email', () => {
+  const setMailbox = (memberId: string, status: 'ok' | 'bounced') =>
+    withDb((db) => db.prepare('UPDATE members SET email_status = ? WHERE id = ?').run(status, memberId));
+  const decisions: Array<[string, string, Record<string, string>]> = [
+    ['approve', 'event_sanctioned', { note: '' }],
+    ['reject', 'event_sanction_rejected', { reason: 'Name the venue.' }],
+  ];
+
+  // Defect caught: the administrator is told the organizers were emailed when
+  // the only organizer's address bounces and nothing was queued; or the repeat
+  // answers from the address as it is now, not from what the first submit left.
+  it.each(decisions)('claims no email when the only organizer cannot receive one: %s, and its repeat', async (action, template, body) => {
+    const solo = makeMember(`sx-bounced-${action}`, 'tier2');
+    setMailbox(solo, 'bounced');
+    const title = `Bounced ${action} Open`;
+    const event = seedEvent(title, [solo]);
+    await post(solo, `${event.base}/sanction`, requestForm());
+    const path = `/admin/work-queue/${openItem(event.id)}/sanction/${action}`;
+    const first = await post(admin, path, body, true);
+    expect(first.status).toBe(303);
+    expect(mail(template, [solo], title)).toHaveLength(0);
+    expect(flashValueOf(first)).toBe('work_queue_resolved:quiet');
+
+    setMailbox(solo, 'ok');
+    expect(flashValueOf(await post(admin, path, body, true))).toBe('work_queue_resolved:quiet');
+    expect(mail(template, [solo], title)).toHaveLength(0);
+  });
+
+  // Defect caught: one organizer's bounced address hides the email another
+  // did get; or the repeat denies it once the emailed organizer has left the
+  // event.
+  it.each(decisions)('reports the email when one of two organizers was sent it: %s, and its repeat', async (action, template, body) => {
+    const reached = makeMember(`sx-a-reached-${action}`, 'tier2');
+    const bounced = makeMember(`sx-z-bounced-${action}`, 'tier2');
+    setMailbox(bounced, 'bounced');
+    const title = `Half Reached ${action} Open`;
+    const event = seedEvent(title, [reached, bounced]);
+    await post(reached, `${event.base}/sanction`, requestForm());
+    const path = `/admin/work-queue/${openItem(event.id)}/sanction/${action}`;
+    expect(flashValueOf(await post(admin, path, body, true))).toBe('work_queue_resolved:notified');
+    expect(mail(template, [reached, bounced], title).map((m) => m.recipient_member_id)).toEqual([reached]);
+
+    withDb((db) => db.prepare('DELETE FROM event_organizers WHERE event_id = ? AND member_id = ?').run(event.id, reached));
+    expect(flashValueOf(await post(admin, path, body, true))).toBe('work_queue_resolved:notified');
+    expect(mail(template, [reached, bounced], title)).toHaveLength(1);
   });
 });
 

@@ -32,7 +32,7 @@ import {
   type EnqueueOutcome,
   type MailingListEnqueueResult,
 } from './communicationService';
-import { account, emailTemplates, inTransaction, type EmailTemplateRow } from '../db/db';
+import { account, emailTemplates, inTransaction, outbox, type EmailTemplateRow } from '../db/db';
 import { logger } from '../config/logger';
 import { describeError } from '../lib/logRedaction';
 import {
@@ -112,6 +112,16 @@ export type SendResult = EnqueueResult | { id: null; status: 'suppressed' };
  */
 export function actNoticeKey(template: EmailTemplateKey, actId: string, memberId: string): string {
   return `${template}:${actId}:${memberId}`;
+}
+
+/**
+ * Whether an act left a notice for anyone in the outbox. Read across every
+ * recipient of the act rather than from today's recipients, because an event's
+ * organizers may have changed since the act mailed them.
+ */
+export function actNoticeQueued(template: EmailTemplateKey, actId: string): boolean {
+  const key = `${template}:${actId}`;
+  return outbox.findAnyInKeyRange.get(`${key}:`, `${key};`) !== undefined;
 }
 
 /**

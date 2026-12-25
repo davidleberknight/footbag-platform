@@ -72,6 +72,8 @@ adminRouter.post('/members/:memberId/slug',                adminMemberController
 adminRouter.post('/members/:memberId/slug/confirm',        adminMemberController.confirmSlug);
 adminRouter.post('/members/:memberId/login-email',         adminMemberController.previewLoginEmail);
 adminRouter.post('/members/:memberId/login-email/confirm', adminMemberController.confirmLoginEmail);
+// Sends a mail and corrects nothing, so it has no preview: one press, one link.
+adminRouter.post('/members/:memberId/reset-link',          adminMemberController.sendResetLink);
 adminRouter.post('/members/:memberId/claim/undo',          adminMemberController.previewClaimUndo);
 adminRouter.post('/members/:memberId/claim/undo/confirm',  adminMemberController.confirmClaimUndo);
 adminRouter.post('/members/:memberId/tier',                adminMemberController.previewTier);
@@ -156,8 +158,11 @@ adminRouter.get('/audit-log',                 adminAuditLogController.index);
 adminRouter.get('/audit-log/summary',         adminAuditLogController.summary);
 adminRouter.get('/audit-log/export',          adminAuditLogController.exportLog);
 adminRouter.get('/email-log',                 adminEmailLogController.index);
-// The one write on this surface: an administrator settles a message the sender
-// gave up on. It changes no delivery fact and there is deliberately no resend.
+// Opening a message answers with the page itself rather than a redirect, so no
+// address shows a message without the audit row that says who read it.
+adminRouter.post('/email-log/:id/open',       adminEmailLogController.open);
+// An administrator settles a message the sender gave up on. It changes no
+// delivery fact and there is deliberately no resend.
 adminRouter.post('/email-log/:id/review',     adminEmailLogController.review);
 adminRouter.get('/system-health',             adminSystemHealthController.index);
 // The tunable runtime configuration, in one place. The save posts every value

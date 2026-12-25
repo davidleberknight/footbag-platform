@@ -1,0 +1,26 @@
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+  </div>
+</div>
+
+<div class="wrapper">
+  {{> admin-instructions}}
+
+  <section>
+    <div class="section-heading"><h2 id="message-subject">{{content.subject}}</h2></div>
+    <p class="card-meta">
+      To: {{#if content.recipientHref}}<a href="{{content.recipientHref}}">{{content.recipientLabel}}</a>{{else}}{{content.recipientLabel}}{{/if}}
+      <span class="badge">{{content.statusLabel}}</span>
+    </p>
+    <p class="card-meta fs-sm text-muted">
+      Created {{content.createdAtDisplay}}{{#if content.sentAtDisplay}} &middot; sent {{content.sentAtDisplay}}{{/if}}
+    </p>
+    {{> outcome-notice text=page.notice tone=page.noticeTone}}
+    {{#if content.bodyText}}
+      <pre class="broadcast-body" tabindex="0" role="region" aria-labelledby="message-subject">{{content.bodyText}}</pre>
+    {{/if}}
+  </section>
+
+  {{> back-link}}
+</div>

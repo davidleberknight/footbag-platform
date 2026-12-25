@@ -121,13 +121,26 @@
  *     the sweep raises each administrator in its own transaction so one failing
  *     row cannot abort the pass. The sweep reads and alerts only: it changes no
  *     `is_admin` value, because granting and revoking stay deliberate human acts.
- *   - When the sweep finds no administrator able to sign in, it logs that at
- *     error level on every run. The recruitment alert's queue item and mailing
- *     list reach only administrators, so with none left the operator alarm is
- *     the one signal that reaches the System Administrator who must re-bootstrap.
- *   - Tier 0 Active Player ending on purchase or Tier 3 grant runs in the same
- *     transaction as the tier write (calls `ActivePlayerService.endOnTierUpgrade`
- *     or `endOnTier3Grant`).
+ *   - When the sweep finds no administrator who can sign in and has done so
+ *     within the inactivity window, it logs that at error level on every run.
+ *     The recruitment alert's queue item and mailing list reach only
+ *     administrators, so with none left, or none reading, the operator alarm is
+ *     the one signal that reaches the System Administrator who recovers the role.
+ *   - Tier 0 Active Player ending on purchase, an administrator's tier override
+ *     or a Tier 3 grant runs in the same transaction as the tier write (calls
+ *     `ActivePlayerService.endOnTierUpgrade` or `endOnTier3Grant`).
+ *   - Deleting or expelling a director ends their board standing through
+ *     `endBoardStandingOnDeletionInTx`, in the deletion's transaction, with the
+ *     same ledger and audit rows an administrator's removal writes. It sends no
+ *     tier notice: the deletion's own notice covers it.
+ *   - Every administrator act here re-reads that its actor is an administrator
+ *     (`assertAdministrator`), and a tier override is refused on a deleted or
+ *     erased account.
+ *   - The administrator role is refused for a restricted or deceased member and
+ *     for the platform's own account (`adminRoleRefusal`), on the preview, the
+ *     grant and the recovery claim alike.
+ *   - `tierAfterBoardStanding` is the one answer to what a director returns to,
+ *     so a page never names a tier the removal would not save.
  *
  * Persistence:
  *   member_tier_grants, member_tier_current, members (flag and role fields),
@@ -147,6 +160,7 @@
  * Service shape: singleton object (no external adapters).
  */
 import {
+  account,
   adminRole,
   mailingListSubscriptions,
   memberTier,
@@ -157,7 +171,8 @@ import {
 } from '../db/db';
 import { appendAuditEntry, findStandingOwnAct, type AuditActorType } from './auditService';
 import { emailService } from './emailService';
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
+import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
+import { assertAdministrator, assertStandingCorrectable, isAdministrator } from './adminActGuards';
 import { endOnTier3Grant, endOnTierUpgrade } from './activePlayerService';
 import { workQueueService, ADMIN_LOSS_TASK_TYPE } from './workQueueService';
 import { readIntConfig } from './configReader';
@@ -166,6 +181,7 @@ import { logger } from '../config/logger';
 import { uuidv7Hex } from './uuidv7';
 import { laterStamp } from '../lib/ledgerStamp';
 import { cleanUserText } from '../lib/textSanitizer';
+import { TIER_NAMES, type MemberTier } from '../lib/tierNames';
 
 const REASON_TEXT_MAX_LENGTH = 4000;
 
@@ -175,17 +191,8 @@ const REASON_TEXT_MAX_LENGTH = 4000;
 const ADMIN_ALERTS_LIST_SLUG = 'admin-alerts';
 const ADMIN_ROLE_REASON_MAX = 500;
 
-export type MemberTier = 'tier0' | 'tier1' | 'tier2' | 'tier3';
+export { TIER_NAMES, type MemberTier };
 export type UnderlyingTier = 'tier1' | 'tier2';
-
-// Each tier's number with its IFPA name, the one wording every page uses, so a
-// reader never meets a bare tier number they have to look up.
-export const TIER_NAMES: Record<MemberTier, string> = {
-  tier0: 'Tier 0 Registered Member',
-  tier1: 'Tier 1 IFPA Member',
-  tier2: 'Tier 2 IFPA Organizer Member',
-  tier3: 'Tier 3 IFPA Director',
-};
 
 // The tier badge for a row-level chip: a club roster entry, a member search
 // result, a media uploader credit. Tier 0 carries no badge, so a row shows a
@@ -594,9 +601,18 @@ export function applyAdminTier2InvariantGrantInTx(
 // the role's floor when another tier write would leave them below it.
 const ADMIN_TIER2_INVARIANT_REASON_CODE = 'admin.role_tier2_invariant';
 
-function isAdminMember(memberId: string): boolean {
-  const row = adminRole.getIsAdmin.get(memberId) as { is_admin: number } | undefined;
-  return row?.is_admin === 1;
+/**
+ * The tier a member holds, or returns to, once board standing ends: the tier
+ * under it, except that a sitting administrator never goes below Tier 2. One
+ * answer for every place that says it before the act (the board pages, the
+ * official roster, the member's own profile), so each names what is saved.
+ */
+export function tierAfterBoardStanding(member: {
+  tier_status: string | null; underlying_tier_status: string | null; is_admin: number;
+}): UnderlyingTier {
+  if (member.is_admin === 1) return 'tier2';
+  const held = member.tier_status === 'tier3' ? member.underlying_tier_status : member.tier_status;
+  return held === 'tier2' ? 'tier2' : 'tier1';
 }
 
 /**
@@ -611,7 +627,7 @@ function isAdminMember(memberId: string): boolean {
  * this writes no audit row of its own: one event, one row.
  */
 function keepAdminAtTier2InTx(memberId: string): boolean {
-  if (!isAdminMember(memberId)) return false;
+  if (!isAdministrator(memberId)) return false;
   if (TIER_RANK[getCurrent(memberId).tier_status] >= TIER_RANK.tier2) return false;
   return applyAdminTier2InvariantGrantInTx(
     memberId,
@@ -636,9 +652,29 @@ function keepAdminAtTier2InTx(memberId: string): boolean {
  * keeps the tier they hold.
  */
 /**
+ * Why the administrator role is refused for this account, or null when it is
+ * not. The grant, its preview and the recovery claim ask this, and the grant
+ * form's picker leaves out whoever it refuses, so the role never goes to an
+ * account nobody can sign in to.
+ */
+export function adminRoleRefusal(memberId: string): string | null {
+  const row = account.findMemberForAdminRecord.get(memberId) as
+    | { is_system: number; is_deceased: number; restricted_at: string | null }
+    | undefined;
+  if (!row) return null;
+  if (row.is_system === 1) return "The platform's own account cannot be made an administrator.";
+  if (row.is_deceased === 1) return 'This member is marked deceased, so they cannot be made an administrator.';
+  if (row.restricted_at !== null) {
+    return "This member's account is restricted, so they cannot be made an administrator.";
+  }
+  return null;
+}
+
+/**
  * Validate an admin-role grant without writing, throwing the same errors
- * grantAdminRole does: a reason is required, the target must exist, and must not
- * already be an admin. Returns the trimmed reason and the target's current tier
+ * grantAdminRole does: a reason is required, the target must exist, must not
+ * already be an admin, and must be neither restricted, deceased nor the
+ * platform's own account. Returns the trimmed reason and the target's current tier
  * so a confirmation step can name the change before it commits. grantAdminRole
  * calls this, so the grant rules have one home.
  *
@@ -660,6 +696,8 @@ export function assertGrantAdminRoleAllowed(
   if (roleRow.is_admin === 1) {
     throw new ConflictError('That member is already an administrator.');
   }
+  const refusal = adminRoleRefusal(targetMemberId);
+  if (refusal) throw new ValidationError(refusal);
   return { trimmedReason, tierStatus: current.tier_status };
 }
 
@@ -685,6 +723,7 @@ export function grantAdminRole(
   reason: string,
 ): { status: 'advance' | 'own_repeat' | 'already_held' } {
   requireAdminRoleReason(reason);
+  assertAdministrator(adminMemberId);
   const held = adminGrantAlreadyHolds(adminMemberId, targetMemberId);
   if (held) return { status: held };
   const { trimmedReason } = assertGrantAdminRoleAllowed(targetMemberId, reason);
@@ -849,12 +888,13 @@ export function adminInactivityAlertDays(): number {
  * re-run produce nothing new, whether the earlier alert is still queued or has
  * already been dismissed.
  *
- * Once no administrator able to sign in remains, the recruitment alert reaches
- * nobody: its queue item and its mailing list are read only by administrators.
- * So the pass then logs the total loss at error level, which the operator alarm
- * carries outside the platform to the System Administrator who re-bootstraps. It
- * logs on every pass while the condition holds, because nothing clears it short
- * of that re-bootstrap.
+ * Once no administrator is able to sign in, or every one who is has gone quiet
+ * past the window, the recruitment alert reaches nobody: its queue item and its
+ * mailing list are read only by administrators. So the pass then logs the total
+ * loss at error level, which the operator alarm carries outside the platform to
+ * the System Administrator who recovers the role. It logs on every pass while
+ * the condition holds, which only an administrator signing in or that recovery
+ * ends.
  */
 export function runAdminLossSweep(): { examined: number; raised: number; failed: number } {
   const cutoffIso = new Date(Date.now() - adminInactivityAlertDays() * 86_400_000).toISOString();
@@ -885,10 +925,11 @@ export function runAdminLossSweep(): { examined: number; raised: number; failed:
       });
     }
   }
-  const serving = adminRole.countServingAdministrators.get() as { n: number };
+  const serving = adminRole.countServingAdministrators.get(cutoffIso) as { n: number };
   if (serving.n === 0) {
     logger.error('admin.none_left', {
-      action: 'No administrator can sign in; re-bootstrap the first administrator with the claim token.',
+      action: 'No administrator can sign in, or none has within the inactivity window. '
+        + 'Reach one of them, or give a member the role with a claim token.',
     });
   }
   return { examined: rows.length, raised, failed };
@@ -940,9 +981,7 @@ export function revokeAdminRole(
     // The actor's role is read again here, inside the write: a request is
     // authorised when it starts, so two administrators revoking each other at
     // once would otherwise both succeed and leave no administrator at all.
-    if (!isAdminMember(adminMemberId)) {
-      throw new ForbiddenError('Only an administrator can revoke an admin role.');
-    }
+    assertAdministrator(adminMemberId, 'Only an administrator can revoke an admin role.');
     adminRole.setAdminFlag.run(0, now, 'admin_role_revoke', targetMemberId);
     unsubscribeAdminAlertsInTx(targetMemberId, now, 'admin_role_revoke');
     const auditId = audit({
@@ -1081,6 +1120,7 @@ export function applyHonorGrant(
   const reasonText = honorReasonText(honor, inductionYear);
 
   const result = transaction(() => {
+    assertAdministrator(actorId);
     if (holdsHonorNow(memberId, honor)) {
       // The honour already holds, so nothing is written. It is this actor's own
       // repeat only when their grant is the one standing and it carried the same
@@ -1211,6 +1251,7 @@ export function removeHonorGrant(
   }
 
   return transaction(() => {
+    assertAdministrator(actorId);
     if (!holdsHonorNow(memberId, honor)) {
       return { status: 'not_held' as const, honor };
     }
@@ -1363,20 +1404,72 @@ export function applyLegacyClaimGrantInTx(
 }
 
 /**
+ * The standing a member would hold today had they made no claim: their ledger
+ * replayed in order without the claim's own rows.
+ *
+ * Purchases, honors, administrators' corrections and the role's Tier 2 stand
+ * where a row records them: a Tier 2 the administrator role would have given,
+ * had the claim not already given it, wrote no row and is not replayed. Three
+ * kinds of row copied the tier the member held when they were written, which
+ * after a claim may be the claim's, so each is worked out again from the
+ * replayed standing: a board seat's underlying tier, the tier a member returns
+ * to when the seat ends, and an honor's removal, which moves no tier. A claim
+ * already reverted has written its own answer, so the copies after it are
+ * sound again.
+ */
+function standingWithoutClaim(memberId: string): TierStatus {
+  let held: TierStatus = { tier_status: 'tier0', underlying_tier_status: null };
+  let claimSeen = false;
+  for (const row of memberTier.listGrantsInOrder.all(memberId) as Array<{
+    change_type: string;
+    old_tier_status: MemberTier | null;
+    new_tier_status: MemberTier;
+    new_underlying_tier_status: UnderlyingTier | null;
+    reason_code: string;
+  }>) {
+    if (row.reason_code === 'legacy.claim_tier_grant' || row.reason_code === 'legacy.claim_board_grant') {
+      claimSeen = true;
+      continue;
+    }
+    const recorded: TierStatus = {
+      tier_status: row.new_tier_status, underlying_tier_status: row.new_underlying_tier_status,
+    };
+    if (row.reason_code === 'legacy.auto_link_reported_incorrect') claimSeen = false;
+    if (!claimSeen) {
+      held = recorded;
+    } else if (row.reason_code === 'governance.tier3_set') {
+      held = { tier_status: 'tier3', underlying_tier_status: held.tier_status === 'tier2' ? 'tier2' : 'tier1' };
+    } else if (row.reason_code === 'governance.tier3_removed') {
+      // The seat that ended was the claim's own when the replay holds none.
+      if (held.tier_status === 'tier3') {
+        held = { tier_status: held.underlying_tier_status ?? 'tier1', underlying_tier_status: null };
+      }
+    } else if (row.change_type === 'correct' && row.reason_code !== 'admin.correction') {
+      continue;
+    } else if (row.change_type === 'governance_set' && held.tier_status !== 'tier3') {
+      // An honor granted to a member seated only by the claim: it carries Tier 2.
+      held = { tier_status: row.new_underlying_tier_status ?? 'tier2', underlying_tier_status: null };
+    } else {
+      held = recorded;
+    }
+  }
+  return held;
+}
+
+/**
  * Reverse a prior legacy-claim tier grant when the member reports the
  * auto-link as incorrect.
  *
  * Writes one `member_tier_grants` row with `change_type = 'revoke'` and
- * `reason_code = 'legacy.auto_link_reported_incorrect'`. The target tier
- * is computed by replaying the honors-only fallback against the member
- * *without* the legacy honors: any HoF or BAP held purely from the legacy
- * claim is gone, so a revert generally falls back to `tier0` unless the
- * member already held a non-legacy upgrade (paid tier1, governance, etc.).
+ * `reason_code = 'legacy.auto_link_reported_incorrect'`. The target tier is the
+ * one the member would hold had they never claimed, found by replaying their
+ * ledger without the claim's rows: a paid, honored, corrected or governance
+ * tier of their own is kept, and what came only from the claim goes, a tier a
+ * board seat carried forward from it included.
  *
- * Board standing the claim conferred (a `legacy.claim_board_grant` row that no
- * administrator's governance row has superseded) is reverted with it: the row is
- * skipped when choosing the tier to restore, the board badge is cleared, and the
- * audit row records `board_cleared`. Standing an administrator set stays.
+ * Board standing the claim conferred is reverted with it: the board badge is
+ * cleared and the audit row records `board_cleared`. Standing an administrator
+ * set stays, over the member's own underlying tier rather than the claim's.
  *
  * A sitting administrator never ends below Tier 2: when the restored tier is
  * lower, the role's Tier 2 grant follows in the same transaction (reason code
@@ -1384,6 +1477,9 @@ export function applyLegacyClaimGrantInTx(
  * `admin_tier2_invariant_to`. This matters because the admin-role grant writes
  * no Tier 2 row for a member already at Tier 2, so a claim can be an
  * administrator's only Tier 2 source.
+ *
+ * A revert that leaves tier, underlying tier and board standing as they were
+ * writes its ledger row and no audit row.
  *
  * Caller owns the transaction so the revoke is atomic with the linkage
  * clear and audit writes.
@@ -1396,27 +1492,13 @@ export function applyAutoLinkRevertGrantInTx(
   const now = new Date().toISOString();
   const current = getCurrent(memberId);
 
-  // member_tier_current is last-write-wins, so restore the tier the member
-  // would hold with the legacy-claim grant removed: the most recent non-legacy
-  // grant (paid purchase, honor, governance), else tier0. Preserves a paid or
-  // governance-conferred tier; only HoF/BAP held purely from the legacy claim
-  // is dropped. underlying_tier_status is carried only when that preserved row
-  // is governance Tier 3.
-  const prior = memberTier.getLatestNonLegacyClaimGrant.get(memberId) as
-    | { new_tier_status: MemberTier; new_underlying_tier_status: UnderlyingTier | null }
-    | undefined;
-  const preservedTier: MemberTier = prior?.new_tier_status ?? 'tier0';
-  const preservedUnderlying: UnderlyingTier | null = prior?.new_underlying_tier_status ?? null;
+  // member_tier_current is last-write-wins, so the revert writes the standing
+  // the member keeps as a fresh row.
+  const { tier_status: preservedTier, underlying_tier_status: preservedUnderlying } = standingWithoutClaim(memberId);
 
-  // Board standing the reverted claim conferred goes with it. Standing an
-  // administrator set since is a later governance_set row and is left alone, as
-  // is a seat an administrator has already removed.
-  const lastGovernanceSet = memberTier.getLatestGovernanceSet.get(memberId) as
-    | { reason_code: string }
-    | undefined;
-  const clearClaimBoard =
-    current.tier_status === 'tier3'
-    && lastGovernanceSet?.reason_code === 'legacy.claim_board_grant';
+  // Board standing the reverted claim conferred goes with it. A seat an
+  // administrator set is in the replayed standing and is left alone.
+  const clearClaimBoard = current.tier_status === 'tier3' && preservedTier !== 'tier3';
 
   insertGrant({
     actorId:          actor.id,
@@ -1440,6 +1522,11 @@ export function applyAutoLinkRevertGrantInTx(
   // admin grant writes no Tier 2 row for a member already holding it.
   const adminKeptAtTier2 = keepAdminAtTier2InTx(memberId);
 
+  // The ledger row above says the claim was weighed and set aside. A revert that
+  // moved neither tier, underlying tier nor board standing took nothing back,
+  // and the revert's own audit row already records it.
+  if (preservedTier === current.tier_status && preservedUnderlying === current.underlying_tier_status) return;
+
   audit({
     actionType: 'tier.auto_link_revert',
     actorType:  actor.type,
@@ -1450,6 +1537,8 @@ export function applyAutoLinkRevertGrantInTx(
       ...metadata,
       from: current.tier_status,
       to:   preservedTier,
+      from_underlying: current.underlying_tier_status,
+      to_underlying:   preservedUnderlying,
       ...(clearClaimBoard ? { board_cleared: true } : {}),
       ...(adminKeptAtTier2 ? { admin_tier2_invariant_to: 'tier2' } : {}),
     },
@@ -1476,6 +1565,7 @@ export function setGovernanceTier3(
 ): { ok: true } {
   const reason = validateReasonText(reasonText);
   return transaction(() => {
+    assertAdministrator(actorId);
     const current = getCurrent(memberId);
     if (current.tier_status === 'tier3') {
       throw new ConflictError(`member ${memberId} is already Tier 3`);
@@ -1617,63 +1707,90 @@ export function removeGovernanceTier3(
 ): { ok: true } {
   const reason = validateReasonText(reasonText);
   return transaction(() => {
-    const now = new Date().toISOString();
-    const current = getCurrent(memberId);
-
-    if (current.tier_status !== 'tier3') {
+    assertAdministrator(actorId);
+    if (getCurrent(memberId).tier_status !== 'tier3') {
       throw new ConflictError(`member ${memberId} is not Tier 3`);
     }
-
-    const latestGov = memberTier.getLatestGovernanceSet.get(memberId) as
-      | MemberTierGrantLatestRow
-      | undefined;
-    if (!latestGov || !latestGov.new_underlying_tier_status) {
-      // Defensive: a Tier 3 member should always have a governance_set row.
-      throw new ConflictError(
-        `member ${memberId} is Tier 3 but has no prior governance_set row`,
-      );
-    }
-    const revertTo = latestGov.new_underlying_tier_status;
-
-    insertGrant({
-      actorId,
-      memberId,
-      changeType: 'governance_removed',
-      oldTier: 'tier3',
-      newTier: revertTo,
-      oldUnderlying: revertTo,
-      newUnderlying: null,
-      reasonCode: 'governance.tier3_removed',
-      reasonText: reason,
-      relatedPaymentId: null,
-      now,
-    });
-
-    // The badge goes with the standing it records: a member off the board must
-    // not keep showing as on it.
-    memberTier.setBoardFlag.run(0, now, actorId, memberId);
-
-    // An administrator who entered Tier 3 from Tier 1 reverts to Tier 1 above;
-    // the role's floor then brings them back to Tier 2.
-    const adminKeptAtTier2 = keepAdminAtTier2InTx(memberId);
-
-    const auditId = audit({
-      actionType: 'tier.governance_removed',
-      actorType: 'admin',
-      actorId,
-      memberId,
-      reasonText: reason,
-      metadata: {
-        revert_to: revertTo,
-        ...(adminKeptAtTier2 ? { admin_tier2_invariant_to: 'tier2' } : {}),
-      },
-    });
+    const { heldTier, auditId } = removeGovernanceTier3InTx({ type: 'admin', id: actorId }, memberId, reason);
     // The notice names the tier the member actually holds now, which for a
     // sitting administrator is the role's Tier 2 rather than the reverted one.
-    enqueueTierChangeNotice(memberId, adminKeptAtTier2 ? 'tier2' : revertTo, reason ?? '', auditId);
-
+    enqueueTierChangeNotice(memberId, heldTier, reason ?? '', auditId);
     return { ok: true as const };
   });
+}
+
+/**
+ * The board-removal write both paths share: an administrator's removal, and an
+ * account deletion or expulsion ending the seat of a director who is leaving.
+ * Writes the ledger row, clears the board badge and audits, in the caller's
+ * transaction, and sends nothing: the caller's own notice covers it.
+ */
+function removeGovernanceTier3InTx(
+  actor: { type: 'member' | 'admin'; id: string },
+  memberId: string,
+  reason: string | null,
+): { heldTier: UnderlyingTier; auditId: string } {
+  const now = new Date().toISOString();
+  const latestGov = memberTier.getLatestGovernanceSet.get(memberId) as
+    | MemberTierGrantLatestRow
+    | undefined;
+  if (!latestGov || !latestGov.new_underlying_tier_status) {
+    // Defensive: a Tier 3 member should always have a governance_set row.
+    throw new ConflictError(
+      `member ${memberId} is Tier 3 but has no prior governance_set row`,
+    );
+  }
+  const revertTo = latestGov.new_underlying_tier_status;
+
+  insertGrant({
+    actorId: actor.id,
+    memberId,
+    changeType: 'governance_removed',
+    oldTier: 'tier3',
+    newTier: revertTo,
+    oldUnderlying: revertTo,
+    newUnderlying: null,
+    reasonCode: 'governance.tier3_removed',
+    reasonText: reason,
+    relatedPaymentId: null,
+    now,
+  });
+
+  // The badge goes with the standing it records: a member off the board must
+  // not keep showing as on it.
+  memberTier.setBoardFlag.run(0, now, actor.id, memberId);
+
+  // An administrator who entered Tier 3 from Tier 1 reverts to Tier 1 above;
+  // the role's floor then brings them back to Tier 2.
+  const adminKeptAtTier2 = keepAdminAtTier2InTx(memberId);
+
+  const auditId = audit({
+    actionType: 'tier.governance_removed',
+    actorType: actor.type,
+    actorId: actor.id,
+    memberId,
+    reasonText: reason,
+    metadata: {
+      revert_to: revertTo,
+      ...(adminKeptAtTier2 ? { admin_tier2_invariant_to: 'tier2' } : {}),
+    },
+  });
+  return { heldTier: adminKeptAtTier2 ? 'tier2' : revertTo, auditId };
+}
+
+/**
+ * End the board standing of a member whose account is being deleted, in the
+ * deletion's own transaction, so nobody keeps a seat on a deleted account.
+ * Returns whether there was any to end.
+ */
+export function endBoardStandingOnDeletionInTx(
+  actor: { type: 'member' | 'admin'; id: string },
+  memberId: string,
+  reason: string | null,
+): boolean {
+  if (getCurrent(memberId).tier_status !== 'tier3') return false;
+  removeGovernanceTier3InTx(actor, memberId, reason);
+  return true;
 }
 
 /**
@@ -1697,9 +1814,18 @@ export function adminOverride(
   }
 
   transaction(() => {
+    assertAdministrator(actorId);
+    assertStandingCorrectable(memberId);
     const now = new Date().toISOString();
     const current = getCurrent(memberId);
     const tierChanged = current.tier_status !== newTier;
+
+    // Active Player is a Tier 0 status, so a raise ends it, as a purchase does,
+    // and first: the current-standing view stops reporting it once the tier
+    // row lands.
+    if (current.tier_status === 'tier0' && tierChanged) {
+      endOnTierUpgrade(memberId, now, { type: 'admin', id: actorId });
+    }
 
     insertGrant({
       actorId,

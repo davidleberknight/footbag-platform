@@ -18,6 +18,7 @@ import {
   insertMember,
   insertMemberTierGrant,
   insertActivePlayerGrant,
+  createTier3WithUnderlying,
   createTestSessionJwt,
 } from '../fixtures/factories';
 
@@ -93,6 +94,12 @@ beforeAll(async () => {
   insertMember(db, {
     id: TIER0_ID, slug: 'rr_tier0', display_name: 'Zoe Zero',
     real_name: 'Zoe Zero', login_email: 'rr-t0@example.com',
+  });
+
+  // An administrator elected to the board from Tier 1.
+  createTier3WithUnderlying(db, {
+    id: 'rr_board_admin', slug: 'rr_board_admin', underlying_tier_status: 'tier1',
+    memberOverrides: { display_name: 'Bo Boardadmin', real_name: 'Bo Boardadmin', login_email: 'rr-board@example.com', is_admin: 1 },
   });
 
   db.close();
@@ -255,6 +262,18 @@ describe('the roster page keeps the reader oriented', () => {
   it('states the roster access terms on the page the reader is standing on', async () => {
     const res = await request(createApp()).get('/ifpa/roster').set('Cookie', cookieFor(TIER2_ID));
     expect(res.text).toMatch(/not public/i);
-    expect(res.text).toMatch(/every visit is recorded/i);
+    // Defect caught: the page tells a reader their visit is recorded when no
+    // read is.
+    expect(res.text).not.toMatch(/recorded/i);
   });
-});
+
+  // Defect caught: a sitting administrator on the board is shown reverting to
+  // Tier 1, though their role keeps them at Tier 2 when they leave it.
+  it('shows the tier each director returns to, never below Tier 2 for an administrator', async () => {
+    const res = await request(createApp()).get('/ifpa/roster?tier=tier3').set('Cookie', cookieFor(TIER2_ID));
+    const rowOf = (name: string) => [...res.text.matchAll(/<tr>[\s\S]*?<\/tr>/g)].map((m) => m[0]).find((r) => r.includes(name))!;
+    expect(rowOf('Dana Director')).toContain('Tier 1');
+    expect(rowOf('Dana Director')).not.toContain('Tier 2');
+    expect(rowOf('Bo Boardadmin')).toContain('Tier 2');
+    expect(rowOf('Bo Boardadmin')).not.toContain('Tier 1');
+  });});

@@ -40,7 +40,7 @@
         </div>
         <div class="form-field">
           <label><input type="checkbox" name="isEnabled" value="1" {{#if content.fields.isEnabled}}checked{{/if}} /> Enabled</label>
-          {{#if content.isRestricted}}
+          {{#if content.carriesCredentialLink}}
           <p class="form-field-warning">This template carries a one-time credential link. Disabling it stops the platform from sending it at all, which breaks the account flow that depends on it.</p>
           {{else}}
           <small class="form-hint">Disabling suppresses this email type entirely; the triggering action still completes.</small>

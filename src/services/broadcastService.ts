@@ -88,7 +88,9 @@
  *     once.
  *   - Repeats: a repeated submit finds its row by the form's token; a decision
  *     submitted again is recognised from the administrator's standing audit
- *     row before the shared work-queue rate limit is touched.
+ *     row before the shared work-queue rate limit is touched. A decision
+ *     reports whether the member's email was queued, and its repeat reads that
+ *     from the outbox.
  *   - The audit rows carry no member text: the words stay on the announcement
  *     and archive rows, which erasure reaches and the ledger does not. An
  *     author's edit records the changed field names only.
@@ -126,7 +128,7 @@ import { config } from '../config/env';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { getCommunicationService } from './communicationService';
 import { readIntConfig } from './configReader';
-import { emailService } from './emailService';
+import { actNoticeQueued, emailService } from './emailService';
 import { enforceWorkQueueResolveLimit } from './identityAccessService';
 import {
   blogPostHref, NEWS_TITLE_MAX_LENGTH, newItemAddress, newsDateText, newsItemHref, newsService,
@@ -297,13 +299,14 @@ export function parseMemberPostReviewPayload(raw: string | null): MemberPostRevi
   }
 }
 
+/** `memberNotified`: whether the decision queued the member's email. */
 export type AnnouncementDecisionResult =
   /** Published: the archive row when the list was among its places, the
    *  Community post when the feed was, the blog post when the blog was. */
-  | { status: 'approved'; archiveId: string | null; newsItemId: string | null }
-  | { status: 'returned' }
-  /** This administrator's own decision, submitted again. */
-  | { status: 'own_repeat'; decision: 'approved' | 'returned' }
+  | { status: 'approved'; archiveId: string | null; newsItemId: string | null; memberNotified: boolean }
+  | { status: 'returned'; memberNotified: boolean }
+  /** This administrator's own decision, submitted again: what the first submit left. */
+  | { status: 'own_repeat'; decision: 'approved' | 'returned'; memberNotified: boolean }
   /** Another decision already settled it. */
   | { status: 'already_held'; decision: 'approved' | 'returned' };
 
@@ -354,7 +357,10 @@ function settledDecision(
   const other = actionType === 'announce.approved' ? 'announce.returned' : 'announce.approved';
   const own = findStandingOwnAct(adminMemberId, actionType, other, 'member_announcement', announcement.id);
   const sameFields = comment === undefined || comment === announcement.admin_comment;
-  if (own && sameFields) return { status: 'own_repeat', decision };
+  if (own && sameFields) {
+    const template = actionType === 'announce.approved' ? 'announce_approved' : 'announce_returned';
+    return { status: 'own_repeat', decision, memberNotified: actNoticeQueued(template, own.id) };
+  }
   return { status: 'already_held', decision };
 }
 
@@ -1253,7 +1259,9 @@ export const broadcastService = {
     const places = announcement.publish_to;
     const list = includesList(places) ? sendableList(ANNOUNCE_LIST_SLUG) : null;
     const perDay = readIntConfig('announce_send_rate_limit_per_day', 1);
-    let result: AnnouncementDecisionResult = { status: 'approved', archiveId: null, newsItemId: null };
+    let result: AnnouncementDecisionResult = {
+      status: 'approved', archiveId: null, newsItemId: null, memberNotified: false,
+    };
     transaction(() => {
       // Read again inside the transaction: what is published is what the
       // administrator read, never a change the member saved in between.
@@ -1343,7 +1351,7 @@ export const broadcastService = {
           work_queue_item_id: item.id,
         },
       });
-      emailService.sendActNotice({
+      const memberNotified = emailService.sendActNotice({
         template: 'announce_approved',
         params: {
           memberName: author.display_name,
@@ -1356,7 +1364,7 @@ export const broadcastService = {
         memberId: announcement.member_id,
         actId: auditId,
       });
-      result = { status: 'approved', archiveId, newsItemId };
+      result = { status: 'approved', archiveId, newsItemId, memberNotified };
     });
     return result;
   },
@@ -1387,6 +1395,7 @@ export const broadcastService = {
     const author = account.findNotificationContactById.get(announcement.member_id) as
       | { display_name: string }
       | undefined;
+    let memberNotified = false;
     transaction(() => {
       const nowIso = new Date().toISOString();
       if (memberAnnouncements.markReturned.run(
@@ -1408,7 +1417,7 @@ export const broadcastService = {
         metadata: { work_queue_item_id: item.id },
       });
       if (author) {
-        emailService.sendActNotice({
+        memberNotified = emailService.sendActNotice({
           template: 'announce_returned',
           params: { memberName: author.display_name, subject: announcement.subject, comment },
           memberId: announcement.member_id,
@@ -1416,7 +1425,7 @@ export const broadcastService = {
         });
       }
     });
-    return { status: 'returned' };
+    return { status: 'returned', memberNotified };
   },
 
   /**

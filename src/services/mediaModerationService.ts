@@ -287,6 +287,8 @@ interface ModerationRow {
   s3_key_thumb: string | null;
   s3_key_display: string | null;
   video_platform: string | null;
+  /** The file's storage key for an uploaded video, the site's own id for a linked one. */
+  video_id: string | null;
   video_url: string | null;
   thumbnail_url: string | null;
   is_avatar: number;
@@ -514,7 +516,18 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
     const keys: string[] = [];
     if (row.s3_key_thumb) keys.push(row.s3_key_thumb);
     if (row.s3_key_display) keys.push(row.s3_key_display);
-    return keys;
+    if (row.video_platform === 's3' && row.video_id) {
+      keys.push(row.video_id);
+      // The small poster made at upload is stored in no column; its key is the
+      // video's with this ending. The large one is the row's thumbnail address.
+      if (row.video_id.endsWith('-video.mp4')) {
+        keys.push(`${row.video_id.slice(0, -'-video.mp4'.length)}-poster-thumb.jpg`);
+      }
+    }
+    if (row.thumbnail_url?.startsWith('/media-store/')) {
+      keys.push(row.thumbnail_url.slice('/media-store/'.length));
+    }
+    return [...new Set(keys)];
   }
 
   /**

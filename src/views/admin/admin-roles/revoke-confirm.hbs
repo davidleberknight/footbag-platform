@@ -12,7 +12,7 @@
       <p class="m-0 mt-1 text-muted">Reason: {{content.reason}}</p>
     </div>
 
-    <p>This removes the platform admin role, unsubscribes the member from the admin-alerts list (leaving their other subscriptions untouched), and emails them.</p>
+    <p>{{#if content.memberIsEmailed}}This removes the platform admin role, unsubscribes the member from the admin-alerts list (leaving their other subscriptions untouched), and emails them.{{else}}This removes the platform admin role and unsubscribes the member from the admin-alerts list (leaving their other subscriptions untouched). The member is not emailed.{{/if}}</p>
 
     <form method="POST" action="{{content.confirmHref}}">
       <input type="hidden" name="reason" value="{{content.reason}}" />

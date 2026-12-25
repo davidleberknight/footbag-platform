@@ -262,9 +262,9 @@ describe('refusals', () => {
     expect(corrections(id)).toHaveLength(1);
   });
 
-  it('still refuses a record whose holder deleted their account, which can be restored', async () => {
+  it('still refuses a record whose holder deleted their account and is not erased yet', async () => {
     // Defect caught: a soft-deleted holder stops counting, so the record is
-    // corrected underneath an account that may come back holding it.
+    // corrected underneath an account that still holds it.
     const id = seedPerson({ person_name: 'Deleted Holder' });
     db((conn) => insertMember(conn, {
       id: 'hc_deleted_holder', slug: 'hc_deleted_holder', display_name: 'Deleted Holder', real_name: 'Deleted Holder',
@@ -281,6 +281,25 @@ describe('refusals', () => {
     const res = await request(createApp())
       .get('/admin/historical-records/no-such-person/correction').set('Cookie', cookieFor(ADMIN_ID));
     expect(res.status).toBe(404);
+  });
+
+  // Defect caught: a record missing a fact shows a separator with nothing after it.
+  it('draws the separator only between two facts', async () => {
+    const full = seedPerson({ person_name: 'Seppo Separate', country: 'Finland', first_year: 1999, last_year: 2003 });
+    const yearsOnly = seedPerson({ person_name: 'Sanna Separate', first_year: 1999, last_year: 1999 });
+    const bare = seedPerson({ person_name: 'Sulo Separate' });
+    // Many imported records carry no country, which the factory always fills.
+    db((conn) => conn.prepare('UPDATE historical_persons SET country = NULL WHERE person_id IN (?, ?)').run(yearsOnly, bare));
+    const res = await request(createApp())
+      .get('/admin/historical-records?q=Separate').set('Cookie', cookieFor(ADMIN_ID));
+    const lines = [...res.text.matchAll(/<p class="m-0 text-muted fs-sm">([^<]*)<\/p>/g)]
+      .map((m) => m[1].split('&middot;').map((part) => part.trim()));
+    expect(lines).toHaveLength(3);
+    for (const parts of lines) expect(parts, parts.join(' | ')).not.toContain('');
+    const partsOf = (id: string) => lines.find((parts) => parts.includes(id));
+    expect(partsOf(full)).toHaveLength(3);
+    expect(partsOf(yearsOnly)).toHaveLength(2);
+    expect(partsOf(bare)).toEqual([bare]);
   });
 
   it('offers the correction in the lookup, on a claimed record beside its holder', async () => {
@@ -334,6 +353,41 @@ describe('a submission that changes nothing', () => {
     expect(await landing(await post(`/admin/historical-records/${id}/correction/confirm`, body))).toContain(success);
     expect(await landing(await post(`/admin/historical-records/${id}/correction/confirm`, body))).toContain(success);
     expect(corrections(id)).toHaveLength(1);
+  });
+
+  it('says nothing changed when the same admin later submits the facts as they stand', async () => {
+    // Defect caught: a submission that changed nothing is reported as a
+    // correction, because this administrator corrected the record once before.
+    const id = seedPerson({ person_name: 'Later Persn' });
+    const body = { name: 'Later Person', country: 'United States', first_year: '', last_year: '', reason: 'typo' };
+    await post(`/admin/historical-records/${id}/correction/confirm`, body);
+    const shown = await landing(await post(`/admin/historical-records/${id}/correction/confirm`, {
+      ...body, reason: 'checking the country',
+    }));
+    expect(shown).toContain('<p class="form-notice" role="status">Those are the facts the record already holds, so nothing changed.</p>');
+    expect(shown).not.toContain('form-success-banner');
+    expect(corrections(id)).toHaveLength(1);
+  });
+
+  it('offers no confirm button when nothing would change', async () => {
+    // Defect caught: a review that found nothing to change still offers the
+    // button that applies it.
+    const id = seedPerson({ person_name: 'Idle Person', country: 'Finland' });
+    const facts = { name: 'Idle Person', country: 'Finland', first_year: '', last_year: '', reason: 'checking' };
+    const button = `action="/admin/historical-records/${id}/correction/confirm"`;
+    expect((await post(`/admin/historical-records/${id}/correction`, facts)).text).not.toContain(button);
+    expect((await post(`/admin/historical-records/${id}/correction`, { ...facts, country: 'Sweden' })).text).toContain(button);
+  });
+
+  it('brings a refused correction back holding the reason that was typed', async () => {
+    // Defect caught: an administrator who mistyped a year has to write the
+    // reason again, or sends the correction without one.
+    const id = seedPerson({ person_name: 'Reason Person', first_year: 1995, last_year: 2001 });
+    const res = await post(`/admin/historical-records/${id}/correction`, {
+      name: 'Reason Person', country: '', first_year: '2005', last_year: '2001', reason: 'results sheet from 1995',
+    });
+    expect(res.status).toBe(422);
+    expect(res.text).toMatch(/<input[^>]*name="reason"[^>]*value="results sheet from 1995"/);
   });
 
   it('another admin\'s earlier correction is not taken for this admin\'s repeat', async () => {

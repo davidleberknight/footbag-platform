@@ -351,6 +351,9 @@ STAGING_STEPS=(
   # A throwaway test account built on a past player's record, its data
   # downloaded, then deleted: each run uses one such record on staging up.
   's09g|once|tty|log|scripts/verify-data-rights.sh --target staging'
+  # Production's one way back when every administrator is lost, so it is walked
+  # here first, while an administrator is still in place to undo it.
+  's09h|read+act|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target staging status||Administrator recovery rehearsal (gate PC8). With an administrator still in place on staging, walk every step of "Staging rehearsal of the recovery" in the private DEVOPS_GUIDE.md: name an ordinary member who has finished signing up, see the token refused for a different member and accepted for the one named, check the administrators list, the audit log and both notices, then take the role back. This step then reads that no token is left.'
   's10a|once+mail|cred|log|scripts/incident-drill.sh --target staging'
   # The host rebuild drills, timed by their log rows against the four-hour
   # objective: a restore from the automatic snapshot, then a fresh instance.
@@ -476,7 +479,7 @@ PRODUCTION_STEPS=(
   # proved on a disposable member the proof creates and deletes.
   'p08h|once|tty|log|scripts/rehearse-bulk-send.sh --target production --scenario success --count 50 --raw-probe'
   'p08i|once|cred|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --suppression-proof'
-  'p10a|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on the CloudFront distribution address, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour.'
+  'p10a|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on the CloudFront distribution address, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard, claiming their own past results in it: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour.'
   'p10b|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p10c|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p10d|read|cred|stdout=6\. First admin +DONE|scripts/bringup-status.sh --target production --profile footbag-operator'
@@ -805,7 +808,7 @@ PRODUCTION_PASS3_STEPS=(
   'p3-3p2|read|tty|-|scripts/verify-preflip-write.sh --target production'
   'p3-3q|read|cred|stdout=jwt_expiry_hours current=24([[:space:]].*)?$|scripts/reconcile-host-config.sh --target production --status --key jwt_expiry_hours'
   'p3-3r|read|tty|-|scripts/verify-terraform-parity.sh'
-  'p3-4c|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
+  'p3-4c|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. On preview, sign in as the administrator from pass 1 (p10a), who finished the sign-up wizard, claim step included, and check that their member page shows their own historical record (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
   # The one real-money test before launch, on this database, which the final
   # load replaces: a $10 donation through the live key, its webhook resent.
   # Pass 1 left payments dark on placeholders, with the pause off, so payments
@@ -873,9 +876,12 @@ PRODUCTION_PASS4_STEPS=(
   # administrator's own records would be kept as test data.
   'p4-10c|once|cred|log|scripts/restart-host.sh --target production'
   'p5-1a|read|cred|-|scripts/verify-host-env.sh --target production'
+  'p5-2|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p4-8a}||First administrator. On preview, register the first administrator at /register as an ordinary member, verify their email, finish the sign-up wizard, claim step included, and check that their member page shows their own historical record: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the final load is verified and through the wizard. Next, p5-2a mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim on preview.'
   'p5-2a|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p5-2b|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
-  'p5-2c|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
+  # The wizard and the record match came before the claim, at p5-2; this only
+  # reads that every administrator is linked to their record.
+  'p5-2c|read|cred|-|scripts/host-diagnostics.sh --target production onboarding --admins'
   # A second person who can act if the first administrator's account fails,
   # granted right after the first claim and signed in here, before the window,
   # so the window asks nothing of administrators.
@@ -1065,7 +1071,7 @@ PRODUCTION_PASS3_NEEDS+=" p3-4g:p3-4f p3-4h:p3-4f p3-4h:p3-4g1 p3-4i:p3-4h p3-4j
 # Going live ends the reload that recovers a failed load, so it stands on the
 # loaded data's own checks and the smoke test, on the rollback snapshot and that
 # snapshot's own drill, taken in this run, with payments paused over the stub.
-PRODUCTION_PASS4_NEEDS="p4-8a:p4-7z p4-10a:p4-8b p4-10a:p4-8c p4-10a:p4-8d p4-10a:p5-6 p4-10a:p4-9 p4-10a:p4-9a p5-2b:p5-2a"
+PRODUCTION_PASS4_NEEDS="p4-8a:p4-7z p4-10a:p4-8b p4-10a:p4-8c p4-10a:p4-8d p4-10a:p5-6 p4-10a:p4-9 p4-10a:p4-9a p5-2:p4-8a p5-2b:p5-2a"
 # A load run again replaces the database the steps after it acted on: the
 # pause it resets, the pre-cutover snapshot and its data gates, that snapshot's
 # drill, and the outbox read. So each of them, as "<step>:<the step that renews
@@ -1102,7 +1108,7 @@ done
 # drills, the host rebuilds and what reads them); "proofs" holds every other
 # step.
 STAGING_GROUPS=(
-  'proofs:s01c s01b s01d s01e s02 s02a s02b s02c s02d s02e s02e1 s02g s02h s02i s02f s03 s04a s04b s04c s04d s04e s08a s08b s08c s08d s08e s09e s09f s09g s12 s13e s13f s13g s13h s13i s13j s14a s14b s14c s95'
+  'proofs:s01c s01b s01d s01e s02 s02a s02b s02c s02d s02e s02e1 s02g s02h s02i s02f s03 s04a s04b s04c s04d s04e s08a s08b s08c s08d s08e s09e s09f s09g s09h s12 s13e s13f s13g s13h s13i s13j s14a s14b s14c s95'
   'drills:s05b s05c s05e s06 s07d s10a s11a s11b s11c s11d s11e s11g s11h s11i s11j s11k s11k1 s11l s11m s11n s11o s11p s11q s11w s13a s13b s13c s13d s13k s13l s13m s13n s13o s13p s13q s13r s13s s13t s13u s13v'
 )
 

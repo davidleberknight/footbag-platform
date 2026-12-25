@@ -9,7 +9,7 @@
  *
  * Authorization runs at the route layer, not here: the roster route binds
  * `requireTier2Plus` from src/middleware/requireTier.ts. That gate is the IFPA
- * membership rules' own grant, which lets Tier 2 (IFPA Organizer Member) and
+ * membership rules' own grant, which lets a Tier 2 IFPA Organizer Member and
  * above reach the roster for official IFPA event and organizer purposes. Every
  * site administrator holds at least Tier 2, because the admin-role grant
  * establishes it, so the one gate serves administrators, directors and
@@ -25,8 +25,13 @@
  * than at the template, so no caller can obtain a private one.
  *
  * The roster view already excludes deceased and soft-deleted members
- * (members_onboarded + is_deceased = 0), and Tier 0 members without current
- * Active Player. This service does not re-filter those.
+ * (members_onboarded + is_deceased = 0), members under a board suspension until
+ * it lifts, members with an expulsion on file whose deletion has not finished,
+ * and Tier 0 members without current Active Player. This service does not
+ * re-filter those.
+ *
+ * A director's row says the tier they return to when they leave the board, from
+ * MembershipTieringService, which keeps a sitting administrator at Tier 2.
  */
 import {
   officialRoster,
@@ -36,7 +41,8 @@ import {
 import { ValidationError } from './serviceErrors';
 import { formatDateDisplay } from './dateFormat';
 import { personLocation } from './countryUtils';
-import { TIER_NAMES } from './membershipTieringService';
+import { tierAfterBoardStanding, TIER_NAMES } from './membershipTieringService';
+import { isAdministrator } from './adminActGuards';
 import type { PageViewModel } from '../types/page';
 
 export type MemberTier = 'tier0' | 'tier1' | 'tier2' | 'tier3';
@@ -271,7 +277,7 @@ function toMemberViewModel(r: OfficialRosterListRow): OfficialRosterMemberViewMo
     profileHref: r.slug ? `/members/${r.slug}` : null,
     tierLabel: TIER_LABELS[r.tier_status],
     underlyingTierLabel: r.underlying_tier_status
-      ? `Reverts to ${TIER_LABELS[r.underlying_tier_status]}`
+      ? `Reverts to ${TIER_LABELS[tierAfterBoardStanding({ ...r, is_admin: isAdministrator(r.member_id) ? 1 : 0 })]}`
       : null,
     activePlayerLabel: activePlayerLabel(r),
     isActivePlayer: r.is_active_player === 1,
@@ -350,8 +356,8 @@ export function getOfficialRosterPage(
       sectionKey: 'ifpa',
       pageKey: 'ifpa_roster',
       title: 'Official IFPA Roster',
-      // Orientation only. The access and audit terms are a standing condition
-      // of reading the page rather than a description of it, so they render as
+      // Orientation only. The access terms are a standing condition of reading
+      // the page rather than a description of it, so they render as
       // a notice in the body instead of crowding the hero.
       intro: 'Every current IFPA member, with their tier and Active Player standing.',
     },
@@ -377,7 +383,7 @@ export function getOfficialRosterPage(
         'These figures cover the whole roster. Searching or filtering below changes the list, not these counts.',
       totalRegistered: counts.totalRegistered,
       accessNotice:
-        'The Official IFPA Roster is not public. The IFPA membership rules make it available to Tier 2 members and above for official IFPA event and organizer purposes. It is read here rather than downloaded, and every visit is recorded against your name.',
+        'The Official IFPA Roster is not public. The IFPA membership rules make it available to Tier 2 members and above for official IFPA event and organizer purposes. It is read here rather than downloaded.',
       members: pageRows.map(toMemberViewModel),
       tierOptions,
       searchTerm,

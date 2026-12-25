@@ -59,12 +59,15 @@ what must happen; then fix it, show it and name what settles it. Ask first too
 for whatever `.claude/rules/asking.md`, "What needs approval", says to.
 
 One Opus agent makes every fix that needs no answer, with its tests, before
-the sitting; another makes the rest after the last answer. A recommended fix
-is only a suggestion: its test reproduces the failure itself. While fixing,
-run only the fix's own tests. After the last fix, once each and in this
+the sitting; another makes the rest after the last answer. The agent's task
+quotes, for each fix, the passage that asks for it. A finding whose passage
+does not say so, however small, is held for the sitting. A recommended fix
+is only a suggestion: its test reproduces the failure itself. When a check
+stops on something new on a page, question the new thing first, never loosen
+the check to pass it. While fixing, run only the fix's own tests. After the last fix, once each and in this
 order: the breaker, where step 7 of `write-tests` calls for one; the walk of
-the changed pages; stop the dev site, whose port the browser and page-style
-tests use; what `scripts/test-targets.sh` prints.
+the changed pages; what `scripts/test-targets.sh` prints, its browser and
+page-style tests on their own ports (`page-check`'s `OWN_SITE.md`).
 
 **Keep no history.** When a topic finishes, delete `C`: its rulings are in
 `L`, its outcomes in the stories and the tests.
@@ -145,7 +148,9 @@ of `footbag_private_repo/issue_review.md`.
    story serves (visitor, member, event organizer and so on), from where they
    would really start to the goal they came for. Start the dev site and load
    the data yourself, in the background, before the walk: `./run_dev.sh`, or
-   `./run_dev.sh --all-data` for a story that reads migrated data. If
+   `./run_dev.sh --all-data` for a story that reads migrated data. When another
+   session's site is up, run neither: start your own by `page-check`'s
+   `OWN_SITE.md`, whose copy holds the data already loaded. If
    `/dev/personas` lists nobody, run
    `./scripts/manage-test-personas.sh --seed-test-personas`. Stop the site
    once the logs are checked. For every success criterion ask two things: does the

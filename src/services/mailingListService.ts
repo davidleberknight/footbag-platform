@@ -25,9 +25,14 @@
  *   - Every write appends one audit row inside the same transaction, so a list
  *     cannot change without the ledger saying who changed it, and, on an edit,
  *     each changed field's value before and after.
- *   - A write that moves nothing writes no audit row: archiving an already
- *     archived list, or setting a subscription to the status it already holds,
- *     reports the no-op rather than recording a change that did not happen.
+ *   - A write that moves nothing writes no audit row: saving a list with no
+ *     field changed, archiving an already archived list, or setting a
+ *     subscription to the status it already holds leaves the ledger and the
+ *     list's updated date alone.
+ *   - An edit that does not carry the restricted-sending setting leaves it as
+ *     stored; the edit form does not offer it.
+ *   - The administrator alerts list is never archived, because urgent alerts
+ *     go to it and nothing else would carry them.
  *   - The name, description, subject prefix and adjustment reason are cleaned
  *     with the shared write-time sanitizer before validation; the slug derives
  *     from the cleaned name.
@@ -39,15 +44,25 @@
  *     history stay exactly as they were.
  *   - The member whose subscription is adjusted is chosen in the detail page's
  *     member picker, which searches the administrator's member lookup
- *     (AdminMemberService) and offers only onboarded members who hold a
- *     subscription on this list. The choice is posted by member id, and the
- *     adjustment refuses any other member.
+ *     (AdminMemberService). On a list members manage it offers only onboarded
+ *     members who hold a subscription on it; on an administrators-only list,
+ *     any onboarded member, whom the adjustment adds; on the administrator
+ *     alerts list, current administrators only. The choice is posted by member
+ *     id, and the adjustment refuses any other member.
+ *   - A subscription a bounce or a spam report paused, on a list members
+ *     manage, is the member's own to change: every administrator change to it is
+ *     refused, not only the one that would subscribe them, or two changes would
+ *     do what one may not. No list takes a member whose address is stopped.
+ *   - A list's sender is blank, meaning the platform default, or one of the
+ *     send-only addresses, stored in its one canonical form.
  *
  * Persistence: mailing_lists (read/write), mailing_list_subscriptions
- * (status write, counts and one member's status read), members (read).
+ * (status write, insert, counts and one member's status read), members (read).
  *
  * Side effects: audit_entries append on every successful write.
  */
+import { randomUUID } from 'crypto';
+
 import {
   account,
   mailingLists,
@@ -56,11 +71,13 @@ import {
   type MailingListRow,
   type MailingListWithCountsRow,
 } from '../db/db';
+import { isAdministrator } from './adminActGuards';
 import { adminMemberService } from './adminMemberService';
 import { personLocation } from './countryUtils';
 import { PICKER_LIMIT, buildMemberPicker, type MemberPickerView, type PickIntent } from './memberPicker';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
 import { auditChangesBetween } from '../lib/auditChanges';
+import { SEND_ONLY_ADDRESSES, sendOnlyAddress } from '../lib/sendOnlyAddresses';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
 import {
   INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText, type TextShape,
@@ -77,8 +94,8 @@ const REASON_MAX = 500;
 /**
  * The statuses an administrator may set by hand. A bounce and a complaint are
  * facts the mail provider reported, not decisions anyone makes here, so neither
- * is offered: an administrator releases an address by returning it to
- * subscribed once the member has fixed it.
+ * is offered. Nor does choosing one of these release such a subscription on a
+ * list members manage: resuming that mail is the member's own act.
  */
 export const ADMIN_SETTABLE_SUBSCRIPTION_STATUSES = [
   'subscribed',
@@ -128,12 +145,14 @@ export type ArchiveOutcome =
   /** The list was already archived, so nothing moved. */
   | { status: 'noop'; reason: 'already_archived' }
   /** The list takes its recipients from a group roster, so the group retires it, not this page. */
-  | { status: 'refused'; reason: 'group_backed' };
+  | { status: 'refused'; reason: 'group_backed' }
+  /** Urgent alerts go to this list, so archiving it would silence every one of them. */
+  | { status: 'refused'; reason: 'admin_alerts' };
 
 export type SubscriptionAdjustmentOutcome =
-  /** The subscription row moved to the requested status. */
+  /** The subscription moved to the requested status, or was added as subscribed. */
   | { status: 'adjusted' }
-  /** No row moved: the member holds none on this list, or it already had that status. */
+  /** No row moved: the subscription already had that status. */
   | { status: 'noop'; reason: 'unchanged' };
 
 function isUniqueViolation(err: unknown): boolean {
@@ -268,20 +287,24 @@ function validateFields(input: MailingListInput): {
   }
 
   const fromRaw = (input.fromIdentity ?? '').trim();
-  // Empty means the platform's default sender. A value that is not an address
-  // would be rejected by the mail provider at send time, which is far too late
-  // to tell whoever typed it.
+  const fromIdentity = sendOnlyAddress(fromRaw);
+  // Empty means the platform's default sender. A value that is not an address,
+  // or one the platform may not send as, would be rejected by the mail provider
+  // at send time, which is far too late to tell whoever typed it; and one that
+  // people read would collect every reply to a broadcast.
   if (fromRaw && !/^[^\s@]+@[^\s@.]+\.[^\s@]+$/.test(fromRaw)) {
     errors.fromIdentity = 'From address: enter a complete email address, or leave it empty for the default sender.';
   } else if (fromRaw.length > FROM_IDENTITY_MAX) {
     errors.fromIdentity = `From address: at most ${FROM_IDENTITY_MAX} characters.`;
+  } else if (fromRaw && !fromIdentity) {
+    errors.fromIdentity = `From address: use ${SEND_ONLY_ADDRESSES.join(' or ')}, or leave it empty for the default sender.`;
   }
 
   return {
     name,
     description,
     isMemberManageable: input.isMemberManageable === true ? 1 : 0,
-    fromIdentity: fromRaw ? fromRaw : null,
+    fromIdentity,
     subjectPrefix,
     restrictedSending: input.restrictedSending === true ? 1 : 0,
     errors,
@@ -362,6 +385,8 @@ export interface MailingListDetailContent {
   adjustAction: string;
   backHref: string;
   canArchive: boolean;
+  /** Why the list offers no archive action; empty when it does. */
+  cannotArchiveReason: string;
   canAdjust: boolean;
   canCompose: boolean;
   cannotComposeReason: string;
@@ -384,8 +409,8 @@ export interface MailingListDetailContent {
 /** What each administrative outcome says on the page it redirects back to. */
 /**
  * What each outcome says on the detail page it returns to, and the tone it
- * takes. Ten outcomes share one field: five acts that happened, three that
- * found the work already done, and two refusals. Rendered in a single treatment
+ * takes. The outcomes share one field: acts that happened, acts that found the
+ * work already done, and refusals. Rendered in a single treatment
  * they were indistinguishable, so a send that reached nobody read exactly like
  * a send that went out.
  */
@@ -400,7 +425,19 @@ const DETAIL_NOTICES: Record<string, [OutcomeTone, string]> = {
   already_sent:     ['info', 'That message was already sent. Nothing went out a second time.'],
   no_recipients:    ['no',   'Nothing was sent: this list resolved to no deliverable subscribers.'],
   group_backed:     ['no',   'This list takes its recipients from a group roster, so it is retired by turning off that group\'s mail, not here.'],
+  admin_alerts:     ['no',   'Urgent alerts to administrators go to this list, so it cannot be archived.'],
 };
+
+/** Why a list offers no archive action, or an empty string when it does. A
+ *  refused archive gives the same sentence the page shows. */
+function cannotArchiveReasonOf(row: MailingListRow): string {
+  if (row.status === 'archived') {
+    return 'This list is archived. Its subscriptions and its history are kept, and nothing further is sent to it.';
+  }
+  if (row.recipient_source === 'group') return DETAIL_NOTICES.group_backed![1];
+  if (row.slug === ADMIN_ALERTS_LIST_SLUG) return DETAIL_NOTICES.admin_alerts![1];
+  return '';
+}
 
 /**
  * The detail-page notice for a flash payload. A send's payload carries the
@@ -481,30 +518,71 @@ export interface SubscriptionAdjustForm {
 const ADJUST_FORM_ID = 'adjust-subscription-form';
 const PICKER_KEY = 'subscriber';
 const NOT_CHOSEN = 'Search for the member by name and choose them.';
+const PAUSED_SUBSCRIPTION = 'This subscription is paused because mail bounced or was reported as spam. Only the member can change it, on their Email Preferences page.';
+const STOPPED_ADDRESS = 'Mail to this member\'s address is stopped. They must resume it on their Email Preferences page before you can subscribe them.';
+const NOT_YET_SUBSCRIBED = 'This member is not on the list yet, so the only state you can choose is Subscribed.';
+
+/** The list the platform's internal alerts go to, tied to the administrator role. */
+const ADMIN_ALERTS_LIST_SLUG = 'admin-alerts';
 
 interface SubscriberRow {
   id: string; display_name: string;
   city: string | null; region: string | null; country: string | null;
 }
 
-/** A member who holds a subscription on this list, the only kind the
- *  adjustment can change. */
-function findSubscriber(slug: string, memberId: string): SubscriberRow | undefined {
+/** True on a list administrators fill themselves. Members choose their own place
+ *  on a list they manage, and a group's roster fills a group-backed one. */
+function isAdministratorsOnly(list: MailingListRow): boolean {
+  return list.is_member_manageable !== 1 && list.recipient_source !== 'group';
+}
+
+function heldStatus(slug: string, memberId: string): string | undefined {
+  return (mailingListSubscriptions.findStatus.get(slug, memberId) as { status: string } | undefined)?.status;
+}
+
+/** A member the adjustment can act on: one who holds a subscription on this
+ *  list or, on an administrators-only list, any onboarded member. The
+ *  administrator alerts list takes current administrators and nobody else. */
+function findAdjustableMember(list: MailingListRow, memberId: string): SubscriberRow | undefined {
   const id = memberId.trim();
   if (id === '') return undefined;
   const member = account.findActiveMemberById.get(id) as SubscriberRow | undefined;
-  if (!member || mailingListSubscriptions.findStatus.get(slug, id) === undefined) return undefined;
+  if (!member) return undefined;
+  if (list.slug === ADMIN_ALERTS_LIST_SLUG) return isAdministrator(id) ? member : undefined;
+  if (!isAdministratorsOnly(list) && heldStatus(list.slug, id) === undefined) return undefined;
   return member;
 }
 
-function subscriberPicker(slug: string, formAction: string, form: SubscriptionAdjustForm | undefined): MemberPickerView {
+/** Why this member's subscription may not move to the state asked for, or null
+ *  when it may. A repeat of the state already held is not a change, so nothing
+ *  refuses it. */
+function adjustmentRefusal(list: MailingListRow, memberId: string, status: string): string | null {
+  if (list.recipient_source === 'group') return null;
+  const held = heldStatus(list.slug, memberId);
+  if (held === status) return null;
+  if (held === undefined && status !== 'subscribed') return NOT_YET_SUBSCRIBED;
+  if (!isAdministratorsOnly(list) && (held === 'bounced' || held === 'complained')) return PAUSED_SUBSCRIPTION;
+  if (status === 'subscribed') {
+    const address = account.emailRecoveryStateById.get(memberId) as { email_status: string } | undefined;
+    if (address?.email_status !== 'ok') return STOPPED_ADDRESS;
+  }
+  return null;
+}
+
+function pickerHint(list: MailingListRow): string {
+  if (list.slug === ADMIN_ALERTS_LIST_SLUG) return 'Only current administrators can be put on this list.';
+  if (isAdministratorsOnly(list)) return 'Any member can be put on this list.';
+  return 'Only members who hold a subscription on this list are listed.';
+}
+
+function subscriberPicker(list: MailingListRow, formAction: string, form: SubscriptionAdjustForm | undefined): MemberPickerView {
   const intent = form?.intent ?? null;
   const chosenId = intent?.kind === 'choose' && intent.key === PICKER_KEY ? intent.memberId : form?.memberId ?? '';
-  const chosen = findSubscriber(slug, chosenId);
+  const chosen = findAdjustableMember(list, chosenId);
   const search = intent?.kind === 'search' && intent.key === PICKER_KEY
     ? adminMemberService.lookupMembersForPicker(form?.query ?? '', {
       limit: PICKER_LIMIT,
-      accept: (id) => findSubscriber(slug, id) !== undefined,
+      accept: (id) => findAdjustableMember(list, id) !== undefined,
     })
     : null;
   return buildMemberPicker({
@@ -523,7 +601,7 @@ function subscriberPicker(slug: string, formAction: string, form: SubscriptionAd
     openOnLoad: true,
     query: form?.query ?? '',
     search: search && { ...search, rateLimited: false, retryAfterSeconds: null },
-    notFoundHint: 'Only members who hold a subscription on this list are listed.',
+    notFoundHint: pickerHint(list),
   });
 }
 
@@ -647,6 +725,7 @@ export const mailingListService = {
 
     const isArchived = row.status === 'archived';
     const isGroupBacked = row.recipient_source === 'group';
+    const cannotArchiveReason = cannotArchiveReasonOf(row);
     const fieldErrors = opts.fieldErrors ?? {};
     const errorList = Object.values(fieldErrors);
     const outcome = opts.notice ? detailNotice(opts.notice) : undefined;
@@ -658,7 +737,7 @@ export const mailingListService = {
         instructions: {
           what: 'One list: its subscribers by status, its settings, and the actions for it.',
           how: 'Edit or archive the list, write to it, or adjust one member\'s subscription.',
-          headsUp: ['Adjusting a member\'s subscription is for exceptions, such as releasing a bounced address. It takes a reason and is recorded in the audit log.'],
+          headsUp: ['Adjusting a member\'s subscription is for exceptions. It takes a reason and is recorded in the audit log. Only the member can resume mail that bounced or that they reported as spam.'],
         },
       },
       content: {
@@ -685,8 +764,8 @@ export const mailingListService = {
         archiveAction: `/admin/mailing-lists/${row.slug}/archive`,
         adjustAction: `/admin/mailing-lists/${row.slug}/subscriptions/adjust`,
         backHref: '/admin/mailing-lists',
-        // A group-backed list is retired by turning off its group's mail.
-        canArchive: !isArchived && !isGroupBacked,
+        canArchive: cannotArchiveReason === '',
+        cannotArchiveReason,
         // A group-backed list's membership is the group roster, so there is no
         // subscription here for an administrator to move.
         canAdjust: !isGroupBacked,
@@ -705,7 +784,7 @@ export const mailingListService = {
         })),
         reasonMax: REASON_MAX,
         adjustFormId: ADJUST_FORM_ID,
-        adjustPicker: subscriberPicker(row.slug, `/admin/mailing-lists/${row.slug}/subscriptions/adjust`, opts.form),
+        adjustPicker: subscriberPicker(row, `/admin/mailing-lists/${row.slug}/subscriptions/adjust`, opts.form),
         adjustOpen: opts.form !== undefined,
         adjustReasonValue: opts.form?.reason ?? '',
         savedNotice: outcome ? outcome[1] : '',
@@ -768,7 +847,8 @@ export const mailingListService = {
   /**
    * Updates a list's editable fields. The slug and the status are not among
    * them: the slug is the reference every subscription and every archived send
-   * holds, and the status moves only through archiving.
+   * holds, and the status moves only through archiving. A save that changes no
+   * field writes nothing.
    */
   updateList(slug: string, input: MailingListInput, actorMemberId: string): void {
     const current = mailingLists.getBySlug.get(slug) as MailingListRow | undefined;
@@ -778,6 +858,9 @@ export const mailingListService = {
     if (Object.keys(fields.errors).length) {
       throw new ValidationError('Some fields need attention.', { fieldErrors: fields.errors });
     }
+
+    // An edit that does not carry the setting has made no choice about it.
+    if (input.restrictedSending === undefined) fields.restrictedSending = current.restricted_sending;
 
     // Stored text goes through the same cleaner before comparing, so an
     // unchanged resubmission of a value saved before cleaning existed is not
@@ -789,6 +872,7 @@ export const mailingListService = {
     if (fields.fromIdentity !== current.from_identity) changedFields.push('from_identity');
     if (fields.subjectPrefix !== cleanedStored(current.subject_prefix, 'single_line')) changedFields.push('subject_prefix');
     if (fields.restrictedSending !== current.restricted_sending) changedFields.push('restricted_sending');
+    if (changedFields.length === 0) return;
 
     const now = new Date().toISOString();
     try {
@@ -826,7 +910,8 @@ export const mailingListService = {
    * Archives a list. Every subscription and every past send is preserved; the
    * list simply stops being offered to members and to new sends. Archiving one
    * that is already archived changes nothing and is reported as such. A
-   * group-backed list is refused: it is retired with its group's mail.
+   * group-backed list is refused: it is retired with its group's mail. So is
+   * the administrator alerts list, which urgent alerts go to.
    */
   archiveList(slug: string, actorMemberId: string): ArchiveOutcome {
     const current = mailingLists.getBySlug.get(slug) as MailingListRow | undefined;
@@ -838,6 +923,9 @@ export const mailingListService = {
     // retired with the group's mail, never archived here on its own.
     if (current.recipient_source === 'group') {
       return { status: 'refused', reason: 'group_backed' };
+    }
+    if (current.slug === ADMIN_ALERTS_LIST_SLUG) {
+      return { status: 'refused', reason: 'admin_alerts' };
     }
 
     const now = new Date().toISOString();
@@ -858,7 +946,9 @@ export const mailingListService = {
    * The exceptional manual adjustment of one member's subscription, made on
    * that member's behalf. A member-manageable list is the member's own to
    * control, so a change made for them carries a mandatory reason and lands in
-   * the ledger naming the administrator who made it.
+   * the ledger naming the administrator who made it, and one a bounce or a spam
+   * report paused is not changed here at all. On an administrators-only list
+   * this is also how a member who was never on it is added.
    */
   adjustSubscription(
     slug: string,
@@ -871,18 +961,21 @@ export const mailingListService = {
     if (!list) throw new NotFoundError(`No mailing list "${slug}"`);
 
     const errors: Record<string, string> = {};
-    // Only a member the picker could offer: onboarded, and holding a
-    // subscription on this list for the adjustment to change.
-    if (!findSubscriber(slug, memberId)) errors.member_id = NOT_CHOSEN;
+    // Only a member the picker could offer.
+    const member = findAdjustableMember(list, memberId);
+    if (!member) errors.member_id = NOT_CHOSEN;
     if (!ADMIN_SETTABLE_SUBSCRIPTION_STATUSES.includes(status as AdminSettableSubscriptionStatus)) {
       errors.status = 'Status: choose one of the listed values.';
+    } else if (member) {
+      const refusal = adjustmentRefusal(list, member.id, status);
+      if (refusal) errors.status = refusal;
     }
     const cleanReason = sanitizeUserText(reason ?? '', 'single_line');
     const trimmedReason = cleanReason.status === 'ok' ? cleanReason.text : '';
     if (cleanReason.status === 'invalid_encoding') errors.reason = INVALID_TEXT_ENCODING_MESSAGE;
     else if (!trimmedReason) errors.reason = 'Reason: required for a change made on a member\'s behalf.';
     else if (trimmedReason.length > REASON_MAX) errors.reason = `Reason: at most ${REASON_MAX} characters.`;
-    if (Object.keys(errors).length) {
+    if (!member || Object.keys(errors).length) {
       throw new ValidationError('Some fields need attention.', { fieldErrors: errors });
     }
 
@@ -898,14 +991,19 @@ export const mailingListService = {
     const now = new Date().toISOString();
     let changed = 0;
     transaction(() => {
-      const held = mailingListSubscriptions.findStatus.get(slug, memberId) as { status: string } | undefined;
-      const result = mailingLists.adminSetSubscriptionStatus.run(
-        status, now, now, actorMemberId, slug, memberId, status,
-      );
+      const held = heldStatus(slug, member.id);
+      const result = held === undefined
+        ? mailingListSubscriptions.upsertSubscribed.run(
+          `mls_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+          now, actorMemberId, now, actorMemberId, slug, member.id, now,
+        )
+        : mailingLists.adminSetSubscriptionStatus.run(
+          status, now, now, actorMemberId, slug, member.id, status,
+        );
       changed = result.changes;
-      // Nothing moved: either this member holds no row on this list, or it
-      // already carries the status asked for. Recording that as an adjustment
-      // would put a change in the ledger that never happened.
+      // Nothing moved: the row already carries the status asked for. Recording
+      // that as an adjustment would put a change in the ledger that never
+      // happened.
       if (changed > 0) {
         appendAuditEntry({
           actionType: 'mailing_list.subscription_adjusted',
@@ -914,7 +1012,7 @@ export const mailingListService = {
           entityType: 'mailing_list',
           entityId: slug,
           reasonText: trimmedReason,
-          metadata: { memberId, before: held?.status, after: status },
+          metadata: { memberId: member.id, before: held ?? 'none', after: status },
         });
       }
     });

@@ -344,6 +344,7 @@ const SELF_ACTED = 'sent only to the signed-in member about an act on their own 
 // the type check here before it fails the run.
 const POLICY: Record<EmailTemplateKey, Route> = {
   account_verify:                         { via: 'strict', driver: 'verificationResend' },
+  address_recovery:                       { via: 'self', why: SELF_ACTED },
   account_exists_notice:                  { via: 'strict', driver: 'registration' },
   password_reset_request:                 { via: 'strict', driver: 'passwordResetRequest' },
   password_reset_confirm:                 { via: 'strict', driver: 'passwordResetCompletion' },
@@ -373,7 +374,9 @@ const POLICY: Record<EmailTemplateKey, Route> = {
   honor_congratulation:                   { via: 'act' },
   tier_change_notice:                     { via: 'act' },
   admin_role_change:                      { via: 'act' },
+  admin_added_by_recovery:                { via: 'act' },
   member_record_corrected:                { via: 'act' },
+  claim_undone_by_admin:                  { via: 'act' },
   club_record_corrected:                  { via: 'act' },
   club_combined_member:                   { via: 'act' },
   gallery_moderated_member:               { via: 'act' },

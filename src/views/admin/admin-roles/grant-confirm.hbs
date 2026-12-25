@@ -15,7 +15,8 @@
       <p class="m-0 mt-1 text-muted">Reason: {{content.reason}}</p>
     </div>
 
-    <p>This grants the platform admin role, subscribes the member to the admin-alerts list, and emails them. They will then be able to manage members, the work queue, and other administrators.</p>
+    <p>{{#if content.memberIsEmailed}}This grants the platform admin role, subscribes the member to the admin-alerts list, and emails them.{{else}}This grants the platform admin role and subscribes the member to the admin-alerts list. The member is not emailed.{{/if}} They will then be able to manage members, the work queue, and other administrators.</p>
+    {{#if content.tierRaiseNote}}<p>{{content.tierRaiseNote}}</p>{{/if}}
 
     <form method="POST" action="{{content.confirmHref}}">
       <input type="hidden" name="member_id" value="{{content.memberId}}" />

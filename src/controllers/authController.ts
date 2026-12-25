@@ -393,6 +393,13 @@ async function getVerify(req: Request, res: Response, next: NextFunction): Promi
       return;
     }
     issueSessionCookie(res, cookieValue, req, { archiveAccess: isMember });
+    // A member who proved a bounced address works again asked for their mail
+    // back, so they land where that is shown. A registrant has no such screen.
+    if (isMember && result.addressRecovered) {
+      writeFlash(res, req, FLASH_KIND.EMAIL_PREFERENCE_RESULT, 'address_recovered');
+      res.redirect(303, `/members/${result.slug}/email-preferences`);
+      return;
+    }
     // Land on the first outstanding task in the wizard sequence rather than a
     // fixed step, so the personal-details-first order governs where a verified
     // member starts.

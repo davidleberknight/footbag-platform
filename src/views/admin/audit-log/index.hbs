@@ -34,7 +34,14 @@
     <p>
       <label>From <input type="date" name="from" value="{{content.filters.fromDate}}"></label>
       <label>To <input type="date" name="to" value="{{content.filters.toDate}}"></label>
-      <label><input type="checkbox" name="self" value="1"{{#if content.filters.selfActionOnly}} checked{{/if}}> Self-actions only</label>    </p>
+      <label><input type="checkbox" name="self" value="1"{{#if content.filters.selfActionOnly}} checked{{/if}}> Self-actions only</label>
+      <label>Order
+        <select name="order">
+          <option value="">Newest first</option>
+          <option value="oldest"{{#if content.filters.oldestFirst}} selected{{/if}}>Oldest first</option>
+        </select>
+      </label>
+    </p>
     {{!-- Which dates the page filled in itself, so a person or entity typed next
           is looked up across every date rather than in that window. --}}
     {{#if content.filters.filledFrom}}<input type="hidden" name="filled_from" value="{{content.filters.filledFrom}}">{{/if}}

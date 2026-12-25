@@ -78,10 +78,12 @@ function renderCorrectionError(
   next: NextFunction,
 ): void {
   if (!(err instanceof ValidationError)) { renderError(res, err, next); return; }
+  const typed = typedCorrection(req);
   res.status(422).render(
     'admin/historical-records/correction',
     adminHistoricalRecordService.getCorrectionPage(req.params['personId'] ?? '', {
-      input: correctionInputFrom(typedCorrection(req)),
+      input: correctionInputFrom(typed),
+      reason: typed.reason ?? '',
       errorMessage: err.message,
     }),
   );

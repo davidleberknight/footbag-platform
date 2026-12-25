@@ -195,6 +195,12 @@ describe('work-queue task-type declarations', () => {
     expect(WORK_QUEUE_TASK_TYPES.needs_organizer.routeTopic).toBeNull();
   });
 
+  // Defect caught: the alert states a loss as fact when it was raised for an
+  // administrator who has only been quiet, and may still be on the team.
+  it('does not say an administrator has left when it cannot know', () => {
+    expect(WORK_QUEUE_TASK_TYPES.admin_loss_recruitment.brief.what).toContain('may have lost');
+  });
+
   // The area digest goes to the address in the registry. One that differs from
   // the canonical address IFPA created as a group is mail that reaches nobody,
   // and a canonical queue address missing from the registry is an area whose

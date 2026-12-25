@@ -53,25 +53,20 @@
         Created {{createdAtDisplay}}{{#if sentAtDisplay}} &middot; sent {{sentAtDisplay}}{{/if}}
       </p>
       {{#if lastError}}<p class="card-meta fs-sm">Error: {{lastError}}</p>{{/if}}
-      {{#if templateBodyPreview}}
-        <details class="email-log-template">
-          <summary>Template body (merge fields unpopulated)</summary>
-          <pre>{{templateBodyPreview}}</pre>
-        </details>
-      {{/if}}
+      <form method="POST" action="{{openHref}}" class="form-block">
+        {{> email-log-listing-fields}}
+        <div class="form-field">
+          <label for="open-reason-{{id}}">Reason for opening (optional)</label>
+          <input type="text" id="open-reason-{{id}}" name="reason" maxlength="{{@root.content.openReasonMaxLength}}" value="{{submittedReason}}">
+        </div>
+        <button type="submit" class="btn btn-outline btn-sm">Open Message</button>
+      </form>
       {{#if isReviewed}}
         <p class="card-meta fs-sm">{{reviewedLabel}}{{#if reviewNote}}: {{reviewNote}}{{/if}}</p>
       {{/if}}
       {{#if isReviewable}}
         <form method="POST" action="{{reviewHref}}" class="form-block">
-          <input type="hidden" name="status" value="{{@root.content.filters.status}}" />
-          <input type="hidden" name="recipient" value="{{@root.content.filters.recipient}}" />
-          <input type="hidden" name="template" value="{{@root.content.filters.templateKey}}" />
-          <input type="hidden" name="from" value="{{@root.content.filters.fromDate}}" />
-          <input type="hidden" name="to" value="{{@root.content.filters.toDate}}" />
-          <input type="hidden" name="filled_from" value="{{@root.content.filters.filledFrom}}" />
-          <input type="hidden" name="filled_to" value="{{@root.content.filters.filledTo}}" />
-          <input type="hidden" name="page" value="{{@root.content.page}}" />
+          {{> email-log-listing-fields}}
           <div class="form-field">
             <label for="review-note-{{id}}">What you did about it</label>
             <textarea id="review-note-{{id}}" name="note" rows="2" maxlength="{{@root.content.reviewNoteMaxLength}}" required placeholder="Internal note; the message is not resent">{{submittedNote}}</textarea>

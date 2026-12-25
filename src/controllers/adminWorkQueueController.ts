@@ -164,8 +164,13 @@ function redirectAlreadySettled(req: Request, res: Response, text: string, queue
   });
 }
 
+/** Confirms a decision, claiming an email only when one was queued. */
+function flashResolved(req: Request, res: Response, result: { memberNotified: boolean }): void {
+  writeFlash(res, req, FLASH_KIND.WORK_QUEUE_RESOLVED, result.memberNotified ? 'notified' : 'quiet');
+}
+
 /**
- * After a decision on a held announcement: back to the list, confirming the
+ * After a decision on a held announcement: back to the list, saying whether the
  * member was emailed. The administrator's own decision submitted again reports
  * that same success; one another decision already settled says the item is no
  * longer open, informationally, rather than claiming a change.
@@ -185,13 +190,14 @@ function redirectAnnouncementDecision(
     });
     return;
   }
-  writeFlash(res, req, FLASH_KIND.WORK_QUEUE_RESOLVED, 'notified');
+  flashResolved(req, res, result);
   res.redirect(303, adminWorkQueueService.listReturnPath(form));
 }
 
 /**
- * After a decision on a sanction request: back to the list, confirming the
- * organizers were emailed, the same way an announcement decision reports.
+ * After a decision on a sanction or results exception request: back to the
+ * list, saying whether any organizer was emailed, the same way an announcement
+ * decision reports.
  */
 function redirectSanctionDecision(
   req: Request,
@@ -208,7 +214,7 @@ function redirectSanctionDecision(
     });
     return;
   }
-  writeFlash(res, req, FLASH_KIND.WORK_QUEUE_RESOLVED, 'notified');
+  flashResolved(req, res, result);
   res.redirect(303, adminWorkQueueService.listReturnPath(form));
 }
 
@@ -236,8 +242,8 @@ function readQueueFlash(req: Request, res: Response): WorkQueueOutcomeOptions {
   const flash = readFlash(req);
   const out: WorkQueueOutcomeOptions = {};
   if (flash?.kind === FLASH_KIND.WORK_QUEUE_RESOLVED) {
-    // A payments-task resolve (and a contact resolve with no member email)
-    // notified nobody, so the page confirms it without the email banner.
+    // A decision that queued no email notified nobody, so the page confirms it
+    // without the email banner.
     if (flash.payload === 'quiet') out.resolvedQuietFlag = true;
     else out.resolvedFlag = true;
   } else if (flash?.kind === FLASH_KIND.WORK_QUEUE_REVIEWED) {
@@ -377,7 +383,7 @@ export const adminWorkQueueController = {
         decisionLabel: form.decision_label,
         resolutionNote: form.resolution_note,
       });
-      writeFlash(res, req, FLASH_KIND.WORK_QUEUE_RESOLVED, result.memberNotified ? 'notified' : 'quiet');
+      flashResolved(req, res, result);
       res.redirect(303, adminWorkQueueService.listReturnPath(form));
     } catch (err) {
       if (err instanceof ValidationError) {
@@ -560,11 +566,11 @@ export const adminWorkQueueController = {
     const queueItemId = req.params['id'] ?? '';
     try {
       const form = read(linkTargetForm, req);
-      identityAccessService.approveLinkHelpRequest(req.user!.userId, queueItemId, {
+      const result = identityAccessService.approveLinkHelpRequest(req.user!.userId, queueItemId, {
         legacyMemberId: form.target_legacy_member_id,
         historicalPersonId: form.target_historical_person_id,
       });
-      writeFlash(res, req, FLASH_KIND.WORK_QUEUE_RESOLVED, queueItemId);
+      flashResolved(req, res, result);
       res.redirect(303, adminWorkQueueService.listReturnPath(form));
     } catch (err) {
       if (err instanceof ValidationError || err instanceof ConflictError) {
@@ -658,8 +664,8 @@ export const adminWorkQueueController = {
     const queueItemId = req.params['id'] ?? '';
     try {
       const form = read(rejectForm, req);
-      identityAccessService.rejectLinkHelpRequest(req.user!.userId, queueItemId, form.reason);
-      writeFlash(res, req, FLASH_KIND.WORK_QUEUE_RESOLVED, queueItemId);
+      const result = identityAccessService.rejectLinkHelpRequest(req.user!.userId, queueItemId, form.reason);
+      flashResolved(req, res, result);
       res.redirect(303, adminWorkQueueService.listReturnPath(form));
     } catch (err) {
       if (err instanceof ValidationError) {

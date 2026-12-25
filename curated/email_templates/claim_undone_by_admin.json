@@ -1,0 +1,7 @@
+{
+  "templateKey": "claim_undone_by_admin",
+  "subjectTemplate": "Old records were removed from your footbag.org account",
+  "bodyTemplate": "Hi {memberName},\n\nAn IFPA administrator has removed old records that were linked to your account. Anything your profile took from those records was removed with them.\n\nYour membership is now {tierName}.\n\n{honorsNote}Administrator's note:\n{note}\n\nYou can see your record by logging in to footbag.org and opening your profile. If you believe this was done in error, submit a contact request from your profile edit page.\n\nInternational Footbag Players Association",
+  "piiClassification": "confidential",
+  "isEnabled": true
+}

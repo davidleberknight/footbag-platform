@@ -262,6 +262,28 @@ describe('the daily sweep finds administrators who can no longer serve', () => {
     expect(recruitmentEmailCount()).toBe(emailsAfterFirst);
   });
 
+  // Defect caught: one administrator whose alert cannot be written stops the
+  // pass, so nobody hears about the others; or a half-written alert is kept.
+  it('goes on to the others when one alert cannot be raised, and raises that one next time', async () => {
+    const { workQueueService } = await import('../../src/services/workQueueService');
+    const enqueue = workQueueService.enqueue.bind(workQueueService);
+    const failing = vi.spyOn(workQueueService, 'enqueue').mockImplementation((input) => {
+      const raised = enqueue(input);
+      if (input.entityId === DELETED) throw new Error('disk full');
+      return raised;
+    });
+    expectLoggedError(/admin\.loss_alert_failed/);
+    try {
+      expect(tiering.runAdminLossSweep()).toEqual({ examined: 4, raised: 3, failed: 1 });
+    } finally {
+      failing.mockRestore();
+    }
+    expect(alertedMemberIds()).toEqual([DECEASED, LAPSED, NEVER_OLD].sort());
+
+    expect(tiering.runAdminLossSweep()).toMatchObject({ raised: 1, failed: 0 });
+    expect(alertedMemberIds()).toContain(DELETED);
+  });
+
   // The two paths can reach the same administrator: the sweep finds a deceased
   // administrator who still holds the role, and an admin then revokes it. The
   // second path must not open a second card about the same person.
@@ -382,14 +404,43 @@ describe('losing the last administrator is reported outside the platform', () =>
     expect(noneLeftCalls(errorSpy)).toHaveLength(0);
   });
 
-  it('stays silent when the only administrators left are inactive, because they can still sign in', () => {
+  // Defect caught: every administrator has gone quiet, so nobody reads the
+  // queue or the mailing list, and nobody outside the platform is told.
+  it('logs it when every administrator able to sign in has gone quiet past the window', () => {
     keepOnlyAdmins(LAPSED, NEVER_OLD);
+    expectLoggedError(NONE_LEFT);
     const errorSpy = vi.spyOn(logger, 'error');
 
     tiering.runAdminLossSweep();
 
     expect(alertedMemberIds()).toEqual([LAPSED, NEVER_OLD].sort());
+    expect(noneLeftCalls(errorSpy)).toHaveLength(1);
+  });
+
+  // An administrator made today has not signed in since: measured from the
+  // account's creation, they are serving, so the operator is not paged.
+  it('stays silent for a new administrator who has not signed in yet, beside the quiet ones', () => {
+    keepOnlyAdmins(LAPSED, NEVER_OLD, FRESH);
+    const errorSpy = vi.spyOn(logger, 'error');
+
+    tiering.runAdminLossSweep();
+
     expect(noneLeftCalls(errorSpy)).toHaveLength(0);
+  });
+
+  // Defect caught: a restricted administrator, who can hold no session, counted
+  // as serving, so the loss of everybody else goes unreported.
+  it('logs it when the only recently seen administrator is restricted', () => {
+    keepOnlyAdmins(ACTOR);
+    testDb.prepare('UPDATE members SET restricted_at = ? WHERE id = ?').run(RECENTLY, ACTOR);
+    expectLoggedError(NONE_LEFT);
+    const errorSpy = vi.spyOn(logger, 'error');
+    try {
+      tiering.runAdminLossSweep();
+      expect(noneLeftCalls(errorSpy)).toHaveLength(1);
+    } finally {
+      testDb.prepare('UPDATE members SET restricted_at = NULL WHERE id = ?').run(ACTOR);
+    }
   });
 });
 

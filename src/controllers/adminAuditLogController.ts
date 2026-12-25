@@ -25,6 +25,7 @@ function parseQuery(req: Request): AuditLogQuery {
     filledFrom: str(req.query.filled_from),
     filledTo: str(req.query.filled_to),
     selfActionOnly: req.query.self === '1',
+    oldestFirst: req.query.order === 'oldest',
     page: Number.isFinite(pageRaw) && pageRaw > 0 ? pageRaw : 1,
   };
 }

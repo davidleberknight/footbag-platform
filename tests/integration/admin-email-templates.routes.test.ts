@@ -126,6 +126,15 @@ describe('GET /admin/email-templates/:key/edit', () => {
     expect(res.status).toBe(404);
   });
 
+  // Defect caught: the editor tells an administrator that a board-decision email
+  // carries a live credential link, so they take it for part of signing in.
+  it('gives the credential-link warning only for a template that carries one', async () => {
+    const warned = async (key: string) => (await request(createApp())
+      .get(`/admin/email-templates/${key}/edit`).set('Cookie', admin())).text.includes('form-field-warning');
+    expect(await warned('password_reset_request')).toBe(true);
+    expect(await warned('membership_discipline_no_action')).toBe(false);
+  });
+
   it('shows the template fields and its allowed merge fields', async () => {
     const res = await request(createApp())
       .get('/admin/email-templates/account_verify/edit')

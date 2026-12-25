@@ -6,7 +6,7 @@ description: Screenshot-based visual review, or a QA pass on pages the human nam
 
 # Browser QA / Visual Layout
 
-Use this skill only when the human asks for a screenshot, a visual review or a named QA pass. Routine driving after a change is the page-check skill. Do not expand scope beyond what was named, and do not take screenshots unless specifically useful for the stated goal.
+Use this skill only when the human asks for a screenshot, a visual review or a named QA pass. Routine driving after a change is the page-check skill. Do not expand scope beyond what was named.
 
 This skill is for ad-hoc human-driven browser review. The standing Playwright suite (`tests/e2e/`) is described in the Playwright strategy section of `docs/TESTING.md` and is a separate concern from this skill.
 
@@ -25,10 +25,9 @@ This skill is for ad-hoc human-driven browser review. The standing Playwright su
 ## Token discipline
 
 - Use `mcp__playwright__browser_snapshot` (accessibility tree) for content/structure checks: cheaper than screenshots.
-- Use `mcp__playwright__browser_take_screenshot` only when visual appearance is the explicit goal.
 - Do not take multiple screenshots per page unless the human asks for it.
 - Close the browser when done (`mcp__playwright__browser_close`).
-- If you started the dev server for this check, stop it afterwards; reuse one already running.
+- Which dev server to use, and stopping it, is `page-check`, "The check".
 
 ## Screenshot file hygiene
 

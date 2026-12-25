@@ -79,6 +79,7 @@ describe('the outbox drain on a dark production host', () => {
       audience: { kind: 'member', memberId: RECIPIENT_ID },
       subject: 'Verify your email',
       bodyText: 'the link a registrant is waiting for',
+      templateKey: 'account_verify',
     });
     const id = enqueued.ids[0];
 
@@ -92,7 +93,7 @@ describe('the outbox drain on a dark production host', () => {
 
     const row = readRow(id);
     expect(row.status).toBe('sent');
-    // Cleared like any sent row: nothing is kept to deliver once email is armed.
+    // Its live link is cleared as on any host, though nothing was delivered.
     expect(row.body_text).toBeNull();
   });
 });

@@ -190,7 +190,6 @@ disambiguation-club-list
 discipline-meta
 discipline-tag
 disciplines-list
-email-log-template
 empty-state
 equipment-list
 equipment-rule

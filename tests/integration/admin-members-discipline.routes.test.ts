@@ -10,9 +10,9 @@
  * announcement waiting for approval, changes no tier, audits and emails the
  * member. An administrator's account, the platform's own and a deleted one are
  * refused. A board suspension cannot be lifted early and lifts by itself on its
- * end date. A suspension or expulsion is refused with less notice than the
- * bylaws give, or with the opportunity to be heard more than 10 days after the
- * notice. A decision keeps the reasons the notice gave and the member's
+ * end date, and an expelled member's cannot be lifted at all. A suspension or
+ * expulsion is refused with less notice than the bylaws give, or with the
+ * opportunity to be heard less than 5 days before the decision. A decision keeps the reasons the notice gave and the member's
  * response, and the audit row carries neither. An expulsion bars the address by
  * keyed hash, deletes the account and sends its own notice; that address then
  * gets the ordinary registration response and no account.
@@ -24,6 +24,7 @@ import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   insertMember,
+  insertMemberTierGrant,
   insertMemberAnnouncement,
   insertWorkQueueItem,
   insertAccountToken,
@@ -293,6 +294,40 @@ describe('lifting a restriction', () => {
     expect((await lift(m.id)).status).toBe(422);
     expect(memberRow(m.id).restricted_until).toBe(until);
   });
+
+  // The state an expulsion is left in when the file store refuses the deletion:
+  // the decision on file, the account restricted with no end date and not deleted.
+  // Defect caught: an administrator lifts it and the expelled member signs in
+  // again; the page explains it as a suspension; or the documented way out,
+  // recording the decision again, no longer finishes the deletion.
+  it('refuses to lift an expelled member whose account is still there, and says how to finish', async () => {
+    const { EXPELLED_LIFT_BLOCKED } = await import('../../src/services/memberDisciplineService');
+    const m = seedMember();
+    withDb((db) => {
+      db.prepare('UPDATE members SET restricted_at = ?, restricted_by = ?, restriction_reason = ? WHERE id = ?')
+        .run(isoDaysAgo(1), ADMIN_ID, 'Harassment at the 2026 worlds', m.id);
+      insertMembershipDisciplineDecision(db, {
+        member_id: m.id, outcome: 'expelled', decided_by: 'IFPA board', reason: 'Harassment at the 2026 worlds',
+        notice_date: daysAgo(30), hearing_date: daysAgo(20), decision_date: daysAgo(10),
+        notice_reasons: 'Abusive messages to three members after the 2026 worlds.',
+      });
+    });
+
+    const shown = (html: string) => html.replace(/&#x27;/g, "'");
+    const page = await request(createApp()).get(`/admin/members/${m.id}`).set('Cookie', adminCookie());
+    expect(page.text).not.toContain(`action="/admin/members/${m.id}/restrict/lift"`);
+    expect(shown(page.text)).toContain(EXPELLED_LIFT_BLOCKED);
+    const preview = await post(`/admin/members/${m.id}/restrict/lift`, { reason: 'Mistake' });
+    expect(preview.status).toBe(422);
+    expect(shown(preview.text)).toContain(EXPELLED_LIFT_BLOCKED);
+    expect((await lift(m.id)).status).toBe(422);
+    expect(memberRow(m.id).restricted_at).not.toBeNull();
+    expect(mailTemplates(m.id)).not.toContain('account_restriction_lifted');
+
+    expect(outcomeOf(await decision(m.id, { outcome: 'expelled' }))).toBe('member_expelled');
+    expect(memberRow(m.id).deleted_at).not.toBeNull();
+    expect(decisionCount(m.id)).toBe(1);
+  });
 });
 
 describe("recording the board's decision", () => {
@@ -317,18 +352,17 @@ describe("recording the board's decision", () => {
     expect(mailTemplates(m.id)).toContain('membership_discipline_suspended');
   });
 
-  // Defect caught: a suspension or expulsion is carried out although the
-  // member's opportunity to be heard came later than 5 days before the notice
-  // period ended, so their response was not due when the bylaws say; or one
-  // inside that limit is refused.
+  // Defect caught: a suspension or expulsion is carried out although the member
+  // was heard less than 5 days before it took effect; or one inside that limit
+  // is refused, counted from the notice instead of from the decision.
   it.each(['suspended', 'expelled'] as const)(
-    'refuses a %s whose opportunity to be heard is 11 days after notice, and accepts 10',
+    'refuses a %s decided 4 days after the opportunity to be heard, and accepts 5',
     async (outcome) => {
       const m = seedMember();
       const until = outcome === 'suspended' ? isoDaysFromNow(30).slice(0, 10) : '';
       const late = await decision(m.id, {
         outcome, suspended_until: until,
-        notice_date: daysAgo(30), hearing_date: daysAgo(19), decision_date: daysAgo(10),
+        notice_date: daysAgo(40), hearing_date: daysAgo(14), decision_date: daysAgo(10),
       });
       expect(late.status).toBe(422);
       expect(decisionCount(m.id)).toBe(0);
@@ -336,12 +370,152 @@ describe("recording the board's decision", () => {
 
       const inTime = await decision(m.id, {
         outcome, suspended_until: until,
-        notice_date: daysAgo(30), hearing_date: daysAgo(20), decision_date: daysAgo(15),
+        notice_date: daysAgo(40), hearing_date: daysAgo(15), decision_date: daysAgo(10),
       });
       expect(outcomeOf(inTime)).toBe(outcome === 'expelled' ? 'member_expelled' : 'discipline_recorded');
       expect(decisionCount(m.id)).toBe(1);
     },
   );
+
+  // Defect caught: a board that gives long notice and hears the member well
+  // before deciding has its decision refused.
+  it('accepts notice on 1 March, a hearing on 20 March and a decision on 1 April', async () => {
+    const m = seedMember();
+    const res = await decision(m.id, {
+      outcome: 'suspended', suspended_until: isoDaysFromNow(30).slice(0, 10),
+      notice_date: '2025-03-01', hearing_date: '2025-03-20', decision_date: '2025-04-01',
+    });
+    expect(outcomeOf(res)).toBe('discipline_recorded');
+  });
+
+  // Defect caught: a decision resubmitted after a later-dated one is on file is
+  // written, audited and mailed a second time.
+  it('recognises a resubmitted decision when another decision is dated after it', async () => {
+    const m = seedMember();
+    await decision(m.id, { decision_date: daysAgo(3) });
+    await decision(m.id, { decision_date: daysAgo(10) });
+    const mailed = mailTemplates(m.id).length;
+    expect(decisionCount(m.id)).toBe(2);
+    expect(outcomeOf(await decision(m.id, { decision_date: daysAgo(10) }))).toBe('discipline_recorded');
+    expect(decisionCount(m.id)).toBe(2);
+    expect(mailTemplates(m.id)).toHaveLength(mailed);
+    expect(audits(m.id, 'member.discipline_recorded')).toHaveLength(2);
+  });
+
+  // Defect caught: an older decision entered late lifts the suspension a newer
+  // one imposed, or shortens it, or restricts a member a newer one cleared; or
+  // the confirmation promises an effect it will not have.
+  it('records an older decision entered late without changing the restriction a newer one left', async () => {
+    const shown = (html: string) => html.replace(/&#x27;/g, "'");
+    const preview = (id: string, o: Partial<Record<string, string>>) => post(`/admin/members/${id}/discipline`, {
+      decided_by: 'IFPA board', outcome: 'other_sanction',
+      notice_date: daysAgo(60), hearing_date: daysAgo(50), decision_date: daysAgo(20),
+      suspended_until: '', reason: 'Older case', notice_reasons: 'An older case.', member_response: '', ...o,
+    });
+    const NO_EFFECT = 'A later decision is already on file, so this one is recorded and changes no restriction.';
+
+    const suspended = seedMember();
+    const until = isoDaysFromNow(30).slice(0, 10);
+    await decision(suspended.id, { outcome: 'suspended', suspended_until: until, decision_date: daysAgo(3) });
+    const before = memberRow(suspended.id);
+    const older = { notice_date: daysAgo(60), hearing_date: daysAgo(50), decision_date: daysAgo(20) };
+    for (const o of [
+      { ...older, outcome: 'no_action' },
+      { ...older, outcome: 'other_sanction' },
+      { ...older, outcome: 'suspended', suspended_until: isoDaysFromNow(5).slice(0, 10) },
+    ]) {
+      expect(shown((await preview(suspended.id, o)).text), o.outcome).toContain(NO_EFFECT);
+      expect(outcomeOf(await decision(suspended.id, o)), o.outcome).toBe('discipline_recorded');
+      expect(memberRow(suspended.id), o.outcome).toEqual(before);
+    }
+    expect(decisionCount(suspended.id)).toBe(4);
+    expect(audits(suspended.id, 'member.discipline_recorded')).toHaveLength(4);
+    expect(audits(suspended.id, 'auth.account_restriction_lifted')).toHaveLength(0);
+    expect(mailTemplates(suspended.id).sort()).toEqual([
+      'membership_discipline_no_action', 'membership_discipline_other',
+      'membership_discipline_suspended', 'membership_discipline_suspended_past',
+    ]);
+
+    const cleared = seedMember();
+    await decision(cleared.id, { outcome: 'no_action', decision_date: daysAgo(3) });
+    await decision(cleared.id, { ...older, outcome: 'suspended', suspended_until: until });
+    expect(memberRow(cleared.id).restricted_at).toBeNull();
+
+    // Decided the same day, the one recorded second stands, as it always has.
+    const sameDay = seedMember();
+    await decision(sameDay.id, { outcome: 'suspended', suspended_until: until, decision_date: daysAgo(3) });
+    expect(shown((await preview(sameDay.id, { outcome: 'no_action', decision_date: daysAgo(3) })).text)).not.toContain(NO_EFFECT);
+    await decision(sameDay.id, { outcome: 'no_action', decision_date: daysAgo(3) });
+    expect(memberRow(sameDay.id).restricted_at).toBeNull();
+
+    // An expulsion takes effect whatever is dated after it.
+    const expelled = seedMember();
+    await decision(expelled.id, { outcome: 'no_action', decision_date: daysAgo(3) });
+    expect(shown((await preview(expelled.id, { outcome: 'expelled' })).text)).not.toContain(NO_EFFECT);
+    expect(outcomeOf(await decision(expelled.id, { ...older, outcome: 'expelled' }))).toBe('member_expelled');
+    expect(memberRow(expelled.id).deleted_at).not.toBeNull();
+  });
+
+  // Defect caught: a suspension whose end date has already come is previewed
+  // as restricting the account, although recording it restricts nobody.
+  it('previews a suspension that has already ended without saying the account is restricted', async () => {
+    const m = seedMember();
+    const ended = await post(`/admin/members/${m.id}/discipline`, {
+      decided_by: 'IFPA board', outcome: 'suspended',
+      notice_date: daysAgo(60), hearing_date: daysAgo(50), decision_date: daysAgo(20),
+      suspended_until: daysAgo(5), reason: 'Older case', notice_reasons: 'An older case.', member_response: '',
+    });
+    expect(ended.status).toBe(200);
+    expect(ended.text).not.toContain('The account is restricted until the end date');
+  });
+
+  // Defect caught: another decision recorded while an expulsion waits for its
+  // deletion to finish lifts the restriction, or gives it an end date the daily
+  // pass then lifts it on, and the expelled member signs in again.
+  it('refuses any further decision on an expelled member, in the preview too, and never lifts one', async () => {
+    const { EXPELLED_LIFT_BLOCKED } = await import('../../src/services/memberDisciplineService');
+    const m = seedMember();
+    withDb((db) => {
+      db.prepare('UPDATE members SET restricted_at = ?, restricted_by = ?, restriction_reason = ? WHERE id = ?')
+        .run(isoDaysAgo(1), ADMIN_ID, 'Harassment at the 2026 worlds', m.id);
+      insertMembershipDisciplineDecision(db, {
+        member_id: m.id, outcome: 'expelled', decided_by: 'IFPA board', reason: 'Harassment at the 2026 worlds',
+        notice_date: daysAgo(30), hearing_date: daysAgo(20), decision_date: daysAgo(10),
+        notice_reasons: 'Abusive messages to three members after the 2026 worlds.',
+      });
+    });
+    const before = memberRow(m.id);
+    for (const o of [
+      { outcome: 'no_action', decision_date: daysAgo(2) },
+      { outcome: 'suspended', suspended_until: isoDaysFromNow(5).slice(0, 10), decision_date: daysAgo(2) },
+      { outcome: 'expelled', reason: 'Another reason' },
+    ]) {
+      const body = {
+        decided_by: 'IFPA board', notice_date: daysAgo(30), hearing_date: daysAgo(20), decision_date: daysAgo(10),
+        suspended_until: '', reason: 'Harassment at the 2026 worlds',
+        notice_reasons: 'Abusive messages to three members after the 2026 worlds.', member_response: '', ...o,
+      };
+      const previewed = await post(`/admin/members/${m.id}/discipline`, body);
+      expect(previewed.status, o.outcome).toBe(422);
+      expect(previewed.text.replace(/&#x27;/g, "'"), o.outcome).toContain(EXPELLED_LIFT_BLOCKED);
+      expect((await post(`/admin/members/${m.id}/discipline/confirm`, body)).status, o.outcome).toBe(422);
+    }
+    expect(decisionCount(m.id)).toBe(1);
+    expect(memberRow(m.id)).toEqual(before);
+    // The same decision again still previews, since recording it finishes the deletion.
+    expect((await post(`/admin/members/${m.id}/discipline`, {
+      decided_by: 'IFPA board', outcome: 'expelled', notice_date: daysAgo(30), hearing_date: daysAgo(20),
+      decision_date: daysAgo(10), suspended_until: '', reason: 'Harassment at the 2026 worlds',
+      notice_reasons: 'Abusive messages to three members after the 2026 worlds.', member_response: '',
+    })).status).toBe(200);
+
+    // A row holding an ended date beside the expulsion is left restricted.
+    withDb((db) => db.prepare('UPDATE members SET restricted_until = ? WHERE id = ?').run(daysAgo(1), m.id));
+    const { memberDisciplineService } = await import('../../src/services/memberDisciplineService');
+    memberDisciplineService.runDailyPass();
+    expect(memberRow(m.id).restricted_at).not.toBeNull();
+    expect(mailTemplates(m.id)).not.toContain('account_restriction_lifted');
+  });
 
   // Defect caught: the decision is recorded without the reasons the notice
   // gave, or with reasons or a response longer than the form allows.
@@ -393,6 +567,102 @@ describe("recording the board's decision", () => {
     const audited = `${row.reason_text} ${row.metadata_json}`;
     expect(audited).not.toContain(reply);
     expect(audited).not.toContain('Abusive messages to three members');
+  });
+
+  // Defect caught: a board decision is recorded against an administrator, the
+  // platform's own account, the administrator recording it or an account already
+  // gone, and carried out on somebody it must not touch.
+  it('refuses a decision on an administrator, the system account, your own account and a deleted one, in the review too', async () => {
+    const deleted = seedMember();
+    withDb((db) => db.prepare('UPDATE members SET deleted_at = ? WHERE id = ?').run(isoDaysAgo(3), deleted.id));
+    const targets = { administrator: seedMember({ isAdmin: 1 }).id, system: SYSTEM_ID, own: ADMIN_ID, deleted: deleted.id };
+    for (const [state, id] of Object.entries(targets)) {
+      const before = memberRow(id);
+      const preview = await post(`/admin/members/${id}/discipline`, {
+        decided_by: 'IFPA board', outcome: 'expelled', notice_date: daysAgo(30), hearing_date: daysAgo(20),
+        decision_date: daysAgo(10), suspended_until: '', reason: 'r', notice_reasons: 'r', member_response: '',
+      });
+      expect(preview.status, state).toBe(422);
+      expect((await decision(id, { outcome: 'expelled' })).status, state).toBe(422);
+      expect(decisionCount(id), state).toBe(0);
+      expect(memberRow(id), state).toEqual(before);
+    }
+  });
+
+  // Defect caught: a suspension takes away the tier the member holds, or tells
+  // the public the member was suspended.
+  it('suspends without changing the tier or anything a visitor sees', async () => {
+    const m = seedMember();
+    withDb((db) => insertMemberTierGrant(db, { member_id: m.id, new_tier_status: 'tier1', reason_code: 'purchase.tier1' }));
+    const other = seedMember();
+    const asMember = async () => (await request(createApp()).get(`/members/${m.slug}`)
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: other.id })}`)).text.replace(/nonce="[^"]*"/g, '');
+    const [tier, page] = [tierRow(m.id), await asMember()];
+    expect(page).toContain('Member ');
+    await decision(m.id, { outcome: 'suspended', suspended_until: isoDaysFromNow(30).slice(0, 10) });
+    expect(memberRow(m.id).restricted_at).not.toBeNull();
+    expect(tierRow(m.id)).toEqual(tier);
+    expect(await asMember()).toBe(page);
+  });
+
+  // Defect caught: the next administrator cannot see what the board already
+  // decided about this member, or sees another member's decision.
+  it('lists every past decision on the member\'s record', async () => {
+    const m = seedMember();
+    await decision(m.id, { reason: 'First warning given', decision_date: daysAgo(10) });
+    await decision(m.id, { reason: 'Second warning given', decision_date: daysAgo(4) });
+    const other = seedMember();
+    const recordOf = async (id: string) => (await request(createApp()).get(`/admin/members/${id}`).set('Cookie', adminCookie())).text;
+    const page = await recordOf(m.id);
+    expect(page).toContain('First warning given');
+    expect(page).toContain('Second warning given');
+    expect(await recordOf(other.id)).not.toContain('warning given');
+  });
+
+  // Defect caught: the form leaves out the five days the bylaws give, so the
+  // board's decision is refused only once it is typed; or the refusal names a
+  // date no field on the form carries.
+  it('states the five-day rule on the form and names the field in its refusals', async () => {
+    const m = seedMember();
+    const form = await request(createApp()).get(`/admin/members/${m.id}`).set('Cookie', adminCookie());
+    expect(form.text).toContain('and the opportunity to be heard must be at least 5 days before the decision date.');
+    const late = await decision(m.id, { outcome: 'expelled', hearing_date: daysAgo(12) });
+    expect(late.text).toContain('the opportunity to be heard must be at least 5 days before the decision date.');
+    const unread = await decision(m.id, { hearing_date: 'soon' });
+    expect(unread.text).toContain('Enter the opportunity to be heard as a date.');
+    expect(`${late.text}${unread.text}`).not.toMatch(/hearing date/i);
+  });
+
+  // Defect caught: the member is told their account is no longer restricted when
+  // it never was, or a suspension already over tells them they cannot sign in.
+  it('tells the member what the decision did to their account', async () => {
+    const bodyFor = (id: string, template: string) => withDb((db) => (db.prepare(
+      'SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = ?',
+    ).get(id, template) as { body_text: string }).body_text);
+    const LIFTED = 'Your account is no longer restricted.';
+
+    const free = seedMember();
+    await decision(free.id);
+    expect(bodyFor(free.id, 'membership_discipline_other')).not.toContain(LIFTED);
+    const held = seedMember();
+    await restrict(held.id);
+    await decision(held.id);
+    expect(bodyFor(held.id, 'membership_discipline_other')).toContain(LIFTED);
+
+    const past = { outcome: 'suspended', suspended_until: daysAgo(2), decision_date: daysAgo(5) };
+    const served = seedMember();
+    await decision(served.id, past);
+    expect(bodyFor(served.id, 'membership_discipline_suspended_past')).not.toContain(LIFTED);
+    const servedHeld = seedMember();
+    await restrict(servedHeld.id);
+    await decision(servedHeld.id, past);
+    expect(memberRow(servedHeld.id).restricted_at).toBeNull();
+    expect(bodyFor(servedHeld.id, 'membership_discipline_suspended_past')).toContain(LIFTED);
+
+    const running = seedMember();
+    await restrict(running.id);
+    await decision(running.id, { outcome: 'suspended', suspended_until: isoDaysFromNow(9).slice(0, 10) });
+    expect(bodyFor(running.id, 'membership_discipline_suspended')).toContain('cannot sign in');
   });
 
   // Defect caught: once the board rules for a lesser outcome the account stays
@@ -497,5 +767,31 @@ describe('the daily discipline pass', () => {
       "SELECT COUNT(*) AS n FROM system_job_runs WHERE job_name = 'SYS_Apply_Membership_Discipline'",
     ).get() as { n: number }).n);
     expect(runs).toBe(1);
+  });
+
+  // Defect caught: the purge, or the daily pass once the decision is past
+  // retention, also forgets the address, and the expelled member registers again.
+  it('keeps an expelled address barred after the purge and after the decision itself is gone', async () => {
+    const m = seedMember();
+    await decision(m.id, { outcome: 'expelled' });
+    const { operationsPlatformService } = await import('../../src/services/operationsPlatformService');
+    await operationsPlatformService.runPiiPurgeScan({ now: new Date(Date.parse(isoDaysFromNow(400))) });
+    const { JOBS } = await import('../../src/services/jobRegistry');
+    await JOBS.find((j) => j.name === 'SYS_Apply_Membership_Discipline')!
+      .run({ now: new Date(Date.parse(isoDaysFromNow(4000))), reapExpiredMediaJobs: async () => ({ reclaimedIds: [] }) });
+    expect(decisionCount(m.id), 'the decision itself is past retention').toBe(0);
+
+    const register = (email: string) => request(createApp()).post('/register').type('form').send({
+      givenNames: 'Come', familyName: 'Back', email, password: 'comeback-pass-1', confirmPassword: 'comeback-pass-1',
+      bylaws_agreed: '1',
+    });
+    const accountsFor = (email: string) => withDb((db) => (db.prepare(
+      'SELECT COUNT(*) AS n FROM members WHERE login_email_normalized = ?',
+    ).get(email) as { n: number }).n);
+    const fresh = await register('amr-fresh-later@example.com');
+    const barred = await register(m.email);
+    expect(accountsFor('amr-fresh-later@example.com')).toBe(1);
+    expect(accountsFor(m.email)).toBe(0);
+    expect([barred.status, barred.headers.location]).toEqual([fresh.status, fresh.headers.location]);
   });
 });

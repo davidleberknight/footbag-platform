@@ -13,8 +13,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { flashCookieOf } from '../fixtures/flashCookie';
-import { insertMember, insertLegacyMember, insertHistoricalPerson, insertAuditEntry, insertWorkQueueItem, createTestSessionJwt } from '../fixtures/factories';
+import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
+import { insertMember, insertLegacyMember, insertHistoricalPerson, insertAuditEntry, insertErasureLog, insertWorkQueueItem, createTestSessionJwt } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3089');
 
@@ -536,6 +536,38 @@ describe('admin review', () => {
     expect(JSON.parse(String(rows[0].metadata_json)).work_queue_item_id).toBe(item.id);
   });
 
+  // Defect caught: the administrator is told the member was emailed the answer
+  // when the member's address bounces and nothing was queued, or an answer
+  // that was queued goes unreported.
+  it.each([
+    ['approve', 'bounced', 'quiet', 0],
+    ['approve', 'ok', 'notified', 1],
+    ['reject', 'bounced', 'quiet', 0],
+    ['reject', 'ok', 'notified', 1],
+  ] as const)('%s with the member\'s address %s reports the decision as %s', async (action, mailbox, reported, sent) => {
+    const memberId = seedRequester();
+    insertLegacyMember(db, {
+      legacy_member_id: `LM-${memberId}`, legacy_email: `${memberId}@old.example.com`,
+      real_name: 'Old Self', display_name: 'Old Self',
+    });
+    await askAdminToLink(memberId, 'These records are mine.');
+    db.prepare('UPDATE members SET email_status = ? WHERE id = ?').run(mailbox, memberId);
+    const item = openItems(memberId)[0];
+    const before = mailTo(memberId).length;
+
+    const res = await request(createApp())
+      .post(`/admin/work-queue/${item.id}/link-help/${action === 'approve' ? 'approve/confirm' : 'reject'}`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send(action === 'approve'
+        ? { target_legacy_member_id: `LM-${memberId}` }
+        : { reason: 'No matching records found.' });
+    expect(res.status).toBe(303);
+    expect(openItems(memberId)[0].status).toBe('resolved');
+    expect(mailTo(memberId).length - before).toBe(sent);
+    expect(flashValueOf(res)).toBe(`work_queue_resolved:${reported}`);
+  });
+
   it('approve with an unknown target leaves the item open and surfaces the error', async () => {
     const memberId = seedRequester();
     await request(createApp())
@@ -928,6 +960,43 @@ describe('admin review: separation of duties', () => {
     // separate second step, so their own record must be untouched here.
     const requester = db.prepare('SELECT historical_person_id FROM members WHERE id = ?').get(requesterId) as Record<string, unknown>;
     expect(requester.historical_person_id).toBeNull();
+  });
+
+  // Defect caught: once a deceased member's contact details are cleared, a
+  // record they wrongly held can never be given to the person it is about; or
+  // the same act reaches an account that was erased in full.
+  it('upholds a dispute against a deceased holder whose contact details are cleared, not against an erased one', async () => {
+    const { memberService } = await import('../../src/services/memberService');
+    const revertAgainst = async (holderId: string, name: string) => {
+      const personId = insertHistoricalPerson(db, { person_id: `hp-${holderId}`, person_name: name });
+      db.prepare('UPDATE members SET historical_person_id = ? WHERE id = ?').run(personId, holderId);
+      const requesterId = seedRequester(name);
+      await askAdminToLink(requesterId, 'Someone else holds my record.');
+      return { personId, itemId: String(openItems(requesterId)[0].id) };
+    };
+    const confirm = ({ personId, itemId }: { personId: string; itemId: string }) => request(createApp())
+      .post(`/admin/work-queue/${itemId}/link-help/dispute-revert/confirm`)
+      .set('Cookie', adminCookie()).type('form')
+      .send({ target_historical_person_id: personId, reason: 'Evidence favours the requester.' });
+    const heldBy = (id: string) => (db.prepare('SELECT historical_person_id AS held FROM members WHERE id = ?')
+      .get(id) as { held: string | null }).held;
+
+    const cleared = seedRequester('Cleared Holderson');
+    const clearedDispute = await revertAgainst(cleared, 'Cleared Holderson');
+    db.prepare("UPDATE members SET is_deceased = 1, deceased_at = '2025-01-01T00:00:00.000Z' WHERE id = ?").run(cleared);
+    expect(await memberService.scrubDeceasedMemberPII(cleared)).toMatchObject({ status: 'scrubbed' });
+    expect((await confirm(clearedDispute)).status).toBe(303);
+    expect(heldBy(cleared)).toBeNull();
+    expect(audits(cleared, 'claim.revert_applied')).toHaveLength(1);
+
+    const erased = seedRequester('Erased Holderson');
+    const erasedDispute = await revertAgainst(erased, 'Erased Holderson');
+    // An honoree's record outlives their account, so the dispute still finds them.
+    db.prepare('UPDATE members SET is_hof = 1 WHERE id = ?').run(erased);
+    insertErasureLog(db, erased, { erasure_kind: 'account_pii_purge' });
+    expect((await confirm(erasedDispute)).status).toBe(404);
+    expect(heldBy(erased)).toBe(erasedDispute.personId);
+    expect(audits(erased, 'claim.revert_applied')).toEqual([]);
   });
 
   // A revert settles nothing and answers nobody: the requester's own link is

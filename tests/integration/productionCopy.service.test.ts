@@ -385,6 +385,6 @@ describe('production copy: the plan agrees with the register', () => {
     for (const key of restrictedWithLinks) {
       expect(TOKEN_LINK_TEMPLATE_KEYS, `${key} is restricted and carries a link, but its sent bodies are kept`).toContain(key);
     }
-    expect(restrictedWithLinks.sort()).toEqual(['account_verify', 'password_reset_request']);
+    expect(restrictedWithLinks.sort()).toEqual(['account_verify', 'address_recovery', 'password_reset_request']);
   });
 });

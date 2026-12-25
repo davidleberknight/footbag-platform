@@ -5,6 +5,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember, insertAuditEntry, createTestSessionJwt } from '../fixtures/factories';
 import { DAY_MS, dateOnly, inMonthsAgo } from '../fixtures/clock';
+import { decode } from '../fixtures/formBrowser';
 import { redactTokenPaths } from '../../src/lib/redactTokenPaths';
 
 const { dbPath } = setTestEnv('3134');
@@ -123,12 +124,12 @@ describe('GET /admin/audit-log', () => {
   // Defect caught: the member filter takes only an id nobody knows, so an
   // administrator cannot pull up a member's history by the name or login
   // email they have.
-  it('member filter finds a member\'s rows by part of the name or by login email', async () => {
+  it('member filter finds a member\'s rows by part of the name, by login email or by pasted profile address', async () => {
     withDb((db) => {
       insertAuditEntry(db, { actor_type: 'admin', actor_member_id: ADMIN_ID, action_type: 'tier.honor_grant_named', entity_type: 'member', entity_id: MEMBER_ID });
       insertAuditEntry(db, { actor_type: 'admin', actor_member_id: ADMIN_ID, action_type: 'tier.other_member_row', entity_type: 'member', entity_id: OTHER_ID });
     });
-    for (const text of ['AL Mem', 'al-member@example.com']) {
+    for (const text of ['AL Mem', 'al-member@example.com', `https://footbag.org/members/${MEMBER_SLUG}`]) {
       const res = await request(createApp()).get(`/admin/audit-log?member=${encodeURIComponent(text)}`).set('Cookie', adminCookie());
       expect(res.status, text).toBe(200);
       expect(res.text, text).toContain('tier.honor_grant_named');
@@ -170,6 +171,46 @@ describe('GET /admin/audit-log', () => {
     expect(idC).toBeGreaterThan(-1);
     expect(idC).toBeLessThan(idB);
     expect(idB).toBeLessThan(idA);
+  });
+
+  // Defect caught: a member's history can only be read backwards, or turns back
+  // round, skips a row or repeats one when the reader pages, filters or exports.
+  it('reads one member\'s history oldest first when asked, through paging, the summary and the export', async () => {
+    // Every pair of rows shares its instant, and one pair straddles the page
+    // boundary, so only an id tiebreak in the same direction keeps each row once.
+    const id = (i: number) => `al_ord_${String(i).padStart(2, '0')}`;
+    const start = Date.now() - 2 * DAY_MS;
+    withDb((db) => {
+      for (let i = 0; i < 52; i += 1) {
+        insertAuditEntry(db, {
+          id: id(i), occurred_at: new Date(start + Math.floor((i + 1) / 2) * 1000).toISOString(),
+          actor_type: 'admin', actor_member_id: ADMIN_ID, action_type: 'tier.admin_override',
+          entity_type: 'member', entity_id: MEMBER_ID, reason_text: `row-${id(i)}.`,
+        });
+      }
+    });
+    const rowsOn = async (href: string) => {
+      const { text } = await request(createApp()).get(href).set('Cookie', adminCookie());
+      return { text, ids: [...text.matchAll(/row-(al_ord_\d\d)\./g)].map((m) => m[1]) };
+    };
+    const nextOf = (text: string) => /href="([^"]+)" class="btn btn-outline">Next</.exec(decode(text))![1];
+    const expected = Array.from({ length: 52 }, (_, i) => id(i));
+
+    const range = `member=${MEMBER_ID}&from=${dateOnly(Date.now() - 5 * DAY_MS)}&to=${TODAY}`;
+    const first = await rowsOn(`/admin/audit-log?${range}&order=oldest`);
+    const second = await rowsOn(nextOf(first.text));
+    // ordering-is-the-contract: the reader asked for the oldest entry first.
+    expect([...first.ids, ...second.ids]).toEqual(expected);
+    expect(first.text).toMatch(/<option value="oldest" selected>/);
+
+    const vm = auditLogService.getAuditLogPage({ memberId: MEMBER_ID, fromDate: dateOnly(Date.now() - 5 * DAY_MS), toDate: TODAY, oldestFirst: true }).content;
+    expect((await rowsOn(vm.exportCsvHref!)).ids).toEqual(expected);
+    const summary = await request(createApp()).get(vm.summaryHref).set('Cookie', adminCookie());
+    expect(decode(summary.text)).toContain('order=oldest');
+
+    const newest = await rowsOn(`/admin/audit-log?${range}`);
+    // ordering-is-the-contract: with no choice made the newest entry comes first.
+    expect([...newest.ids, ...(await rowsOn(nextOf(newest.text))).ids]).toEqual([...expected].reverse());
   });
 
   it('escapes HTML in reason text (no stored XSS)', async () => {

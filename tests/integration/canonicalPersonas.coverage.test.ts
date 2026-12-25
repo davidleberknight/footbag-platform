@@ -115,6 +115,46 @@ describe('canonical persona catalog', () => {
     ).toBeLessThan(now);
   });
 
+  // Defect caught: a tester told that a restriction can be lifted, or that a
+  // suspension cannot, finds the opposite, or meets a decision the site itself
+  // would have refused to record.
+  it('restricted personas hold a restriction the site could have made, only one of which an administrator can lift', async () => {
+    const { memberDisciplineService, checkDecision } = await import('../../src/services/memberDisciplineService');
+    const restriction = db.prepare(
+      'SELECT id, restricted_at, restricted_by, restriction_reason, restricted_until FROM members WHERE id = ?',
+    );
+    const decisions = db.prepare('SELECT * FROM membership_discipline_decisions WHERE member_id = ?');
+    type Row = {
+      id: string; restricted_at: string | null; restricted_by: string | null;
+      restriction_reason: string | null; restricted_until: string | null;
+    };
+
+    const byAdmin = restriction.get('member_persona_restricted_by_admin') as Row;
+    expect(byAdmin.restricted_at).not.toBeNull();
+    expect(byAdmin.restricted_by).toBe('member_persona_admin_t2');
+    expect(byAdmin.restricted_until).toBeNull();
+    expect(decisions.all(byAdmin.id)).toEqual([]);
+    expect(memberDisciplineService.canLift(byAdmin)).toBe(true);
+
+    const byBoard = restriction.get('member_persona_suspended_by_board') as Row;
+    const onFile = decisions.all(byBoard.id) as Array<Record<string, string | null>>;
+    expect(onFile).toHaveLength(1);
+    expect(onFile[0].outcome).toBe('suspended');
+    expect(byBoard.restricted_until).toBe(onFile[0].suspended_until);
+    expect(memberDisciplineService.canLift(byBoard)).toBe(false);
+    expect(() => checkDecision({
+      outcome: onFile[0].outcome ?? '',
+      decidedBy: onFile[0].decided_by ?? '',
+      noticeDate: onFile[0].notice_date ?? '',
+      hearingDate: onFile[0].hearing_date ?? '',
+      decisionDate: onFile[0].decision_date ?? '',
+      suspendedUntil: onFile[0].suspended_until ?? '',
+      reason: onFile[0].reason ?? '',
+      noticeReasons: onFile[0].notice_reasons ?? '',
+      memberResponse: '',
+    })).not.toThrow();
+  });
+
   it('honors personas seed their standing flags', () => {
     const flags = db.prepare(`SELECT is_hof, is_bap, is_board FROM members WHERE id = ?`);
     expect((flags.get('member_persona_honors_hof') as { is_hof: number }).is_hof).toBe(1);

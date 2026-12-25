@@ -3324,17 +3324,6 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 }
 .admin-goto-group li { margin-bottom: var(--space-xs); font-size: 0.9rem; }
 
-/* ── Admin: email-log template-body disclosure ───────────────── */
-.email-log-template summary { cursor: pointer; font-size: 0.9em; color: var(--text-muted); padding: var(--space-xs) 0; }
-.email-log-template pre {
-  white-space: pre-wrap;
-  max-height: 320px;
-  overflow: auto;
-  margin: var(--space-xs) 0 0;
-  font-size: 0.9em;
-  font-family: var(--font-mono);
-}
-
 /* ── Admin: archived broadcast body ──────────────────────────── */
 /* The message exactly as it went out. Plain text, so the line breaks the
    sender typed are the ones a reader must see, and a long line wraps rather

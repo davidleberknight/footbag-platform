@@ -16,6 +16,12 @@
  *   - a manual adjustment carries a mandatory reason, is limited to the statuses
  *     an administrator may decide, and is refused on a group-backed list whose
  *     membership is the group roster
+ *   - nobody is subscribed by an administrator while mail to their address is
+ *     stopped, and an administrators-only list can take a member who holds no
+ *     row on it
+ *   - an edit that changes no field writes nothing, and one that does not carry
+ *     the restricted-sending setting leaves it as it was
+ *   - the administrator alerts list is never archived
  *   - every write that lands appends exactly one audit row naming the actor
  *
  * The audit ledger is append-only and cannot be cleared between cases, so every
@@ -141,11 +147,11 @@ describe('creating a mailing list', () => {
 
   it('stores the from-identity and subject prefix as given', () => {
     const slug = svc.mailingListService.createList(
-      { name: 'Sanctioning', fromIdentity: 'sanctioning@footbag.org', subjectPrefix: 'IFPA' },
+      { name: 'Sanctioning', fromIdentity: 'announce@footbag.org', subjectPrefix: 'IFPA' },
       ADMIN,
     );
     const row = listRow(slug)!;
-    expect(row.from_identity).toBe('sanctioning@footbag.org');
+    expect(row.from_identity).toBe('announce@footbag.org');
     expect(row.subject_prefix).toBe('IFPA');
   });
 
@@ -246,6 +252,39 @@ describe('editing a mailing list', () => {
     expect(listRow(second)!.name).toBe('Second List');
     expect(auditFor(second, 'mailing_list.updated')).toHaveLength(0);
   });
+
+  // Defect caught: pressing Save on an untouched form puts an edit on the
+  // ledger that nobody made, and moves the list's updated date.
+  it('writes nothing when no field changed', () => {
+    const slug = insertMailingList(testDb, { slug: 'untouched', name: 'Untouched', subject_prefix: 'IFPA' });
+    const before = listRow(slug)!;
+
+    svc.mailingListService.updateList(
+      slug, { name: 'Untouched', description: '', isMemberManageable: true, subjectPrefix: 'IFPA' }, ADMIN,
+    );
+
+    expect(listRow(slug)).toEqual(before);
+    expect(auditFor(slug, 'mailing_list.updated')).toHaveLength(0);
+  });
+
+  // Defect caught: editing a description silently opens a restricted list to
+  // every sender, because a form without the field reads as the field turned off.
+  it('keeps the restricted-sending setting an edit does not carry, and stores one it does', () => {
+    const slug = insertMailingList(testDb, { slug: 'restricted', name: 'Restricted', restricted_sending: 1 });
+
+    svc.mailingListService.updateList(
+      slug, { name: 'Restricted', description: 'Described', isMemberManageable: true }, ADMIN,
+    );
+    expect(listRow(slug)).toMatchObject({ description: 'Described', restricted_sending: 1 });
+    const rows = auditFor(slug, 'mailing_list.updated');
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.metadata_json).changedFields).toEqual(['description']);
+
+    svc.mailingListService.updateList(
+      slug, { name: 'Restricted', description: 'Described', isMemberManageable: true, restrictedSending: false }, ADMIN,
+    );
+    expect(listRow(slug)!.restricted_sending).toBe(0);
+  });
 });
 
 describe('archiving a mailing list', () => {
@@ -269,6 +308,31 @@ describe('archiving a mailing list', () => {
 
     expect(outcome).toEqual({ status: 'noop', reason: 'already_archived' });
     expect(auditFor(slug, 'mailing_list.archived')).toHaveLength(1);
+  });
+
+  // Defect caught: one press retires the list urgent alerts go to, and every
+  // later alert reaches no administrator with no error anywhere.
+  it('refuses to archive the administrator alerts list, changing and auditing nothing', () => {
+    const before = listRow('admin-alerts')!;
+
+    expect(svc.mailingListService.archiveList('admin-alerts', ADMIN))
+      .toEqual({ status: 'refused', reason: 'admin_alerts' });
+
+    expect(listRow('admin-alerts')).toEqual(before);
+    expect(auditFor('admin-alerts', 'mailing_list.archived')).toHaveLength(0);
+  });
+
+  it('gives each kind of list that cannot be archived its own reason', () => {
+    insertMailingList(testDb, { slug: 'retired', name: 'Retired', status: 'archived' });
+    insertMailingList(testDb, { slug: 'grouped', name: 'Grouped', recipient_source: 'group', source_group_id: 'group_1' });
+    insertMailingList(testDb, { slug: 'ordinary', name: 'Ordinary' });
+    const page = (slug: string) => svc.mailingListService.getMailingListDetailPage(slug)!.content;
+
+    const blocked = ['retired', 'grouped', 'admin-alerts'].map(page);
+    expect(blocked.map((c) => c.canArchive)).toEqual([false, false, false]);
+    expect(blocked.every((c) => !!c.cannotArchiveReason)).toBe(true);
+    expect(new Set(blocked.map((c) => c.cannotArchiveReason)).size).toBe(3);
+    expect(page('ordinary')).toMatchObject({ canArchive: true, cannotArchiveReason: '' });
   });
 
   it('refuses an unknown list', () => {
@@ -372,12 +436,121 @@ describe('adjusting a subscription on a member\'s behalf', () => {
   // subscription on the list, is accepted, and the administrator is told the
   // change went through or that nothing needed changing.
   it('refuses a member who holds no row on the list, writing nothing', () => {
-    const slug = svc.mailingListService.createList({ name: 'No Row' }, ADMIN);
+    const slug = svc.mailingListService.createList({ name: 'No Row', isMemberManageable: true }, ADMIN);
 
     expect(() => svc.mailingListService.adjustSubscription(
       slug, MEMBER, 'subscribed', 'Nothing to move', ADMIN,
     )).toThrow(errors.ValidationError);
     expect(auditFor(slug, 'mailing_list.subscription_adjusted')).toHaveLength(0);
+  });
+
+  /** The per-field messages an adjustment is refused with; fails when it is accepted. */
+  function refusalOf(slug: string, memberId: string, status: string): Record<string, string> {
+    let caught: unknown;
+    try {
+      svc.mailingListService.adjustSubscription(slug, memberId, status, 'Asked by phone', ADMIN);
+    } catch (err) { caught = err; }
+    expect(caught, `${status} was accepted`).toBeInstanceOf(errors.ValidationError);
+    return (caught as { fieldErrors?: Record<string, string> }).fieldErrors ?? {};
+  }
+
+  function setEmailStatus(memberId: string, status: string): void {
+    testDb.prepare('UPDATE members SET email_status = ? WHERE id = ?').run(status, memberId);
+  }
+
+  // Defect caught: an administrator subscribes a member whose address the
+  // provider refuses, so the page says subscribed while nothing is delivered,
+  // and mail resumes without the member's own act once the address clears.
+  it.each([['member-managed', true], ['administrators-only', false]])(
+    'refuses to subscribe a member whose address is stopped on a %s list, and allows it once it is clear',
+    (_kind, isMemberManageable) => {
+      const slug = svc.mailingListService.createList({ name: 'Stopped Address', isMemberManageable }, ADMIN);
+      const member = insertMember(testDb, { email_status: 'bounced' });
+      insertMailingListSubscription(testDb, { member_id: member, list_slug: slug, status: 'unsubscribed' });
+
+      for (const stopped of ['bounced', 'complained', 'suppressed']) {
+        setEmailStatus(member, stopped);
+        expect(Object.keys(refusalOf(slug, member, 'subscribed')), stopped).toEqual(['status']);
+      }
+      expect(subscriptionStatus(slug, member)).toBe('unsubscribed');
+      expect(auditFor(slug, 'mailing_list.subscription_adjusted')
+        .filter((r) => JSON.parse(r.metadata_json).memberId === member)).toHaveLength(0);
+
+      setEmailStatus(member, 'ok');
+      expect(svc.mailingListService.adjustSubscription(slug, member, 'subscribed', 'Address works', ADMIN))
+        .toEqual({ status: 'adjusted' });
+      expect(subscriptionStatus(slug, member)).toBe('subscribed');
+    },
+  );
+
+  // Defect caught: asking for the state a subscription already holds is refused
+  // as though it were a change, because the member's address is stopped.
+  it('reports a repeat as unchanged even while the member\'s address is stopped', () => {
+    const slug = svc.mailingListService.createList({ name: 'Repeat While Stopped', isMemberManageable: true }, ADMIN);
+    const member = insertMember(testDb, { email_status: 'bounced' });
+    insertMailingListSubscription(testDb, { member_id: member, list_slug: slug, status: 'subscribed' });
+
+    expect(svc.mailingListService.adjustSubscription(slug, member, 'subscribed', 'Again', ADMIN))
+      .toEqual({ status: 'noop', reason: 'unchanged' });
+    expect(auditFor(slug, 'mailing_list.subscription_adjusted')).toHaveLength(0);
+  });
+
+  // Defect caught: a member an administrator must reach on a list members do
+  // not manage stays off it for good after a spam report, or is put back while
+  // the report still stands.
+  it('puts a complained member back on an administrators-only list only once the address is clear', () => {
+    const slug = svc.mailingListService.createList({ name: 'Officers' }, ADMIN);
+    const member = insertMember(testDb, { email_status: 'complained' });
+    insertMailingListSubscription(testDb, { member_id: member, list_slug: slug, status: 'complained' });
+
+    expect(Object.keys(refusalOf(slug, member, 'subscribed'))).toEqual(['status']);
+    expect(subscriptionStatus(slug, member)).toBe('complained');
+
+    setEmailStatus(member, 'ok');
+    expect(svc.mailingListService.adjustSubscription(slug, member, 'subscribed', 'Address is clear', ADMIN))
+      .toEqual({ status: 'adjusted' });
+    expect(subscriptionStatus(slug, member)).toBe('subscribed');
+    const rows = auditFor(slug, 'mailing_list.subscription_adjusted');
+    expect(rows.map((r) => JSON.parse(r.metadata_json)))
+      .toEqual([{ memberId: member, before: 'complained', after: 'subscribed' }]);
+  });
+
+  // Defect caught: adding a member to an administrators-only list leaves no
+  // trace that they were never on it before, the repeat records a second add,
+  // or a member never on the list is recorded as withdrawn or held off it.
+  it('adds a member with no row to an administrators-only list once, and only as subscribed', () => {
+    const slug = svc.mailingListService.createList({ name: 'New Officers' }, ADMIN);
+    const member = insertMember(testDb);
+
+    for (const status of ['unsubscribed', 'suppressed']) {
+      expect(Object.keys(refusalOf(slug, member, status)), status).toEqual(['status']);
+      expect(subscriptionStatus(slug, member), status).toBeUndefined();
+    }
+
+    expect(svc.mailingListService.adjustSubscription(slug, member, 'subscribed', 'Elected', ADMIN))
+      .toEqual({ status: 'adjusted' });
+    expect(svc.mailingListService.adjustSubscription(slug, member, 'subscribed', 'Elected', ADMIN))
+      .toEqual({ status: 'noop', reason: 'unchanged' });
+
+    expect(subscriptionStatus(slug, member)).toBe('subscribed');
+    const rows = auditFor(slug, 'mailing_list.subscription_adjusted');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.actor_member_id).toBe(ADMIN);
+    expect(rows[0]!.reason_text).toBe('Elected');
+    expect(JSON.parse(rows[0]!.metadata_json)).toEqual({ memberId: member, before: 'none', after: 'subscribed' });
+  });
+
+  // Defect caught: someone whose address is stopped, or who has not finished
+  // joining, is put on an administrators-only list that can never reach them.
+  it('refuses to add a member whose address is stopped, or someone still onboarding', () => {
+    const slug = svc.mailingListService.createList({ name: 'Unreachable' }, ADMIN);
+    const bounced = insertMember(testDb, { email_status: 'bounced' });
+    const registrant = insertMember(testDb, { onboarding: 'none' });
+
+    expect(Object.keys(refusalOf(slug, bounced, 'subscribed'))).toEqual(['status']);
+    expect(Object.keys(refusalOf(slug, registrant, 'subscribed'))).toEqual(['member_id']);
+    expect(subscriptionStatus(slug, bounced)).toBeUndefined();
+    expect(subscriptionStatus(slug, registrant)).toBeUndefined();
   });
 
   it('refuses an adjustment on a group-backed list, where the roster is the membership', () => {

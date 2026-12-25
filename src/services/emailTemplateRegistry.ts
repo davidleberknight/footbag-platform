@@ -16,19 +16,13 @@
  */
 
 import { hourPhrase } from '../lib/hourPhrase';
+import { TIER_NAMES, type MemberTier } from '../lib/tierNames';
 
 export type EmailPiiClass = 'public' | 'internal' | 'confidential' | 'restricted';
 
 type Empty = Record<string, never>;
 
-const TIER_LABEL = {
-  tier0: 'Tier 0 (Registered Member)',
-  tier1: 'Tier 1 (IFPA Member)',
-  tier2: 'Tier 2 (IFPA Organizer Member)',
-  tier3: 'Tier 3 (IFPA Director)',
-} as const;
-
-export type TierKey = keyof typeof TIER_LABEL;
+export type TierKey = MemberTier;
 
 function dayPhrase(n: number): string {
   return `${n} day${n === 1 ? '' : 's'}`;
@@ -94,6 +88,9 @@ const RECURRING_DONATION_STARTED_FIELDS = [
 
 export const TEMPLATE_VARIANTS = {
   account_verify:                  v('restricted',   ['verifyUrl', 'ttlPhrase']),
+  // A member asking to resume mail to a bounced address. Its own message,
+  // because one that welcomes a new account reads to them as a mistake.
+  address_recovery:                v('restricted',   ['verifyUrl', 'ttlPhrase']),
   // A notice a stranger's registration attempt sets off: it tells the owner how
   // to reach the site and carries no link, so members are never taught to
   // follow a sign-in link arriving in mail.
@@ -107,8 +104,11 @@ export const TEMPLATE_VARIANTS = {
   account_restricted:              v('restricted',   ['memberName', 'note']),
   account_restriction_lifted:      v('restricted',   ['memberName', 'note']),
   membership_discipline_suspended: v('restricted',   ['memberName', 'untilDate', 'note']),
-  membership_discipline_other:     v('restricted',   ['memberName', 'note']),
-  membership_discipline_no_action: v('restricted',   ['memberName']),
+  // A suspension that restricts nobody now: it has already ended, or a later
+  // decision stands over it.
+  membership_discipline_suspended_past: v('restricted', ['memberName', 'untilDate', 'note', 'liftedSentence']),
+  membership_discipline_other:     v('restricted',   ['memberName', 'note', 'liftedSentence']),
+  membership_discipline_no_action: v('restricted',   ['memberName', 'note', 'liftedLine']),
   membership_expelled:             v('restricted',   ['memberName', 'note']),
   // Sent to an address an expulsion barred when someone tries to register with
   // it; like the account-exists notice it carries no link.
@@ -131,6 +131,7 @@ export const TEMPLATE_VARIANTS = {
   tier_change_notice:              v('confidential', ['tierLabel', 'reasonText']),
   admin_role_granted:              v('internal',     []),
   admin_role_revoked:              v('internal',     []),
+  admin_added_by_recovery:         v('internal',     []),
   payment_receipt_succeeded_tier1: v('confidential', PAYMENT_RECEIPT_FIELDS),
   payment_receipt_succeeded_tier2: v('confidential', PAYMENT_RECEIPT_FIELDS),
   payment_receipt_succeeded:       v('confidential', PAYMENT_RECEIPT_FIELDS),
@@ -188,6 +189,7 @@ export const TEMPLATE_VARIANTS = {
   avatar_removed_member:           v('confidential', ['memberName', 'note']),
   media_removed_member:            v('confidential', ['memberName', 'itemDescription', 'note']),
   member_record_corrected:         v('confidential', ['memberName', 'whatChanged', 'note']),
+  claim_undone_by_admin:           v('confidential', ['memberName', 'tierName', 'honorsNote', 'note']),
   club_record_corrected:           v('confidential', ['leaderName', 'clubName', 'whatChanged', 'note']),
   club_combined_member:            v('confidential', ['memberName', 'extraClubName', 'keptClubName', 'leadershipLine']),
   gallery_moderated_member:        v('confidential', ['memberName', 'galleryName', 'whatChanged', 'note']),
@@ -243,6 +245,10 @@ const SHAPERS = {
     variant: 'account_verify',
     merge: { verifyUrl: p.verifyUrl, ttlPhrase: hourPhrase(p.ttlHours) },
   }),
+  address_recovery: (p: { verifyUrl: string; ttlHours: number }): ShapedEmail => ({
+    variant: 'address_recovery',
+    merge: { verifyUrl: p.verifyUrl, ttlPhrase: hourPhrase(p.ttlHours) },
+  }),
   account_exists_notice: (_p: Empty): ShapedEmail => ({
     variant: 'account_exists_notice',
     merge: {},
@@ -274,21 +280,31 @@ const SHAPERS = {
     variant: 'account_restriction_lifted',
     merge: { memberName: p.memberName, note: p.note },
   }),
-  // The board's decision on a member, one variant per outcome. An expulsion has
-  // its own notice, sent in place of the ordinary deletion notice.
+  // The board's decision on a member, one variant per outcome, and a second for
+  // a suspension that restricts nobody now. It says the account is no longer
+  // restricted only when recording the decision lifted a restriction. An
+  // expulsion has its own notice, sent in place of the ordinary deletion notice.
   membership_discipline_decided: (
-    p: { memberName: string; outcome: 'suspended' | 'other_sanction' | 'no_action'; untilDate: string; note: string },
+    p: {
+      memberName: string; outcome: 'suspended' | 'other_sanction' | 'no_action'; untilDate: string; note: string;
+      isRestrictedNow: boolean; restrictionLifted: boolean;
+    },
   ): ShapedEmail => {
+    const lifted = p.restrictionLifted ? 'Your account is no longer restricted.' : '';
+    const liftedSentence = lifted && `${lifted} `;
     if (p.outcome === 'suspended') {
-      return {
-        variant: 'membership_discipline_suspended',
-        merge: { memberName: p.memberName, untilDate: p.untilDate, note: p.note },
-      };
+      const merge = { memberName: p.memberName, untilDate: p.untilDate, note: p.note };
+      return p.isRestrictedNow
+        ? { variant: 'membership_discipline_suspended', merge }
+        : { variant: 'membership_discipline_suspended_past', merge: { ...merge, liftedSentence } };
     }
     if (p.outcome === 'other_sanction') {
-      return { variant: 'membership_discipline_other', merge: { memberName: p.memberName, note: p.note } };
+      return { variant: 'membership_discipline_other', merge: { memberName: p.memberName, note: p.note, liftedSentence } };
     }
-    return { variant: 'membership_discipline_no_action', merge: { memberName: p.memberName } };
+    return {
+      variant: 'membership_discipline_no_action',
+      merge: { memberName: p.memberName, note: p.note, liftedLine: lifted && `\n\n${lifted}` },
+    };
   },
   membership_expelled: (p: { memberName: string; note: string }): ShapedEmail => ({
     variant: 'membership_expelled',
@@ -332,10 +348,16 @@ const SHAPERS = {
   }),
   tier_change_notice: (p: { newTier: TierKey; reasonText: string }): ShapedEmail => ({
     variant: 'tier_change_notice',
-    merge: { tierLabel: TIER_LABEL[p.newTier], reasonText: p.reasonText },
+    merge: { tierLabel: TIER_NAMES[p.newTier], reasonText: p.reasonText },
   }),
   admin_role_change: (p: { action: 'granted' | 'revoked' }): ShapedEmail => ({
     variant: p.action === 'granted' ? 'admin_role_granted' : 'admin_role_revoked',
+    merge: {},
+  }),
+  // To every other administrator who can sign in, when the operator's recovery
+  // procedure made one: nobody on the pages granted it, so they are told.
+  admin_added_by_recovery: (_p: Empty): ShapedEmail => ({
+    variant: 'admin_added_by_recovery',
     merge: {},
   }),
   payment_receipt: (p: {
@@ -669,7 +691,25 @@ const SHAPERS = {
     variant: 'member_record_corrected',
     merge: { memberName: p.memberName, whatChanged: p.whatChanged, note: p.note },
   }),
-  // The same notice for a club, which needs its own wording rather than the
+  // An administrator took back the old records a member had claimed. It says
+  // what the member holds now, because a claim can carry a tier and honors with
+  // it, and names an honor only when the undo removed it.
+  claim_undone_by_admin: (p: {
+    memberName: string; tier: TierKey; lostHof: boolean; lostBap: boolean; note: string;
+  }): ShapedEmail => ({
+    variant: 'claim_undone_by_admin',
+    merge: {
+      memberName: p.memberName,
+      tierName: TIER_NAMES[p.tier],
+      honorsNote: p.lostHof && p.lostBap
+        ? 'Your Hall of Fame and Big Add Posse honors came from those records and were removed too.\n\n'
+        : p.lostHof || p.lostBap
+          ? `Your ${p.lostHof ? 'Hall of Fame' : 'Big Add Posse'} honor came from those records and was removed too.\n\n`
+          : '',
+      note: p.note,
+    },
+  }),
+  // The correction notice for a club, which needs its own wording rather than the
   // member one: what moved is not on the reader's own account, and the club has
   // to be named because a co-leader reading it may belong to several. It goes
   // to every current co-leader, so it addresses the reader by name and never
@@ -754,7 +794,10 @@ const SHAPERS = {
       memberName: p.memberName,
       subject: p.subject,
       placesPhrase: p.placesPhrase,
-      postLinkLine: p.postUrl ? `\n\nYour post: ${p.postUrl}` : '',
+      postLinkLine: p.postUrl
+        ? `\n\nYour post: ${p.postUrl}\n\nYou do not need to click this link. If you are worried about security, `
+          + 'go to footbag.org, log in, choose your name at the top of the page and press My Posts.'
+        : '',
     },
   }),
   announce_returned: (p: { memberName: string; subject: string; comment: string }): ShapedEmail => ({

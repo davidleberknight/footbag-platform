@@ -4,11 +4,14 @@
  *
  * Owns: the /admin/admin-roles page view-model (the current-admins list plus the
  * grant form and its member picker), and the grant/revoke confirmation
- * page-models that name the member and the change before it commits. The
+ * page-models that name the member and the change before it commits, including
+ * the lasting Tier 2 a grant brings to a member who holds less. The
  * member to grant is chosen in the picker, which searches the administrator's
  * member lookup (AdminMemberService), so it reaches members who opted out of
  * member search, and offers only onboarded members who are not already
- * administrators. The choice is posted by member id; a slug or profile address
+ * administrators and whom a grant would not refuse (restricted, deceased, or
+ * the platform's own account). A committed grant or revoke is reported on the
+ * list page, and says the member was emailed only when they are. The choice is posted by member id; a slug or profile address
  * is never accepted in its place. The privileged role writes (the `is_admin` flag,
  * the admin-alerts subscription, the audit row, and the affected-member email)
  * live in MembershipTieringService, which this service delegates to so the
@@ -24,6 +27,7 @@
  */
 import { account } from '../db/db';
 import {
+  adminRoleRefusal,
   grantAdminRole,
   revokeAdminRole,
   assertGrantAdminRoleAllowed,
@@ -89,12 +93,19 @@ export interface AdminRolesContent {
   reasonValue: string;
 }
 
-/** How a committed grant or revoke ended. The first submit and this admin's own
- *  repeat redirect silently; a change another act already made carries the
- *  informational sentence the list page shows. */
+/** How a committed grant or revoke ended, and the sentence the list page shows.
+ *  This admin's own repeat reports the first submit's success; a change another
+ *  act already made says that nothing was changed. */
 export interface AdminRoleChangeOutcome {
   ending: Exclude<ActionEnding, 'refused'>;
-  notice: string | null;
+  notice: string;
+}
+
+/** What a committed change did, naming the member. */
+function changedNotice(memberId: string, now: 'now' | 'no longer'): string {
+  const name = findChosen(memberId)?.display_name ?? 'That member';
+  const emailed = adminMemberService.memberGetsEmail(memberId) ? ', and has been emailed' : '';
+  return `${name} is ${now} an administrator${emailed}.`;
 }
 
 const ALREADY_GRANTED_NOTICE = 'That member is already an administrator, so nothing was changed.';
@@ -112,6 +123,11 @@ export interface AdminRoleConfirmContent {
   profileHref: string;
   /** The target's current membership tier on a grant; null on a revoke. */
   tierLabel: string | null;
+  /** The lasting membership raise a grant brings to a member below Tier 2;
+   *  null when the grant leaves the tier alone, and on a revoke. */
+  tierRaiseNote: string | null;
+  /** Whether the change's notice reaches the member. */
+  memberIsEmailed: boolean;
   reason: string;
   confirmHref: string;
   cancelHref: string;
@@ -140,11 +156,11 @@ export const adminRoleService = {
     const chosenId = intent?.kind === 'choose' && intent.key === PICKER_KEY ? intent.memberId : opts.form?.memberId ?? '';
     const chosen = findChosen(chosenId);
     // The administrator's lookup population, which member search hides some
-    // of, narrowed to onboarded members who are not administrators already.
+    // of, narrowed to onboarded members a grant would accept.
     const search = intent?.kind === 'search' && intent.key === PICKER_KEY
       ? adminMemberService.lookupMembersForPicker(opts.form?.query ?? '', {
         limit: PICKER_LIMIT,
-        accept: (id) => !adminIds.has(id) && findChosen(id) !== undefined,
+        accept: (id) => !adminIds.has(id) && findChosen(id) !== undefined && adminRoleRefusal(id) === null,
       })
       : null;
     const memberPicker = buildMemberPicker({
@@ -176,7 +192,7 @@ export const adminRoleService = {
           why: 'To keep the administrator team current.',
           how: 'To grant, search for the member by name, choose them and give a reason. To revoke, give a reason beside the administrator. Either way you review it on a confirm page before it is written.',
           headsUp: [
-            'Both actions email the member and are recorded in the audit log.',
+            'Both actions email the member, where they can be emailed, and are recorded in the audit log.',
             'Granting also gives the member Tier 2 if they lack it and subscribes them to administrator alerts. Revoking unsubscribes them.',
             'Revoking also raises a queue item to recruit a replacement.',
             'You cannot revoke your own role.',
@@ -203,13 +219,13 @@ export const adminRoleService = {
     const member = findChosen(memberId);
     if (!member) throw new ValidationError(NOT_CHOSEN);
     const { status } = grantAdminRole(adminMemberId, member.id, reason);
-    return { ending: status, notice: status === 'already_held' ? ALREADY_GRANTED_NOTICE : null };
+    return { ending: status, notice: status === 'already_held' ? ALREADY_GRANTED_NOTICE : changedNotice(member.id, 'now') };
   },
 
   /** Delegate the revoke for an admin row addressed by member id. */
   revoke(adminMemberId: string, targetMemberId: string, reason: string): AdminRoleChangeOutcome {
     const { status } = revokeAdminRole(adminMemberId, targetMemberId, reason);
-    return { ending: status, notice: status === 'already_held' ? ALREADY_REVOKED_NOTICE : null };
+    return { ending: status, notice: status === 'already_held' ? ALREADY_REVOKED_NOTICE : changedNotice(targetMemberId, 'no longer') };
   },
 
   /** Resolve and validate a grant the same way grant would, but write nothing,
@@ -236,6 +252,10 @@ export const adminRoleService = {
         displayName: member.display_name,
         profileHref: `/members/${member.slug}`,
         tierLabel: tierLabel(tierStatus),
+        tierRaiseNote: tierStatus === 'tier0' || tierStatus === 'tier1'
+          ? `They become a ${TIER_NAMES.tier2}, and keep that membership if the role is later revoked.`
+          : null,
+        memberIsEmailed: adminMemberService.memberGetsEmail(member.id),
         reason: trimmedReason,
         confirmHref: '/admin/admin-roles/grant/confirm',
         cancelHref: '/admin/admin-roles',
@@ -266,6 +286,8 @@ export const adminRoleService = {
         displayName: member?.display_name ?? targetMemberId,
         profileHref: member ? `/members/${member.slug}` : '',
         tierLabel: null,
+        tierRaiseNote: null,
+        memberIsEmailed: adminMemberService.memberGetsEmail(targetMemberId),
         reason: trimmedReason,
         confirmHref: `/admin/admin-roles/${targetMemberId}/revoke/confirm`,
         cancelHref: '/admin/admin-roles',

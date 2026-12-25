@@ -20,7 +20,8 @@
  *   - writes the record, everything the old name is carried to (personRename)
  *     and one audit row (`legacy.historical_person_corrected`, carrying every
  *     changed value before and after) in one transaction, and writes nothing
- *     when nothing changed.
+ *     when nothing changed, which the preview shows with no confirm button and
+ *     a direct submission is told.
  *   - re-runs no identity matcher and touches no link. Claim matching reads the
  *     name live, so the corrected name is what the next wizard render matches.
  *
@@ -35,9 +36,11 @@
  * their member record and is set there, so this surface says so and offers no
  * control, rather than giving the same flag two homes that can disagree.
  *
- * Audience: admin only, behind the route gate.
+ * Audience: admin only, behind the route gate; the correction re-reads that its
+ * actor is an administrator before it writes.
  */
 import { deceasedMarking, historicalRecordCorrection, transaction } from '../db/db';
+import { assertAdministrator } from './adminActGuards';
 import { deceasedMarkingService } from './deceasedMarkingService';
 import { nicknameQueryVariants } from './nameVariantsService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
@@ -107,9 +110,9 @@ export interface AdminHistoricalRecordConfirmContent {
   confirmAction: string;
   confirmLabel: string;
   cancelHref: string;
-  /** Present on a correction: each changed value before and after. */
-  changes?: Array<{ label: string; before: string; after: string }>;
-  hasChanges?: boolean;
+  /** Each changed value before and after. */
+  changes: Array<{ label: string; before: string; after: string }>;
+  hasChanges: boolean;
   noChangeMessage?: string | null;
   /** One sentence of caution, only on a correction that moves a hashtag. */
   caution?: string | null;
@@ -129,6 +132,8 @@ export interface AdminHistoricalRecordCorrectionContent {
   personId: string;
   personName: string;
   form: HistoricalRecordCorrectionInput;
+  /** The reason as typed, on a form that comes back refused. */
+  reason: string;
   countryOptions: SelectOption[];
   /** A member holds the record, so the form offers the years alone. */
   isHeld: boolean;
@@ -460,7 +465,7 @@ export const adminHistoricalRecordService = {
     const row = readRecord(personId);
     const title = marking
       ? 'Confirm: Record This Person as Deceased'
-      : 'Confirm: Remove the Deceased Record';
+      : 'Confirm: Remove the Deceased Marking';
 
     return {
       seo:  { title, noindex: true },
@@ -474,10 +479,16 @@ export const adminHistoricalRecordService = {
             + 'name stay published exactly as they are.'
           : 'This removes the marking, so the record can be claimed directly again. Nothing else '
             + 'about the record changes.',
+        changes: [{
+          label:  'Deceased',
+          before: row.is_deceased === 1 ? 'Yes' : 'No',
+          after:  marking ? 'Yes' : 'No',
+        }],
+        hasChanges:    true,
         confirmAction: marking
           ? `/admin/historical-records/${row.person_id}/deceased/confirm`
           : `/admin/historical-records/${row.person_id}/deceased/revert/confirm`,
-        confirmLabel: marking ? 'Yes, Record as Deceased' : 'Yes, Remove the Record',
+        confirmLabel: marking ? 'Yes, Record as Deceased' : 'Yes, Remove the Marking',
         cancelHref:   '/admin/historical-records',
       },
     };
@@ -522,7 +533,7 @@ export const adminHistoricalRecordService = {
    */
   getCorrectionPage(
     personId: string,
-    opts: { input?: HistoricalRecordCorrectionInput; errorMessage?: string } = {},
+    opts: { input?: HistoricalRecordCorrectionInput; reason?: string; errorMessage?: string } = {},
   ): PageViewModel<AdminHistoricalRecordCorrectionContent> {
     const row = readCorrectableRecord(personId);
     const form = opts.input ?? {
@@ -549,6 +560,7 @@ export const adminHistoricalRecordService = {
         personId:       row.person_id,
         personName:     row.person_name,
         form,
+        reason:         opts.reason ?? '',
         countryOptions: locationPickers(form.country, '').countryOptions,
         isHeld:         row.claimed_by_member_id !== null,
         holderHref:     row.claimed_by_member_id && row.claimed_by_is_nameable
@@ -611,9 +623,9 @@ export const adminHistoricalRecordService = {
 
   /**
    * Commit a correction, and say how it ended. A submission that changes
-   * nothing writes nothing: this admin's own standing correction reports the
-   * first submit's success, and facts someone else left report that nothing
-   * changed.
+   * nothing writes nothing. The same form sent twice by the admin whose
+   * correction stands, reason included, reports the first submit's success;
+   * any other submission of the facts as they are reports that nothing changed.
    */
   applyCorrection(
     actorId: string,
@@ -626,6 +638,7 @@ export const adminHistoricalRecordService = {
     let changed = false;
 
     transaction(() => {
+      assertAdministrator(actorId);
       const row = readCorrectableRecord(personId);
       const facts = validateFacts(row, input);
       const fields = changedFields(row, facts);
@@ -662,7 +675,8 @@ export const adminHistoricalRecordService = {
 
     const changedText = `The record for ${personName} has been corrected, and the change is in the audit log.`;
     if (changed) return { ending: 'advance', text: changedText };
-    if (findStandingOwnAct(actorId, CORRECTED, CORRECTED, 'historical_person', personId)) {
+    const standing = findStandingOwnAct(actorId, CORRECTED, CORRECTED, 'historical_person', personId);
+    if (standing && (standing.reason_text ?? '') === reason) {
       return { ending: 'own_repeat', text: changedText };
     }
     return {

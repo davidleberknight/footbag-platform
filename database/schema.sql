@@ -779,9 +779,10 @@ CREATE UNIQUE INDEX idx_news_automatic_one_per_entity
 -- Named mailing lists used for broadcasts, newsletters, and system alerts.
 -- slug is the natural primary key and the stable reference used by outbox_emails,
 -- email_archives, and mailing_list_subscriptions. is_member_manageable controls
--- whether members can self-subscribe/unsubscribe. Seven core lists are seeded
--- at initialization (admin-alerts, all-members, newsletter, board-announcements,
--- event-notifications, technical-updates, active-player-reminders); see Section 23.
+-- whether members can self-subscribe/unsubscribe. Eight lists are seeded at
+-- initialization (admin-alerts, all-members, newsletter, board-announcements,
+-- event-notifications, technical-updates, active-player-reminders, announce);
+-- see Section 23.
 CREATE TABLE mailing_lists (
   slug       TEXT PRIMARY KEY,
   updated_at TEXT NOT NULL,
@@ -2483,11 +2484,15 @@ LEFT JOIN member_active_player_current ap ON ap.member_id = m.id;
 --   - Soft-deleted members and prospective members (via members_onboarded)
 --   - Deceased members (operational roster; HoF/BAP memorial visibility is
 --     handled separately at the profile layer)
+--   - Members under a board suspension, until it lifts (restricted_until is set
+--     by a board suspension only; an administrator's own restriction changes no
+--     membership standing, so it is not an exclusion)
+--   - Members the board expelled, from the decision on: their account can
+--     outlast it while their stored media is still being removed
 --   - Tier 0 members without current Active Player status
 --
 -- This view is not public. Service-layer access is restricted to admin and
--- admin-provisioned Tier 2/Tier 3 organizers only; all access and exports must be
--- audit-logged via audit_entries.
+-- admin-provisioned Tier 2/Tier 3 organizers only.
 
 CREATE VIEW official_ifpa_roster_current AS
 SELECT
@@ -2506,7 +2511,12 @@ SELECT
 FROM members_onboarded m
 JOIN member_membership_status_current s ON s.member_id = m.id
 WHERE s.is_official_roster_member = 1
-  AND m.is_deceased = 0;
+  AND m.is_deceased = 0
+  AND m.restricted_until IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM membership_discipline_decisions d
+    WHERE d.member_id = m.id AND d.outcome = 'expelled'
+  );
 
 -- =============================================================================
 -- SECTION 14: MEMBERS & AUTHENTICATION
@@ -4099,7 +4109,7 @@ VALUES
    '2000-01-01T00:00:00.000Z',
    'complaint_rate_alarm_threshold_per_10k', '25',
    '2000-01-01T00:00:00.000Z',
-   'Bulk mail stops at or above this complaint rate, in ten-thousandths of messages sent (default: 25, a quarter of one per cent, tighter than the provider''s own review point).',
+   'Bulk mail stops at or above this complaint rate, in ten-thousandths of messages sent (default: 25, a quarter of one per cent, between the tenth of one per cent at which the provider places an account under review and the half of one per cent at which it may pause sending).',
    NULL
   ),
 

@@ -115,6 +115,13 @@ export interface MemberOverrides {
   /** Account creation stamp. The insert time by default; set it where a rule
    *  measures from account age, such as an administrator who has yet to sign in. */
   created_at?: string;
+  /** A restriction: set, the account cannot sign in. `restricted_until` is the
+   *  day a board suspension lifts by itself; an administrator's own restriction
+   *  has none. The database refuses the other three without `restricted_at`. */
+  restricted_at?: string | null;
+  restricted_by?: string | null;
+  restriction_reason?: string | null;
+  restricted_until?: string | null;
   /**
    * Membership is an authorization level: an account is pending until every
    * onboarding task completes, and only a member reaches member capabilities
@@ -179,8 +186,9 @@ export function insertMember(db: BetterSqlite3.Database, o: MemberOverrides = {}
       show_competitive_results, show_first_competition_year, gender, show_gender, legacy_member_id, historical_person_id, first_competition_year,
       stripe_customer_id, whatsapp, whatsapp_visible, phone, phone_visible, email_visibility, last_login_at,
       bylaws_agreed_at,
+      restricted_at, restricted_by, restriction_reason, restricted_until,
       created_at, created_by, updated_at, updated_by, version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ) VALUES (?, ?, ?, ?, ?,?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
     id, slug,
     email, emailNormalized, emailVerifiedAt, o.email_status ?? 'ok',
@@ -204,11 +212,51 @@ export function insertMember(db: BetterSqlite3.Database, o: MemberOverrides = {}
     // NULL like a persona, which never registers; a member who registered
     // through the form carries the moment they ticked the bylaws box.
     o.bylaws_agreed_at ?? null,
+    o.restricted_at ?? null, o.restricted_by ?? null, o.restriction_reason ?? null, o.restricted_until ?? null,
     o.created_at ?? nowIso(), SYS, nowIso(), SYS,
   );
   if ((o.onboarding ?? 'complete') === 'complete') {
     completeOnboarding(db, id);
   }
+  return id;
+}
+
+/** A recorded IFPA board decision on a member, as an administrator records it.
+ *  The row alone: the restriction a suspension puts on the account is the
+ *  member row's own columns. */
+export function insertMembershipDisciplineDecision(
+  db: BetterSqlite3.Database,
+  o: {
+    member_id: string;
+    outcome?: 'suspended' | 'expelled' | 'other_sanction' | 'no_action';
+    notice_date?: string;
+    hearing_date?: string;
+    decision_date?: string;
+    suspended_until?: string | null;
+    decided_by?: string;
+    reason?: string;
+    created_by?: string;
+    notice_reasons?: string;
+    member_response?: string | null;
+  },
+): string {
+  const id = `discipline-test-${uid()}`;
+  const outcome = o.outcome ?? 'other_sanction';
+  db.prepare(`
+    INSERT INTO membership_discipline_decisions (
+      id, created_at, created_by, member_id, decided_by, outcome,
+      notice_date, hearing_date, decision_date, suspended_until, reason,
+      notice_reasons, member_response
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, nowIso(), o.created_by ?? SYS, o.member_id, o.decided_by ?? 'IFPA board', outcome,
+    o.notice_date ?? '2020-01-01', o.hearing_date ?? '2020-01-10',
+    o.decision_date ?? '2020-02-01',
+    outcome === 'suspended' ? (o.suspended_until ?? '2020-03-01') : null,
+    o.reason ?? 'Test decision',
+    o.notice_reasons ?? 'Test notice reasons',
+    o.member_response ?? null,
+  );
   return id;
 }
 

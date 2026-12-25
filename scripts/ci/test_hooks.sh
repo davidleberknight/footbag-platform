@@ -434,6 +434,43 @@ fi
 export CLAUDE_PROJECT_DIR="$saved_project_dir"
 rm -rf "$uw_dir"
 
+# A screenshot or the network log is refused, with the light tool named, unless a message
+# the human typed asked for it. Every case arrives as a subagent's call, so it also proves
+# the session's own file is the one read.
+H=guard-heavy-browser-reads.sh
+hb_dir="$(mktemp -d)"
+# expect_heavy <tool> <code> <transcript-jsonl> <deny|defer>
+expect_heavy() {
+  local out got
+  printf '%s\n' "$3" > "$hb_dir/sess.jsonl"
+  out="$(jq -cn --arg n "mcp__playwright__browser_$1" --arg c "$2" --arg t "$hb_dir/sess/subagents/agent-x.jsonl" \
+    '{tool_name:$n,tool_input:{code:$c},transcript_path:$t}' | ".claude/hooks/$H")" \
+    || { echo "[hooks] FAIL ($H): errored on: $1 / $3" >&2; fail=1; }
+  got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision')"
+  if [ "${got:-defer}" != "$4" ]; then
+    echo "[hooks] FAIL ($H): want $4, got ${got:-defer}: $1 / $3" >&2; fail=1
+  fi
+}
+expect_heavy take_screenshot '' '' deny
+expect_heavy take_screenshot '' "$(uw_claude 'take a screenshot')" deny
+expect_heavy take_screenshot '' "$(uw_human 'take a screenshot of the login page')" defer
+expect_heavy take_screenshot '' "$(uw_queued 'take a screenshot')" defer
+expect_heavy take_screenshot '' "$(uw_enqueued '/browser-qa the login page')" defer
+expect_heavy take_screenshot '' "$(uw_enqueued '<task-notification>take a screenshot</task-notification>')" deny
+expect_heavy take_screenshot '' "$(uw_human "You don't need to take screenshots")" deny
+expect_heavy take_screenshot '' "$(uw_human 'You should not have asked me to take a screenshot.')" deny
+expect_heavy take_screenshot '' "$(uw_human 'take a screenshot')"$'\n'"$(uw_human 'yes')" defer
+expect_heavy take_screenshot '' "$(uw_human 'take a screenshot')"$'\n'"$(uw_human 'no more screenshots')" deny
+expect_heavy take_screenshot '' "$(uw_human 'take a screenshot')"$'\n'"$(uw_human a)"$'\n'"$(uw_human b)"$'\n'"$(uw_human c)" deny
+expect_heavy run_code_unsafe 'await page.screenshot()' '' deny
+expect_heavy run_code_unsafe 'await page.title()' '' defer
+hb_out="$(printf '%s' '{"tool_name":"mcp__playwright__browser_run_code_unsafe","tool_input":{"filename":"walk.js"},"transcript_path":""}' | ".claude/hooks/$H")"
+[ "$(printf '%s' "$hb_out" | jq -r '.hookSpecificOutput.permissionDecision')" = deny ] \
+  || { echo "[hooks] FAIL ($H): code loaded from a file, which this hook cannot read, was not refused" >&2; fail=1; }
+expect_heavy network_requests '' '' deny
+expect_heavy network_requests '' "$(uw_human 'show me the network requests')" defer
+rm -rf "$hb_dir"
+
 H=block-git-mutations.sh
 
 # The staging/commit/push/pull mutations are hard-denied, including behind a git global
@@ -1296,6 +1333,10 @@ expect_reason "$H" 'npm test' 'run_in_background: true'
 expect_bg "$H" "legacy_data/footbag_venv/bin/python -m pytest -q legacy_data/tests/a.py > $SP/py.log 2>&1" defer
 expect_bg "$H" "npm run test:e2e -- tests/e2e/a.spec.ts > $SP/a.log 2>&1" defer
 expect_bg "$H" 'npx vitest run tests/unit/a.test.ts' defer
+expect "$H" 'sleep 60; tail -5 a.log' deny
+expect "$H" 'tail -5 a.log; sleep 2m' deny
+expect "$H" 'sleep 5; curl -s localhost:3000' defer
+expect "$H" 'grep -n "sleep 60" a.sh' defer
 expect "$H" 'grep -n pytest scripts/test-targets.sh' defer
 expect "$H" 'cat package.json | grep test:e2e' defer
 expect "$H" 'bash scripts/test-targets.sh legacy_data/tests/a.py' defer
@@ -2044,6 +2085,7 @@ expect_err2 guard-aws-reach.sh
 expect_err2 guard-interpreter-writes.sh
 expect_err2 guard-maintainer-gate.sh
 expect_err2 guard-memory-write.sh
+expect_err2 guard-heavy-browser-reads.sh
 
 # expect_memory <file-path> <transcript-jsonl> <deny|defer>: feed the memory guard a
 # write event whose transcript holds the given entries, from a throwaway file.
@@ -2409,6 +2451,8 @@ expect_bt 'not json' defer 'invalid input'
 # The reason lists each task, and adds the port check only for a dev server.
 bt_reason="$(bt_event "$bt_dev" 'Done.' | bt_run | jq -r '.reason // ""')"
 case "$bt_reason" in *3000*) : ;; *) echo "[hooks] FAIL ($B): dev-server reason lacks the port check" >&2; fail=1 ;; esac
+# Each session runs its own dev site, so the reason never sends one after another's.
+case "$bt_reason" in *"never another session's site"*) : ;; *) echo "[hooks] FAIL ($B): dev-server reason does not spare another session's site" >&2; fail=1 ;; esac
 bt_reason="$(bt_event "$bt_shell" 'Done.' | bt_run | jq -r '.reason // ""')"
 case "$bt_reason" in
   *3000*) echo "[hooks] FAIL ($B): non-dev reason names the dev ports" >&2; fail=1 ;;

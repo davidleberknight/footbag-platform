@@ -58,7 +58,7 @@ interface PersonaListRow {
   switchable: boolean;
   /**
    * For a backed persona whose login is blocked (unverified, deceased,
-   * soft-deleted), the /dev/login link that runs the real login attempt. Lets a
+   * restricted, soft-deleted), the /dev/login link that runs the real login attempt. Lets a
    * login-blocked persona be an exercisable link instead of a dead row.
    */
   loginHref?: string;
@@ -89,6 +89,8 @@ function deriveStatusBadges(spec: PersonaSpec): PersonaStatusBadge[] {
   if (spec.negative) badges.push({ text: 'refusal case', muted: false });
   if (spec.emailVerified === false) badges.push({ text: 'unverified email', muted: false });
   if (spec.isDeceased) badges.push({ text: 'deceased', muted: false });
+  if (spec.restriction === 'administrator') badges.push({ text: 'restricted', muted: false });
+  if (spec.restriction === 'board_suspension') badges.push({ text: 'suspended', muted: false });
   if (spec.deletionState === 'grace_open') badges.push({ text: 'deleted, in grace period', muted: false });
   if (spec.deletionState === 'grace_elapsed') badges.push({ text: 'deleted, grace period over', muted: false });
   if (spec.profile?.emailStatus && spec.profile.emailStatus !== 'ok') {
@@ -106,6 +108,8 @@ function deriveStatusBadges(spec: PersonaSpec): PersonaStatusBadge[] {
 function signInNote(spec: PersonaSpec): string | undefined {
   if (spec.emailVerified === false) return 'Cannot sign in: the email address is not verified.';
   if (spec.isDeceased) return 'Cannot sign in: the member is marked deceased.';
+  if (spec.restriction === 'administrator') return 'Cannot sign in: an administrator restricted the account.';
+  if (spec.restriction === 'board_suspension') return 'Cannot sign in: the member is suspended by the board.';
   if (spec.deletionState) return 'Cannot sign in: the account is deleted.';
   return undefined;
 }

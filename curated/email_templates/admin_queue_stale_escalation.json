@@ -1,7 +1,7 @@
 {
   "templateKey": "admin_queue_stale_escalation",
   "subjectTemplate": "IFPA admin work queue: {countPhrase} unclaimed for {agePhrase} or more",
-  "bodyTemplate": "These items have been open and unclaimed for {agePhrase} or more:\n\n{itemLines}\n\nPlease claim or resolve them at {queueUrl}.",
+  "bodyTemplate": "These items have been open and unclaimed for {agePhrase} or more:\n\n{itemLines}\n\nPlease claim or resolve them at {queueUrl}.\n\nYou do not need to click any link in this email. If you are worried about security, go to footbag.org, log in and choose Admin at the top of the page. Everything waiting is listed there.",
   "piiClassification": "internal",
   "isEnabled": true
 }

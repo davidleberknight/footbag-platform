@@ -690,7 +690,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
     kind:             'team_alert',
     alertTemplate:    'admin_loss_recruitment',
     brief: {
-      what: 'An administrator left the team, so fewer people now share the work.',
+      what: 'The team may have lost an administrator, so fewer people may now share the work.',
       why:  'With too few administrators, work waits longer and nobody can cover for someone who is away.',
       todo: 'Agree as a team whether to recruit a replacement, grant the role on the admin roles page if you do, then mark this reviewed.',
     },

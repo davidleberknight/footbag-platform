@@ -2772,7 +2772,7 @@ export const adminWorkQueueService = {
   } = {}): PageViewModel<WorkQueueAreasContent> {
     return runSqliteRead('admin work queue areas page', () => {
       const owners = readAreaOwners();
-      const admins = account.listAdminsForDisplay.all() as Array<{ id: string; display_name: string }>;
+      const admins = account.listAdminsForAreaOwner.all() as Array<{ id: string; display_name: string }>;
       const areaOwnerFields = WORK_QUEUE_TOPIC_KEYS.map((topic) => {
         const ownerId = owners.get(topic)?.memberId ?? null;
         return {
@@ -2929,7 +2929,7 @@ export const adminWorkQueueService = {
     owners: Partial<Record<WorkQueueTopic, string>>;
   }): { status: 'saved'; changed: number } | { status: 'unchanged' } {
     const adminIds = new Set(
-      (account.listAdminsForDisplay.all() as Array<{ id: string }>).map((a) => a.id),
+      (account.listAdminsForAreaOwner.all() as Array<{ id: string }>).map((a) => a.id),
     );
     const stored = new Map(
       (workQueueTopicOwners.listAll.all() as Array<{ topic: string; owner_member_id: string | null }>)

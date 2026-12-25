@@ -95,7 +95,7 @@ export const adminLegacyAccountService = {
     // One over the cap, so a full set of rows can be told apart from a set that
     // was truncated.
     const rows = legacyMembers.searchUnclaimedForAdmin.all(
-      query, query, escaped, escaped, lowered, lowered, lowered, limit + 1,
+      query, lowered, escaped, escaped, lowered, lowered, lowered, limit + 1,
     ) as LegacyAccountRow[];
     return {
       results: rows.slice(0, limit).map(shapeRecord),
@@ -121,7 +121,7 @@ export const adminLegacyAccountService = {
     for (const variant of nameVariants.length > 0 ? nameVariants : [lowered]) {
       const escaped = variant.replace(/[\\%_]/g, (ch) => `\\${ch}`);
       const rows = legacyMembers.searchAllForAdmin.all(
-        query, query, escaped, escaped, lowered, lowered, lowered, limit + 1,
+        query, lowered, escaped, escaped, lowered, lowered, lowered, limit + 1,
       ) as AdminLegacyAccountRow[];
       for (const row of rows) if (!seen.has(row.legacy_member_id)) seen.set(row.legacy_member_id, row);
     }

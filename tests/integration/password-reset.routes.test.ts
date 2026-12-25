@@ -7,7 +7,7 @@ import request from '../fixtures/supertestWithOrigin';
 import { hashTestPassword } from '../fixtures/hashTestPassword';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, createTestSessionJwt, insertSystemConfig, insertOutboxEmail, insertAccountToken } from '../fixtures/factories';
+import { insertMember, createTestSessionJwt, insertSystemConfig, insertOutboxEmail, insertAccountToken, insertMailingListSubscription } from '../fixtures/factories';
 import { rowPin, snapshotIds, oneRowAddedSince, theOnlyRow } from '../fixtures/rowPinning';
 
 const { dbPath } = setTestEnv('3070');
@@ -195,6 +195,33 @@ describe('POST /password/forgot', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('If an account exists');
     expect(countOutboxFor('nobody@example.com')).toBe(0);
+  });
+
+  // Defect caught: a link goes to an address the account does not hold, spelled
+  // however the visitor typed it, so a mailbox that tells the spellings apart
+  // hands somebody else's account to whoever typed it.
+  it('mails the address on file however it was typed, and the page still shows only what was typed', async () => {
+    const app = createApp();
+    const typed = MEMBER_EMAIL.toUpperCase();
+    const res = await request(app).post('/password/forgot').type('form').send({ email: ` ${typed} ` });
+    expect(res.status).toBe(200);
+    expect(countOutboxFor(MEMBER_EMAIL)).toBe(1);
+    expect(countOutboxFor(typed)).toBe(0);
+    // The stored spelling on the page would tell a stranger the account exists.
+    expect(res.text).toMatch(new RegExp(`<strong>\\s*${typed}\\s*</strong>`));
+  });
+
+  // Defect caught: a member whose mail was stopped waits for a link that never
+  // comes with nobody named to ask; or the way to ask shows only for an address
+  // that has an account, which tells a stranger so.
+  it('names who can help when no email arrives, whether or not the address has an account', async () => {
+    const app = createApp();
+    for (const email of [MEMBER_EMAIL, 'nobody-to-help@example.com']) {
+      const res = await request(app).post('/password/forgot').type('form').send({ email });
+      expect(res.text, email).toMatch(
+        /If you have an account and no email arrives, write to\s+<a href="mailto:admin@footbag\.org">admin@footbag\.org<\/a> and an\s+administrator can help you get back in\./,
+      );
+    }
   });
 
   it('rate-limits after 5 requests per email per hour', async () => {
@@ -489,6 +516,36 @@ describe('POST /password/reset', () => {
       .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
     expect(res.status).toBe(303);
     expect(read()).toBe(before);
+  });
+
+  // Defect caught: a member who opened a link mailed to the address, which
+  // proves it works, still receives none of the mailings its bounce paused; or
+  // the reset withdraws a spam report or turns on a list the member left.
+  it.each([
+    ['bounced', 'ok', 'subscribed'], ['complained', 'complained', 'bounced'],
+    ['suppressed', 'suppressed', 'bounced'], ['ok', 'ok', 'bounced'],
+  ] as const)('a reset on a %s address leaves it %s', async (before, after, pausedList) => {
+    const id = `pwreset-mark-${before}`;
+    const email = `${id}@example.com`;
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, { id, slug: id.replace(/-/g, '_'), login_email: email, email_status: before });
+    for (const [list, status] of [['newsletter', 'bounced'], ['technical-updates', 'unsubscribed'], ['all-members', 'complained']] as const) {
+      insertMailingListSubscription(db, { member_id: id, list_slug: list, status });
+    }
+    const { accountTokenService } = await import('../../src/services/accountTokenService');
+    const { rawToken } = accountTokenService.issueToken({ memberId: id, tokenType: 'password_reset', ttlHours: 1 });
+    const res = await request(createApp()).post(`/password/reset?t=${rawToken}`).type('form')
+      .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
+    expectSentToLogin(res, before);
+    expect(db.prepare('SELECT email_status FROM members WHERE id = ?').get(id)).toEqual({ email_status: after });
+    expect(Object.fromEntries((db.prepare(
+      'SELECT mailing_list_id AS list, status FROM mailing_list_subscriptions WHERE member_id = ?',
+    ).all(id) as Array<{ list: string; status: string }>).map((r) => [r.list, r.status])))
+      .toEqual({ newsletter: pausedList, 'technical-updates': 'unsubscribed', 'all-members': 'complained' });
+    expect(db.prepare(
+      "SELECT COUNT(*) AS n FROM audit_entries WHERE entity_id = ? AND action_type = 'email.address_recovered'",
+    ).get(id)).toEqual({ n: before === 'bounced' ? 1 : 0 });
+    db.close();
   });
 
   it('token is single-use: a second submit reports the first outcome, changes nothing, and signs nobody in', async () => {
@@ -985,6 +1042,32 @@ describe('POST /password/forgot — outbox failure does not leak via 500', () =>
     } finally {
       enqueueSpy.mockRestore();
     }
+  });
+
+  // Defect caught: the operator chasing a reset email that was never sent
+  // cannot tell which live link was left behind with nobody holding it.
+  it('names the link left behind when its email could not be queued', async () => {
+    const email = 'reset-orphan-link@example.com';
+    const writer = new BetterSqlite3(dbPath);
+    const id = insertMember(writer, { slug: 'reset_orphan_link', login_email: email });
+    writer.close();
+    expectLoggedError('audit: auth.password_reset_notification_failed');
+    const { getCommunicationService } = await import('../../src/services/communicationService');
+    const spy = vi.spyOn(getCommunicationService(), 'enqueue').mockImplementation(() => {
+      throw new Error('synthetic outbox failure');
+    });
+    try {
+      expect((await request(createApp()).post('/password/forgot').type('form').send({ email })).status).toBe(200);
+    } finally {
+      spy.mockRestore();
+    }
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const token = theOnlyRow<{ id: string }>(db, rowPin('account_tokens', 'member_id = ?', [id]));
+    const failure = theOnlyRow<{ metadata_json: string }>(
+      db, rowPin('audit_entries', "action_type = 'auth.password_reset_notification_failed' AND entity_id = ?", [id]),
+    );
+    db.close();
+    expect(JSON.parse(failure.metadata_json).tokenRowId).toBe(token.id);
   });
 
   // Defect caught: a request whose email never queued is taken for a repeat,

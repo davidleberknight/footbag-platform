@@ -102,6 +102,9 @@ export const FLASH_KIND = {
   // An attach on the freestyle trick edit page that found its link already in
   // place. The payload is the sentence and its tone.
   FREESTYLE_EDIT_OUTCOME: 'freestyle_edit_outcome',
+  // An administrator role claimed with the operator's one-time token, reported
+  // by the claim page after its redirect.
+  ADMIN_BOOTSTRAP_CLAIMED: 'admin_bootstrap_claimed',
   ALARM_ACKNOWLEDGED: 'alarm_acknowledged',
   // A second administrator submitting the same acknowledgment, or one submitting
   // it after the condition cleared, changed nothing and must not be told they

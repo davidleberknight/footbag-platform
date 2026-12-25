@@ -14,7 +14,10 @@
  *   terminal, and an exported accept-without-asking variable does not stand in
  *   for it, because the token may be one a first admin is about to use;
  * - the token reaches the parameter store only through the restricted request
- *   file, never on any command line, where any process reader could see it.
+ *   file, never on any command line, where any process reader could see it;
+ * - the stored value names the one member who may claim it, the reason and the
+ *   day it lasts, asked for on the terminal when the command line leaves them
+ *   out, and nothing is stored while either is missing or malformed.
  *
  * The AWS CLI is replaced through the script's named seam. The stand-in records
  * every argument vector it receives and copies the request file it is handed, so
@@ -35,6 +38,7 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv, STUB_OPERATOR_ARN } from '../fixtures/awsIdentityStub';
 import { requireToolInCI } from '../fixtures/toolAvailability';
+import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 
 const REPO_ROOT = resolve(__dirname, '..', '..');
 const SCRIPT = join(REPO_ROOT, 'scripts', 'admin-bootstrap-token.sh');
@@ -57,6 +61,17 @@ const NOT_FOUND_STDERR =
  * terminal; `--wait` keeps its exit status.
  */
 const SETSID = requireToolInCI('setsid', '--version');
+
+/** A provisioning run that names everything on the command line. */
+const REASON = 'The only administrator cannot be reached.';
+const PROVISION = ['--member', 'first_admin', '--reason', REASON, 'provision'];
+
+/** What the script stores in the parameter, read out of the request it sent. */
+interface StoredValue { token: string; member: string; reason: string; expires_at: string }
+function storedValue(r: { request: string | null }): StoredValue {
+  const request = JSON.parse(r.request as string) as { Value: string };
+  return JSON.parse(request.Value) as StoredValue;
+}
 
 let dir: string;
 
@@ -82,7 +97,13 @@ interface Run {
 
 function run(
   args: string[],
-  opts: { parameterExists?: boolean; noTerminal?: boolean; extraEnv?: Record<string, string> } = {},
+  opts: {
+    parameterExists?: boolean;
+    noTerminal?: boolean;
+    /** Run at a terminal, typing each line when asked; stdout is then all the terminal showed. */
+    typed?: string;
+    extraEnv?: Record<string, string>;
+  } = {},
 ): Run {
   const caseDir = createScratchDir('admin-bootstrap-token-case');
   const log = join(caseDir, 'calls.log');
@@ -105,7 +126,7 @@ function run(
       // stored, or not-found when a put stored nothing. Not counted as one of
       // the status reads below.
       '    if [[ " $* " == *" --with-decryption "* ]]; then',
-      '      [[ -f "$STUB_CAPTURE" ]] && { sed -n \'s/.*"Value":"\\([^"]*\\)".*/\\1/p\' "$STUB_CAPTURE"; exit 0; }',
+      '      [[ -f "$STUB_CAPTURE" ]] && { v="$(jq -r .Value "$STUB_CAPTURE")"; [[ -n "${STUB_READS_BACK_CHANGED:-}" ]] && v="${v/$STUB_READS_BACK_CHANGED/someone_else}"; printf "%s\\n" "$v"; exit 0; }',
       `      printf '%s\\n' ${JSON.stringify(NOT_FOUND_STDERR)} >&2; exit 254`,
       '    fi',
       // Any failure but not-found, in the CLI's own shape.
@@ -113,7 +134,9 @@ function run(
       // The claim spends the token: the parameter goes away on the given read.
       '    n=$(( $(cat "$STUB_READS" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_READS"',
       '    [[ -n "${STUB_SPENT_ON_READ:-}" ]] && (( n >= STUB_SPENT_ON_READ )) && rm -f "$STUB_EXISTS"',
-      '    [[ -f "$STUB_EXISTS" ]] && exit 0',
+      // The scalar a --query for the modified date prints: ISO 8601 with an
+      // offset, or whatever a case sets.
+      '    [[ -f "$STUB_EXISTS" ]] && { printf "%s\\n" "${STUB_MODIFIED-2026-11-11T09:14:02.531000-07:00}"; exit 0; }',
       // NOT_FOUND_STDERR, captured from the real CLI.
       `    printf '%s\\n' ${JSON.stringify(NOT_FOUND_STDERR)} >&2; exit 254 ;;`,
       '  "ssm put-parameter")',
@@ -147,12 +170,16 @@ function run(
   const [command, argv] = opts.noTerminal
     ? ['setsid', ['--wait', 'bash', SCRIPT, ...args]]
     : ['bash', [SCRIPT, ...args]];
-  const res = spawnSync(command as string, argv as string[], {
-    cwd: REPO_ROOT,
-    env,
-    encoding: 'utf-8',
-    ...SPAWN_GUARD,
-  });
+  const res = opts.typed !== undefined
+    ? spawnAtTerminal(['bash', SCRIPT, ...args].map((a) => `'${a}'`).join(' '), {
+        cwd: REPO_ROOT, env, typed: opts.typed,
+      })
+    : spawnSync(command as string, argv as string[], {
+        cwd: REPO_ROOT,
+        env,
+        encoding: 'utf-8',
+        ...SPAWN_GUARD,
+      });
 
   const calls = existsSync(log)
     ? readFileSync(log, 'utf-8')
@@ -228,7 +255,7 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
   it('stores the token only through the restricted request file, never on a command line', () => {
     // Any process reader on the workstation sees every argument vector, so a
     // token passed as an argument is a leaked admin credential.
-    const r = run(['--target', 'staging', '--print-to-stdout', 'provision']);
+    const r = run(['--target', 'staging', '--print-to-stdout', ...PROVISION]);
     expect(r.status, r.stderr).toBe(0);
 
     const put = r.calls.filter((c) => c[0] === 'ssm' && c[1] === 'put-parameter');
@@ -237,13 +264,14 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
     const request = JSON.parse(r.request as string) as { Name: string; Type: string; Value: string };
     expect(request.Name).toBe(PARAM);
     expect(request.Type).toBe('SecureString');
-    expect(request.Value).toMatch(/^[0-9a-f]{64}$/);
+    const stored = JSON.parse(request.Value) as StoredValue;
+    expect(stored.token).toMatch(/^[0-9a-f]{64}$/);
 
     // The handoff line carries the token that was stored, not some other value.
-    expect(r.stdout).toContain(`  ${request.Value}`);
+    expect(r.stdout).toContain(`  ${stored.token}\n`);
     for (const call of r.calls) {
       for (const arg of call) {
-        expect(arg, `token reached an argument: aws ${call.join(' ')}`).not.toContain(request.Value);
+        expect(arg, `token reached an argument: aws ${call.join(' ')}`).not.toContain(stored.token);
       }
     }
     // The request file does not outlive the run.
@@ -255,7 +283,7 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
     // Defect caught: the token was shown on the put's exit status alone, so a
     // put that stored nothing handed the first admin a token no parameter
     // holds, which can never be redeemed.
-    const r = run(['--target', 'staging', '--print-to-stdout', 'provision'], {
+    const r = run(['--target', 'staging', '--print-to-stdout', ...PROVISION], {
       extraEnv: { STUB_PUT_STORES_NOTHING: '1' },
     });
     expect(r.status).toBe(1);
@@ -275,7 +303,7 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
     expect(r.calls).toHaveLength(0);
     // The same flag with the stand-in set still provisions and prints, so the
     // refusal is keyed on the seam, not on the flag alone.
-    const ok = run(['--target', 'staging', '--print-to-stdout', 'provision']);
+    const ok = run(['--target', 'staging', '--print-to-stdout', ...PROVISION]);
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toMatch(/^ {2}[0-9a-f]{64}$/m);
   });
@@ -304,7 +332,7 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
     }
     // The suite's own stand-in, with that same CLI on PATH, still provisions
     // and prints, so the refusal is keyed on what the seam resolves to.
-    const ok = run(['--target', 'staging', '--print-to-stdout', 'provision'], { extraEnv: { PATH } });
+    const ok = run(['--target', 'staging', '--print-to-stdout', ...PROVISION], { extraEnv: { PATH } });
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toMatch(/^ {2}[0-9a-f]{64}$/m);
   });
@@ -312,7 +340,7 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
   it.each(['staging', 'production'])('encrypts the %s token under that environment\'s own key', (target) => {
     // Defect caught: the request named no key, so the token was encrypted under
     // the account's default key, outside the environment key's controls.
-    const r = run(['--target', target, '--print-to-stdout', 'provision']);
+    const r = run(['--target', target, '--print-to-stdout', ...PROVISION]);
     expect(r.status, r.stderr).toBe(0);
     const request = JSON.parse(r.request as string) as { KeyId?: string };
     expect(request.KeyId).toBe(`alias/footbag-${target}`);
@@ -359,7 +387,119 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
   });
 });
 
+describe('admin-bootstrap-token.sh binds the token to one member, a reason and a day', () => {
+  const DAY_MS = 86_400_000;
+
+  // Defect caught: a stored value the claim page cannot read, or one that
+  // outlives its day, so the member it was made for is refused, or it stays
+  // good for days. The bound on the expiry is the run's own start and end.
+  it('stores the member, the reason and an expiry 24 hours on, whatever the reason contains', () => {
+    const reason = String.raw`"Last" admin is lost \ away; $(id) isn't "back" é`;
+    const before = Date.now();
+    const r = run(['--target', 'staging', '--print-to-stdout', '--member', 'Second_Admin', '--reason', reason, 'provision']);
+    const after = Date.now();
+    expect(r.status, r.stderr).toBe(0);
+    const stored = storedValue(r);
+    expect(Object.keys(stored).sort()).toEqual(['expires_at', 'member', 'reason', 'token']);
+    expect(stored.member).toBe('second_admin');
+    expect(stored.reason).toBe(reason);
+    expect(stored.expires_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    const expires = Date.parse(stored.expires_at);
+    // The stamp is cut to the second, so it may read up to one second early.
+    expect(expires).toBeGreaterThanOrEqual(before + DAY_MS - 1000);
+    expect(expires).toBeLessThanOrEqual(after + DAY_MS);
+  });
+
+  // Defect caught: the read-back compares the token alone, so a parameter
+  // holding another member's name is confirmed and the token shown.
+  it('shows no token when the stored value reads back changed anywhere', () => {
+    const r = run(['--target', 'staging', '--print-to-stdout', ...PROVISION], {
+      extraEnv: { STUB_READS_BACK_CHANGED: 'first_admin' },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('something other than what was written');
+    expect(r.stdout).not.toMatch(/[0-9a-f]{64}/);
+  });
+
+  // Defect caught: a token stored for nobody, for a profile that cannot exist,
+  // or with no reason, which the claim page then refuses without saying why.
+  it('refuses a member or reason that is empty or malformed, before any AWS call', () => {
+    const cases: [string, string[]][] = [
+      ['an empty member', ['--member', '', '--reason', REASON]],
+      ['a profile address', ['--member', '/members/first_admin', '--reason', REASON]],
+      ['a display name', ['--member', 'First Admin', '--reason', REASON]],
+      ['an empty reason', ['--member', 'first_admin', '--reason', '']],
+      ['a blank reason', ['--member', 'first_admin', '--reason', '   ']],
+      ['a reason of two lines', ['--member', 'first_admin', '--reason', 'one\ntwo']],
+      ['a reason past the 500 characters', ['--member', 'first_admin', '--reason', 'r'.repeat(501)]],
+    ];
+    for (const [name, flags] of cases) {
+      const r = run(['--target', 'staging', '--print-to-stdout', ...flags, 'provision']);
+      expect(r.status, name).toBe(2);
+      expect(r.calls, name).toEqual([]);
+    }
+    const longest = run(['--target', 'staging', '--print-to-stdout', '--member', 'first_admin', '--reason', 'r'.repeat(500), 'provision']);
+    expect(longest.status, longest.stderr).toBe(0);
+  });
+
+  it('refuses the member and the reason on an action that stores nothing', () => {
+    expect(run(['--target', 'staging', '--member', 'first_admin', 'status']).status).toBe(2);
+    expect(run(['--target', 'staging', '--reason', REASON, 'cleanup']).status).toBe(2);
+  });
+
+  // Defect caught: the documented command, which names neither, fails, or
+  // stores a token with the answers lost.
+  it.skipIf(!HAS_PTY_DRIVER)('asks for the member and the reason on the terminal, then shows the token there', () => {
+    const r = run(['--target', 'staging', 'provision'], { typed: `first_admin\n${REASON}\n` });
+    expect(r.status, r.stdout).toBe(0);
+    const stored = storedValue(r);
+    expect(stored).toMatchObject({ member: 'first_admin', reason: REASON });
+    expect(r.stdout).toContain(stored.token);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('stores nothing when what is typed is empty or malformed', () => {
+    for (const typed of ['\n', 'First Admin\n', 'first_admin\n\n']) {
+      const r = run(['--target', 'staging', 'provision'], { typed });
+      expect(r.status, JSON.stringify(typed)).toBe(1);
+      expect(verbs(r), JSON.stringify(typed)).not.toContain('ssm put-parameter');
+    }
+  });
+
+  it.skipIf(!SETSID)('refuses to ask with no terminal, before anything is stored', () => {
+    const r = run(['--target', 'staging', '--print-to-stdout', 'provision'], { noTerminal: true });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('no terminal to ask');
+    expect(verbs(r)).not.toContain('ssm put-parameter');
+  });
+});
+
 describe('admin-bootstrap-token.sh status reads the token strictly and waits for the claim', () => {
+  // Defect caught: an operator is told the token is waiting when its day is
+  // over, or the status read decrypts and could print a live credential.
+  it('says when the token expires, without decrypting it', () => {
+    const soon = run(['--target', 'staging', 'status'], {
+      parameterExists: true, extraEnv: { STUB_MODIFIED: '2098-11-11T09:14:02.531000-07:00' },
+    });
+    expect(soon.status, soon.stderr).toBe(0);
+    expect(soon.stdout).toMatch(/^PRESENT:/m);
+    // 09:14:02 at seven hours behind is 16:14:02, a day later.
+    expect(soon.stdout).toMatch(/expires at 2098-11-12T16:14:02Z/);
+
+    const over = run(['--target', 'staging', 'status'], {
+      parameterExists: true, extraEnv: { STUB_MODIFIED: '2020-11-11T09:14:02.531000-07:00' },
+    });
+    expect(over.stdout).toMatch(/expired at 2020-11-12T16:14:02Z/);
+
+    for (const call of [...soon.calls, ...over.calls]) expect(call).not.toContain('--with-decryption');
+  });
+
+  it('says the expiry could not be read rather than inventing one', () => {
+    const r = run(['--target', 'staging', 'status'], { parameterExists: true, extraEnv: { STUB_MODIFIED: 'None' } });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/^PRESENT:/m);
+    expect(r.stdout).toContain('expiry could not be read');
+  });
+
   const NO_PAUSE = { ADMIN_BOOTSTRAP_POLL_SECS: '0' };
   const reads = (r: Run) => verbs(r).filter((v) => v === 'ssm get-parameter').length;
 

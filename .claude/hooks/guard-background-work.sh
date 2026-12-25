@@ -47,7 +47,7 @@ if [ -n "$tasks" ]; then
   if [ "$claims_done" -eq 1 ] || { [ "$ask" -eq 1 ] && ! printf '%s\n' "$msg" | grep -Eq '^[[:space:]]*([-*][[:space:]]+)?(\*\*)?Still running:'; }; then
     dev=""
     if printf '%s' "$tasks" | grep -Eiq 'run_dev\.sh|scripts/dev\.sh|npm run dev|dev server'; then
-      dev=' A dev server is among them: after stopping it, run lsof -t -i:3000 -i:4001 -i:3100 and kill any process still holding those ports, so no web server or worker outlives its task.'
+      dev=' A dev server is among them: after stopping it, run lsof on the ports it used (3000, 4001 and 3100 unless you chose others) and kill only what this session started there, never another session'"'"'s site.'
     fi
     contra=""
     [ "$claims_done" -eq 1 ] && contra='Your message says "Session done" while this work is still registered, which is not true yet. '

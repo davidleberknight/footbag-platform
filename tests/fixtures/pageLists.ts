@@ -58,6 +58,7 @@ export const REACH_ROWS = {
   checkoutSessionId: 'cs_rs_member',
   paymentId: 'pay-rs-member',
   playerAId: 'person-rs-player-a',
+  outboxEmailId: 'outbox-rs-sent',
   // A dispute over an old account another member's claim took, and a plain
   // link-help request naming an account nobody holds.
   disputeItemId: 'wq-rs-dispute',
@@ -191,6 +192,8 @@ export const REACH: readonly Reach[] = [
   { template: 'admin/event-results/confirm', viewer: 'admin', url: `/admin/events/${R.eventId}/results/entries/${R.resultEntryId}`, why: 'answers the result correction form', submit: { action: `/admin/events/${R.eventId}/results/entries/${R.resultEntryId}`, fields: { placement: '2', reason: 'Rendered style check correction preview.' } } },
   { template: 'admin/freestyle-modifier-add-confirm', viewer: 'admin', url: `/admin/freestyle/modifiers/${R.modifierSlug}/edit`, why: 'answers an ADD change on the modifier form', submit: { action: `/admin/freestyle/modifiers/${R.modifierSlug}/edit`, fields: { modifierName: 'Rendered Style Modifier', addBonus: '2', modifierType: 'body', notes: '' } } },
   { template: 'admin/tags/confirm', viewer: 'admin', url: `/admin/tags?q=${R.retirableTag}`, why: 'answers the retire form', submit: { action: '/admin/tags/retire', fields: { reason: 'Rendered style check retire preview.' } } },
+  // Opening a message is audited, so this submit writes one audit row.
+  { template: 'admin/email-log/message', viewer: 'admin', url: '/admin/email-log', why: 'answers the open-message form', submit: { action: `/admin/email-log/${R.outboxEmailId}/open` } },
   { template: 'admin/work-queue/link-help-confirm', viewer: 'admin', url: `/admin/work-queue/${R.linkHelpItemId}`, why: 'answers the link-help approve form', submit: { action: `/admin/work-queue/${R.linkHelpItemId}/link-help/approve`, choose: { key: 'account', query: R.linkHelpLegacyId, memberId: R.linkHelpLegacyId } } },
   { template: 'admin/work-queue/dispute-revert-confirm', viewer: 'admin', url: `/admin/work-queue/${R.disputeItemId}`, why: 'answers the dispute revert form', submit: { action: `/admin/work-queue/${R.disputeItemId}/link-help/dispute-revert`, fields: { disputed_record: `account:${R.disputedLegacyId}`, reason: 'Rendered style check revert preview.' } } },
   { template: 'clubs/leave-confirm', viewer: 'club-leader', url: `/members/${R.leaderSlug}`, why: 'answers the leave form', submit: { action: `/clubs/${R.leaderClubKey}/leave` }, signInPerWidth: [R.leaderSlug, R.leaderSlug] },

@@ -9,7 +9,7 @@ import type { ProfileEditInput } from '../services/memberService';
 import { NotFoundError, ValidationError, ConflictError } from '../services/serviceErrors';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
 import { handleControllerError } from '../lib/controllerErrors';
-import { parseFormBody, formText, formList, type FormParse } from '../lib/parseFormBody';
+import { parseFormBody, formText, formList, formCheckbox, type FormParse } from '../lib/parseFormBody';
 
 const CONTEXT = 'admin member controller';
 
@@ -72,9 +72,10 @@ function decisionInputFrom(f: z.output<typeof disciplineForm>) {
   };
 }
 
-// The profile correction. Its checkboxes have no hidden "0" beside them, so an
-// unticked box is absent and reads as blank, which the save stores as unticked.
-// The link inputs repeat, one label and one address per slot. The field names
+// The profile correction. An unticked box is absent and reads as blank, which
+// the save stores as unticked. The two competition boxes are read elsewhere as
+// left alone when absent, so the form pairs each with a hidden "0" that says
+// unticked. The link inputs repeat, one label and one address per slot. The field names
 // are the member's own form's, deliberately: one submission shape means one
 // assembler and one set of names for the same fields, whichever surface posted
 // them.
@@ -92,8 +93,8 @@ const profileForm = z.object({
   birthDay: formText('Date of birth: day'),
   birthMonth: formText('Date of birth: month'),
   birthYear: formText('Date of birth: year'),
-  showCompetitiveResults: formText('Show competition results'),
-  showFirstCompetitionYear: formText('Show the first competition year'),
+  showCompetitiveResults: formCheckbox('Show competition results', '0'),
+  showFirstCompetitionYear: formCheckbox('Show the first competition year', '0'),
   showGender: formText('Show gender to members'),
   gender: formText('Gender'),
   link_label: formList('Link: what it is called'),
@@ -304,18 +305,31 @@ export const adminMemberController = {
   },
 
   /** POST /admin/members/:memberId/login-email/confirm */
-  confirmLoginEmail(req: Request, res: Response, next: NextFunction): void {
+  async confirmLoginEmail(req: Request, res: Response, next: NextFunction): Promise<void> {
     const memberId = req.params['memberId'] ?? '';
     const parsed = parseFormBody(loginEmailForm, req.body);
     try {
       const f = accepted(parsed);
-      const outcome = adminMemberService.applyLoginEmailChange(
+      const outcome = await adminMemberService.applyLoginEmailChange(
         req.user!.userId, memberId, f.login_email, f.reason,
       );
       writeFlash(res, req, FLASH_KIND.MEMBER_RECORD_CORRECTED, outcome);
       res.redirect(303, `/admin/members/${memberId}`);
     } catch (err) {
       if (isHandled(err)) { renderRecordError(res, memberId, err, next, refusalOf('loginEmail', parsed)); return; }
+      handleControllerError(err, res, next, CONTEXT);
+    }
+  },
+
+  /** POST /admin/members/:memberId/reset-link */
+  async sendResetLink(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const memberId = req.params['memberId'] ?? '';
+    try {
+      const outcome = await adminMemberService.sendResetLink(req.user!.userId, memberId);
+      writeFlash(res, req, FLASH_KIND.MEMBER_RECORD_CORRECTED, outcome);
+      res.redirect(303, `/admin/members/${memberId}`);
+    } catch (err) {
+      if (isHandled(err)) { renderRecordError(res, memberId, err, next); return; }
       handleControllerError(err, res, next, CONTEXT);
     }
   },

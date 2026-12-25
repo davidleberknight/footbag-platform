@@ -5186,8 +5186,8 @@ async function linkTestClockCustomer(opts: {
 /**
  * The two payment obligations that otherwise reach a member only by email.
  *
- * Notification mail on this platform carries no clickable links, so neither
- * message could point anywhere: a member whose membership payment failed, or
+ * Ordinary member mail carries no links, so neither message could point
+ * anywhere: a member whose membership payment failed, or
  * whose donation could not be collected, had no way to find the problem on the
  * site and nothing to act on. Both are derived when the page is drawn, like
  * every other obligation, and both clear when the record behind them changes.
@@ -5195,9 +5195,10 @@ async function linkTestClockCustomer(opts: {
  * The failed purchase needs attention now, because the member tried to pay for
  * something and holds nothing, and it offers the one thing that fixes it. The
  * failed donation charge is pending, because the provider is still retrying on
- * its own schedule. Its one option opens the gift's record; a card that expired
- * or changed is updated through the link in the provider's own mail about the
- * failed charge, which the item points to.
+ * its own schedule. Its one option opens the gift's record, where a donor whose
+ * card expired or changed cancels it, which ends an overdue gift at once, and
+ * sets up a new one. It never sends them to a link in the provider's mail,
+ * because members are taught not to trust links in email.
  */
 export const paymentActionSource: MemberActionSource = {
   sourceKey: 'payment',
@@ -5225,7 +5226,7 @@ export const paymentActionSource: MemberActionSource = {
         detail:
           `The card on your ${pastDue.amountDisplay} yearly donation was declined. `
           + 'Stripe, our payment provider, will try again on its own schedule. If your card has '
-          + 'expired or changed, use the link in the email Stripe sent you about this charge to update it.',
+          + 'expired or changed, cancel this donation, which ends it at once, then set up a new one with your new card.',
         options: [navigateTo('View Your Recurring Donation', `/members/${ctx.slug}/payments`)],
       }));
     }

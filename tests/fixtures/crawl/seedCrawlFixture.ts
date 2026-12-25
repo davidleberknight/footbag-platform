@@ -339,6 +339,8 @@ export async function teardownCrawlFixture(env: CrawlEnv): Promise<void> {
   fs.rmSync(env.mediaTmp, { recursive: true, force: true });
 }
 
+const RESTRICTED_PERSONA_SLUGS = new Set(CANONICAL_PERSONAS.filter((s) => s.restriction).map((s) => s.slug));
+
 // Paths no crawl follows. Media-store files are binary uploads; the job event
 // stream never ends; logging out ends the crawling session; refreshing the
 // persona catalog re-seeds it mid-walk (a dedicated case probes it after).
@@ -350,6 +352,11 @@ export function shouldSkip(p: string): boolean {
   if (/^\/admin\/curator\/upload\/jobs\/.+\/events$/.test(p)) return true;
   if (p === '/logout') return true;
   if (p === '/dev/personas/refresh') return true;
+  // Log In on a restricted persona's card is there to be refused, with the
+  // message a restricted member sees, which the walk would report as a link its
+  // visitor cannot use. The persona sign-in suite proves that refusal.
+  const personaLogin = p.match(/^\/dev\/login\?as=([^&#]+)$/);
+  if (personaLogin && RESTRICTED_PERSONA_SLUGS.has(decodeURIComponent(personaLogin[1]))) return true;
   const trickDetail = p.match(/^\/freestyle\/tricks\/([^/?#]+)$/);
   if (trickDetail && !SEEDED_TRICK_SLUGS.has(decodeURIComponent(trickDetail[1]))) return true;
   // A work-queue item's page is the same page whatever list state its address

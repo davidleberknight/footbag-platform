@@ -171,6 +171,35 @@ describe('POST /email/unsubscribe', () => {
 
     expect(statusOf(LIST, MEMBER_ID)).toBe('complained');
   });
+
+  // Defect caught: a withdrawal pressed while a bounce holds the list is lost
+  // with nothing on the ledger, or the control starts overturning a block an
+  // administrator set or the record of a spam report.
+  it('withdraws a list a bounce paused and records it once, and moves no suppressed or complained row', async () => {
+    const setStatus = (status: string): void => {
+      const db = new BetterSqlite3(dbPath);
+      db.prepare(
+        'UPDATE mailing_list_subscriptions SET status = ? WHERE mailing_list_id = ? AND member_id = ?',
+      ).run(status, LIST, MEMBER_ID);
+      db.close();
+    };
+    const token = mintUnsubscribeToken(MEMBER_ID, { kind: 'list', slug: LIST });
+    const press = () => request(createApp()).post(`/email/unsubscribe?t=${encodeURIComponent(token)}`);
+
+    const before = unsubscribeAuditRows().length;
+    for (const held of ['suppressed', 'complained']) {
+      setStatus(held);
+      expect((await press()).status, held).toBe(200);
+      expect(statusOf(LIST, MEMBER_ID), held).toBe(held);
+    }
+    expect(unsubscribeAuditRows()).toHaveLength(before);
+
+    setStatus('bounced');
+    await press();
+    await press();
+    expect(statusOf(LIST, MEMBER_ID)).toBe('unsubscribed');
+    expect(unsubscribeAuditRows()).toHaveLength(before + 1);
+  });
 });
 
 describe('GET /email/unsubscribe — the page a client without one-click opens', () => {

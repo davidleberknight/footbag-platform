@@ -9,6 +9,7 @@
  *   - opening that link clears the bounce and turns back on exactly the lists
  *     the bounce paused; lists the member withdrew from or an administrator
  *     set aside stay as they were, and list mail then reaches the member
+ *   - a list the member left by one-click unsubscribe while bounced stays left
  *   - turning a list on while bounced does not, by itself, resume delivery
  *   - a member who reported spam resumes a list by turning it on: the address
  *     comes off the provider's list, the mark clears, and only that list
@@ -96,17 +97,18 @@ function auditCount(actionType: string, memberId: string): number {
   ).get(actionType, memberId) as { n: number }).n);
 }
 
-function verifyMailsTo(email: string): { body_text: string; bypasses_suppression: number }[] {
+/** Every mail holding a verification link to the address, whichever message carries it. */
+function verifyMailsTo(email: string): { template_key: string; body_text: string; bypasses_suppression: number }[] {
   return withDb((db) => db.prepare(
-    `SELECT body_text, bypasses_suppression FROM outbox_emails
-     WHERE recipient_email = ? AND template_key = 'account_verify'`,
-  ).all(email) as { body_text: string; bypasses_suppression: number }[]);
+    `SELECT template_key, body_text, bypasses_suppression FROM outbox_emails
+     WHERE recipient_email = ? AND template_key IN ('account_verify', 'address_recovery')`,
+  ).all(email) as { template_key: string; body_text: string; bypasses_suppression: number }[]);
 }
 
 function verifyTokenFor(email: string): string {
   const row = withDb((db) => theOnlyRow<{ body_text: string }>(
     db,
-    rowPin('outbox_emails', "recipient_email = ? AND template_key = 'account_verify'", [email]),
+    rowPin('outbox_emails', "recipient_email = ? AND template_key IN ('account_verify', 'address_recovery')", [email]),
   ));
   const match = row.body_text.match(/\/verify\?t(?:=|&#x3D;)([A-Za-z0-9_-]+)/);
   if (!match) throw new Error(`no verify link in the mail to ${email}`);
@@ -180,9 +182,57 @@ describe('a bounced member resuming mail to the same address', () => {
     expect(mails).toHaveLength(1);
     // A non-strict row would be withheld by the platform's own gate for a bounced address.
     expect(mails[0]!.bypasses_suppression).toBe(1);
+    // A long-standing member told to verify a new account would take it for a mistake or a fraud.
+    expect(mails[0]!.template_key).toBe('address_recovery');
     expect(auditCount('email.recovery_requested', m.id)).toBe(1);
     // Asking is not proof: the mark stays until the link is opened.
     expect(emailStatusOf(m.id)).toBe('bounced');
+  });
+
+  // Defect caught: a link that signs a person in is mailed to a mailbox the
+  // account has just moved away from, and still works there.
+  it('sends nothing to the old mailbox when the address is replaced while the provider answers', async () => {
+    const { identityAccessService } = await import('../../src/services/identityAccessService');
+    const m = seedMember('bounced', { newsletter: 'bounced' });
+    const admin = withDb((db) => insertMember(db, {
+      id: `rec_admin_${m.id}`, slug: `rec_admin_${m.id}`, login_email: `rec-admin-${m.id}@example.com`, is_admin: 1,
+    }));
+    vi.spyOn(stub(), 'liftSuppression').mockImplementationOnce(async () => {
+      await identityAccessService.replaceLoginEmail(admin, m.id, `moved-${m.email}`, 'The member lost the old mailbox.');
+    });
+
+    expect((await recover(m)).status).toBe(303);
+
+    expect(verifyMailsTo(m.email)).toEqual([]);
+    expect(auditCount('email.recovery_requested', m.id)).toBe(0);
+  });
+
+  // Defect caught: a closed account is mailed a link offering to resume its mail.
+  it('sends nothing for an account deleted while the provider answers', async () => {
+    const { identityAccessService } = await import('../../src/services/identityAccessService');
+    const m = seedMember('bounced');
+    vi.spyOn(stub(), 'liftSuppression').mockImplementationOnce(async () => {
+      withDb((db) => db.prepare('UPDATE members SET deleted_at = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', m.id));
+    });
+
+    await expect(identityAccessService.requestAddressRecovery(m.id)).rejects.toThrow('Member not found.');
+
+    expect(verifyMailsTo(m.email)).toEqual([]);
+    expect(auditCount('email.recovery_requested', m.id)).toBe(0);
+  });
+
+  // Defect caught: a double press mails two links and records the request twice.
+  it('mails one link when the button is pressed twice at once', async () => {
+    const m = seedMember('bounced', { newsletter: 'bounced' });
+
+    const both = await Promise.all([recover(m), recover(m)]);
+
+    for (const res of both) {
+      expect(res.status).toBe(303);
+      expect(flashValueOf(res)).toBe('email_preference_result:recovery_sent');
+    }
+    expect(verifyMailsTo(m.email)).toHaveLength(1);
+    expect(auditCount('email.recovery_requested', m.id)).toBe(1);
   });
 
   it('opening the link clears the bounce and restores only the lists the bounce paused', async () => {
@@ -209,6 +259,61 @@ describe('a bounced member resuming mail to the same address', () => {
     expect(listStatusOf(m.id, 'all-members')).toBe('complained');
     expect(auditCount('email.address_recovered', m.id)).toBe(1);
     expect(listSendReaches('newsletter', m.email)).toBe(true);
+  });
+
+  // Defect caught: the member opens the link and lands in a first-time sign-up
+  // wizard that says nothing about their mail, so they cannot tell it worked.
+  it('opening the link signs the member in on their email preferences, saying their mail is back', async () => {
+    const m = seedMember('bounced', { newsletter: 'bounced' });
+    await recover(m);
+
+    const res = await request(createApp()).get(`/verify?t=${verifyTokenFor(m.email)}`);
+
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`/members/${m.slug}/email-preferences`);
+    expect(flashValueOf(res)).toBe('email_preference_result:address_recovered');
+    const cookies = (res.get('Set-Cookie') ?? []).map((c) => c.split(';')[0]).join('; ');
+    expect(cookies).toContain('__Host-footbag_session=');
+    const page = await request(createApp()).get(res.headers.location!).set('Cookie', cookies);
+    expect(page.status).toBe(200);
+    expect(page.text).toMatch(
+      /class="form-success-banner"[^>]*>\s*Your address works again\. Any mailings the bounce paused are back on\.\s*</,
+    );
+  });
+
+  // Defect caught: someone who pressed Unsubscribe on a message is told they are
+  // off the list, then confirming their address puts them back on it.
+  it('a list left by one-click unsubscribe while bounced stays left after recovery, and the others resume', async () => {
+    const m = seedMember('ok', { newsletter: 'subscribed', 'event-notifications': 'subscribed' });
+    const { sesFeedbackService } = await import('../../src/services/sesFeedbackService');
+    const { mintUnsubscribeToken } = await import('../../src/lib/unsubscribeToken');
+    sesFeedbackService.processSnsMessage(JSON.stringify({
+      Type: 'Notification',
+      TopicArn: 'arn:aws:sns:us-east-1:000:t',
+      Message: JSON.stringify({
+        notificationType: 'Bounce',
+        bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: m.email }] },
+      }),
+    }));
+    expect(emailStatusOf(m.id)).toBe('bounced');
+    expect(listStatusOf(m.id, 'newsletter')).toBe('bounced');
+
+    const token = mintUnsubscribeToken(m.id, { kind: 'list', slug: 'newsletter' });
+    const left = await request(createApp()).post(`/email/unsubscribe?t=${encodeURIComponent(token)}`);
+    expect(left.status).toBe(200);
+    expect(listStatusOf(m.id, 'newsletter')).toBe('unsubscribed');
+    // The bounce itself stays on the address until the member proves it works.
+    expect(emailStatusOf(m.id)).toBe('bounced');
+
+    await recover(m);
+    const res = await request(createApp()).get(`/verify?t=${verifyTokenFor(m.email)}`);
+
+    expect(res.status).toBe(303);
+    expect(emailStatusOf(m.id)).toBe('ok');
+    expect(listStatusOf(m.id, 'newsletter')).toBe('unsubscribed');
+    expect(listSendReaches('newsletter', m.email)).toBe(false);
+    expect(listStatusOf(m.id, 'event-notifications')).toBe('subscribed');
+    expect(listSendReaches('event-notifications', m.email)).toBe(true);
   });
 
   it('turning a list on while bounced does not by itself resume delivery', async () => {
@@ -296,6 +401,8 @@ describe('a bounced member resuming mail to the same address', () => {
     const res = await request(createApp()).get(`/verify?t=${rawToken}`);
 
     expect(res.status).toBe(303);
+    // Still to finish joining, so they go on to the wizard, never to a member's screen.
+    expect(res.headers.location).toBe('/register/wizard/personal_details');
     expect(emailStatusOf(registrant.id)).toBe('ok');
     expect(auditCount('email.address_recovered', registrant.id)).toBe(0);
   });
@@ -319,6 +426,49 @@ describe('a member who reported spam turning a list back on', () => {
     expect(listSendReaches('newsletter', m.email)).toBe(true);
     expect(listSendReaches('event-notifications', m.email)).toBe(false);
   });
+
+  // Defect caught: the reminders are on for a member who never chose, so one who
+  // reported spam reads that they are receiving them, and turning on any other
+  // list starts them again unasked.
+  it('reminders the member never chose read as paused, and wait for their own choice', async () => {
+    const m = seedMember('complained', { newsletter: 'complained' });
+    const reminders = 'active-player-reminders';
+    const cardControl = async () => {
+      const page = await request(createApp())
+        .get(`/members/${m.slug}/email-preferences`).set('Cookie', cookieFor(m));
+      expect(page.status).toBe(200);
+      return new RegExp(`name="slug" value="${reminders}" />\\s*<input type="hidden" name="subscribe" value="([01])"`)
+        .exec(page.text)?.[1];
+    };
+    expect(await cardControl()).toBe('1');
+
+    await turnOn(m, 'newsletter');
+
+    expect(emailStatusOf(m.id)).toBe('ok');
+    expect(listStatusOf(m.id, reminders)).toBe('complained');
+    expect(await cardControl()).toBe('1');
+
+    await turnOn(m, reminders);
+    expect(listStatusOf(m.id, reminders)).toBe('subscribed');
+    expect(await cardControl()).toBe('0');
+  });
+
+  // Defect caught: a member who had already chosen about the reminders, or whose
+  // spam report paused them, meets an error page when turning another list on
+  // and can never resume any mail, or loses the choice they had made.
+  it.each(['unsubscribed', 'complained'] as const)(
+    'reminders already on file as %s keep that state when another list is turned on',
+    async (held) => {
+      const m = seedMember('complained', { newsletter: 'complained', 'active-player-reminders': held });
+
+      const res = await turnOn(m, 'newsletter');
+
+      expect(res.status).toBe(303);
+      expect(emailStatusOf(m.id)).toBe('ok');
+      expect(listStatusOf(m.id, 'newsletter')).toBe('subscribed');
+      expect(listStatusOf(m.id, 'active-player-reminders')).toBe(held);
+    },
+  );
 
   it('withdrawing a report reads as a change even where the list row already read as on', async () => {
     const m = seedMember('complained', { newsletter: 'subscribed' });

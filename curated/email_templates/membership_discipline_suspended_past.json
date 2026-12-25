@@ -1,0 +1,7 @@
+{
+  "templateKey": "membership_discipline_suspended_past",
+  "subjectTemplate": "A decision on your IFPA membership",
+  "bodyTemplate": "Hi {memberName},\n\nThe IFPA board suspended your membership until {untilDate}. The reason given: {note}\n\n{liftedSentence}Under the IFPA bylaws, any challenge to this decision must be brought within one year.",
+  "piiClassification": "restricted",
+  "isEnabled": true
+}

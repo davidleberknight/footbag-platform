@@ -18,6 +18,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { isoDaysFromNow } from '../fixtures/clock';
+import { flashValueOf } from '../fixtures/flashCookie';
 import {
   createMemberAtTier,
   completeOnboarding,
@@ -281,5 +282,60 @@ describe('an administrator deciding it', () => {
     expect(one<{ status: string }>('SELECT status FROM event_results_exceptions WHERE event_id = ?', ev.id).status).toBe('requested');
     // The positive control: an administrator who does not organize it may.
     expect((await post(admin, `/admin/work-queue/${itemId}/results-exception/grant`, {}, true)).status).toBe(303);
+  });
+});
+
+describe('what the administrator is told about the organizers\' email', () => {
+  const setMailbox = (memberId: string, status: 'ok' | 'bounced') =>
+    withDb((db) => db.prepare('UPDATE members SET email_status = ? WHERE id = ?').run(status, memberId));
+  const decisions: Array<[string, string, Record<string, string>]> = [
+    ['grant', 'event_results_exception_granted', {}],
+    ['decline', 'event_results_exception_declined', { reason: 'Upload what you have.' }],
+  ];
+
+  async function requested(organizers: string[]) {
+    const ev = seedEvent({ organizers });
+    expect((await post(organizers[0], `${ev.base}/results/exception`, { discipline_id: ev.doubles, reason: 'Nobody entered.' })).status).toBe(303);
+    return { ev, itemId: queueItemFor(ev.id) };
+  }
+
+  // Defect caught: the administrator is told the organizers were emailed when
+  // the only organizer's address bounces and nothing was queued; or the repeat
+  // answers from the address as it is now, not from what the first submit left.
+  it.each(decisions)('claims no email when the only organizer cannot receive one: %s, and its repeat', async (action, template, body) => {
+    const solo = makeMember(`rx-bounced-${action}`);
+    setMailbox(solo, 'bounced');
+    const { itemId } = await requested([solo]);
+    const path = `/admin/work-queue/${itemId}/results-exception/${action}`;
+    const first = await post(admin, path, body, true);
+    expect(first.status).toBe(303);
+    expect(mails(template, solo)).toBe(0);
+    expect(flashValueOf(first)).toBe('work_queue_resolved:quiet');
+
+    setMailbox(solo, 'ok');
+    expect(flashValueOf(await post(admin, path, body, true))).toBe('work_queue_resolved:quiet');
+    expect(mails(template, solo)).toBe(0);
+  });
+
+  // Defect caught: one organizer's bounced address hides the email another
+  // did get; or a repeat reads a later decision on another division of the
+  // same event, which reached nobody, in place of its own.
+  it.each(decisions)('reports the email when one of two organizers was sent it: %s, and its repeat', async (action, template, body) => {
+    const reached = makeMember(`rx-a-reached-${action}`);
+    const bounced = makeMember(`rx-z-bounced-${action}`);
+    setMailbox(bounced, 'bounced');
+    const { ev, itemId } = await requested([reached, bounced]);
+    const path = `/admin/work-queue/${itemId}/results-exception/${action}`;
+    expect(flashValueOf(await post(admin, path, body, true))).toBe('work_queue_resolved:notified');
+    expect([mails(template, reached), mails(template, bounced)]).toEqual([1, 0]);
+
+    const mixed = withDb((db) => insertDiscipline(db, ev.id, { name: `Mixed Doubles ${seq}`, sort_order: 3 }));
+    expect((await post(reached, `${ev.base}/results/exception`, { discipline_id: mixed, reason: 'Nobody entered.' })).status).toBe(303);
+    setMailbox(reached, 'bounced');
+    const later = await post(admin, `/admin/work-queue/${queueItemFor(ev.id)}/results-exception/${action}`, body, true);
+    expect(flashValueOf(later)).toBe('work_queue_resolved:quiet');
+
+    expect(flashValueOf(await post(admin, path, body, true))).toBe('work_queue_resolved:notified');
+    expect([mails(template, reached), mails(template, bounced)]).toEqual([1, 0]);
   });
 });

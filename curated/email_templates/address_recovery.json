@@ -1,0 +1,7 @@
+{
+  "templateKey": "address_recovery",
+  "subjectTemplate": "Confirm your address to resume IFPA Footbag mail",
+  "bodyTemplate": "You asked us to resume mail to this address.\n\nOpen the link below to confirm that it works. The link expires in {ttlPhrase}.\n\n{verifyUrl}\n\nIf you did not ask for this, you can ignore this message.",
+  "piiClassification": "restricted",
+  "isEnabled": true
+}

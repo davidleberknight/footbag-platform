@@ -52,7 +52,7 @@
     {{#if content.canAdjust}}
     <details class="admin-action-disclosure"{{#if content.adjustOpen}} open{{/if}}>
       <summary>Change One Member's Subscription</summary>
-      <p class="text-muted fs-sm">For the exceptional case, most often releasing an address the mail provider marked bounced once the member has fixed it. A member's own choices are theirs to make on their subscription screen. The reason is required and the change is recorded against you.</p>
+      <p class="text-muted fs-sm">For the exceptional case. A member's own choices are theirs to make on their Email Preferences page, and so is resuming mail that bounced or that they reported as spam. The reason is required and the change is recorded against you.</p>
       <form method="POST" action="{{content.adjustAction}}" id="{{content.adjustFormId}}" class="form-block">
         {{> member-picker content.adjustPicker}}
         <div class="form-field">
@@ -83,7 +83,7 @@
       </form>
     </details>
     {{else}}
-    <p class="text-muted fs-sm">This list is archived. Its subscriptions and its history are kept, and nothing further is sent to it.</p>
+    <p class="text-muted fs-sm">{{content.cannotArchiveReason}}</p>
     {{/if}}
   </section>
 

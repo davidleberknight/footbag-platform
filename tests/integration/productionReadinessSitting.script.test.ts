@@ -3839,6 +3839,36 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
     expect(out).toMatch(/^ {2}s09g +once +scripts\/verify-data-rights\.sh --target staging$/m);
   });
 
+  // Defect caught: the release goes out with the one way back from losing every
+  // administrator never walked, because no sitting step asks for it.
+  it('walks the administrator recovery on staging and reads that its token is gone', () => {
+    const out = dryArgs('--group', 'proofs').stdout;
+    expect(out).toMatch(/^ {2}s09h +read\+act +scripts\/admin-bootstrap-token\.sh --target staging status$/m);
+    expect(out).toMatch(/^ +act +Administrator recovery rehearsal .*"Staging rehearsal of the recovery"/m);
+  });
+
+  // Defect caught: the operator mints the token first and tells the person to
+  // finish the wizard afterwards, while the claim refuses anyone mid-wizard.
+  it('has the first administrator finish the wizard before the token is minted', () => {
+    const plan = (pass: string) => spawnSync('bash', [SCRIPT, '--target', 'production', '--pass', pass, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
+    const p4 = plan('4');
+    const at = (text: string, needle: RegExp) => {
+      const i = text.search(needle);
+      expect(i, String(needle)).toBeGreaterThan(-1);
+      return i;
+    };
+    const wizard = at(p4, /finish the sign-up wizard/);
+    const minted = at(p4, /^ {2}p5-2a +once +scripts\/admin-bootstrap-token\.sh .*provision$/m);
+    expect(wizard).toBeLessThan(minted);
+    expect(at(p4, /^ {2}p5-2 +read\+act .*scripts\/host-diagnostics\.sh --target production onboarding --since /m)).toBeLessThan(minted);
+    // Pass 3 reads the administrator pass 1 made: that account already holds the
+    // person's record, so a second registration could never claim it.
+    const p3 = plan('3');
+    at(p3, /sign in as the administrator from pass 1/);
+    expect(p3).not.toMatch(/bootstrap-claim|admin-bootstrap-token\.sh/);
+    for (const out of [p3, p4]) expect(out).not.toMatch(/having claimed at/);
+  });
+
   const dryArgs = (...args: string[]) => spawnSync('bash', [SCRIPT, '--target', 'staging', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
   const ids = (out: string) => [...out.matchAll(/^ {2}(s\d+[a-z]?\d*) /gm)].map((m) => m[1]);
   // The drills sitting, written out by hand: every step that takes staging

@@ -51,7 +51,6 @@
       "Bash(bash scripts/test-targets.sh*)",
       "Bash(bash .claude/bin/aws-read.sh:*)",
       "Bash(npm run test:e2e -- tests/e2e/*.spec.ts*)",
-      "Bash(bash scripts/e2e/reclaim-e2e-ports.sh)",
       "Bash(gh issue edit -R \"$FOOTBAG_PRIVATE_REPO\":*)",
       "Bash(gh issue comment -R \"$FOOTBAG_PRIVATE_REPO\":*)",
       "Bash(gh issue close -R \"$FOOTBAG_PRIVATE_REPO\":*)",
@@ -84,6 +83,7 @@
       "mcp__playwright__browser_navigate",
       "mcp__playwright__browser_navigate_back",
       "mcp__playwright__browser_snapshot",
+      "mcp__playwright__browser_find",
       "mcp__playwright__browser_click",
       "mcp__playwright__browser_hover",
       "mcp__playwright__browser_type",
@@ -400,6 +400,16 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-ui-wording.sh",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__playwright__browser_take_screenshot|mcp__playwright__browser_run_code_unsafe|mcp__playwright__browser_network_requests",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-heavy-browser-reads.sh",
             "onFailure": "block"
           }
         ]

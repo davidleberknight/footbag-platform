@@ -530,7 +530,7 @@ describe('removeGovernanceTier3', () => {
     const [removedAudit] = auditRowsFor(id, 'tier.governance_removed');
     const notice = outboxFor(id).find((m) => m.idempotency_key === `tier_change_notice:${removedAudit.id}:${id}`);
     expect(notice?.body_text).toBe(renderSidecarTemplate('tier_change_notice', {
-      tierLabel: 'Tier 2 (IFPA Organizer Member)', reasonText: '',
+      tierLabel: 'Tier 2 IFPA Organizer Member', reasonText: '',
     }).bodyText);
   });
 });
@@ -591,12 +591,12 @@ describe('board standing tells the member their tier changed', () => {
     const byKey = new Map(outboxFor(id).map((m) => [m.idempotency_key, m]));
     expect(byKey.get(`tier_change_notice:${setAudit.id}:${id}`)?.body_text).toBe(
       renderSidecarTemplate('tier_change_notice', {
-        tierLabel: 'Tier 3 (IFPA Director)', reasonText: 'Elected to the board.',
+        tierLabel: 'Tier 3 IFPA Director', reasonText: 'Elected to the board.',
       }).bodyText,
     );
     expect(byKey.get(`tier_change_notice:${removedAudit.id}:${id}`)?.body_text).toBe(
       renderSidecarTemplate('tier_change_notice', {
-        tierLabel: 'Tier 2 (IFPA Organizer Member)', reasonText: 'Term ended.',
+        tierLabel: 'Tier 2 IFPA Organizer Member', reasonText: 'Term ended.',
       }).bodyText,
     );
   });
@@ -810,6 +810,97 @@ describe('applyLegacyClaimBoardGrantInTx', () => {
     expect(mts.getTierStatus(id).tier_status).toBe('tier3');
     expect(boardFlag(id)).toBe(1);
   });
+
+  // Defect caught: a board seat that began and ended over a claimed Tier 2
+  // writes that Tier 2 back as the seat's own, so undoing the claim leaves the
+  // wrong member with a lifetime membership nobody gave them.
+  it('reverting a claim after the board seat ended takes the claimed Tier 2 too', () => {
+    const id = freshMember();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...NO_STANDING, hasHof: true }, {});
+    mts.setGovernanceTier3(ADMIN_ID, id, 'Elected to the board.');
+    mts.removeGovernanceTier3(ADMIN_ID, id, 'Term ended.');
+    expect(mts.getTierStatus(id).tier_status).toBe('tier2');
+
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
+    // A director from Tier 0 always leaves the board at Tier 1.
+    expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier1', underlying_tier_status: null });
+  });
+
+  it('reverting a claim after the claim\'s own board seat ended leaves nothing of either', () => {
+    // Defect caught: ending the seat a wrong claim conferred makes its Tier 1
+    // floor the member's own, which undoing the claim can no longer remove.
+    const id = freshMember();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, NO_STANDING, {});
+    mts.applyLegacyClaimBoardGrantInTx({ type: 'member', id }, id, {});
+    mts.removeGovernanceTier3(ADMIN_ID, id, 'Term ended.');
+
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
+    expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier0', underlying_tier_status: null });
+  });
+
+  it('reverting a claim after the board seat ended keeps a Tier 2 the member bought', () => {
+    // Defect caught: undoing the claim also takes a membership the member paid
+    // for before it, or before the board seat the claim was made under.
+    const before = freshMember();
+    mts.applyPurchaseGrant(before, before, freshPayment(before, 'tier2'), 'tier2');
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id: before }, before, { ...NO_STANDING, hasHof: true }, {});
+    mts.setGovernanceTier3(ADMIN_ID, before, 'Elected to the board.');
+    mts.removeGovernanceTier3(ADMIN_ID, before, 'Term ended.');
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id: before }, before, {});
+    expect(mts.getTierStatus(before).tier_status).toBe('tier2');
+
+    const seated = freshMember();
+    mts.applyPurchaseGrant(seated, seated, freshPayment(seated, 'tier1'), 'tier1');
+    mts.setGovernanceTier3(ADMIN_ID, seated, 'Elected to the board.');
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id: seated }, seated, { ...NO_STANDING, hasHof: true }, {});
+    mts.removeGovernanceTier3(ADMIN_ID, seated, 'Term ended.');
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id: seated }, seated, {});
+    expect(mts.getTierStatus(seated).tier_status).toBe('tier1');
+  });
+
+  it('reverting a claim that seated the member keeps the Tier 2 of an honor granted while seated', () => {
+    // Defect caught: an honor granted under the claim's own seat is dropped with
+    // that seat, so an inductee loses the lifetime membership the honor carries.
+    const id = freshMember();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, NO_STANDING, {});
+    mts.applyLegacyClaimBoardGrantInTx({ type: 'member', id }, id, {});
+    mts.applyHonorGrant(ADMIN_ID, id, 'hof', 2020);
+
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
+    expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier2', underlying_tier_status: null });
+    expect(boardFlag(id)).toBe(0);
+  });
+
+  it('taking an honor back over a claimed Tier 2 does not make that Tier 2 the member\'s own', () => {
+    // Defect caught: the row that takes an honor back repeats the tier of the
+    // moment, so undoing the claim leaves its Tier 2 standing in place of the
+    // tier an administrator set.
+    const id = freshMember();
+    mts.applyHonorGrant(ADMIN_ID, id, 'hof', 2020);
+    mts.adminOverride(ADMIN_ID, id, 'tier1', 'Set to the tier the member paid for.');
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...NO_STANDING, everPaidTier2: true }, {});
+    mts.removeHonorGrant(ADMIN_ID, id, 'hof', 'Granted to the wrong person.');
+    expect(mts.getTierStatus(id).tier_status).toBe('tier2');
+
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
+    expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier1', underlying_tier_status: null });
+  });
+
+  it('reverting a claim while an administrator\'s board seat stands drops the claimed Tier 2 under it', () => {
+    // Defect caught: the seat outlives the claim but still reverts to the
+    // claimed Tier 2 when it ends.
+    const id = freshMember();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...NO_STANDING, hasHof: true }, {});
+    mts.setGovernanceTier3(ADMIN_ID, id, 'Elected to the board.');
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
+    expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier3', underlying_tier_status: 'tier1' });
+    // Defect caught: the audit row reads "Tier 3 to Tier 3" and says nothing of
+    // the underlying tier the undo actually took back.
+    const [audit] = auditFor(id, 'tier.auto_link_revert');
+    expect(JSON.parse(audit.metadata_json ?? '{}')).toMatchObject({
+      from: 'tier3', to: 'tier3', from_underlying: 'tier2', to_underlying: 'tier1',
+    });
+  });
 });
 
 describe('the audit trail of a claim’s tier and of its revert', () => {
@@ -839,6 +930,24 @@ describe('the audit trail of a claim’s tier and of its revert', () => {
         { action_type: 'tier.legacy_claim_grant', actor_type: by.type, actor_member_id: by.id },
       ]);
     }
+  });
+
+  // Defect caught: the audit log reports a tier taken back from a member whose
+  // standing the revert never moved.
+  it('holds no revert for one that moved neither tier, underlying tier nor board standing', () => {
+    const plain = freshMember();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id: plain }, plain, { ...HOF, hasHof: false }, {});
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id: plain }, plain, {});
+    expect(tierAudits(plain)).toEqual([]);
+    expect(tierGrants(plain).map((r) => r.reason_code))
+      .toEqual(['legacy.claim_tier_grant', 'legacy.auto_link_reported_incorrect']);
+
+    // A change under a standing board seat moves only the underlying tier.
+    const seated = freshMember();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id: seated }, seated, HOF, {});
+    mts.setGovernanceTier3(ADMIN_ID, seated, 'Elected to the board.');
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id: seated }, seated, {});
+    expect(tierAudits(seated).map((a) => a.action_type)).toContain('tier.auto_link_revert');
   });
 
   // Defect caught: the audit log reports a tier grant to a member whose claim
@@ -1011,7 +1120,7 @@ describe('adminOverride', () => {
     mts.adminOverride(ADMIN_ID, id, 'tier2', 'complimentary access');
 
     const expected = renderSidecarTemplate('tier_change_notice', {
-      tierLabel: 'Tier 2 (IFPA Organizer Member)',
+      tierLabel: 'Tier 2 IFPA Organizer Member',
       reasonText: 'complimentary access',
     });
     const mail = outboxFor(id);

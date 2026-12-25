@@ -11,6 +11,7 @@
  * The historical-records lookup matches nicknames the same way.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import BetterSqlite3 from 'better-sqlite3';
 import request from 'supertest';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
@@ -127,5 +128,32 @@ describe('the member find across every kind of person record', () => {
     expect(groupOf(await find('rowan@old.example'), 'old-accounts')).toContain('Rowan Quillfeather');
     expect(groupOf(await find(OLD_UNCLAIMED), 'old-accounts')).toContain('Rowan Quillfeather');
     expect(groupOf(await find('@old.example'), 'old-accounts')).not.toContain('Rowan Quillfeather');
+  });
+
+  // Defect caught: a name or username stored with an accented capital is missed
+  // by the same word typed in lower case, so the record looks absent.
+  it('finds a stored accented capital typed in lower case, by record name, old-account name and username', async () => {
+    const db = new BetterSqlite3(dbPath);
+    insertHistoricalPerson(db, { person_id: 'fe-person-accent', person_name: 'Östen Åberg', country: 'Sweden' });
+    insertLegacyMember(db, { legacy_member_id: 'fe-legacy-accent', legacy_user_id: 'ÉCLAIR', real_name: 'Élodie Çelik' });
+    db.close();
+    expect(groupOf(await find('östen åberg'), 'historical-records')).toContain('fe-person-accent');
+    expect(await find('östen', '/admin/historical-records')).toContain('fe-person-accent');
+    for (const typed of ['élodie', 'çelik', 'éclair']) {
+      expect(groupOf(await find(typed), 'old-accounts'), typed).toContain('ÉCLAIR');
+    }
+  });
+
+  // Defect caught: an administrator pastes a member's profile address, as the
+  // browser shows it, and the find answers that nobody matches.
+  it('finds a member by the pasted address of their profile, in full or as a path', async () => {
+    for (const pasted of [
+      'https://footbag.org/members/morgan_quillfeather', 'http://localhost:3000/members/Morgan_Quillfeather/',
+      '/members/morgan_quillfeather?from=club', 'footbag.org/members/morgan_quillfeather/edit',
+    ]) {
+      const members = groupOf(await find(pasted), 'member-accounts');
+      expect(members, pasted).toContain(`/admin/members/${HOLDER_ID}`);
+      expect(members, pasted).not.toContain(`/admin/members/${ADMIN_ID}`);
+    }
   });
 });

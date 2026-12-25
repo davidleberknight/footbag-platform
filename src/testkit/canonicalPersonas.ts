@@ -386,6 +386,28 @@ export const CANONICAL_PERSONAS: PersonaSpec[] = [
     stories: ['A_Record_Membership_Discipline', 'A_Restrict_Member_Account', 'V_Register_Account', 'M_Login'],
     coverageNotes: ['plain Tier 1 member with no decisions', 'target for restriction, suspension and expulsion, each done by the tester'],
   },
+  {
+    slug: 'restricted_by_admin',
+    displayName: 'Burt Strict',
+    tier: 'tier1',
+    dimension: 'Discipline',
+    purpose: 'Restricted by an administrator, with no end date: cannot sign in until an administrator lifts it.',
+    testingUsage: 'Log In from this card is refused, and the message says the account is restricted. As admin_t2, open this persona\'s record under /admin/members: it shows the restriction and its reason, and offers to lift it. Lift it with a reason: Log In then works, and /dev/outbox shows the notice. Refresh the personas to restrict it again.',
+    restriction: 'administrator',
+    stories: ['A_Restrict_Member_Account', 'M_Login'],
+    coverageNotes: ['restricted by an administrator, no end date', 'login refused with the restriction message', 'an administrator can lift it'],
+  },
+  {
+    slug: 'suspended_by_board',
+    displayName: 'Sus Pendleton',
+    tier: 'tier1',
+    dimension: 'Discipline',
+    purpose: 'Under a board suspension that is still running: cannot sign in, and no administrator can lift it before its end date.',
+    testingUsage: 'Log In from this card is refused, and the message says the account is restricted. As admin_t2, open this persona\'s record under /admin/members: it shows the board\'s decision and the date the suspension ends, and offers no way to lift it.',
+    restriction: 'board_suspension',
+    stories: ['A_Record_Membership_Discipline', 'M_Login'],
+    coverageNotes: ['board suspension still running, with its decision on file', 'login refused with the restriction message', 'an administrator cannot lift it'],
+  },
 
   // ── Onboarding wizard─────────────────────────────────────────────────────
   {

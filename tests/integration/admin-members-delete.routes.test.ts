@@ -21,10 +21,15 @@ import {
   insertEvent,
   insertRegistration,
   insertRecurringDonationSubscription,
+  insertErasureLog,
+  insertFreeformTag,
+  insertTagStat,
+  attachMediaTag,
   completeOnboarding,
   createTestSessionJwt,
 } from '../fixtures/factories';
-import { flashValueOf } from '../fixtures/flashCookie';
+import { isoDaysFromNow } from '../fixtures/clock';
+import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 
 const { dbPath } = setTestEnv('4741');
 process.env.PAYMENT_ADAPTER = 'stub';
@@ -187,6 +192,32 @@ describe('the deletion', () => {
     expect(mailTo(id)).toHaveLength(0);
   });
 
+  // Defect caught: an administrator is told a member was emailed when nothing
+  // was sent, so nobody tells the member or their family another way.
+  it('says the member is not emailed, before and after, when no email can reach them', async () => {
+    const bounced = seedMember();
+    withDb((db) => db.prepare("UPDATE members SET email_status = 'bounced' WHERE id = ?").run(bounced));
+    const page = async (id: string, cookie = '') => (await request(createApp())
+      .get(`/admin/members/${id}`).set('Cookie', [adminCookie(), cookie].filter(Boolean).join('; '))).text;
+    const deletionTextOf = (html: string) => /<summary>Delete the Account<\/summary>([\s\S]*?)<form/.exec(html)![1];
+
+    for (const [id, emailed] of [[seedMember({ isDeceased: 1 }), false], [bounced, false], [seedMember(), true]] as const) {
+      const record = await page(id);
+      const texts = [deletionTextOf(record), (await preview(id)).text];
+      for (const text of texts) {
+        expect(text.includes('The member is not emailed.'), id).toBe(!emailed);
+        expect(/member is emailed/.test(text), id).toBe(emailed);
+      }
+      expect(/Deleting an account is permanent[^<]*emailed your reason/.test(record), id).toBe(emailed);
+
+      const done = await confirm(id);
+      const shown = await page(id, flashCookieOf(done));
+      expect(shown.includes('has been emailed your reason'), id).toBe(emailed);
+      expect(shown.includes('The member was not emailed.'), id).toBe(!emailed);
+      expect(mailTo(id).length, id).toBe(emailed ? 1 : 0);
+    }
+  });
+
   // Defect caught: a bogus account's recurring gift keeps charging after the
   // account is gone, or its cancellation reads in the ledger as the member's.
   it('ends a recurring gift, recorded as the administrator\'s act', async () => {
@@ -229,14 +260,63 @@ describe('the deletion', () => {
   // Defect caught: an account whose personal data was already erased is
   // offered for deletion, or deleted, a second erasure of nothing.
   it('neither offers nor performs deletion on an erased account', async () => {
-    const id = withDb((db) => insertMember(db, {
-      id: 'amd-purged', slug: 'amd_purged', personal_data_purged_at: '2026-01-01T00:00:00.000Z',
-    }));
+    const id = withDb((db) => {
+      const purged = insertMember(db, {
+        id: 'amd-purged', slug: 'amd_purged', personal_data_purged_at: '2026-01-01T00:00:00.000Z',
+      });
+      insertErasureLog(db, purged, { erasure_kind: 'account_pii_purge' });
+      return purged;
+    });
     const record = await request(createApp()).get(`/admin/members/${id}`).set('Cookie', adminCookie());
     expect(record.status).toBe(200);
     expect(record.text).not.toContain(`action="/admin/members/${id}/delete"`);
     expect((await confirm(id)).status).toBe(422);
     expect(deletionAudits(id)).toHaveLength(0);
+  });
+
+  // Defect caught: once the cleanup pass has cleared a deceased member's contact
+  // details, their account counts as already deleted, so a family's request to
+  // delete it can never be carried out and the rest is never erased.
+  it('deletes a deceased member\'s account after their contact details were cleared, and the later purge finishes it', async () => {
+    const id = seedMember({ isDeceased: 1 });
+    const { memberService } = await import('../../src/services/memberService');
+    expect((await memberService.scrubDeceasedMemberPII(id)).status).toBe('scrubbed');
+
+    const record = await request(createApp()).get(`/admin/members/${id}`).set('Cookie', adminCookie());
+    expect(record.text).toContain(`action="/admin/members/${id}/delete"`);
+    expect((await preview(id)).status).toBe(200);
+    expect(outcomeOf(await confirm(id))).toBe('account_deleted');
+    expect(memberRow(id).deleted_by).toBe(ADMIN_ID);
+    expect(deletionAudits(id)).toHaveLength(1);
+    expect(mailTo(id)).toHaveLength(0);
+
+    const { operationsPlatformService } = await import('../../src/services/operationsPlatformService');
+    await operationsPlatformService.runPiiPurgeScan({ now: new Date(Date.parse(isoDaysFromNow(400))) });
+    const kinds = withDb((db) => db.prepare(
+      'SELECT erasure_kind FROM erasure_log WHERE entity_id = ? ORDER BY erasure_kind',
+    ).all(id));
+    expect(kinds).toEqual([{ erasure_kind: 'account_pii_purge' }, { erasure_kind: 'deceased_contact_scrub' }]);
+  });
+
+  // Defect caught: a photo already taken down, or a profile picture, was never
+  // counted in its hashtag's total, and deleting the account subtracts it, so a
+  // hashtag still in use shows too low a count or vanishes from discovery.
+  it('lowers a hashtag\'s count only for the items it counted', async () => {
+    const id = seedMember();
+    const tagId = withDb((db) => {
+      const tag = insertFreeformTag(db, { tag_normalized: '#amd_counted' });
+      const items = [
+        insertMediaItem(db, { uploader_member_id: id }),
+        insertMediaItem(db, { uploader_member_id: id, moderation_status: 'removed_by_admin' }),
+        insertMediaItem(db, { uploader_member_id: id, is_avatar: 1 }),
+      ];
+      for (const item of items) attachMediaTag(db, item, tag);
+      insertTagStat(db, { tag_id: tag, usage_count: 5 });
+      return tag;
+    });
+    expect(outcomeOf(await confirm(id))).toBe('account_deleted');
+    expect(withDb((db) => db.prepare('SELECT usage_count FROM tag_stats WHERE tag_id = ?').get(tagId)))
+      .toEqual({ usage_count: 4 });
   });
 
   // Defect caught: the member's own deletion lands while the administrator's

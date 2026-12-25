@@ -36,10 +36,10 @@ let createApp: Awaited<ReturnType<typeof importApp>>;
 // unbuilt-feature personas (blockedBy).
 const SEEDED = CANONICAL_PERSONAS.filter((p) => !p.blockedBy);
 
-// The switch route's session lookup excludes unverified, deceased, and
+// The switch route's session lookup excludes unverified, deceased, restricted, and
 // soft-deleted rows, so a seeded persona is switchable only when none apply.
 const isSwitchable = (p: (typeof CANONICAL_PERSONAS)[number]): boolean =>
-  !p.blockedBy && p.emailVerified !== false && !p.isDeceased && !p.deletionState;
+  !p.blockedBy && p.emailVerified !== false && !p.isDeceased && !p.restriction && !p.deletionState;
 
 const SWITCHABLE = SEEDED.filter(isSwitchable);
 const SEEDED_NOT_SWITCHABLE = SEEDED.filter((p) => !isSwitchable(p));

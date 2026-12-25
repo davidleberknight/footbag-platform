@@ -35,6 +35,7 @@ const PENDING_ID   = 'q-pending-001';
 const PENDING_SLUG = 'q_pending';
 const DECEASED_ID   = 'q-deceased-001';
 const DECEASED_SLUG = 'q_deceased';
+const RESTRICTED_ID = 'q-restricted-001';
 const LEGACY_ID  = 'q-legacy-001';
 
 // Typed text carrying every class the write-time cleaner removes or repairs: a
@@ -137,6 +138,11 @@ beforeAll(async () => {
   insertMember(conn, {
     id: DECEASED_ID, slug: DECEASED_SLUG, display_name: 'Q Deceased',
     login_email: 'qdeceased@example.com', is_deceased: 1,
+  });
+  insertMember(conn, {
+    id: RESTRICTED_ID, slug: 'q_restricted', display_name: 'Q Restricted',
+    login_email: 'qrestricted@example.com',
+    restricted_at: '2026-01-05T00:00:00.000Z', restricted_by: ADMIN_ID, restriction_reason: 'Abusive messages',
   });
   conn.close();
   createApp = await importApp();
@@ -295,6 +301,23 @@ describe('an administrator asks the member a question', () => {
     // The item's own page, with its other actions, is what lacks the control.
     expect(res.text).toContain(`/admin/work-queue/${itemId}/link-help/reject`);
     expect(res.text).not.toContain('ask-member');
+  });
+
+  // Defect caught: a restricted member, who cannot sign in, is mailed a question
+  // telling them to log in and answer it.
+  it('neither offers nor accepts a question to a restricted member', async () => {
+    const itemId = seedItemFor(RESTRICTED_ID);
+    const card = await request(createApp())
+      .get(`/admin/work-queue/${itemId}`).set('Cookie', adminCookie());
+    expect(card.text).toContain(`/admin/work-queue/${itemId}/link-help/reject`);
+    expect(card.text).not.toContain('ask-member');
+
+    expect((await ask(itemId)).status).not.toBe(303);
+    const conn = readDb();
+    const count = conn.prepare('SELECT COUNT(*) AS c FROM member_messages').get() as { c: number };
+    conn.close();
+    expect(count.c).toBe(0);
+    expect(outboxRows()).toEqual([]);
   });
 
   it('carries a question on any matter naming this member, whatever raised it', async () => {

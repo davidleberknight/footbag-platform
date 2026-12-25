@@ -215,6 +215,22 @@ describe('GET /admin/payments', () => {
     }
   });
 
+  // Defect caught: an administrator pastes the address of a member's profile, as
+  // copied from the browser, and is told the member has no payments.
+  it("finds a member's payments by the pasted address of their profile, and nobody else's", async () => {
+    seedPayments();
+    for (const [pasted, found] of [
+      ['https://footbag.org/members/adminpay_member', true],
+      ['/members/AdminPay_Member?tab=media#top', true],
+      ['https://footbag.org/members/adminpay_admin', false],
+      ['https://footbag.org/clubs/adminpay_member', false],
+    ] as const) {
+      const res = await plainRequest(createApp())
+        .get(`/admin/payments?member=${encodeURIComponent(pasted)}`).set('Cookie', cookie(ADMIN));
+      expect(res.text.includes('pi_don'), pasted).toBe(found);
+    }
+  });
+
   it('finds a payment by its invoice id through the reference filter', async () => {
     const db = openDb();
     try {

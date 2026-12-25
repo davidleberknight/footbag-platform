@@ -83,7 +83,8 @@ Deny beats ask, and ask beats allow, at every layer. A static permission rule is
 | Reach into real systems | `guard-aws-reach.sh`, `guard-prod-ops.sh`, `guard-db-destructive.sh`, `guard-rm.sh` | ask | AWS (including calls hidden inside scripts, but not the reads `.claude/bin/aws-read.sh` accepts), production hosts and services, the database, deletions |
 | Secrets | `block-secrets.sh`, `guard-secret-reads.sh` | deny | Secret-bearing files, read or written |
 | Shapes the product cannot analyse | `guard-leading-cd.sh`, `guard-shell-loop.sh`, `guard-process-substitution.sh`, `guard-interpreter-writes.sh`, `guard-find-exec.sh`, `guard-readonly-bash.sh` | deny, with the rewrite | Turns a would-be prompt into feedback Claude acts on |
-| Tests | `guard-full-suite-vitest.sh`, `guard-foreground-tests.sh` | deny, with the rewrite | The full gate is the maintainer's; test runs go in the background |
+| Tests | `guard-full-suite-vitest.sh`, `guard-foreground-tests.sh` | deny, with the rewrite | The full gate is the maintainer's; test runs go in the background, and nothing waits on them by sleeping |
+| Heavy browser reads | `guard-heavy-browser-reads.sh` | deny, with the light tool | Screenshots and the network log run only when you ask for them in your own words |
 | Explained prompts | `guard-maintainer-gate.sh` | deny once | Makes Claude say what a gated command does before the prompt appears |
 | Wording, memory, paths | `guard-ui-wording.sh`, `guard-memory-write.sh`, `guard-companion-paths.sh` | ask or deny | Visitor-facing copy only with your approval, except a short button or field label or an error message, which is announced; memory only with an audit and your yes; companion repositories only through their links |
 | Read-only approval | `allow-readonly-bash.sh` | allow | Parses the whole command and approves only if every part is provably read-only; otherwise stays silent and the normal prompt decides. Safe even as the only hook that fires |
@@ -138,7 +139,8 @@ A subagent buys two things: a separate context, so the main session keeps only t
 **When to run things in parallel**
 
 - **Independent work starts together:** reads in one message, separate research questions at once, and a long test run in the background while other work goes on. Waiting is for a step that needs an earlier result.
-- **What shares state takes turns:** the development site and its ports, the local database, one browser, the build output, and any file two sessions would both edit. A schema change is finished before anyone else tests or seeds against it.
+- **Each session runs its own development site,** on its own ports with its own copy of the database, so none waits for another's.
+- **What shares state takes turns:** a rebuild of the shared local database, one browser, the build output, and any file two sessions would both edit. A schema change is finished before anyone else tests or seeds against it.
 - **Memory sets the limit on test runs.** One large test run already uses the workers the machine can hold, so two at once are slower or fail. Lint, type and convention checks can run beside one.
 - **One session at a time needs the maintainer.** Everything else beside it must be able to finish without asking.
 - **An isolated worktree suits only a self-contained change.** It starts from committed work, so it misses uncommitted edits, and Claude does not merge the result back.

@@ -45,19 +45,15 @@ function renderError(
   );
 }
 
-// The first submit and this admin's own repeat return to the list as they always
-// have; a change another act already made says so in the informational tone.
+// The first submit and this admin's own repeat report the change on the list; a
+// change another act already made says so in the informational tone.
 function redirectAfterChange(req: Request, res: Response, outcome: AdminRoleChangeOutcome): void {
-  if (outcome.notice) {
-    redirectWithOutcome(req, res, {
-      flash: FLASH_KIND.ADMIN_ROLE_OUTCOME,
-      to: '/admin/admin-roles',
-      ending: outcome.ending,
-      text: outcome.notice,
-    });
-    return;
-  }
-  res.redirect(303, '/admin/admin-roles');
+  redirectWithOutcome(req, res, {
+    flash: FLASH_KIND.ADMIN_ROLE_OUTCOME,
+    to: '/admin/admin-roles',
+    ending: outcome.ending,
+    text: outcome.notice,
+  });
 }
 
 export const adminAdminRolesController = {

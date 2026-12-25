@@ -15,13 +15,16 @@
  *
  * Adversarial coverage: idempotency under same-day reruns, a renewal
  * generating a fresh reminder cycle, tier-filter at the view, unsubscribe /
- * bounced / missing-email gating.
+ * bounced / missing-email gating, and the subscription a mailed member is given
+ * so that the message's own unsubscribe control stops the next one.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
-import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
+import request from 'supertest';
+import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { expectLoggedError } from '../setup-env';
 import {
+  createTestSessionJwt,
   insertMember,
   insertActivePlayerGrant,
   createMemberAtTier,
@@ -490,6 +493,110 @@ describe('runDailyPass — email / subscription gating', () => {
     expirySvc.runDailyPass({ now });
 
     expect(readOutboxForMember(m.id)).toBe(1);
+  });
+});
+
+describe('runDailyPass — the subscription a reminder rests on', () => {
+  function subscriptionStatuses(memberId: string): string[] {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    try {
+      return (db.prepare(
+        "SELECT status FROM mailing_list_subscriptions WHERE mailing_list_id = 'active-player-reminders' AND member_id = ?",
+      ).all(memberId) as { status: string }[]).map((r) => r.status);
+    } finally {
+      db.close();
+    }
+  }
+
+  // Defect caught: the member is mailed with no subscription on file, so an
+  // unsubscribe, a bounce or a spam report about the message has nothing to
+  // act on, or a member who was not mailed is recorded as subscribed.
+  it('a mailed member is on the list from then on, for a reminder and for the ending notice, and no one else is', () => {
+    const now = nextNow();
+    const reminded = seedMember({ expires_at: isoDayOffset(now, 30) });
+    const ended = seedMember({ expires_at: isoDayOffset(now, -1) });
+    const bounced = seedMember({ expires_at: isoDayOffset(now, 30), email_status: 'bounced' });
+    const notDue = seedMember({ expires_at: isoDayOffset(now, 31) });
+
+    expirySvc.runDailyPass({ now });
+    expirySvc.runDailyPass({ now });
+
+    expect(subscriptionStatuses(reminded.id)).toEqual(['subscribed']);
+    expect(subscriptionStatuses(ended.id)).toEqual(['subscribed']);
+    expect(subscriptionStatuses(bounced.id)).toEqual([]);
+    expect(subscriptionStatuses(notDue.id)).toEqual([]);
+  });
+
+  // Defect caught: a send that failed leaves the member recorded as subscribed
+  // by a message that never existed.
+  it('a reminder that could not be queued leaves no subscription behind, and the next pass makes both', async () => {
+    expectLoggedError('SYS_Check_Active_Player_Expiry: candidate failed');
+    const { emailService } = await import('../../src/services/emailService');
+    const now = nextNow();
+    const m = seedMember({ expires_at: isoDayOffset(now, 30) });
+    const spy = vi.spyOn(emailService, 'send').mockImplementation(() => {
+      throw new Error('outbox unavailable');
+    });
+    try {
+      expirySvc.runDailyPass({ now });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(subscriptionStatuses(m.id)).toEqual([]);
+    expect(readReminderSentCountForMember(m.id)).toBe(0);
+
+    expirySvc.runDailyPass({ now });
+    expect(subscriptionStatuses(m.id)).toEqual(['subscribed']);
+    expect(readOutboxForMember(m.id)).toBe(1);
+  });
+
+  // Defect caught: the unsubscribe control on a reminder says it worked and
+  // records nothing, so the next reminder still goes; or the member's own page
+  // says the reminders are off while the job sends them.
+  it('the page and the job agree, and unsubscribing from the reminder itself stops the next one', async () => {
+    const createApp = await importApp();
+    const { runRegistryJobNow } = await import('../../src/testkit/runRegistryJob');
+    const { createCommunicationService } = await import('../../src/services/communicationService');
+    const { createStubSesAdapter } = await import('../../src/adapters/sesAdapter');
+    const now = nextNow();
+    const expires = isoDayOffset(now, 30);
+    const leaver = seedMember({ expires_at: expires });
+    const stayer = seedMember({ expires_at: expires });
+    const reminderCard = async (m: { id: string; slug: string }): Promise<string> => {
+      const res = await request(createApp())
+        .get(`/members/${m.slug}/email-preferences`)
+        .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: m.id })}`);
+      const card = res.text.split('<div class="card mb-2">').find((c) => c.includes('value="active-player-reminders"'));
+      return /class="card-meta">([^<]*)</.exec(card ?? '')?.[1] ?? '';
+    };
+
+    // No subscription on file: the page says on, and the job sends.
+    expect(subscriptionStatuses(leaver.id)).toEqual([]);
+    expect(await reminderCard(leaver)).toBe('Receiving');
+    await runRegistryJobNow('SYS_Check_Active_Player_Expiry', { now });
+    expect(readOutboxForMember(leaver.id)).toBe(1);
+    expect(await reminderCard(leaver)).toBe('Receiving');
+
+    const ses = createStubSesAdapter();
+    await createCommunicationService(ses).processSendQueue({ limit: 500, bulkLimit: 500 });
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const { login_email: address } = db.prepare('SELECT login_email FROM members WHERE id = ?')
+      .get(leaver.id) as { login_email: string };
+    db.close();
+    const delivered = ses.sentMessages.filter((msg) => msg.to === address);
+    expect(delivered).toHaveLength(1);
+    const link = new URL(/^<(.+)>$/.exec(delivered[0]!.headers!['List-Unsubscribe']!)![1]!);
+    const pressed = await request(createApp()).post(`${link.pathname}${link.search}`);
+    expect(pressed.status).toBe(200);
+    expect(subscriptionStatuses(leaver.id)).toEqual(['unsubscribed']);
+    expect(await reminderCard(leaver)).toBe('Not receiving');
+
+    // The more urgent reminder falls due: it goes to the member who stayed.
+    await runRegistryJobNow('SYS_Check_Active_Player_Expiry', { now: new Date(now.getTime() + 23 * MS_PER_DAY) });
+    expect(readReminderLabelsForMember(stayer.id)).toEqual(['days_1', 'days_2']);
+    expect(readOutboxForMember(stayer.id)).toBe(2);
+    expect(readReminderLabelsForMember(leaver.id)).toEqual(['days_1']);
+    expect(readOutboxForMember(leaver.id)).toBe(1);
   });
 });
 

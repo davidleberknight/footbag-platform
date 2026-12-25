@@ -310,6 +310,43 @@ describe('the name correction', () => {
     expect(keys.map((k) => k.idempotency_key)).toEqual([`member_record_corrected:${auditIds[0].id}:${MEMBER_ID}`]);
   });
 
+  // Defect caught: the trail of a name correction leaves out the recorded legal
+  // name it replaced, so a wrong correction cannot be put back from the trail.
+  it('records the legal name before and after when it changes', () => {
+    const meta = JSON.parse(readAudit('member.name_corrected', MEMBER_ID)[0].metadata_json ?? '{}');
+    expect(meta.before.real_name).toBe('Mo Member');
+    expect(meta.after.real_name).toBe('Maureen Memberton');
+    expect(meta.fields).toContain('real_name');
+  });
+
+  // Defect caught: the notice says the name on the account is on the account.
+  it('says once, in the member\'s notice, what was corrected on their account', () => {
+    const mail = db((conn) => conn.prepare(
+      `SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'member_record_corrected'`,
+    ).get(MEMBER_ID)) as { body_text: string };
+    expect(mail.body_text.match(/on your account/g)).toHaveLength(1);
+    expect(mail.body_text).toContain('corrected the name on your account.');
+  });
+
+  // Defect caught: a review that found nothing to change still offers the
+  // button that applies it.
+  it('offers no confirm button when nothing would change, except the tier change, which records its reason', async () => {
+    const review = async (path: string, body: Record<string, string>) => {
+      const res = await request(createApp())
+        .post(`/admin/members/${UNCHANGED_ID}/${path}`)
+        .set('Cookie', adminCookie()).type('form').send({ reason: 'checked against the record', ...body });
+      expect(res.status, path).toBe(200);
+      return res.text.includes(`action="/admin/members/${UNCHANGED_ID}/${path}/confirm"`);
+    };
+    const { slug } = readNames(UNCHANGED_ID);
+    const names = { given_names: 'Una', family_name: 'Changed', display_name: 'Una Changed' };
+    expect(await review('name', names)).toBe(false);
+    expect(await review('name', { ...names, given_names: 'Uma', display_name: 'Uma Changed' })).toBe(true);
+    expect(await review('slug', { slug: slug! })).toBe(false);
+    expect(await review('active-player', { expires_on: '' })).toBe(false);
+    expect(await review('tier', { tier: 'tier0' })).toBe(true);
+  });
+
   it('writes nothing at all when the names are the ones already recorded', async () => {
     expect(await correctName(UNCHANGED_ID, {
       given_names: 'Una', family_name: 'Changed', display_name: 'Una Changed',

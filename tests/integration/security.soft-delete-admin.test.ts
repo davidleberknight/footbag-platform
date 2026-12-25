@@ -1,17 +1,18 @@
 /**
  * Regression: a soft-deleted admin member must NOT pass admin checks.
  *
- * The `account.getIsAdmin` and `account.listAdminMemberIds` statements feed
- * the admin short-circuit in `tierPredicates.isAdmin`. If those statements
- * read from the bare `members` table without filtering `deleted_at IS NULL`,
- * a soft-deleted admin row would still report `is_admin = 1` and pass every
- * tier predicate via the admin short-circuit.
+ * The `account.getIsAdmin` statement feeds the admin short-circuit in
+ * `tierPredicates.isAdmin`. If it read from the bare `members` table without
+ * filtering `deleted_at IS NULL`, a soft-deleted admin row would still report
+ * `is_admin = 1` and pass every tier predicate via the admin short-circuit.
+ * `account.listAdminsForAreaOwner` names the administrators a work area may be
+ * given to, and nobody is there to own one behind a deleted or erased account.
  *
  * Defence-in-depth: the auth middleware uses `findMemberForSession` which
  * already filters via `members_active`, so a soft-deleted member cannot
  * start a session. But any code path that calls `getIsAdmin` directly
  * (background jobs, repair tasks, future seams) must observe the same
- * filter. Both statements query `members_active`.
+ * filter.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -75,9 +76,9 @@ describe('account.getIsAdmin filters soft-deleted and purged members', () => {
   });
 });
 
-describe('account.listAdminMemberIds filters soft-deleted and purged members', () => {
+describe('account.listAdminsForAreaOwner filters soft-deleted and purged members', () => {
   it('only returns live admins', () => {
-    const ids = dbModule.account.listAdminMemberIds.all() as Array<{ id: string }>;
+    const ids = dbModule.account.listAdminsForAreaOwner.all() as Array<{ id: string }>;
     const idSet = new Set(ids.map(r => r.id));
     expect(idSet.has(LIVE_ADMIN_ID)).toBe(true);
     expect(idSet.has(SOFT_DELETED_ADMIN_ID)).toBe(false);

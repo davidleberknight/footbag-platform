@@ -4,6 +4,8 @@
  * Covers the read-side contract from US A_View_Official_Roster_Reports:
  *   - list returns rows from official_ifpa_roster_current; deceased and
  *     Tier 0-without-AP members are excluded (enforced at the view layer)
+ *   - a member under a board suspension is off the roster and out of the counts
+ *     while it runs, and back once it lifts
  *   - tier filter narrows the result set
  *   - summary reports total + per-tier + per-honor breakdown + total
  *     registered accounts (the comparison count includes Tier 0 without AP)
@@ -198,6 +200,38 @@ describe('list', () => {
     const before = auditRowCount();
     ors.list();
     expect(auditRowCount()).toBe(before);
+  });
+});
+
+describe('a member under a board suspension', () => {
+  // Defect caught: a suspended member stays on the roster and in the account
+  // count it is compared with; a member an administrator restricted, whose
+  // membership is untouched, is dropped with them; or a member is still missing
+  // once the suspension lifts.
+  it('is off the roster and out of the counts until the suspension lifts, unlike an administrator restriction', () => {
+    const db = new BetterSqlite3(dbPath);
+    const before = ors.summary();
+    const set = (at: string | null, until: string | null): void => {
+      db.prepare('UPDATE members SET restricted_at = ?, restricted_until = ? WHERE id = ?').run(at, until, 'm-t1');
+    };
+    const listed = (): boolean => ors.list().some((r) => r.member_id === 'm-t1');
+    try {
+      set('2026-01-05T00:00:00.000Z', null);
+      expect(listed()).toBe(true);
+      expect(ors.summary()).toEqual(before);
+
+      set('2026-01-05T00:00:00.000Z', '2099-01-01');
+      expect(listed()).toBe(false);
+      const suspended = ors.summary();
+      expect(suspended.total).toBe(before.total - 1);
+      expect(suspended.byTier.tier1).toBe(before.byTier.tier1 - 1);
+      expect(suspended.totalRegistered).toBe(before.totalRegistered - 1);
+    } finally {
+      set(null, null);
+      db.close();
+    }
+    expect(listed()).toBe(true);
+    expect(ors.summary()).toEqual(before);
   });
 });
 

@@ -37,11 +37,17 @@
  * query filters on tier_status='tier0'; a re-check after offset resolution
  * catches a mid-window upgrade (tier change after the candidate snapshot).
  *
- * Email gating: the worker honors mailing_list_subscriptions for the
- * 'active-player-reminders' list (absence treated as subscribed by default;
- * explicit 'unsubscribed'/'bounced'/'complained'/'suppressed' blocks send)
- * and skips members whose login_email is null or whose email_status is not
- * 'ok'.
+ * Email gating: the worker honors mailing_list_subscriptions for the Active
+ * Player reminder list (these reminders are on until the member turns them off,
+ * so absence counts as subscribed; explicit
+ * 'unsubscribed'/'bounced'/'complained'/'suppressed' blocks send) and skips
+ * members whose login_email is null or whose email_status is not 'ok'.
+ *
+ * Subscription on first send: a member mailed while holding no row on the list
+ * is given a 'subscribed' one in the same transaction as the dedup row and the
+ * outbox row. The message's one-click unsubscribe, and the bounce and complaint
+ * feedback about it, all move an existing row, so without one the member's
+ * withdrawal would change nothing and the next reminder would still go.
  *
  * Deceased members: the platform sends nothing to a member it has marked
  * deceased, so neither a reminder nor the ending notice reaches them. They
@@ -63,9 +69,9 @@ import { emailService } from './emailService';
 import { readIntConfig } from './configReader';
 import { logger } from '../config/logger';
 import { formatDateDisplay } from './dateFormat';
+import { ACTIVE_PLAYER_REMINDERS_LIST_SLUG } from '../lib/mailingListSlugs';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const MAILING_LIST_SLUG = 'active-player-reminders';
 
 export type OffsetLabel = 'days_1' | 'days_2' | 'day_of';
 
@@ -153,15 +159,17 @@ function formatExpiryDate(isoDate: string): string {
   return formatDateDisplay(isoDate, { style: 'long' });
 }
 
-function isSubscribed(memberId: string): boolean {
-  // Absence of a row = subscribed by default (opt-out semantics matching the
-  // mailing list's `is_member_manageable=1` configuration; members may
-  // unsubscribe to suppress future sends).
-  const row = mailingListSubscriptions.findStatus.get(MAILING_LIST_SLUG, memberId) as
+function subscriptionStatus(memberId: string): string | undefined {
+  const row = mailingListSubscriptions.findStatus.get(ACTIVE_PLAYER_REMINDERS_LIST_SLUG, memberId) as
     | { status: string }
     | undefined;
-  if (!row) return true;
-  return row.status === 'subscribed';
+  return row?.status;
+}
+
+function isSubscribed(memberId: string): boolean {
+  // These reminders are on until the member turns them off, so no row counts
+  // as subscribed.
+  return (subscriptionStatus(memberId) ?? 'subscribed') === 'subscribed';
 }
 
 function tryRecordReminderSent(
@@ -230,7 +238,9 @@ function mayNotify(c: ActivePlayerExpiryCandidateRow, result: RunDailyPassResult
 /**
  * Records the notice in the sent ledger and enqueues it, inside the caller's
  * transaction, so a failed enqueue rolls the ledger row back and the next pass
- * is free to retry. Returns false when the ledger already holds it.
+ * is free to retry. A member holding no subscription is given one with it, for
+ * the message's unsubscribe control and its feedback to act on. Returns false
+ * when the ledger already holds the notice.
  */
 function recordAndSendInTx(
   c: ActivePlayerExpiryCandidateRow,
@@ -238,6 +248,12 @@ function recordAndSendInTx(
   nowIso: string,
 ): boolean {
   if (!tryRecordReminderSent(c.member_id, c.expires_at, label, nowIso)) return false;
+  if (subscriptionStatus(c.member_id) === undefined) {
+    mailingListSubscriptions.insertSubscription.run(
+      `mls_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+      nowIso, nowIso, ACTIVE_PLAYER_REMINDERS_LIST_SLUG, c.member_id, 'subscribed', nowIso,
+    );
+  }
   emailService.send({
     template: 'active_player_expiry_reminder',
     params: {
@@ -246,7 +262,7 @@ function recordAndSendInTx(
     },
     recipientEmail:    c.login_email!,
     recipientMemberId: c.member_id,
-    mailingListId:     MAILING_LIST_SLUG,
+    mailingListId:     ACTIVE_PLAYER_REMINDERS_LIST_SLUG,
     idempotencyKey:    `ap-reminder:${c.member_id}:${c.expires_at}:${label}`,
   });
   return true;

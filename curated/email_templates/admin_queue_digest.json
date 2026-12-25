@@ -1,7 +1,7 @@
 {
   "templateKey": "admin_queue_digest",
   "subjectTemplate": "IFPA admin work queue: {countPhrase} awaiting review",
-  "bodyTemplate": "You have {countPhrase} open in the admin work queue:\n\n{itemLines}\n\nReview and claim them at {queueUrl}.",
+  "bodyTemplate": "You have {countPhrase} open in the admin work queue:\n\n{itemLines}\n\nReview and claim them at {queueUrl}.\n\nYou do not need to click any link in this email. If you are worried about security, go to footbag.org, log in and choose Admin at the top of the page. Everything waiting is listed there.",
   "piiClassification": "internal",
   "isEnabled": true
 }

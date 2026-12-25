@@ -37,5 +37,7 @@ A gap that a private-tracker issue records is a known deviation; any other disag
 - Git and GitHub work, anything already filed for later, and the human's own discretionary calls are never `Not done:` items.
 - A command handed to the human survives a paste: lines under 80 characters, broken with a trailing `\`. Flag one that cannot run through the `!` prefix (it pipes, so a credential prompt fails).
 - A visible change is done only once driven through its pages.
+- Never wait for, ask about, share or stop another session's dev site: run your own, on other ports
+  with its own database copy, by `.claude/skills/page-check/OWN_SITE.md`.
 - When a file you are working on changed in a way you did not make, message the other local sessions (`ListAgents`, `SendMessage`) to find which one made it and agree who owns the file before you go on.
 - Write nothing transient into this repository: audits and analysis stay in the conversation, scratch goes to the session scratchpad, and a handover, plan or personal-data file goes to the private operations checkout, gitignored there.

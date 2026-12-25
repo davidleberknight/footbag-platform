@@ -71,10 +71,11 @@ afterAll(() => {
 
 describe('GET /dev/personas (staging boot)', () => {
   // A backed persona is switchable unless its own state blocks login. The switch
-  // route's session lookup excludes unverified, deceased, and soft-deleted rows,
-  // so those render "Not switchable" rather than a Switch link that would 404.
+  // route's session lookup excludes unverified, deceased, restricted, and
+  // soft-deleted rows, so those render "Not switchable" rather than a Switch
+  // link that would 404.
   const isSwitchable = (p: (typeof CANONICAL_PERSONAS)[number]) =>
-    !p.blockedBy && p.emailVerified !== false && !p.isDeceased && !p.deletionState;
+    !p.blockedBy && p.emailVerified !== false && !p.isDeceased && !p.restriction && !p.deletionState;
 
   it('lists every persona; only session-eligible personas get a Switch link', async () => {
     const res = await request(createApp()).get('/dev/personas');

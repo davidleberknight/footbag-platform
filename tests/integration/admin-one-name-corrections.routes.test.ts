@@ -63,7 +63,7 @@ describe('a name corrected on the member', () => {
     const held = insertHistoricalPerson(db, { person_name: 'Jon Smyth' });
     const partner = insertHistoricalPerson(db, { person_name: 'Pat Partner' });
     const id = insertMember(db, {
-      slug: 'jon_smyth', login_email: 'jon@example.com', real_name: 'Jonathan Smyth', display_name: 'Jon Smyth',
+      slug: 'jsmyth', login_email: 'jon@example.com', real_name: 'Jonathan Smyth', display_name: 'Jon Smyth',
       historical_person_id: held,
     });
     const doubles = resultEntry();
@@ -160,6 +160,37 @@ describe('a name two people share', () => {
     expect([mine, theirs].map(shownName)).toEqual(['Sam Samson', 'Sam Same']);
     expect(kicks(record)).toEqual({ player_1: 'Sam Same', player_2: null });
     expect(db.prepare("SELECT 1 FROM tags WHERE tag_normalized = '#player_sam_same'").get()).toBeTruthy();
+  });
+
+  // Defect caught: a member's player hashtag is their profile address, which a
+  // name correction leaves alone, yet correcting the name moves the hashtag, so
+  // every photo tagged with it stops crediting them; or correcting a namesake's
+  // old record takes the hashtag from the member whose address it is.
+  it('leaves a hashtag a member\'s own profile address spells, whoever\'s name is corrected', async () => {
+    const tagsOf = (name: string) => (db.prepare(
+      'SELECT tag_normalized AS t FROM tags WHERE tag_normalized LIKE ? ORDER BY tag_normalized',
+    ).all(`#player_${name}%`) as Array<{ t: string }>).map((r) => r.t);
+
+    const held = insertHistoricalPerson(db, { person_name: 'Holly Holdr' });
+    const holder = insertMember(db, {
+      slug: 'holly_holdr', login_email: 'holly@example.com', real_name: 'Holly Holdr', display_name: 'Holly Holdr',
+      historical_person_id: held,
+    });
+    insertFreeformTag(db, { tag_normalized: '#player_holly_holdr' });
+    const own = await correct(memberPage(holder), `${memberPage(holder)}/name`, {
+      given_names: 'Holly', family_name: 'Holder', display_name: 'Holly Holder',
+    });
+    expect((await own.confirm()).status).toBe(200);
+    expect(person(held).person_name).toBe('Holly Holder');
+    expect(tagsOf('holly')).toEqual(['#player_holly_holdr']);
+
+    insertMember(db, { slug: 'ann_lee', login_email: 'ann@example.com', real_name: 'Ann Lee', display_name: 'Ann Lee' });
+    const namesake = insertHistoricalPerson(db, { person_name: 'Ann Lee' });
+    insertFreeformTag(db, { tag_normalized: '#player_ann_lee' });
+    const other = await correct(recordForm(namesake), recordForm(namesake), { name: 'Anne Lee' });
+    expect((await other.confirm()).status).toBe(200);
+    expect(person(namesake).person_name).toBe('Anne Lee');
+    expect(tagsOf('ann')).toEqual(['#player_ann_lee']);
   });
 });
 

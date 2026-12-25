@@ -102,7 +102,7 @@ export function findStandingOwnAct(
   entityType: string,
   entityId: string,
   subject?: { metadataKey: string; id: string },
-): OwnAuditRow | null {
+): (OwnAuditRow & { reason_text: string | null }) | null {
   // On a shared entity (an event's organizers, a club's leaders) the subject
   // names which member the act was about, so an act on another member of the
   // same event or club never stands in for one on this member.
@@ -112,7 +112,9 @@ export function findStandingOwnAct(
     )
     : auditEntries.findLatestForEntity.get(
       entityType, entityId, actionType, reversingActionType,
-    )) as (OwnAuditRow & { actor_member_id: string | null; action_type: string }) | undefined;
+    )) as (OwnAuditRow & {
+    actor_member_id: string | null; action_type: string; reason_text: string | null;
+  }) | undefined;
   if (!latest || latest.action_type !== actionType || latest.actor_member_id !== actorMemberId) {
     return null;
   }

@@ -91,4 +91,15 @@ describe('the production values example', () => {
     expect(list).toContain('"noreply@footbag.org"');
     expect(list).toContain(`"${seededAnnounceFromIdentity()}"`);
   });
+
+  // Defect caught: an administrator may save a list sender the mail provider is
+  // not permitted to send as, so every copy is refused after the send appeared
+  // to succeed, or is refused one it could have used.
+  it('holds exactly the addresses a mailing list may send from', async () => {
+    const { SEND_ONLY_ADDRESSES } = await import('../../src/lib/sendOnlyAddresses');
+    const list = /^ses_permitted_from_addresses\s*=\s*\[([^\]]*)\]/m.exec(PRODUCTION_TFVARS_EXAMPLE)![1]!;
+    const permitted = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    expect(permitted.length).toBeGreaterThan(0);
+    expect([...SEND_ONLY_ADDRESSES].sort()).toEqual(permitted.sort());
+  });
 });

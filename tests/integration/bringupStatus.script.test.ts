@@ -216,6 +216,43 @@ describe('bringup-status.sh — fully provisioned production', () => {
     expect(result.stdout).toMatch(/6\. First admin\s+PENDING\s+bootstrap token provisioned, awaiting claim/);
   });
 
+  it('tells an expired bootstrap token from one still good by when it was written, never decrypting it', () => {
+    // Defect caught: a token nobody can claim any more reads as awaiting claim,
+    // so the operator waits on a member who will only ever be refused.
+    const root = join(tmpDir, `token-probe-${++fileCounter}`);
+    const bin = join(root, 'bin');
+    const asked = join(root, 'asked.log');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(root, 'reconfirm.sh'), 'exit 1\n');
+    const rowWritten = (written: string): { row: string; next: string | null } => {
+      writeFileSync(join(bin, 'aws'), [
+        '#!/usr/bin/env bash',
+        `printf '%s\\n' "$*" >> ${JSON.stringify(asked)}`,
+        `[[ "$*" == *bootstrap/admin_token* ]] && { echo ${JSON.stringify(written)}; exit 0; }`,
+        'exit 255',
+      ].join('\n') + '\n', { mode: 0o755 });
+      return rowOf(runScript(['--target', 'production', '--skip-remote', '--skip-terraform', '--profile', 'stub-profile'], {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ''}`,
+        BRINGUP_STATUS_RECONFIRM_CMD: join(root, 'reconfirm.sh'),
+      }).stdout, '6. First admin');
+    };
+    const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+
+    const live = rowWritten(hoursAgo(23));
+    expect(live.row).toMatch(/PENDING\s+bootstrap token provisioned, awaiting claim/);
+    const expired = rowWritten(hoursAgo(25));
+    expect(expired.row).toMatch(/PENDING/);
+    expect(expired.row).toMatch(/expired/);
+    expect(expired.row).not.toMatch(/awaiting claim/);
+    expect(expired.next).toMatch(/admin-bootstrap-token\.sh --target production --profile <profile> cleanup/);
+    // A date that cannot be read proves nothing about expiry.
+    expect(rowWritten('None').row).toMatch(/awaiting claim/);
+    const tokenReads = readFileSync(asked, 'utf-8').split('\n').filter((l) => l.includes('bootstrap/admin_token'));
+    expect(tokenReads.length).toBeGreaterThan(0);
+    expect(tokenReads.join('\n')).not.toMatch(/with-decryption|Parameter\.Value/);
+  });
+
   it('the cutover login alarm renders as window-scoped INFO in both states', () => {
     const offProbe = writeProbeFile(ALL_DONE_PRODUCTION);
     const off = runScript(['--target', 'production', '--probe-file', offProbe]);

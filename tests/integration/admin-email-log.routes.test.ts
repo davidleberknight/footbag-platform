@@ -4,6 +4,8 @@ import BetterSqlite3 from 'better-sqlite3';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember, insertOutboxEmail, insertSesEvent, createTestSessionJwt } from '../fixtures/factories';
+import { decode, formsOn } from '../fixtures/formBrowser';
+import { expectLoggedError } from '../setup-env';
 
 const { dbPath } = setTestEnv('3242');
 
@@ -28,6 +30,18 @@ function withDb<T>(fn: (db: BetterSqlite3.Database) => T): T {
   } finally {
     db.close();
   }
+}
+
+interface Opening {
+  actor_member_id: string | null; reason_text: string | null; category: string;
+  created_at: string; metadata_json: string;
+}
+/** The audit rows recording that somebody opened one message. */
+function openings(outboxId: string): Opening[] {
+  return withDb((db) => db.prepare(`
+    SELECT actor_member_id, reason_text, category, created_at, metadata_json FROM audit_entries
+    WHERE action_type = 'email.message_opened' AND entity_type = 'outbox_email' AND entity_id = ?
+  `).all(outboxId)) as Opening[];
 }
 
 beforeAll(async () => {
@@ -150,35 +164,20 @@ describe('GET /admin/email-log', () => {
     expect(res.text).not.toContain('Marked as spam');
   });
 
-  it('shows the unpopulated template body, never the recipient-rendered message body', async () => {
+  // Defect caught: browsing the log shows members' mail with no record that
+  // anyone read it.
+  it('lists a message without its text and records no reading', async () => {
     withDb((db) => insertOutboxEmail(db, {
-      recipient_email: 'el-member@example.com', subject: 'Vouch note',
-      template_key: 'vouch_confirmation', status: 'pending',
+      id: 'el_listed', recipient_email: 'el-member@example.com', subject: 'Vouch note',
+      template_key: 'vouch_confirmation', status: 'sent',
       body_text: 'SECRET-BODY-CONTENT from Jane Voucher',
     }));
-    const app = createApp();
-    const res = await request(app).get('/admin/email-log').set('Cookie', adminCookie());
+    const res = await request(createApp()).get('/admin/email-log').set('Cookie', adminCookie());
     expect(res.status).toBe(200);
     expect(res.text).toContain('Vouch note');
-    // The template body appears with its merge fields left literal...
-    expect(res.text).toContain('Template body (merge fields unpopulated)');
-    expect(res.text).toContain('{voucherName}');
-    expect(res.text).toContain('{expiryDate}');
-    // ...and the stored rendered body (real personal data) never does.
+    expect(res.text).toContain('action="/admin/email-log/el_listed/open"');
     expect(res.text).not.toContain('SECRET-BODY-CONTENT');
-    expect(res.text).not.toContain('Jane Voucher');
-  });
-
-  it('a row with an unregistered template key renders with no body disclosure', async () => {
-    withDb((db) => insertOutboxEmail(db, {
-      recipient_email: 'el-member@example.com', subject: 'Legacy-keyed row',
-      template_key: 'some_retired_key', status: 'sent',
-    }));
-    const app = createApp();
-    const res = await request(app).get('/admin/email-log').set('Cookie', adminCookie());
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('Legacy-keyed row');
-    expect(res.text).not.toContain('Template body (merge fields unpopulated)');
+    expect(openings('el_listed')).toEqual([]);
   });
 
   // Defect caught: a browse with no dates mixes this week's delivery problems
@@ -329,6 +328,245 @@ describe('GET /admin/email-log', () => {
     expect(charlie).toBeGreaterThan(-1);
     expect(charlie).toBeLessThan(bravo);
     expect(bravo).toBeLessThan(alpha);
+  });
+});
+
+describe('POST /admin/email-log/:id/open', () => {
+  const open = (id: string, fields: Record<string, string> = {}, cookie = adminCookie()) =>
+    request(createApp()).post(`/admin/email-log/${id}/open`).set('Cookie', cookie).type('form').send(fields);
+
+  /** The message text as the page shows it, or null when it shows none. */
+  const shownText = (html: string): string | null => {
+    const found = /<pre[^>]*>([\s\S]*?)<\/pre>/.exec(html);
+    return found ? decode(found[1]) : null;
+  };
+
+  /** The standing notice that marks what is shown as not the real message. */
+  const marking = (html: string): string | null => /<p class="form-notice"[^>]*>([^<]*)<\/p>/.exec(html)?.[1] ?? null;
+
+  // Defect caught: a member asks what an email said and the administrator
+  // reads something else, or markup in a message runs in the reader's browser.
+  it('shows the text as the member received it, escaped, and marks nothing', async () => {
+    const text = 'Hi Pat,\n\nYour voucher is Jane & "Joe".\n<script>alert(1)</script>';
+    withDb((db) => insertOutboxEmail(db, {
+      id: 'el_open', recipient_member_id: MEMBER_ID, recipient_email: 'el-member@example.com',
+      subject: 'Vouch note', template_key: 'vouch_confirmation', status: 'sent', body_text: text,
+    }));
+    const res = await open('el_open');
+    expect(res.status).toBe(200);
+    expect(shownText(res.text)).toBe(text);
+    expect(res.text).not.toContain('<script>alert(1)</script>');
+    expect(res.text).toContain('Vouch note');
+    expect(res.text).toContain(`href="/members/${MEMBER_SLUG}"`);
+    expect(marking(res.text)).toBeNull();
+  });
+
+  // Defect caught: mail an organizer or administrator wrote by hand has no
+  // template, and opening it fails or shows nothing.
+  it('shows a message written by hand', async () => {
+    withDb((db) => insertOutboxEmail(db, { id: 'el_open_hand', status: 'sent', body_text: 'See you at the gym.' }));
+    expect(shownText((await open('el_open_hand')).text)).toBe('See you at the gym.');
+  });
+
+  // Defect caught: a member's mail is read and the log cannot say by whom,
+  // which message, when or why; or the permanent log itself keeps the member's
+  // address or the words of the message.
+  it('records who opened which message, when, and the reason, never the address or the text', async () => {
+    withDb((db) => insertOutboxEmail(db, {
+      id: 'el_open_audit', recipient_member_id: MEMBER_ID, recipient_email: 'el-member@example.com',
+      template_key: 'vouch_confirmation', status: 'sent', body_text: 'PRIVATE-WORDS',
+    }));
+    const before = new Date().toISOString();
+    expect((await open('el_open_audit', { reason: ' Member <b>asked</b> what it said ' })).status).toBe(200);
+
+    const rows = openings('el_open_audit');
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row.actor_member_id).toBe(ADMIN_ID);
+    expect(row.reason_text).toBe('Member asked what it said');
+    expect(row.category).toBe('email');
+    expect(row.created_at >= before).toBe(true);
+    expect(JSON.parse(row.metadata_json)).toEqual({
+      templateKey: 'vouch_confirmation', recipientMemberId: MEMBER_ID, shown: 'message_text',
+    });
+    expect(JSON.stringify(row)).not.toMatch(/el-member@example\.com|PRIVATE-WORDS/);
+  });
+
+  // Defect caught: the optional reason is demanded, or a second reading goes
+  // unrecorded because it looks like a repeat.
+  it('opens without a reason, and records each opening', async () => {
+    withDb((db) => insertOutboxEmail(db, { id: 'el_open_twice', status: 'sent', body_text: 'Words.' }));
+    expect((await open('el_open_twice')).status).toBe(200);
+    expect((await open('el_open_twice', { reason: '' })).status).toBe(200);
+    expect(openings('el_open_twice').map((r) => r.reason_text)).toEqual([null, null]);
+  });
+
+  // Defect caught: a message to somebody who is not a member leaves their
+  // address in the permanent log, standing in for the member id they lack.
+  it('records no address when the recipient is not a member', async () => {
+    withDb((db) => insertOutboxEmail(db, {
+      id: 'el_open_stranger', recipient_email: 'stranger@example.com', status: 'sent', body_text: 'Words.',
+    }));
+    expect((await open('el_open_stranger')).status).toBe(200);
+    expect(openings('el_open_stranger').map((r) => JSON.parse(r.metadata_json))).toEqual([
+      { templateKey: null, recipientMemberId: null, shown: 'message_text' },
+    ]);
+  });
+
+  // Defect caught: the opened message links to a profile that does not exist,
+  // for somebody who registered and has not finished joining.
+  it('does not link a recipient who has no profile yet', async () => {
+    withDb((db) => {
+      insertMember(db, { id: 'el_joining', slug: 'el_joining', login_email: 'el-joining@example.com', onboarding: 'none' });
+      insertOutboxEmail(db, {
+        id: 'el_open_joining', recipient_member_id: 'el_joining', recipient_email: 'el-joining@example.com',
+        status: 'sent', body_text: 'Words.',
+      });
+    });
+    const res = await open('el_open_joining');
+    expect(res.text).toContain('el-joining@example.com');
+    expect(res.text).not.toContain('/members/el_joining');
+  });
+
+  // Defect caught: a subject holding text a member typed runs as markup in the
+  // browser of the administrator who opens the message.
+  it('escapes the subject of an opened message', async () => {
+    withDb((db) => insertOutboxEmail(db, {
+      id: 'el_open_subject', status: 'sent', subject: '<script>alert(2)</script>', body_text: 'Words.',
+    }));
+    const res = await open('el_open_subject');
+    expect(res.text).not.toContain('<script>alert(2)</script>');
+    expect(res.text).toContain('&lt;script&gt;alert(2)');
+  });
+
+  // Defect caught: an administrator is shown a working sign-in link to a
+  // member's account, because the message is still queued or held and so still
+  // has its text.
+  it('never shows a message with a live sign-in link, whatever its status; its example is marked as one', async () => {
+    const live = 'https://footbag.org/verify?t=LIVE-SECRET';
+    const cases = ['account_verify', 'address_recovery', 'password_reset_request'].flatMap((template_key) =>
+      ['pending', 'sending', 'sent', 'failed', 'dead_letter', 'manual_review'].map((status) => ({ template_key, status })));
+    for (const { template_key, status } of cases) {
+      const label = `${template_key} ${status}`;
+      const id = `el_live_${template_key}_${status}`;
+      withDb((db) => insertOutboxEmail(db, { id, template_key, status: status as 'sent', body_text: `Open ${live}` }));
+      const res = await open(id);
+      expect(res.status, label).toBe(200);
+      expect(res.text, label).not.toContain('LIVE-SECRET');
+      expect(shownText(res.text), label).toContain('/example');
+      expect(marking(res.text), label).toMatch(/example.*sign-in link/);
+      expect(openings(id).map((r) => JSON.parse(r.metadata_json).shown), label).toEqual(['example']);
+    }
+  });
+
+  // Defect caught: a message whose text was not kept opens blank, shows raw
+  // merge fields, or passes invented data off as what the member received.
+  it('shows a marked example when the text was not kept', async () => {
+    withDb((db) => insertOutboxEmail(db, {
+      id: 'el_open_gone', template_key: 'event_sanctioned', status: 'dead_letter', body_text: null,
+    }));
+    const res = await open('el_open_gone');
+    expect(shownText(res.text)).toContain('is now an IFPA-sanctioned event');
+    expect(shownText(res.text)).not.toMatch(/[{}]/);
+    expect(marking(res.text)).toMatch(/example.*not kept/);
+    expect(marking(res.text)).not.toContain('sign-in link');
+    expect(openings('el_open_gone').map((r) => JSON.parse(r.metadata_json).shown)).toEqual(['example']);
+  });
+
+  // Defect caught: a message with neither text nor template crashes, or opens
+  // on an empty page with no explanation.
+  it('says there is nothing to show when neither the text nor a template is left', async () => {
+    withDb((db) => {
+      insertOutboxEmail(db, { id: 'el_open_none', status: 'dead_letter', body_text: null });
+      insertOutboxEmail(db, { id: 'el_open_retired', template_key: 'some_retired_key', status: 'sent', body_text: null });
+    });
+    for (const id of ['el_open_none', 'el_open_retired']) {
+      const res = await open(id);
+      expect(res.status, id).toBe(200);
+      expect(shownText(res.text), id).toBeNull();
+      expect(marking(res.text), id).toMatch(/not kept.*no template/);
+      expect(openings(id).map((r) => JSON.parse(r.metadata_json).shown), id).toEqual(['nothing']);
+    }
+  });
+
+  // Defect caught: somebody who is not an administrator reads a member's mail,
+  // or a message is shown at an address that leaves no record.
+  it('shows nothing and records nothing for anyone but an administrator, or by a plain link', async () => {
+    withDb((db) => insertOutboxEmail(db, { id: 'el_open_gate', status: 'sent', body_text: 'PRIVATE-WORDS' }));
+    const member = await open('el_open_gate', {}, memberCookie());
+    expect(member.status).toBe(403);
+    const visitor = await request(createApp()).post('/admin/email-log/el_open_gate/open').type('form').send({});
+    expect(visitor.status).toBe(302);
+    expect(visitor.headers.location).toMatch(/^\/login/);
+    const link = await request(createApp()).get('/admin/email-log/el_open_gate/open').set('Cookie', adminCookie());
+    expect(link.status).toBe(404);
+    for (const res of [member, visitor, link]) expect(res.text).not.toContain('PRIVATE-WORDS');
+    expect(openings('el_open_gate')).toEqual([]);
+  });
+
+  // Defect caught: a message is shown although the record of the reading could
+  // not be written.
+  it('does not show the message when the opening cannot be recorded', async () => {
+    withDb((db) => {
+      insertOutboxEmail(db, { id: 'el_open_unrecorded', status: 'sent', body_text: 'PRIVATE-WORDS' });
+      db.exec(`CREATE TRIGGER el_refuse_audit BEFORE INSERT ON audit_entries
+        BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`);
+    });
+    try {
+      expectLoggedError(/./);
+      const res = await open('el_open_unrecorded');
+      expect(res.status).toBe(500);
+      expect(res.text).not.toContain('PRIVATE-WORDS');
+    } finally {
+      withDb((db) => db.exec('DROP TRIGGER el_refuse_audit'));
+    }
+  });
+
+  it('answers an unknown message with a 404 and records nothing', async () => {
+    expect((await open('el_no_such')).status).toBe(404);
+    expect(openings('el_no_such')).toEqual([]);
+  });
+
+  /** One message's opening form as the listing renders it. */
+  const openForm = (html: string, id: string) => {
+    const form = formsOn(html).filter((f) => f.action === `/admin/email-log/${id}/open`);
+    expect(form, `one opening form for ${id}`).toHaveLength(1);
+    return Object.fromEntries(form[0].fields.map((f) => [f.name, f.value]));
+  };
+
+  // Defect caught: an administrator checking one member's messages is thrown
+  // back to the last week of everybody's mail after reading each one.
+  it('leads back to the listing the message was opened from', async () => {
+    withDb((db) => insertOutboxEmail(db, {
+      id: 'el_open_back', status: 'sent', template_key: 'vouch_confirmation',
+      recipient_email: 'who+tag@example.com', body_text: 'Words.',
+    }));
+    const listing = '/admin/email-log?recipient=who%2Btag&template=vouch_confirmation&status=sent';
+    const page = await request(createApp()).get(listing).set('Cookie', adminCookie());
+    const opened = await open('el_open_back', openForm(page.text, 'el_open_back'));
+    const back = /<p class="page-back-link"><a href="([^"]*)"/.exec(opened.text);
+    expect(decode(back?.[1] ?? '')).toBe(listing);
+  });
+
+  // Defect caught: an overlong reason is cut short or opens the message anyway,
+  // or the refusal loses what was typed and the way to correct it.
+  it('refuses a reason over 300 characters, keeping it in that message’s own form', async () => {
+    withDb((db) => {
+      insertOutboxEmail(db, { id: 'el_open_long', status: 'sent', body_text: 'PRIVATE-WORDS' });
+      insertOutboxEmail(db, { id: 'el_open_other', status: 'sent', body_text: 'Other.' });
+    });
+    const refused = await open('el_open_long', { reason: 'r'.repeat(301) });
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('class="form-error-banner"');
+    expect(refused.text).not.toContain('PRIVATE-WORDS');
+    expect(openings('el_open_long')).toEqual([]);
+    expect(openForm(refused.text, 'el_open_other').reason).toBe('');
+
+    const again = openForm(refused.text, 'el_open_long');
+    expect(again.reason).toBe('r'.repeat(301));
+    const corrected = await open('el_open_long', { ...again, reason: 'r'.repeat(300) });
+    expect(corrected.status).toBe(200);
+    expect(openings('el_open_long').map((r) => r.reason_text)).toEqual(['r'.repeat(300)]);
   });
 });
 

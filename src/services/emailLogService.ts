@@ -1,31 +1,43 @@
 /**
  * Admin outbound-email viewer service.
  *
- * Owns: the read-and-shape surface for the admin email-log page over
- * `outbox_emails`, including each row's template-body preview read from
- * `email_templates`, and one write: an administrator's review of a message the
- * sender gave up on. Does not own: enqueuing or sending email (that is
- * `emailService` / `communicationService`), or any other mutation of the outbox.
+ * Owns: the read-and-shape surface for the admin email log over
+ * `outbox_emails`: the listing, one opened message, and an administrator's
+ * review of a message the sender gave up on. Does not own: enqueuing or sending
+ * email (that is `emailService` / `communicationService`), when a message loses
+ * its text, or any other mutation of the outbox.
  *
- * Audience: admin only (Sensitivity 4). The page is read-only about content:
- * nothing here edits, resends or deletes a message, and the one write records a
- * human judgement against a row in a terminal failure state (`dead_letter`,
- * `manual_review`), which is the only thing on this surface an administrator can
- * act on. The review changes no delivery fact: the status stays, the health page
- * keeps counting the failure, and what ends is the urgent signal that otherwise
- * has no off switch short of retention deleting the row. Each message's
- * body is shown as its underlying template with the merge fields left clearly
- * unpopulated (the stamped variant key names the exact message sent), so the
- * log conveys what was sent without exposing the recipient's rendered
- * personal data. It never shows a recipient-rendered message body: a
- * delivered row's `body_text` is nulled on send, and the classification-gated
- * break-glass reveal a confidential rendered body would need is a separate
- * surface, not part of this viewer. The recipient email is admin-visible
- * operational data on this role-scoped surface.
+ * Audience: admin only (Sensitivity 4). The recipient email is admin-visible
+ * operational data on this role-scoped surface. Nothing here edits, resends or
+ * deletes a message.
  *
- * A refused review comes back on the listing it was made from, with the note in
- * that message's own form; the message is on the page even where the listing's
- * filters would leave it out, so the note is never lost with it.
+ * Reading a message:
+ *   - The listing never holds a message's text. An administrator opens one
+ *     message at a time, by a form post, because an opening writes an audit row
+ *     and a page read may change nothing.
+ *   - Every opening appends `email.message_opened`: who, which message, its
+ *     template, the recipient by member id, what was shown, and the reason when
+ *     one was given. It never holds the address or the text. The row is written
+ *     before the page is returned, so a message whose opening cannot be
+ *     recorded is not shown.
+ *   - A message made from a live-link template (`TOKEN_LINK_TEMPLATE_KEYS`) is
+ *     never shown, in any status: one still queued, or held for review, stores a
+ *     working sign-in link. Its template filled with example data is shown and
+ *     marked as an example, as it is for a message whose text was not kept.
+ *
+ * Reviewing a message records a human judgement against a row in a terminal
+ * failure state (`dead_letter`, `manual_review`). It changes no delivery fact:
+ * the status stays, the health page keeps counting the failure, and what ends is
+ * the urgent signal that otherwise has no off switch short of retention deleting
+ * the row.
+ *
+ * Persistence: reads `outbox_emails` and `email_templates`; writes the review
+ * columns of `outbox_emails`. Side effects: audit append (`email.*`), in the
+ * same transaction as the act it records.
+ *
+ * A refused review or opening comes back on the listing it was made from, with
+ * what was typed in that message's own form; the message is on the page even
+ * where the listing's filters would leave it out, so nothing typed is lost.
  */
 import {
   emailTemplates,
@@ -38,8 +50,10 @@ import {
   type OutboxLogQueryRow,
 } from '../db/db';
 import { emailTemplateClassification, listEmailTemplateKeys } from './emailService';
+import { fillTemplateWithExamples } from './emailTemplateExamples';
 import { appendAuditEntry } from './auditService';
 import { NotFoundError, ValidationError } from './serviceErrors';
+import { TOKEN_LINK_TEMPLATE_KEYS } from '../lib/productionCopy';
 import { cleanUserText } from '../lib/textSanitizer';
 import { setFilledParams, withFilledDates, type FilledDates } from '../lib/filledDates';
 import { runSqliteRead } from './sqliteRetry';
@@ -47,6 +61,7 @@ import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
 
 const REVIEW_NOTE_MAX = 300;
+const OPEN_REASON_MAX = 300;
 
 export type MarkReviewedResult =
   | { status: 'reviewed' }
@@ -70,10 +85,11 @@ export interface EmailLogQuery extends FilledDates {
   page?: number;
 }
 
-/** A refused review, carried back to the message's own form. */
-export interface RejectedReview {
+/** A refused review or opening, carried back to the message's own form. */
+export interface RejectedSubmission {
   outboxId: string;
-  note: string;
+  note?: string;
+  reason?: string;
 }
 
 /** The email log's default span, ending today: a delivery problem this week is what an operator is looking for. */
@@ -111,7 +127,9 @@ interface EmailLogEntryViewModel {
   // at the moment of sending, and says nothing about what happened afterwards.
   feedbackLabel: string | null;
   lastError: string | null;
-  templateBodyPreview: string | null;
+  openHref: string;
+  /** What the administrator typed, when their opening of this message was refused. */
+  submittedReason: string;
   // A message the drain has given up on, or cannot say was received, is the
   // only kind an administrator can act on here, and only once.
   isReviewable: boolean;
@@ -144,6 +162,35 @@ export interface EmailLogContent {
   templateKeyOptions: string[];
   statusOptions: Array<{ value: string; label: string }>;
   reviewNoteMaxLength: number;
+  openReasonMaxLength: number;
+}
+
+/** What an opened message shows, recorded in its audit row. */
+type ShownText = 'message_text' | 'example' | 'nothing';
+
+export interface EmailMessageContent {
+  subject: string;
+  statusLabel: string;
+  recipientLabel: string;
+  recipientHref: string | null;
+  createdAtDisplay: string;
+  sentAtDisplay: string | null;
+  /** The message's text, or its template's example; null when there is neither. */
+  bodyText: string | null;
+}
+
+interface OpenedMessageRow {
+  id: string;
+  created_at: string;
+  sent_at: string | null;
+  recipient_email: string | null;
+  recipient_member_id: string | null;
+  mailing_list_id: string | null;
+  subject: string;
+  body_text: string | null;
+  template_key: string | null;
+  status: string;
+  recipient_slug: string | null;
 }
 
 function normalize(q: EmailLogQuery): { filters: OutboxLogFilters; page: number } {
@@ -187,21 +234,46 @@ function tsDisplay(iso: string | null): string | null {
   return iso ? `${iso.slice(0, 19).replace('T', ' ')} UTC` : null;
 }
 
-function recipientLabel(row: OutboxLogQueryRow): string {
+function recipientLabel(
+  row: Pick<OutboxLogQueryRow, 'recipient_email' | 'recipient_member_id' | 'mailing_list_id'>,
+): string {
   if (row.recipient_email) return row.recipient_email;
   if (row.mailing_list_id) return `(list: ${row.mailing_list_id})`;
   if (row.recipient_member_id) return row.recipient_member_id;
   return '(unknown)';
 }
 
-// The unpopulated template body for a stamped key: the stored body_template IS
-// the template with its merge fields unfilled, so it previews the message with
-// no personal data. Null (no disclosure rendered) for a null or unregistered
-// key, e.g. a row stamped before its template was renamed.
-function templateBodyPreview(templateKey: string | null): string | null {
+// The template filled with invented data. Null where there is no template to
+// fill: a message written by hand, or one stamped before its template was
+// renamed.
+function templateExample(templateKey: string | null): string | null {
   if (!templateKey) return null;
   const row = emailTemplates.getByKey.get(templateKey) as EmailTemplateRow | undefined;
-  return row ? row.body_template : null;
+  return row ? fillTemplateWithExamples(row.body_template) : null;
+}
+
+// Decides what an opened message shows. The live-link check goes by template
+// and comes first: a message still queued or held for review stores a working
+// link, so neither its status nor its having text makes it safe to show.
+function shownTextOf(row: OpenedMessageRow): { shown: ShownText; bodyText: string | null; notice: string | null } {
+  const hasLiveLink = row.template_key !== null && TOKEN_LINK_TEMPLATE_KEYS.includes(row.template_key);
+  if (!hasLiveLink && row.body_text) return { shown: 'message_text', bodyText: row.body_text, notice: null };
+
+  const example = templateExample(row.template_key);
+  if (example === null) {
+    return {
+      shown: 'nothing',
+      bodyText: null,
+      notice: 'The text of this message was not kept, and there is no template to show.',
+    };
+  }
+  return {
+    shown: 'example',
+    bodyText: example,
+    notice: hasLiveLink
+      ? 'This is an example, not the real message. The real one holds a sign-in link, so it is never shown.'
+      : 'This is an example, not the real message. The text of the real one was not kept.',
+  };
 }
 
 /** The two terminal failure states: nothing in the platform moves them on. */
@@ -224,8 +296,9 @@ function feedbackLabel(row: OutboxLogQueryRow): string | null {
   return when ? `${verdict} ${when}` : verdict;
 }
 
-function shapeRow(row: OutboxLogQueryRow, rejected?: RejectedReview): EmailLogEntryViewModel {
+function shapeRow(row: OutboxLogQueryRow, rejected?: RejectedSubmission): EmailLogEntryViewModel {
   const isReviewed = row.reviewed_at !== null;
+  const submitted = rejected?.outboxId === row.id ? rejected : undefined;
   return {
     id: row.id,
     createdAtDisplay: tsDisplay(row.created_at) ?? '',
@@ -238,7 +311,8 @@ function shapeRow(row: OutboxLogQueryRow, rejected?: RejectedReview): EmailLogEn
     statusLabel: statusLabel(row.status),
     feedbackLabel: feedbackLabel(row),
     lastError: row.last_error,
-    templateBodyPreview: templateBodyPreview(row.template_key),
+    openHref: `/admin/email-log/${row.id}/open`,
+    submittedReason: submitted?.reason ?? '',
     isReviewable: REVIEWABLE_STATUSES.has(row.status) && !isReviewed,
     isReviewed,
     reviewedLabel: isReviewed
@@ -246,7 +320,7 @@ function shapeRow(row: OutboxLogQueryRow, rejected?: RejectedReview): EmailLogEn
       : null,
     reviewNote: row.review_note,
     reviewHref: `/admin/email-log/${row.id}/review`,
-    submittedNote: rejected?.outboxId === row.id ? rejected.note : '',
+    submittedNote: submitted?.note ?? '',
   };
 }
 
@@ -256,13 +330,13 @@ export const emailLogService = {
    * re-rendered here, carried on the page envelope with its tone so the one
    * message partial draws it; the caller decides the tone because only the
    * caller knows which of the review's endings it is reporting. `rejected` is a
-   * review just refused: its message leads the page when the listing does not
-   * already hold it.
+   * review or opening just refused: its message leads the page when the listing
+   * does not already hold it.
    */
   getEmailLogPage(
     requested: EmailLogQuery,
     notice?: [OutcomeTone, string],
-    rejected?: RejectedReview,
+    rejected?: RejectedSubmission,
   ): PageViewModel<EmailLogContent> {
     const q = withDefaultWindow(requested, Date.now());
     const { filters, page } = normalize(q);
@@ -288,9 +362,10 @@ export const emailLogService = {
         instructions: {
           what: 'Lists outbound email: who it was addressed to, which template produced it, and whether it was sent.',
           why: 'To find out why a member did or did not get a message.',
-          how: 'Filter the list, then open a message. A message the sender gave up on can be marked reviewed. A note is required.',
+          how: 'Filter the list, then open a message to read it as the member received it. A message the sender gave up on can be marked reviewed. A note is required.',
           headsUp: [
-            'Message bodies show the template with its merge fields empty, never the recipient\'s personal data.',
+            'Each time you open a message, the audit log records it, with your reason if you give one.',
+            'A message with a sign-in link, or whose text was not kept, shows an example instead.',
             'Nothing can be resent from here.',
             'Marking a message reviewed is recorded in the audit log and does not change the message\'s status.',
           ],
@@ -316,6 +391,78 @@ export const emailLogService = {
         templateKeyOptions: listEmailTemplateKeys(),
         statusOptions: STATUS_OPTIONS.map((value) => ({ value, label: statusLabel(value) })),
         reviewNoteMaxLength: REVIEW_NOTE_MAX,
+        openReasonMaxLength: OPEN_REASON_MAX,
+      },
+    };
+  },
+
+  /**
+   * Open one message and return its page. The read and the audit row that
+   * records it share one transaction, and the page is returned only after it
+   * commits, so no message is shown without a record of who read it. Opening
+   * the same message again is a second reading, and is recorded as one.
+   * `listing` is the filtered log the message was opened from, for the way back.
+   */
+  openMessage(input: {
+    outboxId: string;
+    adminMemberId: string;
+    reason: unknown;
+    listing: EmailLogQuery;
+  }): PageViewModel<EmailMessageContent> {
+    const reason = typeof input.reason === 'string' ? cleanUserText(input.reason, 'single_line', 'reason') : '';
+    if (reason.length > OPEN_REASON_MAX) {
+      throw new ValidationError(`Keep the reason under ${OPEN_REASON_MAX} characters.`, {
+        reason: `Keep the reason under ${OPEN_REASON_MAX} characters.`,
+      });
+    }
+
+    const { row, bodyText, notice } = transaction(() => {
+      const found = outbox.findWithText.get(input.outboxId) as OpenedMessageRow | undefined;
+      if (!found) throw new NotFoundError(`Outbox message not found: ${input.outboxId}`);
+      const { shown, ...text } = shownTextOf(found);
+      appendAuditEntry({
+        actionType: 'email.message_opened',
+        actorType:  'admin',
+        actorMemberId: input.adminMemberId,
+        entityType: 'outbox_email',
+        entityId:   found.id,
+        reasonText: reason || null,
+        metadata:   {
+          templateKey: found.template_key,
+          // By member id, never by address: this ledger is permanent and
+          // erasure cannot reach it.
+          recipientMemberId: found.recipient_member_id,
+          shown,
+        },
+      });
+      return { row: found, ...text };
+    });
+
+    return {
+      seo: { title: 'Email Message', noindex: true },
+      page: {
+        sectionKey: 'admin', pageKey: 'admin_email_message', title: 'Email Message',
+        ...(notice ? { notice } : {}),
+        instructions: {
+          what: 'Shows one email as the member receives it.',
+          why: 'To understand and resolve a member\'s problem.',
+          how: 'Read the message, then go back to the log.',
+        },
+      },
+      navigation: {
+        contextLinks: [{
+          label: 'Back to Email Log',
+          href: emailLogListingHref(input.listing, input.listing.page ?? 1),
+        }],
+      },
+      content: {
+        subject: row.subject,
+        statusLabel: statusLabel(row.status),
+        recipientLabel: recipientLabel(row),
+        recipientHref: row.recipient_slug ? `/members/${row.recipient_slug}` : null,
+        createdAtDisplay: tsDisplay(row.created_at) ?? '',
+        sentAtDisplay: tsDisplay(row.sent_at),
+        bodyText,
       },
     };
   },

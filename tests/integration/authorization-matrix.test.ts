@@ -60,12 +60,13 @@ let coleaderClubKey = '';
 
 /**
  * A persona can hold a session only if its account is active, email-verified,
- * and not deceased — the same predicate the auth middleware and persona-switch
- * route apply. Registered-unverified, deceased, and soft-deleted personas
- * cannot authenticate and act as anonymous against every gated route.
+ * not restricted and not deceased: the same predicate the auth middleware and
+ * persona-switch route apply. Registered-unverified, deceased, restricted, and
+ * soft-deleted personas cannot authenticate and act as anonymous against every
+ * gated route.
  */
 function canHoldSession(p: PersonaSpec): boolean {
-  return p.emailVerified !== false && !p.isDeceased && !p.deletionState;
+  return p.emailVerified !== false && !p.isDeceased && !p.restriction && !p.deletionState;
 }
 
 /** Tier-1 benefits without the Active-Player nuance: admin or any paid tier. */
@@ -180,13 +181,13 @@ afterAll(async () => {
 });
 
 describe('authentication-state axis', () => {
-  it('email-unverified, deceased, and soft-deleted personas cannot obtain a session', async () => {
+  it('email-unverified, deceased, restricted, and soft-deleted personas cannot obtain a session', async () => {
     const cannot = CANONICAL_PERSONAS.filter((p) => !canHoldSession(p));
     // The account-state personas the catalog carries for this purpose.
     expect(cannot.map((p) => p.slug).sort()).toEqual(
       [
         'deceased', 'deceased_past_revert', 'deceased_with_record', 'del_grace_elapsed', 'del_grace_hof',
-        'del_grace_open', 'purged_hof', 'purged_member', 'unverified',
+        'del_grace_open', 'purged_hof', 'purged_member', 'restricted_by_admin', 'suspended_by_board', 'unverified',
       ],
     );
     for (const p of cannot) {
@@ -357,6 +358,7 @@ describe('admin gate — POST (every state-changing admin route sits behind the 
     '/admin/members/ph/avatar/remove/confirm',
     '/admin/members/ph/bio/clear',
     '/admin/members/ph/bio/clear/confirm',
+    '/admin/members/ph/reset-link',
     '/admin/members/ph/deceased',
     '/admin/members/ph/deceased/confirm',
     '/admin/members/ph/deceased/revert',
@@ -442,6 +444,7 @@ describe('admin gate — POST (every state-changing admin route sits behind the 
     '/admin/media-flags/ph/no-action',
     '/admin/media-flags/ph/flag',
     '/admin/media-flags/ph/retry-removal',
+    '/admin/email-log/ph/open',
     '/admin/email-log/ph/review',
   ];
 

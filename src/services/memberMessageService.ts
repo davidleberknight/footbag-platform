@@ -142,11 +142,12 @@ export function questionRecipientFor(
   // ask. Nor is a member who has died: their account and their mailbox both
   // outlive the marking by at least the cleanup grace period, so without this
   // an administrator would be offered the control and the platform would mail
-  // their address telling them to log in and answer.
+  // their address telling them to log in and answer. A restricted member is the
+  // same case: they cannot sign in to answer while the restriction stands.
   const member = memberMessages.findQuestionRecipient.get(memberId) as
-    | { id: string; is_deceased: number }
+    | { id: string; is_deceased: number; restricted_at: string | null }
     | undefined;
-  if (!member || member.is_deceased === 1) return null;
+  if (!member || member.is_deceased === 1 || member.restricted_at !== null) return null;
   return { memberId, canRead: memberOnboardingService.isOnboardingComplete(memberId) };
 }
 

@@ -1,7 +1,7 @@
 {
   "templateKey": "admin_loss_recruitment",
   "subjectTemplate": "IFPA admin team: please recruit a new admin volunteer",
-  "bodyTemplate": "The platform has lost an administrator, so the admin team is smaller than it was.\n\nPlease recruit a new admin volunteer as soon as possible. The work-queue item explaining what happened is at {itemUrl}.",
+  "bodyTemplate": "The platform has lost an administrator, so the admin team is smaller than it was.\n\nPlease recruit a new admin volunteer as soon as possible. The work-queue item explaining what happened is at {itemUrl}. You do not need to click this link. If you are worried about security, go to footbag.org, log in, choose Admin at the top of the page and press Open Team Alert.",
   "piiClassification": "internal",
   "isEnabled": true
 }

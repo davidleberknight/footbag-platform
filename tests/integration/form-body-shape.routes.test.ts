@@ -239,6 +239,7 @@ describe('an administrator form refuses a field posted twice at 422 and changes 
   };
   const cases: Array<[string, () => string, string, () => string]> = [
     ['alarm acknowledge', () => '/admin/alarms/shape-alarm/acknowledge', 'note=a&note=b', adminCookie],
+    ['email-log open', () => '/admin/email-log/shape-outbox/open', 'reason=a&reason=b', adminCookie],
     ['email-log review', () => '/admin/email-log/shape-outbox/review', 'note=a&note=b', adminCookie],
     ['bootstrap claim', () => '/admin/bootstrap-claim', 'token=a&token=b', memberCookie],
     ['mailing-list send', () => `/admin/mailing-lists/${listSlug}/compose`, 'subject=a&subject=b&bodyText=x&sendToken=t', adminCookie],

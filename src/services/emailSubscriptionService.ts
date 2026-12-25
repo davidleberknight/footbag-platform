@@ -18,9 +18,10 @@
  *     makes to a member's subscription on their behalf.
  *   - Minting the token or attaching the headers, which belong to the send path.
  *   - Recording a bounce or a complaint (SesFeedbackService), and sending the
- *     verification link that proves a bounced address works
+ *     verification or password-reset link that proves a bounced address works
  *     (IdentityAccessService, which calls the bounce recovery here inside its
- *     token-consume transaction).
+ *     token-consume transaction, and the provider lift here for an
+ *     administrator who sends a reset link or replaces a login email).
  *
  * Required patterns:
  *   - The one-click caller is unauthenticated by design: a mail client fires the
@@ -46,9 +47,20 @@
  *     their own address. Each clears only its own mark, so an administrator's
  *     'suppressed' block on the address is never lifted from here. The
  *     provider's block is lifted before any transaction opens, and a failure
- *     there changes nothing on the platform side.
+ *     there changes nothing on the platform side. An administrator can have
+ *     the provider's block lifted so that a link reaches the member, and that
+ *     clears no mark and resumes no list.
  *   - A bounce clears only on proof, never on the asking: turning a list on
- *     while bounced moves the row and resumes nothing.
+ *     while bounced moves the row and resumes nothing, and the screen says so
+ *     and shows no list as received until the address is proven. A list still
+ *     paused by a bounce once the address itself works says to turn it on.
+ *   - A withdrawal counts while the address is bounced, from the screen and from
+ *     the one-click control alike, so the recovery that restores the lists a
+ *     bounce paused never restores one the member left.
+ *   - The Active Player reminders are on until the member turns them off, so on
+ *     that list alone no row reads as on and turning it off inserts the
+ *     withdrawal. The job that sends them reads no row the same way. A spam
+ *     report pauses them like any other list, until the member's own choice.
  *
  * Persistence: mailing_lists (read), mailing_list_subscriptions (read/write),
  * members (email_status, read/write).
@@ -61,6 +73,7 @@
 import { randomUUID } from 'crypto';
 
 import { account, mailingListSubscriptions, sesFeedback, transaction } from '../db/db';
+import { ACTIVE_PLAYER_REMINDERS_LIST_SLUG } from '../lib/mailingListSlugs';
 import { readUnsubscribeToken } from '../lib/unsubscribeToken';
 import { appendAuditEntry, findOwnLatestAudit, isMember } from './auditService';
 import { getCommunicationService } from './communicationService';
@@ -88,6 +101,8 @@ export interface EmailSubscriptionListViewModel {
   slug: string;
   name: string;
   description: string;
+  /** Whether the control offered turns the list off: it is on, or it would come
+   *  back on once the member's bounced address is confirmed. */
   isSubscribed: boolean;
   isLocked: boolean;
   stateLabel: string;
@@ -136,6 +151,11 @@ const STATE_EXPLANATIONS: Record<string, string> = {
   none: 'You are not receiving these.',
 };
 
+/** What a list paused by a bounce says once the address itself is no longer
+ *  bounced: there is nothing left to confirm, so its own button resumes it. */
+const PAUSED_THOUGH_ADDRESS_WORKS =
+  'This list was paused when mail to your address came back undelivered. Turn it on to resume it.';
+
 /**
  * What each outcome says on the page the change returns to, and the tone it
  * takes. Turning a list on and turning it off are both changes the member
@@ -148,7 +168,25 @@ const SUBSCRIPTION_NOTICES: Record<string, [OutcomeTone, string]> = {
   unchanged:    ['info', 'That was already how it was set, so nothing changed.'],
   recovery_sent:     ['ok',   'We sent a link to your address. Open it to confirm the address works and resume your mailings.'],
   recovery_unneeded: ['info', 'Your address is already receiving mail, so nothing changed.'],
+  address_recovered: ['ok',   'Your address works again. Any mailings the bounce paused are back on.'],
 };
+
+/** What turning a list on says while the member's address is bounced, when the
+ *  choice is kept but no mail follows from it yet. */
+const SUBSCRIBED_WHILE_BOUNCED: [OutcomeTone, string] = [
+  'ok',
+  'Your choice is saved, but mail to your address is stopped because it bounced. Confirm your address works, below, to start receiving this list.',
+];
+
+/** The state a list shows on the member's screen, given their row on it, if
+ *  any, and the state of their address. A spam report stops the reminders of a
+ *  member who never chose, so they read as paused by it. */
+function shownState(row: MemberSubscriptionRow, emailStatus: string | undefined): string {
+  const onByDefault = emailStatus === 'complained' ? 'complained' : 'subscribed';
+  const held = row.subscription_status
+    ?? (row.slug === ACTIVE_PLAYER_REMINDERS_LIST_SLUG ? onByDefault : 'none');
+  return emailStatus === 'bounced' && held === 'subscribed' ? 'bounced' : held;
+}
 
 /** What the member's screen says about their address while mailings to it are stopped. */
 const ADDRESS_NOTICES: Record<string, string> = {
@@ -165,18 +203,7 @@ const ADDRESS_NOTICES: Record<string, string> = {
  * with nothing on the platform side changed.
  */
 export async function liftOwnAddressSuppression(memberId: string, address: string): Promise<void> {
-  try {
-    await getCommunicationService().liftAddressSuppression(address);
-  } catch (err) {
-    recordOperationalError({
-      actionType: 'email.suppression_lift_failed',
-      entityType: 'member',
-      entityId: memberId,
-      actorType: 'member',
-      actorMemberId: memberId,
-      reasonText: 'The mail provider refused to take a member\'s address off its suppression list.',
-      cause: err,
-    });
+  if (!(await liftedFor(memberId, address, { actorType: 'member', actorMemberId: memberId }))) {
     throw new ServiceUnavailableError(
       'We could not resume mail to your address just now. Please try again in a few minutes.',
     );
@@ -184,10 +211,43 @@ export async function liftOwnAddressSuppression(memberId: string, address: strin
 }
 
 /**
- * Clears a bounce once the member has opened a verification link sent to the
- * address, and turns back on the lists that bounce paused. Runs inside the
- * caller's token-consume transaction, so the proof and its effect land
- * together. A member whose address was not bounced is left as they are. Returns
+ * The same lift, at an administrator's act on the member: sending them a
+ * password reset link, or replacing their login email. The provider's block is
+ * all it touches; the platform's own mark and the paused lists wait for the
+ * member. Returns whether the block is gone. A failure is recorded for an
+ * operator, naming the administrator and the member and holding no address, and
+ * the caller says in its own words that nothing happened.
+ */
+export function liftAddressSuppressionByAdministrator(
+  adminMemberId: string, memberId: string, address: string,
+): Promise<boolean> {
+  return liftedFor(memberId, address, { actorType: 'admin', actorMemberId: adminMemberId });
+}
+
+async function liftedFor(
+  memberId: string, address: string, actor: { actorType: 'member' | 'admin'; actorMemberId: string },
+): Promise<boolean> {
+  try {
+    await getCommunicationService().liftAddressSuppression(address);
+    return true;
+  } catch (err) {
+    recordOperationalError({
+      actionType: 'email.suppression_lift_failed',
+      entityType: 'member',
+      entityId: memberId,
+      ...actor,
+      reasonText: 'The mail provider refused to take a member\'s address off its suppression list.',
+      cause: err,
+    });
+    return false;
+  }
+}
+
+/**
+ * Clears a bounce once the member has used a link sent to the address (a
+ * verification link opened, or a password reset completed), and turns back on
+ * the lists that bounce paused. Runs inside the caller's token-consume
+ * transaction, so the proof and its effect land together. A member whose address was not bounced is left as they are. Returns
  * whether there was a bounce to clear.
  *
  * Only a member's recovery is audited. A registrant whose first verification
@@ -207,7 +267,7 @@ export function recoverBouncedAddressInTx(memberId: string, nowIso: string): boo
     actorMemberId: memberId,
     entityType: 'member',
     entityId: memberId,
-    reasonText: 'Member confirmed a bounced address works again through a verification link',
+    reasonText: 'Member confirmed a bounced address works again through a link sent to it',
     metadata: { restored_lists: restored.changes },
   });
   return true;
@@ -271,9 +331,9 @@ export const emailSubscriptionService = {
       );
 
       // Only a row that actually moved is worth recording. A second firing of
-      // the same header, or a row an operator had already suppressed, changes
-      // nothing and writing an audit row for it would turn a mail client's
-      // retry into ledger noise.
+      // the same header, or a row an operator suppressed or a spam report
+      // paused, changes nothing and writing an audit row for it would turn a
+      // mail client's retry into ledger noise.
       if (result.changes > 0) {
         appendAuditEntry({
           actionType:    'email.unsubscribed_one_click',
@@ -302,23 +362,29 @@ export const emailSubscriptionService = {
     const rows = mailingListSubscriptions.listMemberManageableForMember.all(memberId) as
       MemberSubscriptionRow[];
 
+    const address = account.emailRecoveryStateById.get(memberId) as EmailRecoveryStateRow | undefined;
+    const addressBounced = address?.email_status === 'bounced';
+
     const lists = rows.map((row) => {
-      const status = row.subscription_status ?? 'none';
+      const status = shownState(row, address?.email_status);
       return {
         slug: row.slug,
         name: row.name,
         description: row.description,
-        isSubscribed: status === 'subscribed',
+        isSubscribed: status === 'subscribed' || (addressBounced && status === 'bounced'),
         isLocked: status === 'suppressed',
         stateLabel: STATE_LABELS[status] ?? STATE_LABELS.none!,
-        stateExplanation: STATE_EXPLANATIONS[status] ?? STATE_EXPLANATIONS.none!,
+        stateExplanation: status === 'bounced' && !addressBounced
+          ? PAUSED_THOUGH_ADDRESS_WORKS
+          : STATE_EXPLANATIONS[status] ?? STATE_EXPLANATIONS.none!,
       };
     });
 
-    const address = account.emailRecoveryStateById.get(memberId) as EmailRecoveryStateRow | undefined;
     const addressNotice = address ? ADDRESS_NOTICES[address.email_status] ?? '' : '';
 
-    const outcome = opts.notice ? SUBSCRIPTION_NOTICES[opts.notice] : undefined;
+    const outcome = addressBounced && opts.notice === 'subscribed'
+      ? SUBSCRIBED_WHILE_BOUNCED
+      : opts.notice ? SUBSCRIPTION_NOTICES[opts.notice] : undefined;
 
     return {
       seo: { title: 'Email Preferences', noindex: true },
@@ -334,7 +400,7 @@ export const emailSubscriptionService = {
         hasLists: lists.length > 0,
         addressNotice,
         hasAddressNotice: addressNotice.length > 0,
-        showRecover: address?.email_status === 'bounced',
+        showRecover: addressBounced,
         recoverAction: `/members/${memberKey}/email-preferences/recover`,
         notice: outcome ? outcome[1] : '',
         ...(outcome ? { noticeTone: outcome[0] } : {}),
@@ -404,6 +470,15 @@ export const emailSubscriptionService = {
             reasonText: 'Member turned a mailing back on after reporting a message as spam',
             metadata: { list_slug: slug },
           });
+          // The reminders are on without a row, so clearing the mark alone
+          // would resume them unasked. The pause is kept on a row, as the
+          // report keeps it for every list the member did hold one on.
+          if (mailingListSubscriptions.findStatus.get(ACTIVE_PLAYER_REMINDERS_LIST_SLUG, memberId) === undefined) {
+            mailingListSubscriptions.insertSubscription.run(
+              `mls_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+              nowIso, nowIso, ACTIVE_PLAYER_REMINDERS_LIST_SLUG, memberId, 'complained', nowIso,
+            );
+          }
         }
       }
 
@@ -414,6 +489,15 @@ export const emailSubscriptionService = {
         )
         : mailingListSubscriptions.memberUnsubscribe.run(nowIso, nowIso, memberId, slug, memberId);
       changed = result.changes;
+
+      // These reminders go to a member who holds no row, so their withdrawal
+      // needs a row to be kept on.
+      if (!subscribe && changed === 0 && slug === ACTIVE_PLAYER_REMINDERS_LIST_SLUG) {
+        changed = mailingListSubscriptions.insertMemberUnsubscribed.run(
+          `mls_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+          nowIso, memberId, nowIso, memberId, slug, memberId, nowIso,
+        ).changes;
+      }
 
       // A repeated choice moves nothing, and recording it would fill the ledger
       // with decisions the member did not actually make.

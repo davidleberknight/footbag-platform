@@ -7,9 +7,9 @@
 <div class="wrapper">
   {{> admin-instructions}}
   <section>
-    {{#if content.caution}}
+    {{#if content.canConfirm}}{{#if content.caution}}
       <p class="notice notice-warn" role="alert">{{content.caution}}</p>
-    {{/if}}
+    {{/if}}{{/if}}
     <div class="card mb-6">
       <p class="m-0 fw-600">{{content.displayName}} &middot; {{content.slugLabel}} &middot; {{content.memberId}}</p>
       {{#if content.previewImage}}
@@ -31,6 +31,7 @@
       {{/if}}
     </div>
 
+    {{#if content.canConfirm}}
     <p>{{content.summary}}</p>
 
     <form method="POST" action="{{content.confirmAction}}">
@@ -39,6 +40,7 @@
       {{/each}}
       <button type="submit" class="btn btn-primary">{{content.confirmLabel}}</button>
     </form>
+    {{/if}}
 
     <p class="mt-4"><a href="{{content.cancelHref}}">Cancel</a></p>
   </section>

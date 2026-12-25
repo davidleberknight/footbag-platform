@@ -36,7 +36,7 @@ import {
   insertResultEntry, insertResultParticipant, insertResultsUpload,
   insertFreestyleEvAdjudication, insertFreestyleTrick, insertFreestyleTrickAlias, insertFreestyleTrickModifier,
   insertHistoricalPerson, insertLegacyClubCandidate, insertLegacyMember, insertMediaItem, insertMediaJob, insertMember,
-  insertMemberClubAffiliation, insertMemberGallery, insertNewsItem, insertPayment,
+  insertMemberClubAffiliation, insertMemberGallery, insertNewsItem, insertOutboxEmail, insertPayment,
   insertRecurringDonationSubscription, insertRegistration, insertRegistrationDisciplineSelection,
   insertSystemJobRun, insertTag, insertWorkQueueItem,
 } from '../fixtures/factories';
@@ -113,6 +113,7 @@ test.beforeAll(() => {
   insertCuratorVideo(db, { uploaderMemberId: 'crawl-fh-system', sourceFilename: 'rendered-style.mp4', slotTag: '#rendered_style_demo', mediaId: REACH_ROWS.curatorMediaId });
   insertMediaJob(db, { id: REACH_ROWS.curatorJobId, admin_member_id: 'member_persona_admin_t2' });
   insertEmailArchive(db, { id: REACH_ROWS.broadcastId, sender_member_id: 'member_persona_admin_t2', recipient_count: 12 });
+  insertOutboxEmail(db, { id: REACH_ROWS.outboxEmailId, subject: 'Rendered style message', body_text: 'Rendered style message body.', status: 'sent' });
   insertSystemJobRun(db, { id: REACH_ROWS.reconciliationRunId, job_name: 'SYS_Reconcile_Payments_Nightly' });
   insertFreestyleEvAdjudication(db, { candidate_id: REACH_ROWS.backlogCandidateId, submitted_name: 'Rendered Style Backlog Candidate', blocker_id: 'D1' });
   insertFreestyleTrickModifier(db, { slug: REACH_ROWS.modifierSlug, modifier_name: 'Rendered Style Modifier', add_bonus: 1, add_bonus_rotational: 1, modifier_type: 'body' });

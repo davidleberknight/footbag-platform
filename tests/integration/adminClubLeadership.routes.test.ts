@@ -253,6 +253,23 @@ describe('assign', () => {
     expect(leaders(clubId)).toHaveLength(0);
   });
 
+  // Defect caught: the page offers a button to make someone recorded as
+  // deceased a co-leader of their old club.
+  it('offers a living member of the club as a ready choice, and never a deceased one', async () => {
+    const clubId = seedClub();
+    const living = seedMember();
+    insertMemberClubAffiliation(db, living, clubId, { is_primary: 1 });
+    insertMember(db, {
+      id: 'acl-departed', slug: 'acl_departed', login_email: 'acl-departed@example.com',
+      display_name: 'Dee Departed', is_deceased: 1,
+    });
+    insertMemberClubAffiliation(db, 'acl-departed', clubId, { is_primary: 1 });
+    const page = await request(createApp()).get(`/admin/clubs/${clubId}/leadership`).set('Cookie', adminCookie());
+    expect(page.status).toBe(200);
+    expect(page.text).toContain(`name="pick" value="choose:leader:${living}"`);
+    expect(page.text).not.toContain('Dee Departed');
+  });
+
   // Defect caught: the search offers a member who already co-leads the club or
   // one recorded as deceased, either of whom the assignment then refuses.
   it('searches by name, leaving out current co-leaders and deceased members', async () => {

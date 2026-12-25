@@ -20,6 +20,8 @@
  * letter case for the type: a type alone is a browse of that type, and an id
  * alone is that id's history. The export takes a required window of
  * at most 90 days and streams every row in it. The summary counts live rows.
+ * The list and the export read newest first, or oldest first when asked, so a
+ * history can be followed from its start; the choice travels with the filters.
  *
  * Audience: admin only (Sensitivity 4). The page is read-only; it never edits
  * or deletes entries. Content is shown as logged: domain rows already exclude
@@ -44,6 +46,7 @@ import {
 import { runSqliteRead } from './sqliteRetry';
 import { ValidationError } from './serviceErrors';
 import { csvCell } from '../lib/csv';
+import { slugInProfileAddress } from '../lib/profileAddress';
 import { setFilledParams, withFilledDates, type FilledDates } from '../lib/filledDates';
 import type { PageViewModel } from '../types/page';
 
@@ -67,6 +70,8 @@ export interface AuditLogQuery extends FilledDates {
   category?: string | null;
   actorType?: string | null;
   selfActionOnly?: boolean;
+  /** Read from the first entry forward; newest first without it. */
+  oldestFirst?: boolean;
   page?: number;
 }
 
@@ -110,6 +115,7 @@ export interface AuditLogContent {
     filledFrom: string;
     filledTo: string;
     selfActionOnly: boolean;
+    oldestFirst: boolean;
   };
   categoryOptions: string[];
   actorTypeOptions: string[];
@@ -167,7 +173,7 @@ const MEMBER_RESOLVE_LIMIT = 500;
 function resolveMemberIds(raw: string | null | undefined): string[] | null {
   const input = (raw ?? '').trim();
   if (input === '') return null;
-  const normalized = input.toLowerCase();
+  const normalized = slugInProfileAddress(input) ?? input.toLowerCase();
   const escaped = normalized.replace(/[\\%_]/g, (ch) => `\\${ch}`);
   const found = (account.findMemberIdsForAdminSearch.all(
     input, normalized, normalized, escaped, MEMBER_RESOLVE_LIMIT,
@@ -191,6 +197,7 @@ function normalize(q: AuditLogQuery): { filters: AuditLogFilters; page: number }
       fromDate: q.fromDate || null,
       toDate: expandToDate(q.toDate),
       selfActionOnly: Boolean(q.selfActionOnly),
+      oldestFirst: Boolean(q.oldestFirst),
     },
   };
 }
@@ -207,6 +214,7 @@ function filterParams(q: AuditLogQuery): URLSearchParams {
   if (q.fromDate) p.set('from', q.fromDate);
   if (q.toDate) p.set('to', q.toDate);
   if (q.selfActionOnly) p.set('self', '1');
+  if (q.oldestFirst) p.set('order', 'oldest');
   return p;
 }
 
@@ -431,6 +439,7 @@ export const auditLogService = {
           filledFrom: q.filledFrom ?? '',
           filledTo: q.filledTo ?? '',
           selfActionOnly: Boolean(q.selfActionOnly),
+          oldestFirst: Boolean(q.oldestFirst),
         },
         categoryOptions: listAuditLogCategories(),
         actorTypeOptions: [...ACTOR_TYPES],

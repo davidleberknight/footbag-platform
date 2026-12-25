@@ -60,6 +60,7 @@ import {
   insertWorkQueueItem,
   insertMemberMessage,
   insertMemberAnnouncement,
+  insertMembershipDisciplineDecision,
   insertRecurringDonationSubscription,
   insertGivenNameVariant,
   insertMemberDeclaredAnchor,
@@ -433,6 +434,13 @@ export interface PersonaSpec {
    * mark.
    */
   deceasedDaysAgo?: number;
+  /**
+   * A standing restriction (login blocked). 'administrator' is one an
+   * administrator placed, with no end date, which an administrator can lift.
+   * 'board_suspension' is a suspension the board decided and that still runs:
+   * its decision is on file and only its end date lifts it.
+   */
+  restriction?: 'administrator' | 'board_suspension';
   /** Profile choices and contact state; see PersonaProfileSpec. */
   profile?: PersonaProfileSpec;
   /** A recurring donation still being collected; see PersonaRecurringDonationSpec. */
@@ -936,6 +944,20 @@ export function seedPersona(
     }
   }
 
+  // The administrator a restriction names, when that persona is seeded too.
+  const restrictingAdminId = `${SEEDED_PERSONA_MEMBER_ID_PREFIX}admin_t2`;
+  const restrictingAdmin = spec.restriction
+    && db.prepare('SELECT id FROM members WHERE id = ?').get(restrictingAdminId) ? restrictingAdminId : null;
+  const dayFromNow = (days: number): string => new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10);
+  // Dates the board's rules allow: more than 15 days between the notice and the
+  // decision, with the hearing well before the decision.
+  const suspension = spec.restriction === 'board_suspension'
+    ? { notice: dayFromNow(-50), hearing: dayFromNow(-30), decision: dayFromNow(-20), until: dayFromNow(60) }
+    : null;
+  const restrictionReason = suspension
+    ? 'Test suspension: repeated abuse of other players at events.'
+    : 'Test restriction: messages reported by other members, under review.';
+
   // A persona whose onboarding is not complete is a prospective member, who
   // holds nothing in a shared table: a claim and club answers are held on the
   // onboarding task rows, as the wizard holds them, and a club or leadership row
@@ -974,6 +996,14 @@ export function seedPersona(
         deceased_at: new Date(Date.now() - (spec.deceasedDaysAgo ?? 0) * DAY_MS).toISOString(),
       }
       : {}),
+    ...(spec.restriction
+      ? {
+        restricted_at: new Date(Date.now() - (suspension ? 20 : 2) * DAY_MS).toISOString(),
+        restricted_by: restrictingAdmin,
+        restriction_reason: restrictionReason,
+        restricted_until: suspension?.until ?? null,
+      }
+      : {}),
     ...profileColumns(spec.profile),
     ...(spec.honors?.hof ? { is_hof: 1 as const } : {}),
     ...(spec.honors?.bap ? { is_bap: 1 as const } : {}),
@@ -997,6 +1027,20 @@ export function seedPersona(
     ...(linkedNow && legacyMemberId ? { legacy_member_id: legacyMemberId } : {}),
     ...(linkedNow && personId ? { historical_person_id: personId } : {}),
   });
+
+  if (suspension) {
+    insertMembershipDisciplineDecision(db, {
+      member_id: memberId,
+      outcome: 'suspended',
+      notice_date: suspension.notice,
+      hearing_date: suspension.hearing,
+      decision_date: suspension.decision,
+      suspended_until: suspension.until,
+      reason: restrictionReason,
+      notice_reasons: 'Test notice: abuse of other players reported at two events.',
+      ...(restrictingAdmin ? { created_by: restrictingAdmin } : {}),
+    });
+  }
 
   // Complete the account claim now that the member exists (upsert updates the
   // existing legacy_members row in place).

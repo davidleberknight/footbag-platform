@@ -199,13 +199,16 @@ describe('POST /admin/admin-roles/grant', () => {
       .set('Cookie', adminCookie())
       .type('form')
       .send({ member_id: T2_ID, reason: 'Joining the admin team.' });
-    expect((await send()).status).toBe(303);
+    const first = await send();
+    expect(first.status).toBe(303);
     const auditAfterFirst = countAudit('admin.role_granted', T2_ID);
     const outboxAfterFirst = countOutboxFor(T2_ID);
     const repeat = await send();
     expect(repeat.status).toBe(303);
     expect(repeat.headers.location).toBe('/admin/admin-roles');
-    expect(flashOf(repeat)).toBeUndefined();   // the first grant carried no notice either
+    const said = /class="form-success-banner"[^>]*>([^<]*)/;
+    expect(said.exec(await listPageWith(flashOf(first)!))?.[1]).toContain('Tess Two is now an administrator, and has been emailed.');
+    expect(said.exec(await listPageWith(flashOf(repeat)!))?.[1]).toContain('Tess Two is now an administrator, and has been emailed.');
     expect(readMember(T2_ID).is_admin).toBe(1);
     expect(countAudit('admin.role_granted', T2_ID)).toBe(auditAfterFirst);
     expect(countOutboxFor(T2_ID)).toBe(outboxAfterFirst);
@@ -238,6 +241,54 @@ describe('POST /admin/admin-roles/grant', () => {
     expect(stale.status).toBe(303);
     expect(flashOf(stale)).toBeDefined();
     expect(countAudit('admin.role_granted', T2_ID)).toBe(auditBefore);
+  });
+
+  // Defect caught: the role goes to an account nobody can sign in to, so the team
+  // counts an administrator who can do nothing.
+  it('is refused for a restricted, suspended or deceased member and the platform account, in the review, the grant and the picker', async () => {
+    const RESTRICTED = 'This member&#x27;s account is restricted, so they cannot be made an administrator.';
+    const refused = [
+      { id: 'ar_st_restricted', over: { restricted_at: TS }, message: RESTRICTED },
+      { id: 'ar_st_suspended', over: { restricted_at: TS, restricted_until: '2099-01-01' }, message: RESTRICTED },
+      { id: 'ar_st_deceased', over: { is_deceased: 1 as const, deceased_at: TS }, message: 'This member is marked deceased, so they cannot be made an administrator.' },
+      { id: 'ar_st_platform', over: { is_system: 1 as const }, message: 'The platform&#x27;s own account cannot be made an administrator.' },
+    ];
+    const db = new BetterSqlite3(dbPath);
+    for (const { id, over } of refused) {
+      insertMember(db, { id, slug: id, display_name: `Quill ${id}`, real_name: `Quill ${id}`, login_email: `${id}@example.com`, ...over });
+    }
+    insertMember(db, { id: 'ar_st_fine', slug: 'ar_st_fine', display_name: 'Quill Fine', real_name: 'Quill Fine', login_email: 'ar-fine@example.com' });
+    db.close();
+
+    for (const { id, message } of refused) {
+      const preview = await grantForm({ member_id: id, reason: 'Joining.' });
+      expect(preview.status, id).toBe(422);
+      expect(preview.text, id).toContain(message);
+      const commit = await grantConfirm(adminCookie(), id);
+      expect(commit.status, id).toBe(422);
+      expect(commit.text, id).toContain(message);
+      expect(readMember(id).is_admin, id).toBe(0);
+      expect(countAudit('admin.role_granted', id), id).toBe(0);
+    }
+    const found = await grantForm({ pick: 'search:admin', pick_q: 'quill', reason: '' });
+    expect(found.text).toContain('Quill Fine');
+    for (const { id } of refused) expect(found.text, id).not.toContain(`Quill ${id}`);
+  });
+
+  // Defect caught: the pages promise, or report, an email a member whose mailbox
+  // bounced never gets.
+  it('says the member is not emailed when no mail reaches them', async () => {
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, { id: 'ar_bounced', slug: 'ar_bounced', display_name: 'Bo Bounced', real_name: 'Bo Bounced', login_email: 'ar-bounced@example.com', email_status: 'bounced' });
+    db.close();
+    const said = /class="form-success-banner"[^>]*>\s*([^<]*?)\s*</;
+    const preview = await grantForm({ member_id: 'ar_bounced', reason: 'Joining.' });
+    expect(preview.text).toContain('The member is not emailed.');
+    expect(said.exec(await listPageWith(flashOf(await grantConfirm(adminCookie(), 'ar_bounced'))!))?.[1])
+      .toBe('Bo Bounced is now an administrator.');
+    expect(said.exec(await listPageWith(flashOf(await revokeConfirm(adminCookie(), 'ar_bounced'))!))?.[1])
+      .toBe('Bo Bounced is no longer an administrator.');
+    expect(countOutboxFor('ar_bounced')).toBe(0);
   });
 
   it('grant confirm: non-admin actor → 403, no change', async () => {
@@ -350,6 +401,51 @@ describe('POST /admin/admin-roles/grant', () => {
     expect(countAudit('admin.role_granted', T2_ID)).toBe(auditBefore);
   });
 
+  // Defect caught: a member whose name sorts after a page of people who cannot be
+  // chosen is never offered, and the page says nobody by that name exists.
+  it('offers an eligible member who sorts after many who already hold the role, and says when more match', async () => {
+    const db = new BetterSqlite3(dbPath);
+    for (let i = 10; i < 40; i += 1) {
+      insertMember(db, {
+        id: `ar_pk_${i}`, slug: `ar_pk_${i}`, display_name: `Zed Picker${i}`, real_name: `Zed Picker${i}`,
+        login_email: `ar-pk${i}@example.com`, is_admin: 1,
+      });
+    }
+    insertMember(db, {
+      id: 'ar_pk_last', slug: 'ar_pk_last', display_name: 'Zed Pickerlast', real_name: 'Zed Pickerlast',
+      login_email: 'ar-pk-last@example.com',
+    });
+    const found = await grantForm({ pick: 'search:admin', pick_q: 'zed picker', reason: '' });
+    expect(found.text).toContain('value="choose:admin:ar_pk_last"');
+
+    // Eligible, all of them, and more than one page of results holds.
+    db.prepare("UPDATE members SET is_admin = 0 WHERE id LIKE 'ar_pk_%'").run();
+    db.close();
+    const { adminMemberService } = await import('../../src/services/adminMemberService');
+    const many = adminMemberService.lookupMembersForPicker('zed picker', { limit: 5, accept: () => true });
+    expect(many).toMatchObject({ hasMore: true, results: { length: 5 } });
+    const one = adminMemberService.lookupMembersForPicker('zed picker', { limit: 5, accept: (id) => id === 'ar_pk_last' });
+    expect(one).toMatchObject({ hasMore: false, results: [{ memberId: 'ar_pk_last' }] });
+  });
+
+  // Defect caught: an administrator who died keeps the role, but once their
+  // contact details are cleared no page lists them, so it can never be removed.
+  it('still lists a deceased administrator whose contact details were cleared, whose role can then be revoked', async () => {
+    const id = 'ar_dead_admin';
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, {
+      id, slug: id, display_name: 'Dee Gone', real_name: 'Dee Gone', login_email: 'ar-dead@example.com',
+      is_admin: 1, is_deceased: 1,
+    });
+    db.close();
+    const { memberService } = await import('../../src/services/memberService');
+    expect((await memberService.scrubDeceasedMemberPII(id)).status).toBe('scrubbed');
+    const page = await request(createApp()).get('/admin/admin-roles').set('Cookie', adminCookie());
+    expect(page.text).toContain(`/admin/admin-roles/${id}/revoke`);
+    expect((await revokeConfirm(adminCookie(), id)).status).toBe(303);
+    expect(readMember(id).is_admin).toBe(0);
+  });
+
   // Defect caught: choosing a member does not carry them into the form, or the
   // confirm page loses the choice, so the grant lands on nobody or someone else.
   it('carries a chosen member through the form and the confirm page to the grant', async () => {
@@ -365,6 +461,26 @@ describe('POST /admin/admin-roles/grant', () => {
 
     expect((await grantConfirm(adminCookie(), T2_ID)).status).toBe(303);
     expect(readMember(T2_ID).is_admin).toBe(1);
+  });
+
+  // Defect caught: an administrator raises someone's membership for good without
+  // the confirm page saying so, or is told of a raise that will not happen.
+  it('says on the confirm page that a member below Tier 2 becomes one and stays one, and only then', async () => {
+    const sentence = 'They become a Tier 2 IFPA Organizer Member, and keep that membership if the role is later revoked.';
+    const db = new BetterSqlite3(dbPath);
+    createMemberAtTier(db, { id: 'ar_raise', slug: 'ar_raise', tier: 'tier1', memberOverrides: { display_name: 'Rae Raise', real_name: 'Rae Raise', login_email: 'ar-raise@example.com' } });
+    db.close();
+    expect((await grantForm({ member_id: 'ar_raise', reason: 'Joining.' })).text).toContain(sentence);
+    expect((await grantForm({ member_id: MEMBER_ID, reason: 'Joining.' })).text).toContain(sentence);
+    const holds = await grantForm({ member_id: CLEAN_ID, reason: 'Joining.' });
+    expect(holds.text).toContain('/admin/admin-roles/grant/confirm');
+    expect(holds.text).not.toContain(sentence);
+
+    // The sentence is a promise, so the role is granted and taken back.
+    expect((await grantConfirm(adminCookie(), 'ar_raise')).status).toBe(303);
+    expect((await revokeConfirm(adminCookie(), 'ar_raise')).status).toBe(303);
+    expect(readMember('ar_raise').is_admin).toBe(0);
+    expect(readTier('ar_raise')).toBe('tier2');
   });
 
   it('missing reason → 422', async () => {
@@ -460,13 +576,16 @@ describe('POST /admin/admin-roles/:memberId/revoke', () => {
       .set('Cookie', adminCookie())
       .type('form')
       .send({ reason: 'Stepping down.' });
-    expect((await send()).status).toBe(303);
+    const first = await send();
+    expect(first.status).toBe(303);
     const auditAfterFirst = countAudit('admin.role_revoked', ADMIN2_ID);
     const outboxAfterFirst = countOutboxFor(ADMIN2_ID);
     const repeat = await send();
     expect(repeat.status).toBe(303);
     expect(repeat.headers.location).toBe('/admin/admin-roles');
-    expect(flashOf(repeat)).toBeUndefined();   // the first revoke carried no notice either
+    const said = /class="form-success-banner"[^>]*>([^<]*)/;
+    expect(said.exec(await listPageWith(flashOf(first)!))?.[1]).toContain('Ben Admin is no longer an administrator, and has been emailed.');
+    expect(said.exec(await listPageWith(flashOf(repeat)!))?.[1]).toContain('Ben Admin is no longer an administrator, and has been emailed.');
     expect(readMember(ADMIN2_ID).is_admin).toBe(0);
     expect(countAudit('admin.role_revoked', ADMIN2_ID)).toBe(auditAfterFirst);
     expect(countOutboxFor(ADMIN2_ID)).toBe(outboxAfterFirst);

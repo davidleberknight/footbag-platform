@@ -59,6 +59,11 @@
  *     writes nothing, so the row stays eligible and the next run retries. All
  *     are idempotent, which is what lets
  *     an erasure replay after a restore repeat them.
+ *   - An administrator's profile correction or biography clear re-reads that its
+ *     actor is an administrator. It reaches a deceased member whose contact
+ *     details were cleared, with no date of birth, which the clearing removed;
+ *     it carries the country onto the competition record the member holds only
+ *     when it changes the member's country.
  *   - Every erasure writes an erasure_log row in the same transaction. The
  *     ledger, not personal_data_purged_at, decides which erasure shapes a row
  *     has received (both shapes must set that column to satisfy the members
@@ -135,6 +140,8 @@
  *   member_links (deleted on PII purge, an honoree's included; kept by the deceased scrub with the rest of the profile),
  *   member_declared_anchors (deleted on PII purge and deceased scrub),
  *   legacy_members (claim-state columns cleared on PII purge),
+ *   legacy_person_club_affiliations (the member's roster rows, and any answer awaiting review, retired to former membership on PII purge, an honoree's excepted),
+ *   club_bootstrap_leaders (the member's unclaimed leaderships superseded on PII purge, an honoree's excepted),
  *   mailing_list_subscriptions (deleted on PII purge, bounce and complaint state included),
  *   erasure_log (append-only; one row per applied erasure shape),
  *   audit_entries,
@@ -170,7 +177,7 @@
  * The profile Media section is delegated to `mediaService.getMemberProfileMedia`.
  */
 import { randomUUID } from 'crypto';
-import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, historicalRecordCorrection, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
+import { account, publicPlayers, memberClubAffiliations, memberLinks, clubBootstrapLeaders, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, legacyPersonClubAffiliations, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, historicalRecordCorrection, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
 import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
 import { toEventDatedItem, type EventListingRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
@@ -198,7 +205,8 @@ import { emailService } from './emailService';
 import { PageViewModel, TierBenefitNotice } from '../types/page';
 import { groupPlayerResults, resultsHaveDetail, withEventGalleries } from './playerShaping';
 import type { PlayerEventGroup, PlayerHeroData } from '../types/playerProfile';
-import { getTierStatus, tierBadgeShort, TIER_NAMES, type MemberTier, type UnderlyingTier } from './membershipTieringService';
+import { assertAdministrator, isAdministrator } from './adminActGuards';
+import { getTierStatus, tierAfterBoardStanding, tierBadgeShort, TIER_NAMES, type MemberTier, type UnderlyingTier } from './membershipTieringService';
 import { getStatus as getActivePlayerStatus, applyVouch } from './activePlayerService';
 import { memberActionService, type MemberActions } from './memberActionService';
 import { mayCreateClub, isTier2Plus, hasTier1Benefits } from './tierPredicates';
@@ -1107,6 +1115,14 @@ function fetchMemberBySlug(slug: string): MemberProfileRow {
   return row;
 }
 
+/** A deceased member's record whose contact details have been cleared. */
+function wasContactCleared(memberId: string): boolean {
+  const row = account.findMemberForAdminRecord.get(memberId) as
+    | { personal_data_purged_at: string | null; account_erased: number }
+    | undefined;
+  return row !== undefined && row.personal_data_purged_at !== null && row.account_erased === 0;
+}
+
 export type PurgeAccountPIIResult =
   | {
       status: 'purged';
@@ -1171,6 +1187,12 @@ const ANNOUNCEMENT_ERASED_NOTE = 'Closed on account erasure; the announcement wa
  *     both links and their claim: the links carry their historical competing
  *     name and their competition results, and releasing the claim would offer an
  *     honoree's old-site identity to somebody else
+ *   - the imported club rows those links reached retired to former membership,
+ *     a Yes still waiting on an administrator included, and the unclaimed
+ *     leaderships the old account carried closed, so the person does not return
+ *     to a roster or a club's leaders as somebody nobody holds. A row a living
+ *     member now holds stays, and so do an honoree's, whose kept links go on
+ *     hiding them; a leadership they had claimed stays hidden by its claimant
  *   - every declared identity anchor deleted
  *   - every external link on their profile deleted, an honoree's included: a
  *     link is personal data and no part of the record the honor keeps
@@ -1236,6 +1258,16 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
     if (row.legacy_member_id && !honorsPreserved) {
       legacyMembers.clearClaim.run(row.legacy_member_id);
     }
+    // The links just cleared were what kept their imported club rows off the
+    // rosters and out of the leaders, so the rows are retired. An honoree's
+    // links stay, and still do.
+    const clubRowsRetired = honorsPreserved ? 0 : legacyPersonClubAffiliations.retireRosterRowsForErasedAnchors.run(
+      now, 'operations_purge',
+      row.legacy_member_id, row.legacy_member_id, row.historical_person_id, row.historical_person_id,
+    ).changes;
+    const clubLeadershipsClosed = honorsPreserved ? 0 : clubBootstrapLeaders.supersedeProvisionalForErasedAccount.run(
+      now, 'operations_purge', row.legacy_member_id,
+    ).changes;
     const anchors = declaredAnchors.deleteAllForMember.run(memberId);
     // Their own sites and social profiles lead straight back to the person. An
     // honoree's go too, because their page is still shown after the erasure.
@@ -1296,6 +1328,8 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
         // cleared rather than naming links that are still on the row.
         cleared_legacy_member_id:     honorsPreserved ? null : row.legacy_member_id,
         cleared_historical_person_id: honorsPreserved ? null : row.historical_person_id,
+        imported_club_rows_retired:   clubRowsRetired,
+        imported_leaderships_closed:  clubLeadershipsClosed,
         anchors_deleted:              anchors.changes,
         links_deleted:                links.changes,
         club_insight_notes_cleared:   insightNotes.changes,
@@ -1902,7 +1936,10 @@ export const memberService = {
       ? postedGender
       : null;
 
-    if (bio.length > MAX_BIO) {
+    // Only the member writes their biography. An administrator's correction
+    // carries the stored one unchanged, which an old account may have brought
+    // over longer than this form takes.
+    if (actor.kind === 'self' && bio.length > MAX_BIO) {
       throw new ValidationError(`Bio must be ${MAX_BIO} characters or fewer.`);
     }
     if (phone && phone.length > MAX_PHONE) {
@@ -1934,8 +1971,14 @@ export const memberService = {
     }
     // The date is mandatory member data and the form pre-fills it, so a genuine
     // save always carries it and only a deliberately-blanked one is rejected,
-    // exactly as city and country are treated above.
-    const birthDate = assembleBirthDate(birthParts);
+    // exactly as city and country are treated above. The one record that holds
+    // none and is asked for none is a deceased member's whose contact details
+    // were cleared: the clearing removed the date, and an administrator cannot
+    // supply it.
+    const noDateGiven = !birthParts.day && !birthParts.month && !birthParts.year;
+    const birthDate = actor.kind === 'administrator' && noDateGiven && wasContactCleared(row.id)
+      ? null
+      : assembleBirthDate(birthParts);
 
     // Compared before the write, while the stored values are still readable.
     const priorLinks = buildMemberLinksView(row.id);
@@ -1963,10 +2006,12 @@ export const memberService = {
       links: validatedLinks,
     };
     const changes = profileFieldChanges(row, priorLinks, writeValues);
-    // One person has one country: an administrator's correction also brings the
-    // competition record the member holds into line, even when only the record
-    // differs. A member's own edit never reaches the published record.
+    // One person has one country: an administrator's correction of the member's
+    // country also brings the competition record they hold into line. A
+    // correction of anything else leaves the published record alone, and so does
+    // a member's own edit.
     const heldRecord = actor.kind === 'administrator' && row.historical_person_id !== null
+      && changes.some((c) => c.field === 'country')
       ? historicalRecordCorrection.findRecord.get(row.historical_person_id) as { country: string | null } | undefined
       : undefined;
     const recordCountryMoves = heldRecord !== undefined && Boolean(location.country)
@@ -1982,6 +2027,7 @@ export const memberService = {
 
     const now = new Date().toISOString();
     transaction(() => {
+      if (actor.kind === 'administrator') assertAdministrator(actor.memberId);
       account.updateMemberProfile.run(
         bio,
         location.city,
@@ -2077,6 +2123,7 @@ export const memberService = {
     if (before === '' || opts.preview) return { before, cleared: false };
     let cleared = false;
     transaction(() => {
+      assertAdministrator(actor.memberId);
       const now = new Date().toISOString();
       const res = account.clearMemberBio.run(now, actor.memberId, row.id);
       if (res.changes === 0) return;
@@ -2117,13 +2164,14 @@ export const memberService = {
    * mid-onboarding surfaces holding the id from the session.
    */
   /**
-   * The member's external links, in slot order. Exposed because the
-   * administrator's correction form has to open on the set the record already
-   * holds: the write replaces the whole set, so a form that did not carry them
-   * would silently drop every link it did not show.
+   * The member's external links in slot order, with an empty slot for each one
+   * they could still add. Exposed because the administrator's correction form
+   * has to open on the set the record already holds: the write replaces the
+   * whole set, so a form that did not carry them would silently drop every link
+   * it did not show.
    */
-  listMemberLinks(memberId: string): MemberLinkView[] {
-    return buildMemberLinksView(memberId);
+  listMemberLinkSlots(memberId: string): MemberLinkView[] {
+    return buildMemberLinkSlots(memberId);
   },
 
   getBirthDateParts(memberId: string): BirthDateParts {
@@ -2542,7 +2590,9 @@ function buildTierStatusView(memberId: string, slug: string): TierStatusView {
 
   let underlyingTierBadgeText: string | null = null;
   if (tier.tier_status === 'tier3' && tier.underlying_tier_status) {
-    underlyingTierBadgeText = underlyingTierText(tier.underlying_tier_status);
+    underlyingTierBadgeText = underlyingTierText(
+      tierAfterBoardStanding({ ...tier, is_admin: isAdministrator(memberId) ? 1 : 0 }),
+    );
   }
 
   const showTier1Upgrade = tier.tier_status === 'tier0';
@@ -2796,7 +2846,8 @@ interface ProfileWriteValues {
   country: string | null;
   phone: string | null;
   whatsapp: string | null;
-  birthDate: string;
+  /** Null only on a deceased member's record whose contact details were cleared. */
+  birthDate: string | null;
   emailVisibility: string;
   phoneVisible: number;
   whatsappVisible: number;
@@ -2825,7 +2876,7 @@ const PROFILE_CHANGE_PHRASE: Record<string, string> = {
   city: 'your city',
   region: 'your region',
   country: 'your country',
-  recordCountry: 'the country on your competition record',
+  recordCountry: 'the country of the competition record',
   phone: 'your phone number',
   whatsapp: 'your WhatsApp number',
   birthDate: 'your date of birth',

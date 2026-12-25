@@ -97,10 +97,15 @@ describe('mail the provider refused', () => {
     insertSystemConfig(db, { config_key: 'email_outbox_paused', value_json: '1', created_at: isoHoursAgo(1) });
     await askForReset(REFUSED.email);
     const token = secretIn(mailTo(REFUSED.email).body_text);
-    // While it waits, the live link is still stored; the log must not show it.
+    // While it waits, the live link is still stored; the log must not show it,
+    // nor may the message when it is opened.
     const queued = await anna.visit('/admin/email-log');
     expect(cardsHolding(queued, `/members/${REFUSED.slug}`)).toHaveLength(1);
     expect(queued.html).not.toContain(token);
+    const opened = await anna.submit(theForm(queued, `/admin/email-log/${mailTo(REFUSED.email).id}/open`));
+    expect(opened.status).toBe(200);
+    expect(opened.html).toContain('/password/reset/');
+    expect(opened.html).not.toContain(token);
     insertSystemConfig(db, { config_key: 'email_outbox_paused', value_json: '0' });
     expectLoggedError('outbox dead-letter');
     getStubSesAdapterForTests()!.failNext(
@@ -118,11 +123,9 @@ describe('mail the provider refused', () => {
     const [message, ...rest] = cardsHolding(log, `/members/${REFUSED.slug}`);
     expect(rest).toEqual([]);
     expect(message).toContain('<span class="badge">dead letter</span>');
-    // The body is the template with its link still a named blank.
-    expect(message).toContain('{resetUrl}');
     expect(log.html).not.toContain(token);
 
-    const forms = formsOn(message);
+    const forms = formsOn(message).filter((f) => f.action.endsWith('/review'));
     expect(forms, 'one review form').toHaveLength(1);
     const [review] = forms;
     expect(review.fields.find((f) => f.name === 'note')?.required).toBe(true);
@@ -139,7 +142,9 @@ describe('mail the provider refused', () => {
     expect(logAfter.html).not.toContain(token);
 
     const audit = await ben.visit('/admin/audit-log');
-    const entries = cardsHolding(audit, messageId);
+    // The opening and the review are each on record.
+    expect(cardsHolding(audit, messageId)).toHaveLength(2);
+    const entries = cardsHolding(audit, messageId).filter((c) => c.includes(NOTE));
     expect(entries).toHaveLength(1);
     for (const fact of ['href="/members/anna_mail"', NOTE, REFUSED.id]) expect(entries.join('')).toContain(fact);
     expect(audit.html).not.toContain(REFUSED.email);

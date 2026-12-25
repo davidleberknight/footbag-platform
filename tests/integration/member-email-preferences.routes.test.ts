@@ -8,9 +8,14 @@
  *   - only lists a member may manage are offered: an administrators-only list,
  *     an archived list, and a group-backed list are all absent
  *   - a list the member has never acted on reads as not receiving, which is what
- *     the send path also treats it as
- *   - a bounced or complained address reads as paused and can be turned back on;
- *     a list an administrator set aside is locked and offers no control
+ *     the send path also treats it as; the Active Player reminders alone are on
+ *     until the member turns them off
+ *   - a bounced or complained subscription reads as paused and can be turned
+ *     back on; a list an administrator set aside is locked and offers no control
+ *   - while the member's address is bounced no list reads as received, a list
+ *     that is on can be left, and turning one on says mail is still stopped
+ *   - a list still paused by a bounce although the address works says to turn
+ *     it on, not to confirm the address
  *   - a choice that moves a row is audited once and a repeated choice is not
  *   - the write acts on the member named by the session, never on a member named
  *     by the request, and reaches no one else's subscription
@@ -184,8 +189,7 @@ describe('what the screen offers', () => {
     const res = await request(createApp()).get(PREFS).set('Cookie', memberCookie());
     expect(res.text).toMatch(/Paused, mail bounced/);
     expect(res.text).toContain('Turn This On');
-    // Re-subscribing flips only the list row; a bounce clears only once the address is proven to
-    // work, so a page promising that turning the list on resumes mail would mislead the member.
+    // The sentence for a list the member's own spam report paused is not this list's.
     expect(res.text).not.toMatch(/Turn it on again to resume it/);
   });
 
@@ -369,6 +373,131 @@ describe('changing a choice', () => {
       .send({ slug: 'newsletter', subscribe: '0' });
 
     expect(statusOf('newsletter', OTHER_ID)).toBe('subscribed');
+  });
+});
+
+/** A member of their own for one case, with the requests their browser makes. */
+function memberWith(emailStatus: 'ok' | 'bounced' | 'complained', slug: string) {
+  const id = withDb((db) => insertMember(db, {
+    slug, login_email: `${slug}@example.com`.replace(/_/g, '-'), email_status: emailStatus,
+  }));
+  const path = `/members/${slug}/email-preferences`;
+  const session = `__Host-footbag_session=${createTestSessionJwt({ memberId: id })}`;
+  return {
+    id,
+    open: (cookie = '') => request(createApp()).get(path).set('Cookie', cookie ? `${session}; ${cookie}` : session),
+    choose: (list: string, subscribe: '0' | '1') => request(createApp())
+      .post(path).set('Cookie', session).type('form').send({ slug: list, subscribe }),
+  };
+}
+
+/** One list's own card: its state, and the choice its button posts. */
+function cardFor(html: string, list: string): { state: string; posts: string } {
+  const card = html.split('<div class="card mb-2">').find((c) => c.includes(`name="slug" value="${list}"`));
+  if (!card) throw new Error(`no card offers a choice on ${list}`);
+  return {
+    state: /class="card-meta">([^<]*)</.exec(card)?.[1] ?? '',
+    posts: /name="subscribe" value="([01])"/.exec(card)?.[1] ?? '',
+  };
+}
+
+describe('while the member\'s address is bounced', () => {
+  // Defect caught: a member whose mail is stopped turns a list on, reads that
+  // it is being received and that the next message will come, and skips the one
+  // step that would bring their mail back.
+  it('turning a list on says mail is still stopped, on a repeat too, and never shows it as received', async () => {
+    const m = memberWith('bounced', 'ep_bounced_on');
+    withDb((db) => insertMailingListSubscription(db, {
+      member_id: m.id, list_slug: 'newsletter', status: 'unsubscribed',
+    }));
+    expect(cardFor((await m.open()).text, 'newsletter')).toEqual({ state: 'Not receiving', posts: '1' });
+
+    for (const press of ['first', 'repeat']) {
+      const res = await m.choose('newsletter', '1');
+      expect(res.status, press).toBe(303);
+      const page = await m.open(flashCookieOf(res));
+      expect(page.text, press).toContain('Your choice is saved, but mail to your address is stopped because it bounced.');
+      expect(page.text, press).not.toContain('You will receive the next message');
+      expect(cardFor(page.text, 'newsletter'), press).toEqual({ state: 'Paused, mail bounced', posts: '0' });
+    }
+    expect(statusOf('newsletter', m.id)).toBe('subscribed');
+  });
+
+  // Defect caught: a list the bounce paused offers no way off it, so confirming
+  // the address brings back mail the member wanted to stop.
+  it('lets the member leave a list the bounce paused', async () => {
+    const m = memberWith('bounced', 'ep_bounced_off');
+    withDb((db) => insertMailingListSubscription(db, {
+      member_id: m.id, list_slug: 'newsletter', status: 'bounced',
+    }));
+    expect(cardFor((await m.open()).text, 'newsletter')).toEqual({ state: 'Paused, mail bounced', posts: '0' });
+
+    expect(flashValueOf(await m.choose('newsletter', '0'))).toBe('email_preference_result:unsubscribed');
+    expect(statusOf('newsletter', m.id)).toBe('unsubscribed');
+    expect(cardFor((await m.open()).text, 'newsletter')).toEqual({ state: 'Not receiving', posts: '1' });
+  });
+
+  // Defect caught: reminders that are on by default read as received although
+  // the member's address takes no mail.
+  it('shows reminders the member never chose as paused', async () => {
+    const m = memberWith('bounced', 'ep_bounced_default');
+    expect(cardFor((await m.open()).text, 'active-player-reminders')).toEqual({ state: 'Paused, mail bounced', posts: '0' });
+  });
+});
+
+describe('a list still paused by a bounce although the member\'s address works', () => {
+  // Defect caught: the paused list's own button turns it off instead of on, so
+  // the member has no way to resume mail their working address could receive.
+  it('offers to turn that list on, and turning it on resumes it', async () => {
+    const m = memberWith('ok', 'ep_row_bounced');
+    withDb((db) => insertMailingListSubscription(db, {
+      member_id: m.id, list_slug: 'newsletter', status: 'bounced',
+    }));
+    expect(cardFor((await m.open()).text, 'newsletter')).toEqual({ state: 'Paused, mail bounced', posts: '1' });
+
+    expect(flashValueOf(await m.choose('newsletter', '1'))).toBe('email_preference_result:subscribed');
+    expect(cardFor((await m.open()).text, 'newsletter')).toEqual({ state: 'Receiving', posts: '0' });
+  });
+
+  // Defect caught: the member is told to confirm an address that already works,
+  // on a page offering no way to confirm it, and never learns that the list's
+  // own button resumes it. While the address is bounced, confirming is right.
+  it('says turning it on resumes it, and only a bounced address is told to confirm', async () => {
+    const TURN_IT_ON = 'This list was paused when mail to your address came back undelivered. Turn it on to resume it.';
+    const CONFIRM = 'It resumes when you confirm your address works.';
+    for (const [status, says, never] of [
+      ['ok', TURN_IT_ON, CONFIRM], ['complained', TURN_IT_ON, CONFIRM], ['bounced', CONFIRM, TURN_IT_ON],
+    ] as const) {
+      const m = memberWith(status, `ep_why_paused_${status}`);
+      withDb((db) => insertMailingListSubscription(db, {
+        member_id: m.id, list_slug: 'newsletter', status: 'bounced',
+      }));
+      const page = (await m.open()).text;
+      expect(page, status).toContain(says);
+      expect(page, status).not.toContain(never);
+    }
+  });
+});
+
+describe('Active Player reminders, which are on until the member turns them off', () => {
+  // Defect caught: a member told they are not receiving the reminders gets
+  // them anyway, and turning them off is silently lost because there was no
+  // subscription to change.
+  it('shows them as on with no subscription on file, and turning them off is kept and recorded once', async () => {
+    const m = memberWith('ok', 'ep_default_on');
+    const before = auditCountFor('active-player-reminders');
+    const first = await m.open();
+    expect(cardFor(first.text, 'active-player-reminders')).toEqual({ state: 'Receiving', posts: '0' });
+    // Every other list still needs the member to turn it on.
+    expect(cardFor(first.text, 'newsletter')).toEqual({ state: 'Not receiving', posts: '1' });
+
+    for (const press of ['first', 'repeat']) {
+      const res = await m.choose('active-player-reminders', '0');
+      expect(flashValueOf(res), press).toBe('email_preference_result:unsubscribed');
+      expect(statusOf('active-player-reminders', m.id), press).toBe('unsubscribed');
+      expect(auditCountFor('active-player-reminders'), press).toBe(before + 1);
+    }
+    expect(cardFor((await m.open()).text, 'active-player-reminders')).toEqual({ state: 'Not receiving', posts: '1' });
   });
 });
 

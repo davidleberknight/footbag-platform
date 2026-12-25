@@ -6,7 +6,7 @@
 //
 // Blocks the IP ranges enumerated in DD §3.17 plus IPv6 equivalents:
 //   IPv4: 0.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16
-//   IPv6: ::1, fc00::/7, fe80::/10, and IPv4-mapped ::ffff:a.b.c.d that
+//   IPv6: ::, ::1, fc00::/7, fe80::/10, and IPv4-mapped ::ffff:a.b.c.d that
 //         re-enters an IPv4 blocked range.
 
 import { isIPv4, isIPv6 } from 'node:net';
@@ -47,7 +47,8 @@ export function isBlockedIpv4(address: string): boolean {
 export function isBlockedIpv6(address: string): boolean {
   const bytes = ipv6ToBytes(address);
   if (bytes === null) return false;
-  if (bytes.slice(0, 15).every(b => b === 0) && bytes[15] === 1) return true;
+  // The unspecified address (::) connects to the local host, as 0.0.0.0 does.
+  if (bytes.slice(0, 15).every(b => b === 0) && bytes[15] <= 1) return true;
   if (bytes[0] === 0xfc || bytes[0] === 0xfd) return true;
   if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return true;
   if (

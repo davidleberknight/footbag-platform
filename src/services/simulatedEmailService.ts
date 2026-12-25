@@ -14,10 +14,9 @@
 //              typed, never show theirs there.
 //  - null:     SES_ADAPTER=live. No card is rendered.
 //
-// Scrub safety: outbox_emails.body_text is NULLed after send for PII
-// hygiene. That scrub runs on the DB row, not on the stub adapter's
-// in-memory array, so the dev-mode card remains authoritative for the
-// original message content.
+// The card reads the stub adapter's in-memory array, not the outbox row: a
+// message with a live sign-in link loses its stored text when it is sent, and
+// that link is what the reader of the card needs.
 
 import { config } from '../config/env';
 import { logger } from '../config/logger';

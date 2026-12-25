@@ -28,9 +28,11 @@ import {
   removeGovernanceTier3,
   removeHonorGrant,
   setGovernanceTier3,
+  tierAfterBoardStanding,
   TIER_NAMES,
   type MemberTier,
 } from './membershipTieringService';
+import { isAdministrator } from './adminActGuards';
 import { ValidationError } from './serviceErrors';
 import { findStandingOwnAct } from './auditService';
 import { PageViewModel } from '../types/page';
@@ -465,11 +467,11 @@ export const adminHonorGrantService = {
       throw new ValidationError(NOT_ON_BOARD_NOTICE);
     }
 
-    // Entering from Tier 0 or Tier 1 reverts to Tier 1; entering from Tier 2, or
-    // from an honour, reverts to Tier 2.
-    const revertsTo = setting
-      ? (tier.tier_status === 'tier2' ? 'tier2' : 'tier1')
-      : (tier.underlying_tier_status ?? 'tier1');
+    const isAdmin = isAdministrator(member.id);
+    const revertsTo = tierAfterBoardStanding({ ...tier, is_admin: isAdmin ? 1 : 0 });
+    // The recorded tier is not where a sitting administrator lands when it is
+    // below the role's own, so the summary says why the two differ.
+    const adminFloorApplies = isAdmin && !setting && tier.underlying_tier_status !== 'tier2';
 
     return confirmEnvelope(
       setting ? 'Confirm: Put the Member on the Board' : 'Confirm: Take the Member Off the Board',
@@ -482,12 +484,13 @@ export const adminHonorGrantService = {
             + 'returns to when they leave the board. A Tier 0 Registered Member entering the board also ends any '
             + 'current Active Player standing, because the tier supersedes it.'
           : 'This removes the board badge and returns the member to the tier recorded when they '
-            + 'joined the board.',
+            + 'joined the board.'
+            + (adminFloorApplies ? ` An administrator never goes below ${TIER_LABEL.tier2}.` : ''),
         facts: [
           { label: 'Membership tier now', value: TIER_LABEL[tier.tier_status] },
           {
             label: setting ? 'Reverts to on leaving the board' : 'Returns to',
-            value: TIER_LABEL[revertsTo as MemberTier],
+            value: TIER_LABEL[revertsTo],
           },
         ],
         reason,

@@ -556,6 +556,20 @@ describe('POST /verify/resend', () => {
     expect(countOutboxTo(email)).toBe(2);
   });
 
+  // Defect caught: a link that signs somebody in goes to an address the account
+  // does not hold, spelled however the visitor typed it.
+  it('mails the address on file however it was typed', async () => {
+    const id = 'resend-stored-spelling';
+    const email = `${id}@example.com`;
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, { id, slug: 'resend_stored_spelling', login_email: email, email_verified_at: null, onboarding: 'none' });
+    db.close();
+    const res = await request(createApp()).post('/verify/resend').type('form').send({ email: ` ${email.toUpperCase()} ` });
+    expect(res.status).toBe(200);
+    expect(countOutboxTo(email)).toBe(1);
+    expect(countOutboxTo(email.toUpperCase())).toBe(0);
+  });
+
   it('renders identical check-email page when the email does not match any member', async () => {
     const app = createApp();
     const res = await request(app).post('/verify/resend').type('form').send({
