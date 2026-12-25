@@ -19,6 +19,14 @@ A gap that a private-tracker issue records is a known deviation; any other disag
 - The maintainers' private tracker (`tracker-ops` skill): open work, tracked deviations and known bugs.
 - The code, schema, scripts or Terraform the task touches, and the owning service's file-header JSDoc.
 
+## How legacy and freestyle data is changed now
+
+Nothing is regenerated from an upstream source. Type a correction into the committed file the load
+reads; Python only loads and derives from those files, and is frozen except for fixes. Never run
+`export_canonical_platform.py` or `05p5_remediate_canonical.py`. Exceptions: member accounts, built
+by the delivery run and corrected through their ruling files, and the Emerging Vocabulary
+generator, kept until version 2.
+
 ## Non-negotiable rules
 
 1. Edit documentation, `.github/` or `.claude/` files only as `.claude/rules/asking.md`, "What needs approval", allows, and by `.claude/rules/doc-edits.md`. `.claude/settings.local.json` is the human's to apply; propose the change.

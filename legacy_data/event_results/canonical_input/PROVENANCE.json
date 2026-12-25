@@ -19,9 +19,9 @@
     "commit": "4f282081"
   },
   "known_stale": {
-    "current_fingerprint": "sha256:27d00dcbed157c18ddea6abaf29a5cb58ba98a0048eb969f9683b05a69840a2a",
-    "acknowledged_at": "2026-12-23",
-    "acknowledged_commit": "c5bb86630",
-    "reason": "Worlds naming in the remediation pass no longer numbers a name without a number from the year after 2019; the one row it affects, the 2021 online Worlds, is corrected by hand in events.csv to the same result. Earlier gap still open: refusal-message wording only, naming csv_only instead of the removed mirror modes; no output difference"
+    "current_fingerprint": "sha256:9e93e40ad6983f80b69b5824e0e4bbaa90c8a7cf5a93c40564a0cdfcdd6ef352",
+    "acknowledged_at": "2026-12-25",
+    "acknowledged_commit": "b46757e77",
+    "reason": "The committed results are corrected by hand and are never regenerated, so no later change to a generator applies to them. The platform export now refuses to write to canonical_input."
   }
 }

@@ -123,23 +123,14 @@ in the maintainers' private tracker.
   merge. If a merge would create literal duplicate `(event_key, discipline_key,
   placement)` tuples, the merge is wrong — re-design the merge, do not
   silence the QC.
-- **Do not manually edit canonical CSVs** (`out/canonical/*` or
-  `event_results/canonical_input/*`) to fix a merge outcome. Canonical is
-  pipeline-regenerated; manual edits are clobbered on the next run. All
-  fixes route through `event_equivalence.csv` declarations and the
-  adjudication CSV.
+- **Correct a merge outcome by hand in `event_results/canonical_input/`**, the
+  source of truth, which is never regenerated.
 
 ## 5. DONE checklist
 
-Before calling a pair DONE, run this sequence and verify each point:
-
-1. `pipeline/05p5_remediate_canonical.py` — applies the merge, Fix 14, Fix 15
-2. `pipeline/platform/export_canonical_platform.py` — propagates to
-   `canonical_input/`
-3. `pipeline/build_workbook_release.py` — rebuilds the workbook
-4. `pipeline/qc/run_qc.py` — runs the full QC gate
-
-Then confirm:
+Before calling a pair DONE, run
+`pipeline/qc/run_qc.py --canonical-dir event_results/canonical_input`, then
+confirm:
 
 - [ ] `pipeline/qc/run_qc.py` reports `QC STATUS: PASS` with 0 hard failures
 - [ ] `workbook_parity` check passes — EVENT INDEX row count equals
@@ -156,8 +147,6 @@ Then confirm:
 - [ ] Doubles partnerships visually intact — spot-check at least one
       contested doubles slot for the pair (every placement still has exactly
       2 participants for `team_type=doubles`)
-- [ ] Fix 15 health-report shows the pair counted in
-      `Pairs fully adjudicated`
 
 ## 6. Cross-references
 
@@ -169,18 +158,8 @@ Then confirm:
 
 ## 7. Future-merge extensibility
 
-This contract is written for the pre-1985 Worlds adjudication CSV today, but
-the same structure applies to any future per-merge adjudication file. To
-adjudicate a new merge:
-
-1. Add the pair to `event_equivalence.csv` with `action=merge`. The existing
-   merge pass (05p5 line ~2070) handles the data merge with conflict-flagging.
-2. Create a parallel adjudication CSV
-   (`event_equivalence_<scope>_adjudication.csv`) listing every conflicted
-   slot with the same 13-column schema as the pre-1985 file.
-3. Update Fix 14 + Fix 15 to read the new adjudication file (currently
-   single-file scoped; generalisation is straightforward).
-4. Apply this DONE contract before considering the pair locked.
+An event merge is now made by hand in `event_results/canonical_input/`, with its
+row in `event_equivalence.csv`.
 
 The single-source-of-truth principle: per-row decisions live in the
 adjudication CSV; per-pair completion lives in `events.csv` notes via Fix 15;

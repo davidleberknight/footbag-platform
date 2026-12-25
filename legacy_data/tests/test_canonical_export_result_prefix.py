@@ -10,7 +10,7 @@ import csv
 
 import pytest
 
-from canonical_export_sandbox import build_sandbox, default_output_dir, run
+from canonical_export_sandbox import build_sandbox, run
 
 
 def _export_display_name(tmp_path, display_name):
@@ -26,9 +26,10 @@ def _export_display_name(tmp_path, display_name):
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
-    result = run(script)
+    out_dir = tmp_path / "compare"
+    result = run(script, "--out-dir", str(out_dir))
     assert result.returncode == 0, result.stderr
-    with open(default_output_dir(script) / "event_result_participants.csv", newline="", encoding="utf-8") as f:
+    with open(out_dir / "event_result_participants.csv", newline="", encoding="utf-8") as f:
         first = next(r for r in csv.DictReader(f)
                      if (r["discipline_key"], r["placement"], r["participant_order"]) == ("singles_freestyle", "1", "1")
                      and r["event_key"] == "1998_worlds")

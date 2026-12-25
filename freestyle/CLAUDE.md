@@ -42,8 +42,7 @@ read only from `freestyle/inputs/` and `freestyle/symbolic_grammar/` (and
   `inputs/curated/records/records_master.csv` and
   `inputs/curated/records/consecutives_records.csv` have no producing pipeline and no
   export back out, so those CSVs and the loaded tables are the only two authoritative
-  copies: before cutover a correction is edited in the CSV and reloaded; after
-  cutover it is made in the admin record editors.
+  copies. Which one to correct is in root `CLAUDE.md`.
 - **Read inputs from `freestyle/inputs/`.** When adding a loader input, put the
   file under `freestyle/inputs/` and reference it via `SCRIPT_DIR.parent` (the
   `freestyle/` root), not `legacy_data/`.

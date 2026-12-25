@@ -5,11 +5,10 @@
 This subtree prepares canonical historical data and loads it into the platform DB.
 It is pre-go-live data-load tooling: at cutover the production database becomes the
 source of truth, and the subtree, its Python and its CSV inputs are deleted once the
-final production load is signed off. Correct a CSV only until the release tag. After the
-final load, correct it in the running application.
+final production load is signed off. How a correction is made now, and after the final
+load, is in root `CLAUDE.md`.
 
 Stay in this lane:
-- Do not modify repo-root code, repo-root docs, `.claude/skills/`, or `.claude/rules/`.
 - For repo-root/platform tasks, use repo-root `CLAUDE.md` and the maintainers' private tracker (the `tracker-ops` skill).
 - `legacy_data` is primarily the data and freestyle maintainer's area, but task ownership is not siloed: any maintainer may pick up work here, and the data/freestyle maintainer may pull other board tasks. Coordinate on overlapping in-flight changes.
 

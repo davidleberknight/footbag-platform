@@ -929,7 +929,7 @@ PRODUCTION_PASS5_STEPS=(
   # the keyless one, then one on us-west-2's.
   'p4-6b|once+mail|tty|log|scripts/send-test-alarm.sh --target production --alarm footbag-production-alerting-disabled'
   'p4-6c|once+mail|tty|log|scripts/send-test-alarm.sh --target production --region us-west-2 --alarm footbag-production-snapshots-hourly-replication-stopped'
-  'p4-3|ask|-|log|Mail and alarm results. Did the outside tests pass, did admin@ pass its receive-and-reply test, did the certificate-address messages bounce, and have all three watchers had the test alarm? Yes records all four as passed.'
+  'p4-3|ask|-|log|Mail and alarm results. Did the outside tests pass, did admin@ pass its receive-and-reply test, did the certificate-address messages bounce, and have both watchers, Dave and Julie, had the test alarm? Yes records all four as passed.'
   # Only now does the host move onto www; the notice stays up. Mail queued under
   # the preview address drains before the pause: a paused outbox fills rather
   # than empties.

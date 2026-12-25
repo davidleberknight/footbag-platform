@@ -326,8 +326,8 @@ standalone after a `csv_only` run has passed QC. Rules and column mapping:
 `runbooks/workbook-v22.md`.
 
 #### `legacy_data/pipeline/platform/export_canonical_platform.py`
-Retired generator. Never run it without `--out-dir`: it overwrites the
-hand-corrected `event_results/canonical_input/`.
+Retired generator. It refuses to write to the hand-corrected
+`event_results/canonical_input/`; `--out-dir` writes a copy to compare.
 
 #### `legacy_data/pipeline/identity/build_name_variants.py`
 Builds `inputs/name_variants.csv` deterministically from canonical plus
@@ -483,8 +483,15 @@ A build or the member publish still reads these:
   player's old page address)
 - `event_equivalence.csv` (the QC gate only)
 
-Editing any other file there changes nothing in the database: correct results and
-players in `event_results/canonical_input/`, and clubs in `seed/`.
+Editing any other file there changes nothing in the database, `person_country_overrides.csv`
+and `club_text_corrections.csv` included: correct results and players in
+`event_results/canonical_input/`, and clubs in `seed/`. Three edits there also do not do what
+they seem to:
+- a linked result's `display_name`: the page shows the player record's name;
+- blanking a result's `person_id` while its name still matches a player or an alias: the
+  build links it again;
+- merging two player records without a row in `identity_review_queue.csv`: the old page
+  address stops working.
 
 ### Generated but human-reviewable
 - `seed/clubs.csv` (the mirror's club pages with the curated club

@@ -5,8 +5,8 @@ test_canonical_export_output_isolation.py
 Pins the output-destination and whole-set publication contract of the canonical
 platform export:
 
-  - with no arguments the five CSVs land in the committed canonical_input
-    directory, exactly as before;
+  - the committed canonical_input directory is corrected by hand, so a run with no
+    --out-dir, or with one naming that directory, is refused and changes nothing;
   - --out-dir moves the whole set and writes nothing anywhere else, leaving the
     committed set untouched down to its timestamps;
   - every required canonical intermediate that is missing is reported in one run,
@@ -75,15 +75,28 @@ def _rows(path: Path) -> list[dict]:
 # ─── default and redirected destinations ─────────────────────────────────────
 
 
-def test_no_arguments_writes_the_committed_default_set(tmp_path):
+@pytest.mark.parametrize("spelling", ["none", "absolute", "relative", "symlink"])
+def test_the_hand_corrected_set_is_never_overwritten(tmp_path, spelling):
+    # Defect caught: one plain run replaces every hand correction to the results.
     script = build_sandbox(tmp_path)
-
-    result = run(script)
-
-    assert result.returncode == 0, result.stderr
     target = default_output_dir(script)
-    assert sorted(p.name for p in target.iterdir()) == sorted(OUTPUT_FILENAMES)
-    assert "redirected" not in result.stdout
+    plant_prior_set(target)
+    before = _fingerprint_set(target)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    args = {
+        "none": [],
+        "absolute": ["--out-dir", str(target)],
+        "relative": ["--out-dir", "../../event_results/canonical_input"],
+        "symlink": ["--out-dir", str(link)],
+    }[spelling]
+
+    result = run(script, *args)
+
+    assert result.returncode == 2
+    assert "--out-dir" in result.stderr
+    assert _fingerprint_set(target) == before
+    assert staged_leftovers(target) == []
 
 
 def test_out_dir_moves_the_whole_set_and_writes_nothing_else(tmp_path):
@@ -145,7 +158,7 @@ def test_every_missing_intermediate_is_reported_in_one_run(tmp_path):
         tmp_path, omit_inputs=["events.csv", "event_results.csv", "persons.csv"]
     )
 
-    result = run(script)
+    result = run(script, "--out-dir", str(tmp_path / "compare"))
 
     assert result.returncode == 4
     for name in ("events.csv", "event_results.csv", "persons.csv"):

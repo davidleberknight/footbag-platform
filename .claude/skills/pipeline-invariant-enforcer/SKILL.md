@@ -20,8 +20,7 @@ Any change that touches:
 - `legacy_data/event_results/canonical_input/*.csv` and `legacy_data/seed/*.csv` (corrected by hand)
 - `legacy_data/scripts/**` and `legacy_data/member_data_scripts/**` (member, club and name-variant loaders)
 - `legacy_data/inputs/identity_lock/**` (the identity record; only checks and patch tools read it)
-- The workbook builder (`build_workbook_release.py`). Never run `export_canonical_platform.py`: it overwrites the hand-corrected `canonical_input/`
-- Seed builders + DB loaders (`07_build_mvfp_seed_full.py`, `08_load_mvfp_seed_full_to_sqlite.py`, `09_load_enrichment_to_sqlite.py`, `scripts/reset-local-db.sh`)
+- The workbook builder (`build_workbook_release.py`).- Seed builders + DB loaders (`07_build_mvfp_seed_full.py`, `08_load_mvfp_seed_full_to_sqlite.py`, `09_load_enrichment_to_sqlite.py`, `scripts/reset-local-db.sh`)
 - Any new or edited script that reads `legacy_data/out/*` or writes to `legacy_data/out/`
 
 If the task touches none of these, skip this skill.

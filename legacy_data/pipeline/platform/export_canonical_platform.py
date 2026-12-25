@@ -43,11 +43,11 @@ Processing order
 
 The five outputs are one set: they are generated to temporary files inside the
 destination and the targets replaced only once all five are complete, so a
-failure leaves the previous set whole. --out-dir moves the whole set elsewhere,
-which is what a run comparing fresh output against the committed copy needs.
+failure leaves the previous set whole. --out-dir is required and may not name
+canonical_input: that set is corrected by hand, so a run only ever writes a copy
+to compare against it.
 
 Run:
-    python pipeline/platform/export_canonical_platform.py
     python pipeline/platform/export_canonical_platform.py --out-dir /tmp/compare
 """
 
@@ -387,6 +387,17 @@ def main() -> None:
     # single byte is generated, so a run either produces the whole set or leaves
     # the previous one exactly as it found it.
     output_dir, redirected = resolve_output_dir(args.out_dir, CANONICAL_IN)
+
+    # canonical_input is corrected by hand, so writing generated files over it
+    # would lose every correction.
+    if output_dir.resolve() == CANONICAL_IN.resolve():
+        print(
+            f"ERROR: refusing to write to {CANONICAL_IN}: its files are corrected "
+            "by hand and a run would replace every correction.\n"
+            "Pass --out-dir PATH to write a comparison copy somewhere else.",
+            file=sys.stderr,
+        )
+        sys.exit(EXIT_INVALID_OUTPUT)
 
     # Inputs are checked before the destination, so a run with nothing to export
     # from leaves the destination completely untouched rather than creating a
