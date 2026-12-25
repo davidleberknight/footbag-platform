@@ -195,8 +195,8 @@ describe('Family skeleton — other public families render safely', () => {
 });
 
 describe('Family skeleton — old ?family= filter URLs stay usable (data untouched)', () => {
-  // The filter reads raw trick_family, which the skeleton never overwrites, so
-  // sub-label and route-out URLs still resolve to their rows.
+  // A label that is not a family still filters on the label itself, so an old
+  // link to one resolves to its rows.
   it.each([
     ['swirl', 'swirl'],                            // public family label
     ['twirl', 'twirl'],                            // route-out label

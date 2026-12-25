@@ -419,7 +419,7 @@ describe('editing a list through the surface', () => {
     const post = (path: string, fields: Record<string, string>) => request(createApp())
       .post(path).set('Cookie', adminCookie()).type('form').send(fields);
 
-    for (const read of ['admin@footbag.org', 'noreply@footbag.org.example.com', 'xnoreply@footbag.org']) {
+    for (const read of ['admin@footbag.org', 'noreply@footbag.org.example.com', 'todo-noreply@footbag.org']) {
       const created = await post('/admin/mailing-lists/new', { name: 'Read Inbox', fromIdentity: read });
       expect(created.status, read).toBe(422);
       expect(created.text, read).toContain('use noreply@footbag.org or announce@footbag.org');

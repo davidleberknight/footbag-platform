@@ -188,19 +188,6 @@ export function familyWithAncestors(slug: string): string[] {
   return parent ? [slug, parent] : [slug];
 }
 
-/**
- * Every raw trick_family label that shows under a family: the family, its
- * branches, and every label that folds into either.
- */
-export function rawFamilyLabelsUnder(familySlug: string): string[] {
-  const s = snapshot();
-  const display = new Set<string>([familySlug]);
-  for (const [slug, parent] of s.parentOf) if (parent === familySlug) display.add(slug);
-  const raw = new Set<string>(display);
-  for (const [label, family] of s.sublabelOf) if (display.has(family)) raw.add(label);
-  return [...raw];
-}
-
 /** A slug's tier. A universal catch surface is never a family parent. */
 export function familyTier(slug: string): FamilyTier {
   if (FOUNDATIONAL_TERMINAL_SURFACES.has(slug)) return 'foundational-terminal-surface';

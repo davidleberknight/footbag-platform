@@ -161,7 +161,6 @@ import {
   isOfficialFamilyParent,
   publicDisplayFamilies,
   publicFamilyOrder,
-  rawFamilyLabelsUnder,
   resolveDisplayFamily,
   type PublicDisplayFamily,
 } from './freestyleFamilyRegistry';
@@ -4311,50 +4310,40 @@ function hasFamilyPage(familySlug: string): boolean {
 
 // The tricks a family page lists, one entry per rendered card. A normal family
 // lists its own bucket; an umbrella family (variant branches and no raw rows of
-// its own, such as Down) lists each variant branch's bucket in turn, so a trick
-// in two branches is two cards. The family page and every link that quotes its
-// size read this one shape, so the two cannot disagree.
+// its own, such as Down) lists each variant branch's bucket in turn. A trick has
+// one family, so it is in one branch at most and the total counts it once.
 function familyPageMembership<T extends { slug: string; trick_family: string | null }>(
   familySlug: string,
   familyMap: ReadonlyMap<string, T[]>,
-): { memberRows: T[]; isUmbrella: boolean; variantBranches: PublicDisplayFamily[]; cardSlugs: string[] } {
+): { memberRows: T[]; isUmbrella: boolean; variantBranches: PublicDisplayFamily[] } {
   const memberRows = familyMap.get(familySlug) ?? [];
   const variantBranches = publicDisplayFamilies().filter(f => f.parent === familySlug);
   const isUmbrella = variantBranches.length > 0
     && !memberRows.some(r => r.trick_family === familySlug);
-  const cardSlugs = isUmbrella
-    ? variantBranches.flatMap(b => (familyMap.get(b.slug) ?? []).map(r => r.slug))
-    : memberRows.map(r => r.slug);
-  return { memberRows, isUmbrella, variantBranches, cardSlugs };
+  return { memberRows, isUmbrella, variantBranches };
 }
 
 // The rows the family-filtered dictionary (/freestyle/tricks?family=<slug>)
-// lists: the rows whose raw trick_family is the family, or for an umbrella root
-// with no raw rows of its own, the rows carrying any raw label its branches and
-// their sub-labels carry. activeFamily is null when the filter matches nothing,
-// and the dictionary then renders unfiltered.
-function applyDictionaryFamilyFilter<T extends { trick_family: string | null }>(
+// lists. A family lists the members the family view and the family page list,
+// from the same map, so the three cannot disagree. A label that is not a family
+// (a catch surface, a movement group, a label folded into a family) lists the
+// active tricks carrying it, so an old link to it still works. activeFamily is
+// null when nothing matches, and the dictionary then renders unfiltered.
+function applyDictionaryFamilyFilter<T extends {
+  slug: string; trick_family: string | null; family_override: string | null;
+  trick_kind: string | null; is_active: number;
+}>(
   rows: T[],
   family: string | undefined,
 ): { activeFamily: string | null; rows: T[] } {
-  const umbrellaLabels = family && !rows.some(r => r.trick_family === family)
-    ? new Set(rawFamilyLabelsUnder(family))
-    : null;
-  const umbrellaActive = Boolean(
-    umbrellaLabels && umbrellaLabels.size > 1
-    && rows.some(r => r.trick_family && umbrellaLabels.has(r.trick_family)),
-  );
-  const activeFamily = family && (rows.some(r => r.trick_family === family) || umbrellaActive)
-    ? family
-    : null;
-  return {
-    activeFamily,
-    rows: activeFamily
-      ? rows.filter(r =>
-          r.trick_family === activeFamily
-          || (umbrellaActive && r.trick_family != null && umbrellaLabels!.has(r.trick_family)))
-      : rows,
-  };
+  if (!family) return { activeFamily: null, rows };
+  const activeRows = rows.filter(r => r.is_active === 1);
+  const members = familyRecord(family)
+    ? buildFamilyMembershipMap(activeRows).get(family) ?? []
+    : activeRows.filter(r => trickKindOf(r) === 'trick' && rawFamilyOf(r) === family);
+  return members.length > 0
+    ? { activeFamily: family, rows: members }
+    : { activeFamily: null, rows };
 }
 
 // Family-slug → optional cross-link label to the family's own page, which owns
@@ -6192,9 +6181,7 @@ export const freestyleService = {
       ? requestedView
       : 'add';
 
-    // Apply optional family filter (driven by ?family= hashtag click). An
-    // umbrella root with no raw rows of its own (the Down family) filters as
-    // the set of raw labels its branches and their sub-labels carry. In the
+    // Apply optional family filter (driven by the family chip's ?family=). In the
     // family view the parameter instead names the one family shown, chosen
     // below from the unfiltered groups, so it filters nothing here.
     const { activeFamily, rows: allRows } = applyDictionaryFamilyFilter(
