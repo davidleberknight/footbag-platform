@@ -296,6 +296,19 @@ export function insertResultParticipant(
   return id;
 }
 
+// ── Merged historical record ──────────────────────────────────────────────────
+
+/** The old page address of a record merged into the kept person, who must exist. */
+export function insertHistoricalPersonRedirect(
+  db: BetterSqlite3.Database,
+  retiredPersonId: string,
+  keptPersonId: string,
+): void {
+  db.prepare(`
+    INSERT INTO historical_person_redirects (retired_person_id, person_id) VALUES (?, ?)
+  `).run(retiredPersonId, keptPersonId);
+}
+
 // ── Media item ───────────────────────────────────────────────────────────────
 
 export interface MediaItemOverrides {

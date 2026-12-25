@@ -479,7 +479,9 @@ A build or the member publish still reads these:
 - `person_aliases.csv`, `person_merges.csv`, `provisional_person_duplicates.csv`
 - `club_duplicates.csv`, `club_classification_overrides.csv`, `club_hashtags.csv`
 - `member_name_encodings.csv`
-- `identity_review_queue.csv`, `event_equivalence.csv` (the QC gate only)
+- `identity_review_queue.csv` (the QC gate, and the redirect from each merged
+  player's old page address)
+- `event_equivalence.csv` (the QC gate only)
 
 Editing any other file there changes nothing in the database: correct results and
 players in `event_results/canonical_input/`, and clubs in `seed/`.

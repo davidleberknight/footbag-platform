@@ -3011,6 +3011,15 @@ CREATE UNIQUE INDEX ux_historical_persons_legacy_member_id
   ON historical_persons(legacy_member_id)
   WHERE legacy_member_id IS NOT NULL;
 
+-- Where the page address of a duplicate record merged into another player now
+-- leads. The retired record itself is gone, so retired_person_id references
+-- nothing. Rebuilt with historical_persons from the ruled merges by the data
+-- pipeline (08_load_mvfp_seed_full_to_sqlite.py).
+CREATE TABLE historical_person_redirects (
+  retired_person_id TEXT PRIMARY KEY,
+  person_id         TEXT NOT NULL REFERENCES historical_persons(person_id) ON DELETE NO ACTION
+);
+
 -- Participants (members or named non-members) for a single result entry.
 -- Supports singles (1 row) and team formats (2 rows). member_id is nullable
 -- for non-platform participants; display_name is always required.

@@ -260,6 +260,11 @@ export const PUBLIC_SNAPSHOT_REGISTER: Readonly<Record<string, SnapshotEntry>> =
       country: `CASE WHEN person_id IN (SELECT m.historical_person_id FROM snapshot.members m WHERE m.is_system = 0) THEN NULL ELSE country END`,
     },
   },
+  // An old address of a public history page; one leading to a page left out goes with it.
+  historical_person_redirects: {
+    rows: `historical_person_redirects.person_id IN (${PERSONS})`,
+    keep: ['retired_person_id', 'person_id'],
+  },
   freestyle_records: {
     rows: publicRecord('freestyle_records'),
     keep: ['id', 'record_type', 'display_name', 'trick_name', 'sort_name', 'adds_count', 'value_numeric',

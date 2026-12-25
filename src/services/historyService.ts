@@ -13,6 +13,8 @@
  *     PageViewModel<HistoryDetailContent>}); the controller acts on the discriminant. A
  *     non-canonical record viewed by a non-member yields requireAuth (controller redirects to
  *     /login?returnTo=...); an unknown person throws NotFoundError (404).
+ *   - The id of a duplicate record merged into another player redirects to the kept player's
+ *     page, which then applies its own rules.
  *   - The page publishes no derived statistic (career totals, partnership rankings): every
  *     result is already listed, and an aggregate over imported results needs a caveat the
  *     page would only repeat.
@@ -87,6 +89,15 @@ export const historyService = {
     );
 
     if (!row) {
+      // A duplicate record merged into another player keeps its old address
+      // working, so a link made before the merge still reaches the person.
+      const merged = runSqliteRead('findMergedInto', () =>
+        publicPlayers.findMergedInto.get(personId),
+      ) as { person_id: string } | undefined;
+      const keptHref = merged ? personHref(null, merged.person_id) : null;
+      if (keptHref) {
+        return { action: 'redirect', href: keptHref };
+      }
       throw new NotFoundError(`Historical player not found: ${personId}`);
     }
 

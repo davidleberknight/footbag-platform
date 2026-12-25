@@ -683,6 +683,13 @@ export const publicPlayers = {
       hp.hof_member, hp.hof_induction_year, hp.is_deceased, hp.source_scope
   `); },
 
+  // The record a merged duplicate's retired id now belongs to.
+  get findMergedInto() { return db.prepare(`
+    SELECT person_id
+    FROM historical_person_redirects
+    WHERE retired_person_id = ?
+  `); },
+
   get listResultsByPersonId() { return db.prepare(`
     SELECT
       e.id                        AS event_id,

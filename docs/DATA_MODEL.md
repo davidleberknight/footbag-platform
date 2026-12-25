@@ -954,7 +954,7 @@ URLs are validated by the application before insertion (must be `https`, well-fo
 
 ### 4.16 Registrations & Event Results
 
-**Tables:** `registrations`, `registration_discipline_selections`, `event_registration_reminder_sent`, `event_results_uploads`, `event_result_entries`, `event_results_exceptions`, `event_results_reminder_sent`, `historical_persons`, `event_result_entry_participants`
+**Tables:** `registrations`, `registration_discipline_selections`, `event_registration_reminder_sent`, `event_results_uploads`, `event_result_entries`, `event_results_exceptions`, `event_results_reminder_sent`, `historical_persons`, `historical_person_redirects`, `event_result_entry_participants`
 
 #### Competitor registration completeness (APP-013)
 Before a competitor registration reaches `status = 'confirmed'`, the application must ensure at least one `registration_discipline_selections` row exists for that registration. A selection's `enters_as_amateur` records the competitor's choice to enter a prize-money division as an Amateur.
@@ -990,6 +990,8 @@ Attendance never changes membership tier. For Tier 1, Tier 2, or Tier 3 attendee
 `historical_persons` stores imported archival identity records sourced from event-data (competition results) and, going forward, mirror club-roster extraction. An administrator corrects the name, country and competition years of a record no member holds (`A_Correct_Historical_Person`). The application never deletes a row; the canonical reseed deletes a person that has dropped out of the incoming seed, and only when nothing references it and it carries no administrator-set value. A row may or may not correspond to a current `members` row and may or may not carry a `legacy_member_id` (populated only when the source data named the legacy account).
 
 `historical_persons.is_deceased` (`INTEGER NOT NULL DEFAULT 0`) is an admin-settable, affirmative-only flag (its presence marks a person recognized as deceased; its absence asserts nothing). It is independent of `members.is_deceased`; `A_Mark_Member_Deceased` cascades to it when the member has a linked `historical_person_id`. It is consumed only to keep the record out of every claim offer and to refuse its claim on every self-serve path, including a legacy-account claim that would transitively link it (a living member cannot self-claim a deceased person's identity); no public memorial display is driven by it (deferred to a future story).
+
+`historical_person_redirects` holds one row per duplicate record merged into another player: `retired_person_id`, the removed record's id, and `person_id`, the kept record. The history page reads it when no record has the requested id, so an old link reaches the kept player by permanent redirect. The canonical reseed rebuilds it from the merges ruled in the identity review register, following a chain of merges to the record that remains; a pair not ruled one person never has a row.
 
 Three entity types form the identity model; see DD §2.4:
 

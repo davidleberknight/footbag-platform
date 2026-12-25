@@ -284,6 +284,9 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
   given_name_variants: {
     keep: ['short_form_normalized', 'long_form_normalized', 'created_at'],
   },
+  historical_person_redirects: {
+    keep: ['retired_person_id', 'person_id'],
+  },
   historical_persons: {
     keep: ['person_id', 'person_name', 'aliases', 'legacy_member_id', 'country', 'first_year',
       'last_year', 'event_count', 'placement_count', 'bap_member', 'bap_nickname',

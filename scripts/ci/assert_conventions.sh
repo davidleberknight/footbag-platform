@@ -2872,7 +2872,7 @@ MUTABLE = ['updated_at', 'updated_by', 'version']
 DECLARED = {
     # Imported archival and reference catalogues: the rows record what a source
     # supplied and carry that provenance in their own source columns.
-    'legacy_members', 'historical_persons', 'media_sources',
+    'legacy_members', 'historical_persons', 'historical_person_redirects', 'media_sources',
     'name_variants', 'given_name_variants',
     'freestyle_records', 'consecutive_kicks_records',
     'freestyle_tricks', 'freestyle_trick_modifiers', 'freestyle_trick_sources',

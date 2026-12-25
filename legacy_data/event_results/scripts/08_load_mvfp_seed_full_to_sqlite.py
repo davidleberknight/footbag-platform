@@ -417,7 +417,11 @@ HISTORICAL_PERSON_REFERENCE_OWNERS = {
     "legacy_person_club_affiliations": "enrichment (loader 09)",
     "freestyle_records": "freestyle records (loader 10)",
     "event_result_entry_participants": "loader 08 (cleared earlier in this reseed)",
+    "historical_person_redirects": "loader 08 (cleared earlier in this reseed)",
 }
+
+# The ruled identity merges, read for the page address each retired record left.
+IDENTITY_RULINGS = Path(__file__).resolve().parents[2] / "overrides" / "identity_review_queue.csv"
 
 
 def historical_person_referencers(conn) -> list[tuple[str, str]]:
@@ -515,6 +519,50 @@ def administrator_values_on_removed_persons(
     return hits
 
 
+def merged_person_redirects(
+    rulings: list[dict[str, str]], existing_ids: set[str], canonical_ids: set[str]
+) -> tuple[dict[str, str], list[str]]:
+    """Map each retired person id to the canonical record its ruling leads to.
+
+    Only a pair ruled one person (SAME) counts, and only once the merged record is
+    gone: a record still present has its own page. A record merged into one that
+    was itself merged later is followed to the record that remains. A ruling that
+    leads to no canonical record is returned as skipped, with both names, and one
+    retired id ruled into two different records stops the load, because either
+    choice would send a reader to the wrong person.
+    """
+    merged: dict[str, dict[str, str]] = {}
+    for row in rulings:
+        retired = (row.get("alias_pid") or "").strip()
+        kept = (row.get("canon_pid") or "").strip()
+        if (row.get("status") or "").strip() != "SAME" or not retired or not kept:
+            continue
+        earlier = merged.get(retired)
+        if earlier and earlier["canon_pid"].strip() != kept:
+            raise SystemExit(
+                f"08 aborted: {retired} is ruled the same person as two different records "
+                f"({earlier['pair_id']} and {row['pair_id']}). Correct the rulings in "
+                "legacy_data/overrides/identity_review_queue.csv and run the load again."
+            )
+        merged[retired] = row
+
+    redirects: dict[str, str] = {}
+    skipped: list[str] = []
+    for retired, row in merged.items():
+        if retired in existing_ids:
+            continue
+        seen = {retired}
+        target = row["canon_pid"].strip()
+        while target not in existing_ids and target in merged and target not in seen:
+            seen.add(target)
+            target = merged[target]["canon_pid"].strip()
+        if target in canonical_ids:
+            redirects[retired] = target
+        else:
+            skipped.append(f"{row['pair_id']}: {row['alias_name']} -> {row['canon_name']}")
+    return redirects, skipped
+
+
 def people_listed_twice_in_one_result(participants: list[dict[str, str]]) -> list[str]:
     """Every (event, discipline, placement, person) a seed links more than once.
 
@@ -543,6 +591,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="database/footbag.db")
     ap.add_argument("--seed-dir", default="legacy_data/event_results/seed/mvfp_full")
+    ap.add_argument("--identity-rulings", default=str(IDENTITY_RULINGS),
+                    help="ruled identity merges; each retired id redirects to the kept record")
     ap.add_argument("--no-backup", action="store_true")
     args = ap.parse_args()
 
@@ -564,6 +614,13 @@ def main() -> None:
     for name in required:
         if not (seed_dir / name).exists():
             raise FileNotFoundError(f"Missing seed file: {seed_dir / name}")
+
+    rulings_path = Path(args.identity_rulings)
+    if not rulings_path.exists():
+        raise SystemExit(
+            f"08 aborted: the identity rulings are missing: {rulings_path}. The file is "
+            "committed at legacy_data/overrides/identity_review_queue.csv; restore it from git."
+        )
 
     if not args.no_backup:
         backup = backup_db(db_path)
@@ -731,6 +788,11 @@ def main() -> None:
         ).rowcount
         deleted["events"] = conn.execute(
             "DELETE FROM events WHERE created_by = ?", (system_user,)
+        ).rowcount
+        # Cleared before the removed-person guard below, so a kept record that is
+        # itself merged later is not held in place by its own old redirect.
+        deleted["historical_person_redirects"] = conn.execute(
+            "DELETE FROM historical_person_redirects"
         ).rowcount
         # An event hashtag that media or a gallery already carries survives the
         # rebuild as a plain hashtag, so that content keeps it; the event that
@@ -976,6 +1038,22 @@ def main() -> None:
             f"{persons_updated:,} updated in place, "
             f"{persons_removed:,} removed (unreferenced)"
         )
+
+        scopes = dict(conn.execute("SELECT person_id, source_scope FROM historical_persons"))
+        redirects, no_target = merged_person_redirects(
+            read_csv(rulings_path), set(scopes),
+            {pid for pid, scope in scopes.items() if scope == CANONICAL},
+        )
+        conn.executemany(
+            "INSERT INTO historical_person_redirects (retired_person_id, person_id) VALUES (?, ?)",
+            sorted(redirects.items()),
+        )
+        print(
+            f"  historical_person_redirects: {len(redirects):,} inserted, "
+            f"{len(no_target):,} skipped (the ruling leads to no canonical record)"
+        )
+        for line in no_target[:20]:
+            print(f"    skipped {line}")
 
         # ------------------------------------------------------------------
         # Insert events + tags

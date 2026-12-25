@@ -14,7 +14,9 @@ import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, cleanupTestDb } from '../fixtures/testDb';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
-import { insertClub, insertEvent, insertHistoricalPerson, insertMember, insertNewsItem } from '../fixtures/factories';
+import {
+  insertClub, insertEvent, insertHistoricalPerson, insertHistoricalPersonRedirect, insertMember, insertNewsItem,
+} from '../fixtures/factories';
 import { MEMBER_ID, PRIVATE_MARK, SYSTEM_ID, createSnapshotSource } from '../fixtures/publicSnapshotSource';
 
 const { dbPath } = setTestEnv('7581');
@@ -129,6 +131,22 @@ describe('the public snapshot: what it holds', () => {
     const file = new BetterSqlite3(result.file, { readonly: true });
     try {
       expect(file.prepare(`SELECT is_deceased FROM historical_persons WHERE person_id = 'person-late'`).pluck().get()).toBe(0);
+    } finally { file.close(); }
+  });
+
+  // Defect caught: an old link to a merged player goes dead on a developer's
+  // site, or the build fails on one leading to a person the snapshot leaves out.
+  it('keeps the old address of a merged player only where the kept player is present', async () => {
+    const result = await build((s) => {
+      insertHistoricalPerson(s, { person_id: 'person-unlisted', person_name: 'Unlisted Player' });
+      insertHistoricalPersonRedirect(s, 'person-merged', 'person-winner');
+      insertHistoricalPersonRedirect(s, 'person-merged-unlisted', 'person-unlisted');
+    });
+    expect(result.code, result.err).toBe(0);
+    const file = new BetterSqlite3(result.file, { readonly: true });
+    try {
+      expect(file.prepare('SELECT retired_person_id, person_id FROM historical_person_redirects').raw().all())
+        .toEqual([['person-merged', 'person-winner']]);
     } finally { file.close(); }
   });
 
