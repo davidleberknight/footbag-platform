@@ -97,6 +97,31 @@ afterAll(() => cleanupTestDb(dbPath));
 
 const app = async () => createApp();
 
+describe('the modifier type choices', () => {
+  // Defect caught: a curator picks a modifier or its type from stored codes such
+  // as rotational-qualifier, while the public modifier page names the type.
+  it('show the name the public modifier page gives each type, and submit its code', async () => {
+    const page = async (url: string) => (await request(await app()).get(url).set('Cookie', admin())).text;
+    for (const url of ['/admin/freestyle/modifiers', '/admin/freestyle/modifiers/edited_mod/edit']) {
+      const select = (await page(url)).split('name="modifierType"')[1]!.split('</select>')[0]!;
+      const options = [...select.matchAll(/<option value="([^"]+)"[^>]*>([^<]*)<\/option>/g)].map((m) => [m[1], m[2]]);
+      expect(options, url).toEqual([['body', 'Body'], ['set', 'Set'], ['rotational-qualifier', 'Rotational']]);
+    }
+    expect(await page('/admin/freestyle/tricks/wb_match/edit')).toMatch(/<option value="edited_mod"[^>]*>Edited Mod \(Body\)</);
+  });
+
+  // Defect caught: the choices read as names while the modifiers already listed, or
+  // already on a trick, still show the stored code beside them.
+  it('are named the same way in the modifier list and on a trick\'s attached modifiers', async () => {
+    const page = async (url: string) => (await request(await app()).get(url).set('Cookie', admin())).text;
+    const listed = (await page('/admin/freestyle/modifiers')).split('</select>').at(-1)!;
+    expect(listed).toContain('<td>Body</td>');
+    expect(listed).not.toContain('<td>body</td>');
+    const attached = await page('/admin/freestyle/tricks/wb_match/edit');
+    expect(attached).toMatch(/<code>edited_mod<\/code> <span class="badge">Body<\/span>/);
+  });
+});
+
 describe('POST /admin/freestyle/modifiers (create)', () => {
   // Defect caught: a created modifier reaches only the database, so the next
   // rebuild loses it, or carries a rotational bonus that disagrees with its ADD.

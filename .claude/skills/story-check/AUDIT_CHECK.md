@@ -12,7 +12,7 @@ these passages, never from what the code does. Read them first:
 - the lines of `docs/USER_STORIES.md` that mention audit, for the kinds of act you find.
 
 Where two disagree, write a question with your recommended answer, not a finding. Read code only to
-explain an entry or a missing one. Use `sqlite3 -readonly database/footbag.db`, and write `!=` for
+explain an entry or a missing one. Use `sqlite3 -readonly` on the database your task names, and write `!=` for
 "not equal".
 
 1. **List the entries** in the window. Set aside `testkit.*` and what a database build wrote.

@@ -292,13 +292,14 @@ describe('consecutive-kicks records — typed text is cleaned before it is store
     expect(ckAudit('ck_guard')).toHaveLength(0);
   });
 
-  // Defect caught: a value stored before cleaning existed reads as edited on every
-  // save, so the audit trail claims changes the curator never made.
-  it('does not report a stored value that only differs by what cleaning removes', async () => {
+  // Defect caught: a value stored before cleaning existed and left alone on the form
+  // reads as edited, or is quietly rewritten with nothing in the audit trail.
+  it('neither reports nor rewrites an untidy stored value the curator left alone', async () => {
     const res = await post('/admin/freestyle/consecutive-records/ck_legacy_text/edit', admin(), bodyFor('662', {
-      player1: 'Legacy Player Renamed', note: 'Stored before cleaning.',
+      player1: 'Legacy Player Renamed', note: 'Stored   before   cleaning.',
     }));
     expect(res.status).toBe(303);
+    expect(storedCk('ck_legacy_text').note).toBe('Stored   before   cleaning.');
     const changed = (JSON.parse(ckAudit('ck_legacy_text')[0].metadata_json) as { changedFields: string[] }).changedFields;
     expect(changed).toContain('player_1');
     expect(changed).not.toContain('note');
@@ -494,6 +495,86 @@ describe('consecutive-kicks records — a saved record appears on the public pag
     expect(notNumber.text).not.toContain('Enter a score or a note.');
     expect(rowsAt(3030)).toEqual({ n: 0 });
     expect(storedCk('ck_guard')).toEqual(before);
+  });
+
+  // Defect caught: a note of characters nobody can see stands in for the score, and
+  // the public page lists a record with nothing beside the name.
+  it('refuses a note with no visible character and no score on add and edit, and writes nothing', async () => {
+    const before = storedCk('ck_guard');
+    for (const [target, order] of [[CREATE, '3035'], [editPath('ck_guard'), '102']]) {
+      for (const note of ['\u200b', '\u2060 \u200d', '\u3164', '\u2800']) {
+        const res = await post(target, admin(), bodyFor(order, { score: '', note }));
+        expect(res.status, target).toBe(422);
+        expect(res.text, target).toContain('Enter a score or a note.');
+      }
+    }
+    expect(rowsAt(3035)).toEqual({ n: 0 });
+    expect(storedCk('ck_guard')).toEqual(before);
+  });
+
+  // Defect caught: a subsection or record type of characters nobody can see passes
+  // the required check, and the public page groups the row under a blank heading.
+  it('refuses a subsection or record type with no visible character on add and edit, and writes nothing', async () => {
+    const before = storedCk('ck_guard');
+    for (const [target, order] of [[CREATE, '3036'], [editPath('ck_guard'), '102']]) {
+      for (const [field, message] of [['subsection', 'Subsection is required.'], ['discipline', 'Record type is required.']]) {
+        for (const unseen of ['\u200b', '\u2060 \u200d', '\u3164', '\u2800', '\u0301']) {
+          const res = await post(target, admin(), bodyFor(order, { [field]: unseen }));
+          expect(res.status, `${target} ${field}`).toBe(422);
+          expect(res.text, `${target} ${field}`).toContain(message);
+        }
+      }
+    }
+    expect(rowsAt(3036)).toEqual({ n: 0 });
+    expect(storedCk('ck_guard')).toEqual(before);
+  });
+
+  // Defect caught: the browser's own handling of line breaks (dropped from a one-line
+  // box, sent as CRLF from a text area whose first line break it also drops) makes an
+  // untouched form read as an edit.
+  it('writes nothing for an untouched form a browser sent with its own line breaks', async () => {
+    const id = 'ck_browser_lines';
+    insertConsecutiveKicksRecord(db, {
+      id, sort_order: 3060, section: 'Official World Records', subsection: 'Browser Lines', discipline: 'Open Singles',
+      player_1: 'Two\nLine   Holder', score: 5, note: '\nLine   one.\n\n\n\nLine two.',
+    });
+    const before = storedCk(id);
+    const shown = (column: string) => String(before[column] ?? '');
+    const res = await post(editPath(id), admin(), bodyFor('3060', {
+      section: shown('section'), subsection: shown('subsection'), discipline: shown('discipline'),
+      year: shown('year'), rank: shown('rank'), player1: 'TwoLine   Holder', player2: shown('player_2'),
+      score: '5', note: 'Line   one.\r\n\r\n\r\n\r\nLine two.',
+      eventDate: shown('event_date'), eventName: shown('event_name'), location: shown('location'),
+    }));
+    expect(res.status).toBe(303);
+    expect(storedCk(id)).toEqual(before);
+    expect(ckAudit(id)).toHaveLength(0);
+  });
+
+  // Defect caught: a curator tidies a value stored with stray spaces, the form says
+  // nothing was saved, and the untidy value stays on the public page.
+  it('saves and audits a tidied value, field by field', async () => {
+    const id = 'ck_tidied';
+    const untidy = {
+      subsection: 'Old   Group', discipline: 'Old   Singles', year: '19  99', player_1: 'Old   Shape',
+      player_2: 'Old   Partner', note: 'Old   note.', event_date: '1   May 1999', event_name: 'Old   Event',
+      location: 'Old   Town',
+    };
+    insertConsecutiveKicksRecord(db, { id, sort_order: 3070, section: 'Official World Records', score: 5, ...untidy });
+    const browser = await curator();
+    const tidied: [field: string, column: keyof typeof untidy, typed: string][] = [
+      ['subsection', 'subsection', 'Old Group'], ['discipline', 'discipline', 'Old Singles'], ['year', 'year', '19 99'],
+      ['player1', 'player_1', 'Old Shape'], ['player2', 'player_2', 'Old Partner'], ['note', 'note', 'Old note.'],
+      ['eventDate', 'event_date', '1 May 1999'], ['eventName', 'event_name', 'Old Event'], ['location', 'location', 'Old Town'],
+    ];
+    for (const [i, [field, column, typed]] of tidied.entries()) {
+      const saved = await browser.submit(theForm(await browser.visit(editPath(id)), editPath(id)), { [field]: typed });
+      expect(saved.html, field).toContain('form-success-banner');
+      expect(storedCk(id)[column], field).toBe(typed);
+      const changes = ckAudit(id).map((a) => (JSON.parse(a.metadata_json) as { changes: Record<string, unknown> }).changes);
+      expect(changes, field).toHaveLength(i + 1);
+      expect(changes, field).toContainEqual({ [column]: { before: untidy[column], after: typed } });
+    }
   });
 
   // Defect caught: an edit to one field reads as no change, so the curator is sent

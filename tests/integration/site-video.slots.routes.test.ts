@@ -101,6 +101,20 @@ describe('section landings with their slot media stored', () => {
     }
   });
 
+  // Defect caught: a curator saves where a featured video starts, and the landing
+  // page plays it from its beginning.
+  it('start a featured video where its curator saved', async () => {
+    const db = new BetterSqlite3(dbPath);
+    try {
+      db.prepare('UPDATE media_items SET start_seconds = 95 WHERE id = ?').run(mediaIdOf.get('net_singles'));
+    } finally {
+      db.close();
+    }
+    const res = await request(createApp()).get('/net');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`${marker.get('net_singles')}?rel&#x3D;0&amp;start&#x3D;95"`);
+  });
+
   // Defect caught: a featured video carries no hashtag a visitor browses by,
   // so browsing media by its sport never lists it.
   it('list each slot\'s item when browsing media by the slot\'s first tag', async () => {

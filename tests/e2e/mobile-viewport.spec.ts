@@ -91,6 +91,9 @@ test('freestyle record tables fit a phone screen without scrolling inside their 
     display_name: holder,
     trick_name: 'Alpine PLO',
     value_numeric: 24,
+    adds_count: 4,
+    achieved_date: '2010-06-01',
+    date_precision: 'month',
     video_url: 'https://www.youtube.com/watch?v=e2ephonewidth',
   });
   db.close();
@@ -99,6 +102,16 @@ test('freestyle record tables fit a phone screen without scrolling inside their 
   const page = await context.newPage();
   await page.goto('/freestyle/records');
   await expect(page.locator('.records-by-trick').filter({ hasText: holder }), 'the seeded record renders').toHaveCount(1);
+  // The ADD and date a phone has no columns for are still there to read, and a wider
+  // screen, which has the columns, does not repeat them.
+  const row = page.locator('.records-by-trick tbody tr').filter({ hasText: holder });
+  const facts = row.locator('.record-phone-facts');
+  await expect(facts).toBeVisible();
+  await expect(facts).toHaveText(/^\d+ ADD · June 2010$/);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(facts).toBeHidden();
+  await expect(row.locator('.col-date')).toBeVisible();
+  await page.setViewportSize(PHONE);
   const scrolling = await page.evaluate(() =>
     Array.from(document.querySelectorAll('.records-table-wrap'))
       .filter((el) => el.querySelector('.records-by-trick') && el.scrollWidth > el.clientWidth + 1)

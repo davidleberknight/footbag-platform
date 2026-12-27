@@ -4822,7 +4822,7 @@ VALUES
   ('game_footbag_net',         '2000-01-01T00:00:00.000Z', 'system', '2000-01-01T00:00:00.000Z', 'system', 1, 'net',          'Footbag Net',        1,  1, 1, 1, 1, 1, 1, 1, 1, 1),
   ('game_footbag_golf',        '2000-01-01T00:00:00.000Z', 'system', '2000-01-01T00:00:00.000Z', 'system', 1, 'golf',         'Footbag Golf',       1,  1, 1, 1, 1, 1, 1, 1, 1, 1),
   ('game_routines',            '2000-01-01T00:00:00.000Z', 'system', '2000-01-01T00:00:00.000Z', 'system', 1, 'freestyle',    'Routines',           1,  1, 1, 1, 1, 1, 1, 1, 1, 1),
-  ('game_30_second_shred',     '2000-01-01T00:00:00.000Z', 'system', '2000-01-01T00:00:00.000Z', 'system', 1, 'freestyle',    '30 Second Shred',    2,  1, 0, 1, 1, 0, 1, 1, 1, 1),
+  ('game_30_second_shred',     '2000-01-01T00:00:00.000Z', 'system', '2000-01-01T00:00:00.000Z', 'system', 1, 'freestyle',    'Shred 30',           2,  1, 0, 1, 1, 0, 1, 1, 1, 1),
   ('game_sick_3',              '2000-01-01T00:00:00.000Z', 'system', '2000-01-01T00:00:00.000Z', 'system', 1, 'freestyle',    'Sick 3',             3,  1, 0, 1, 1, 0, 1, 1, 1, 1),
   ('game_sick_trick',          '2000-01-01T00:00:00.000Z', 'system', '2000-01-01T00:00:00.000Z', 'system', 1, 'freestyle',    'Sick Trick',         4,  1, 0, 1, 1, 0, 1, 1, 1, 1),
   ('game_circle',              '2000-01-01T00:00:00.000Z', 'system', '2000-01-01T00:00:00.000Z', 'system', 1, 'freestyle',    'Circle',             5,  1, 0, 1, 1, 0, 1, 1, 1, 1),

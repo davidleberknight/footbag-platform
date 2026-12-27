@@ -28,6 +28,16 @@
     return iframe;
   }
 
+  // Autoplay is a query parameter, so it goes ahead of any # part: a Vimeo start
+  // time lives there, and only as the last thing in the address.
+  function withAutoplay(src) {
+    if (src.indexOf('autoplay=') !== -1) return src;
+    var hashAt = src.indexOf('#');
+    var base = hashAt === -1 ? src : src.slice(0, hashAt);
+    var hash = hashAt === -1 ? '' : src.slice(hashAt);
+    return base + (base.indexOf('?') === -1 ? '?' : '&') + 'autoplay=1' + hash;
+  }
+
   function buildVideo(src, masked, label) {
     var video = document.createElement('video');
     video.setAttribute('src', src);
@@ -81,17 +91,10 @@
       var ytSrc = embedUrl
         || (ytId ? 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(ytId) + '?rel=0' : null);
       if (!ytSrc) return;
-      if (ytSrc.indexOf('autoplay=') === -1) {
-        ytSrc += (ytSrc.indexOf('?') === -1 ? '?' : '&') + 'autoplay=1';
-      }
-      replacement = buildIframe(ytSrc, label);
+      replacement = buildIframe(withAutoplay(ytSrc), label);
     } else if (platform === 'vimeo') {
       if (!embedUrl) return;
-      var vimeoSrc = embedUrl;
-      if (vimeoSrc.indexOf('autoplay=') === -1) {
-        vimeoSrc += (vimeoSrc.indexOf('?') === -1 ? '?' : '&') + 'autoplay=1';
-      }
-      replacement = buildIframe(vimeoSrc, label);
+      replacement = buildIframe(withAutoplay(embedUrl), label);
     } else if (platform === 's3') {
       if (!videoSrc) return;
       replacement = buildVideo(videoSrc, !!facade.closest('.caption-mask-frame'), label);

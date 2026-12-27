@@ -80,6 +80,17 @@ describe('video-facade (click-to-play)', () => {
     expect(document.getElementById('f1')).toBeNull();
   });
 
+  // Defect caught: autoplay is written after the start time, inside the #t= part,
+  // so a Vimeo clip neither plays by itself nor starts where it should.
+  it('keeps a #t= start time last when it adds autoplay', () => {
+    const plain = makeFacade({ id: 'f1', platform: 'vimeo', embedUrl: 'https://player.vimeo.com/video/42#t=75s' });
+    plain.click();
+    expect(activePlayers()[0].getAttribute('src')).toBe('https://player.vimeo.com/video/42?autoplay=1#t=75s');
+    const queried = makeFacade({ id: 'f2', platform: 'vimeo', embedUrl: 'https://player.vimeo.com/video/43?dnt=1#t=5s' });
+    queried.click();
+    expect(activePlayers()[0].getAttribute('src')).toBe('https://player.vimeo.com/video/43?dnt=1&autoplay=1#t=5s');
+  });
+
   it('clicking an s3 facade mounts a native <video>', () => {
     const f = makeFacade({
       id: 'f1',

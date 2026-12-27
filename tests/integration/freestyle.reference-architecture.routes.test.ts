@@ -1,8 +1,8 @@
 /**
  * The three freestyle reference resources and how they are told apart:
  *
- *   - GET /freestyle/tricks    finds tricks, and folds "Reading the Dictionary"
- *                              in as a closed disclosure above the browse controls
+ *   - GET /freestyle/tricks    finds tricks, and explains how a trick is built and how
+ *                              to read its row in one closed panel above the browse controls
  *   - GET /freestyle/glossary  looks up terminology: one alphabetical A to Z list
  *                              of terms with short definitions
  *   - GET /freestyle/concepts  explains how the concepts fit together, in eight

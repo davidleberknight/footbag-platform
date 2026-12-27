@@ -22,7 +22,7 @@ export const COMPETITION_FORMATS: readonly CompetitionFormat[] = [
   },
   {
     key:   'shred30',
-    name:  '30 Second Shred',
+    name:  'Shred 30',
     blurb:
       'Players have 30 seconds by default to land tricks. Judges count the total ADDs, the ' +
       'number of contacts with the bag, and the number of different tricks that meet a minimum ' +

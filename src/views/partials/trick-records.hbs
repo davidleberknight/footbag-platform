@@ -1,10 +1,12 @@
 {{!--
   The trick's records: current records first, then earlier (beaten) ones,
-  each of those labelled. Renders only when the trick has a record.
+  each of those labelled. The table names each record's trick only when the
+  records were set under more than one name. Renders only when the trick has a
+  record.
 --}}
 {{#if content.records.length}}
 <section id="passback-records" class="content-section">
 <div class="section-heading"><h2>Consecutive Records</h2></div>
-{{> freestyle-record-table records=content.records label="Consecutive Records" showHolder=true showStatus=true}}
+{{> freestyle-record-table records=content.records label="Consecutive Records" showTrick=content.showRecordTrickNames showHolder=true showStatus=true}}
 </section>
 {{/if}}

@@ -61,6 +61,26 @@ function vimeo(id: string): ParsedVideoLink {
   return { platform: 'vimeo', videoId: id, canonicalUrl: `https://vimeo.com/${id}`, embeddable: true };
 }
 
+// The start a video's own address names, in whole seconds, or null when it names
+// none: t= or start=, in the query or after the #, written as 103, 103s, 1m43s
+// or 1h2m3s. Any other form, and zero, is no start.
+export function startSecondsInVideoUrl(raw: string): number | null {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  const inHash = new URLSearchParams(url.hash.slice(1));
+  const time = url.searchParams.get('t') ?? url.searchParams.get('start') ?? inHash.get('t') ?? inHash.get('start') ?? '';
+  const plain = time.match(/^(\d{1,6})s?$/);
+  if (plain) return Number(plain[1]) || null;
+  const parts = time.match(/^(?:(\d{1,3})h)?(?:(\d{1,4})m)?(?:(\d{1,6})s)?$/);
+  if (!parts) return null;
+  const [hours, minutes, seconds] = parts.slice(1).map((n) => Number(n ?? 0));
+  return hours * 3600 + minutes * 60 + seconds || null;
+}
+
 export function parseVideoLink(raw: string): ParsedVideoLink | null {
   let url: URL;
   try {

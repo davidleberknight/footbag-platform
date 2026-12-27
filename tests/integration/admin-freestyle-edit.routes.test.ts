@@ -672,10 +672,10 @@ describe('POST /admin/freestyle/tricks/:slug/edit — typed text is cleaned befo
 
   // Defect caught: a value stored before cleaning existed reads as edited on every
   // save, so the audit trail claims changes the curator never made.
-  it('does not report a stored value that only differs by what cleaning removes', async () => {
+  it('does not report a stored value sent back as the form showed it, however untidy', async () => {
     const res = await post('/admin/freestyle/tricks/clean_legacy/edit', admin(), validBody({
       canonicalName: 'clean legacy',
-      description: 'Stored before cleaning.',
+      description: 'Stored   before   cleaning.',
       pronunciation: 'clean-legacy',
     }));
     expect(res.status).toBe(303);

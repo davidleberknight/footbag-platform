@@ -159,7 +159,7 @@ A subagent buys two things: a separate context, so the main session keeps only t
 **When to run things in parallel**
 
 - **Independent work starts together:** reads in one message, separate research questions at once, and a long test run in the background while other work goes on. Waiting is for a step that needs an earlier result.
-- **Each session runs its own development site,** on its own ports with its own copy of the database, so none waits for another's.
+- **The shared development site and database come first.** A session runs its own site, on other ports with its own copy of the database, only when another session's site is up.
 - **What shares state takes turns:** a rebuild of the shared local database, one browser, the build output, and any file two sessions would both edit. A schema change is finished before anyone else tests or seeds against it.
 - **Memory sets the limit on test runs.** One large test run already uses the workers the machine can hold, so two at once are slower or fail. Lint, type and convention checks can run beside one.
 - **One session at a time needs the maintainer.** Everything else beside it must be able to finish without asking.

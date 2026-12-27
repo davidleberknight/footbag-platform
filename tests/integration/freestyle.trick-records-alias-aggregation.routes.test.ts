@@ -67,6 +67,27 @@ beforeAll(async () => {
     confidence: 'probable', person_id: null, superseded_by: canonicalId,
   });
 
+  // Two records, one of them beaten, both under the trick's one name.
+  insertFreestyleTrick(db, {
+    slug: 'singlename', canonical_name: 'singlename', adds: '3', base_trick: 'legover', trick_family: 'legover',
+    category: 'compound', review_status: 'expert_reviewed', is_active: 1,
+  });
+  const singleId = insertFreestyleRecord(db, { trick_name: 'Singlename', display_name: 'Single Holder', value_numeric: 9 });
+  insertFreestyleRecord(db, {
+    trick_name: 'singlename ', display_name: 'Single Beaten', value_numeric: 8, superseded_by: singleId,
+  });
+
+  // The only current record and the one it beat were set under different names.
+  insertFreestyleTrick(db, {
+    slug: 'renamed', canonical_name: 'renamed', adds: '3', base_trick: 'legover', trick_family: 'legover',
+    category: 'compound', review_status: 'expert_reviewed', is_active: 1,
+  });
+  insertFreestyleTrickAlias(db, 'earliername', 'renamed', 'earliername');
+  const renamedId = insertFreestyleRecord(db, { trick_name: 'renamed', display_name: 'Renamed Holder', value_numeric: 9 });
+  insertFreestyleRecord(db, {
+    trick_name: 'earliername', display_name: 'Renamed Beaten', value_numeric: 8, superseded_by: renamedId,
+  });
+
   db.close();
   createApp = await importApp();
 });
@@ -84,6 +105,30 @@ describe('GET /freestyle/tricks/:slug — records aggregate across canonical ali
     expect(res.text).toContain('Derek Littlefield');
     expect(res.text).toContain('24');
     expect(res.text).toContain('17');
+  });
+
+  // Defect caught: two records of one holder list side by side with nothing saying
+  // which name each was set under, or a trick whose records all carry one name grows a
+  // column repeating it.
+  it('names each record, unlinked, only when the records carry more than one name', async () => {
+    const table = async (slug: string) => {
+      const { text } = await request(await createApp()).get(`/freestyle/tricks/${slug}`);
+      const html = text.match(/<section id="passback-records"[\s\S]*?<\/section>/)![0];
+      const names = [...html.matchAll(/<td class="col-trick">\s*([\s\S]*?)\s*<\/td>/g)]
+        .map(m => m[1].match(/<span class="trick-name">([^<]*)<\/span>/)?.[1]);
+      return { html, names, headed: html.includes('<th class="col-trick">') };
+    };
+    const puck = await table('puck');
+    expect(puck.headed).toBe(true);
+    expect(puck.names).toEqual(['Alpine PLO', 'Weaving Magellan']);
+    expect(puck.html).not.toContain('href="/freestyle/tricks/');
+    // A beaten record's name counts too, and one name written twice is one name.
+    expect((await table('aggtrick')).names).toEqual(['aggtrick', 'aggalias', 'aggtrick']);
+    expect((await table('renamed')).names).toEqual(['renamed', 'earliername']);
+    const single = await table('singlename');
+    expect(single.headed).toBe(false);
+    expect(single.names).toEqual([]);
+    expect(single.html).toContain('Single Beaten');
   });
 
   // Defect caught: a record filed under a folk or variant name retitles the

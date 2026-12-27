@@ -97,8 +97,10 @@
  * its own checks run, so required, length and uniqueness rules judge what will be
  * stored, and an alias or published trick's slug is derived from the cleaned
  * text. Notations use the notation shape, which keeps `<`, `>` and `[ ]` because
- * they are syntax. The trick save's changed-field list compares each cleaned
- * value with the stored value passed through the same cleaner.
+ * they are syntax. A stored value from before that cleaning existed may be untidy:
+ * every edit form keeps it exactly as stored when it comes back as the form showed
+ * it, whichever other fields change, and saves and audits it when the curator
+ * tidies it. A required text must hold a character a reader can see.
  *
  * Write discipline: updateTrickScalars validates the submitted fields for row
  * shape (canonical name required, ADD numeric/empty/"modifier", category and
@@ -202,7 +204,10 @@
  * freestyle.set.created/updated, freestyle.glossary_term.created/updated/removed,
  * freestyle.operator.created/updated and freestyle.adjudication_notation.authored
  * to audit_entries, an edit with each changed field's value before and after and
- * a removal with what was removed. A trick edit also goes through the curated-authoring adapter,
+ * a removal with what was removed. Publishing a trick also overwrites its ruling's
+ * state, so the publishing entry, whichever of the two trick actions it is, keeps
+ * the ruling's changed values before and after too, and freestyle.trick.published
+ * keeps the curator's choices on the form. A trick edit also goes through the curated-authoring adapter,
  * which writes the committed save file first on a developer machine before go-live
  * and writes nothing elsewhere; a file that cannot be written refuses the save.
  */
@@ -222,14 +227,14 @@ import {
   transaction,
 } from '../db/db';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
-import { auditChangesBetween } from '../lib/auditChanges';
+import { auditChangesBetween, type AuditChangeSet } from '../lib/auditChanges';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import type { ActionEnding } from '../lib/actionOutcome';
 import { checkAddMatchesScoringBrackets } from '../lib/freestyleNotation';
 import { trickNameToSlug } from './freestyleRecordShaping';
-import { linksBeyondBase } from './freestyleService';
+import { linksBeyondBase, MODIFIER_TYPE_LABEL } from './freestyleService';
 import {
   DISPLAY_NAME_ROW_EXCEPTIONS,
   GENUINE_HYPHEN_TOKENS,
@@ -286,6 +291,7 @@ import {
 import { writeAll, writeFileThenCommit } from './curatedSaveFlow';
 import { isFixedNotationWord } from './notationRendering';
 import { isSeededTestPersonaMemberId } from '../lib/personaGuards';
+import { hasVisibleCharacter, linesToStore, textToStore } from '../lib/recordFormText';
 import {
   cleanUserText,
   sanitizeUserText,
@@ -308,16 +314,6 @@ function cleanField(
     return '';
   }
   return result.text;
-}
-
-// A stored value read the way a cleaned submission is, so a comparison never
-// mistakes a value stored before cleaning existed for a different one. Text that
-// cannot be cleaned is compared as it stands; empty reads as null, as a cleared
-// field is stored.
-function comparableStored(stored: string | null, shape: TextShape): string | null {
-  const result = sanitizeUserText(stored ?? '', shape);
-  const text = result.status === 'ok' ? result.text : (stored ?? '');
-  return text === '' ? null : text;
 }
 
 // A pre-check rejects a duplicate before each insert, but two writers in separate
@@ -871,7 +867,7 @@ function displayNameViolation(slug: string, name: string): string | null {
     return 'Display name carries a hyphen used as a separator. Only genuine compound adjectives keep one.';
   }
   if (trickNameToSlug(name) !== slug) {
-    return `Display name does not fold back to the slug "${slug}". Rename it so it does, or record a curator exception.`;
+    return `Display name does not fold back to the slug "${slug}". Rename it so it does.`;
   }
   return null;
 }
@@ -1317,8 +1313,8 @@ function publicationCitationLine(row: AuthoringDbRow): string {
  *    contradiction into the record where nobody is looking. Refused, the way
  *    this service already refuses an alias that collides with a canonical slug.
  *
- * Returns the resolved ruling's id for the audit entry, or null when there was
- * nothing to resolve.
+ * Returns the resolved ruling's id and what each changed column was and became,
+ * for the caller's audit entry, or null when there was nothing to resolve.
  */
 function resolveAdjudicationOnPublication(
   slug: string,
@@ -1329,11 +1325,17 @@ function resolveAdjudicationOnPublication(
   // display name that no longer matches the corpus spelling the ruling was filed
   // under, and matching by name would then resolve nothing.
   knownCandidateId?: string,
-): string | null {
+): { candidateId: string; changes: AuditChangeSet } | null {
   const ruling = rulingForPublication(slug, canonicalName, knownCandidateId);
   if (!ruling) return null;
-  freestyleEvAdjudications.resolveOnPublication.run(slug, slug, actorMemberId, ruling.candidate_id);
-  return ruling.candidate_id;
+  const candidateId = ruling.candidate_id;
+  const stored = () => freestyleEvAdjudications.getForAuthoring.get(candidateId) as Record<string, unknown>;
+  const before = stored();
+  freestyleEvAdjudications.resolveOnPublication.run(slug, slug, actorMemberId, candidateId);
+  const resolvedColumns = [
+    'ev_state', 'hold_kind', 'match_type', 'final_disposition', 'matched_existing_object', 'published_trick_slug',
+  ];
+  return { candidateId, changes: auditChangesBetween(before, stored(), resolvedColumns).forAudit() };
 }
 
 /** The save-file write for a publication's ruling, the columns the statement above sets. */
@@ -1711,12 +1713,12 @@ export const freestyleCurationService = {
 
     // Notation brackets are syntax, so the notation is cleaned without the markup
     // step that would take `<DEX>` for a tag.
-    const notation = cleanField(input.notation, 'notation', 'notation', fieldErrors);
+    const cleanedNotation = cleanField(input.notation, 'notation', 'notation', fieldErrors);
     if (fieldErrors.notation) {
       // Already refused as unreadable.
-    } else if (!notation) {
+    } else if (!hasVisibleCharacter(cleanedNotation)) {
       fieldErrors.notation = 'An execution notation is required.';
-    } else if (notation.length > NOTATION_MAX) {
+    } else if (cleanedNotation.length > NOTATION_MAX) {
       fieldErrors.notation = `Notation must be ${NOTATION_MAX} characters or fewer.`;
     }
 
@@ -1758,12 +1760,14 @@ export const freestyleCurationService = {
     }
 
     const conventionForSave = derivationMethod === CONVENTION_DERIVATION ? conventionId : null;
-    const noteForSave = provenanceNote === '' ? null : provenanceNote;
-    if (notation === comparableStored(current.authored_notation, 'notation')
+    const notation = textToStore(input.notation, cleanedNotation, current.authored_notation, 'multi_line') ?? cleanedNotation;
+    const noteForSave = textToStore(
+      input.provenanceNote, nullIfEmpty(provenanceNote), current.notation_provenance_note, 'multi_line');
+    if (notation === current.authored_notation
         && evidenceBasis === current.notation_evidence_basis
         && derivationMethod === current.notation_derivation_method
         && conventionForSave === (current.notation_convention_id ?? null)
-        && noteForSave === comparableStored(current.notation_provenance_note, 'multi_line')) {
+        && noteForSave === current.notation_provenance_note) {
       return { status: 'unchanged' };
     }
     writeFileThenCommit(() => getCuratedAuthoringAdapter().saveRulingFields(candidateId, {
@@ -2032,7 +2036,7 @@ export const freestyleCurationService = {
       fieldErrors.sourceId =
         'The notation rests on a source, so the trick must link to the source it rests on.';
     }
-    if (basis === 'source-notation' && sourceId && !assertedNotation) {
+    if (basis === 'source-notation' && sourceId && !hasVisibleCharacter(assertedNotation)) {
       fieldErrors.sourceAssertedNotation =
         'The notation was taken from a source that wrote one, so record what that source wrote.';
     }
@@ -2139,13 +2143,19 @@ export const freestyleCurationService = {
           family,
           familyOverridden: familyOverride !== '',
           category,
+          description,
           aliasSlugs: aliasRows.map((a) => a.slug),
+          aliasTexts: aliasRows.map((a) => a.text),
           sourceId: sourceId === '' ? null : sourceId,
+          sourceUrl: sourceUrl === '' ? null : sourceUrl,
+          sourceAssertedNotation: assertedNotation === '' ? null : assertedNotation,
+          // In the order they were applied.
           modifierSlugs,
           notationEvidenceBasis:    draft.notation_evidence_basis,
           notationDerivationMethod: draft.notation_derivation_method,
           notationConventionId:     draft.notation_convention_id,
-          resolvedAdjudication:     resolved,
+          resolvedAdjudication:     resolved?.candidateId ?? null,
+          ...(resolved ? { changes: resolved.changes } : {}),
         },
       });
     }));
@@ -2232,10 +2242,10 @@ export const freestyleCurationService = {
           : a.alias_display === 1,
         displayLabel: a.alias_display === 1 ? 'Shown beside the trick name' : 'Search only',
         divergesFromClass: a.alias_display !== displayDefaultForAliasType(a.alias_type),
-        divergenceReason: edit ? (edit.submitted.divergenceReason ?? '') : (a.display_reason ?? '').trim(),
+        divergenceReason: edit ? (edit.submitted.divergenceReason ?? '') : (a.display_reason ?? ''),
         provenanceNote: edit?.submitted.provenanceNote !== undefined
           ? edit.submitted.provenanceNote
-          : (a.provenance_note ?? '').trim(),
+          : (a.provenance_note ?? ''),
         // The source options carry the row's own selection, so the form round-trips
         // provenance instead of silently offering to clear it.
         sourceOptions: [
@@ -2300,7 +2310,7 @@ export const freestyleCurationService = {
     const modifierOptions: FilterOption[] = (freestyleTrickModifiers.listAll.all() as ModifierRegistryRow[])
       .map((m) => ({
         value: m.slug,
-        label: `${m.modifier_name} (${m.modifier_type})`,
+        label: `${m.modifier_name} (${MODIFIER_TYPE_LABEL[m.modifier_type] ?? m.modifier_type})`,
         selected: m.slug === modifierSelectedSlug,
       }));
     const modifierError = opts.modifierError ?? '';
@@ -2308,7 +2318,7 @@ export const freestyleCurationService = {
       .map((m) => ({
         slug: m.modifier_slug,
         name: m.modifier_name,
-        type: m.modifier_type,
+        type: MODIFIER_TYPE_LABEL[m.modifier_type] ?? m.modifier_type,
         addBonus: m.add_bonus,
         applyOrder: m.apply_order,
         detachHref: `/admin/freestyle/tricks/${slug}/modifiers/${encodeURIComponent(m.modifier_slug)}/${m.apply_order}/delete`,
@@ -2655,11 +2665,10 @@ export const freestyleCurationService = {
     // Only when the name is otherwise sound: an empty name has already failed on
     // a plainer ground, and replacing that message with one about folding back to
     // a slug would answer a question the curator did not ask.
-    // The stored name is read the way the submission was cleaned, so a stored
-    // name that merely predates cleaning is not mistaken for a change.
-    const nameChanged = canonicalName !== comparableStored(current.canonical_name, 'single_line');
+    const nameForSave = textToStore(input.canonicalName, canonicalName, current.canonical_name, 'single_line');
+    const nameChanged = nameForSave !== current.canonical_name;
     if (!fieldErrors.canonicalName && nameChanged) {
-      const naming = displayNameViolation(slug, canonicalName);
+      const naming = displayNameViolation(slug, nameForSave);
       if (naming) fieldErrors.canonicalName = naming;
     }
 
@@ -2667,40 +2676,58 @@ export const freestyleCurationService = {
       throw new ValidationError('Some fields need attention.', { fieldErrors });
     }
 
-    // Each cleaned text field is compared with its stored value passed through the
-    // same cleaner, so a value stored before cleaning existed does not read as an
-    // edit the curator never made.
+    // Each text field is judged by what the save would store for it, so a value
+    // stored before cleaning existed is neither an edit when it is left alone nor
+    // missed when the curator tidies it.
+    const text = {
+      notation: textToStore(input.movementNotation, movementNotation, current.notation, 'multi_line'),
+      operational_notation: textToStore(input.executionNotation, executionNotation, current.operational_notation, 'multi_line'),
+      description: textToStore(input.description, description, current.description, 'multi_line'),
+      short_description: textToStore(input.shortDescription, shortDescription, current.short_description, 'multi_line'),
+      execution_summary: textToStore(input.executionSummary, executionSummary, current.execution_summary, 'multi_line'),
+      learning_notes: textToStore(input.learningNotes, learningNotes, current.learning_notes, 'multi_line'),
+      prerequisite_notes: textToStore(input.prerequisiteNotes, prerequisiteNotes, current.prerequisite_notes, 'multi_line'),
+      pronunciation: textToStore(input.pronunciation, pronunciation, current.pronunciation, 'single_line'),
+      operational_notation_source: textToStore(input.operationalNotationSource, operationalNotationSource, current.operational_notation_source, 'multi_line'),
+      about_derivatives: textToStore(input.aboutDerivatives, aboutDerivatives, current.about_derivatives, 'multi_line'),
+      about_naming_note: textToStore(input.aboutNamingNote, aboutNamingNote, current.about_naming_note, 'multi_line'),
+      add_derivation: textToStore(input.addDerivation, addDerivation, current.add_derivation, 'single_line'),
+      formula_operator: textToStore(input.formulaOperator, formulaOperator, current.formula_operator, 'single_line'),
+      expanded_notation: textToStore(input.expandedNotation, expandedNotation, current.expanded_notation, 'single_line'),
+      movement_notation_subtitle: textToStore(input.movementNotationSubtitle, movementNotationSubtitle, current.movement_notation_subtitle, 'single_line'),
+      execution_notation_subtitle: textToStore(input.executionNotationSubtitle, executionNotationSubtitle, current.execution_notation_subtitle, 'single_line'),
+    };
     const changedFields: string[] = [];
     if (nameChanged)                                            changedFields.push('canonical_name');
     if (adds !== (current.adds ?? null))                        changedFields.push('adds');
-    if (movementNotation !== comparableStored(current.notation, 'notation')) changedFields.push('notation');
-    if (executionNotation !== comparableStored(current.operational_notation, 'notation')) changedFields.push('operational_notation');
+    if (text.notation !== current.notation) changedFields.push('notation');
+    if (text.operational_notation !== current.operational_notation) changedFields.push('operational_notation');
     if (family !== (current.trick_family ?? null))              changedFields.push('trick_family');
     if (baseTrick !== (current.base_trick ?? null))             changedFields.push('base_trick');
     if (category !== (current.category ?? null))                changedFields.push('category');
     if (isActive !== current.is_active)                         changedFields.push('is_active');
     if (sortOrder !== current.sort_order)                       changedFields.push('sort_order');
     if (reviewStatus !== current.review_status)                 changedFields.push('review_status');
-    if (description !== comparableStored(current.description, 'multi_line')) changedFields.push('description');
-    if (shortDescription !== comparableStored(current.short_description, 'multi_line')) changedFields.push('short_description');
-    if (executionSummary !== comparableStored(current.execution_summary, 'multi_line')) changedFields.push('execution_summary');
-    if (learningNotes !== comparableStored(current.learning_notes, 'multi_line')) changedFields.push('learning_notes');
-    if (prerequisiteNotes !== comparableStored(current.prerequisite_notes, 'multi_line')) changedFields.push('prerequisite_notes');
-    if (pronunciation !== comparableStored(current.pronunciation, 'multi_line')) changedFields.push('pronunciation');
-    if (operationalNotationSource !== comparableStored(current.operational_notation_source, 'notation')) changedFields.push('operational_notation_source');
-    if (aboutDerivatives !== comparableStored(current.about_derivatives, 'multi_line')) changedFields.push('about_derivatives');
-    if (aboutNamingNote !== comparableStored(current.about_naming_note, 'multi_line')) changedFields.push('about_naming_note');
+    if (text.description !== current.description) changedFields.push('description');
+    if (text.short_description !== current.short_description) changedFields.push('short_description');
+    if (text.execution_summary !== current.execution_summary) changedFields.push('execution_summary');
+    if (text.learning_notes !== current.learning_notes) changedFields.push('learning_notes');
+    if (text.prerequisite_notes !== current.prerequisite_notes) changedFields.push('prerequisite_notes');
+    if (text.pronunciation !== current.pronunciation) changedFields.push('pronunciation');
+    if (text.operational_notation_source !== current.operational_notation_source) changedFields.push('operational_notation_source');
+    if (text.about_derivatives !== current.about_derivatives) changedFields.push('about_derivatives');
+    if (text.about_naming_note !== current.about_naming_note) changedFields.push('about_naming_note');
     if (reversePairBase !== (current.reverse_pair_base ?? null))   changedFields.push('reverse_pair_base');
     if (familyOverride !== (current.family_override ?? null))      changedFields.push('family_override');
     if (trickKind !== (current.trick_kind ?? null))                changedFields.push('trick_kind');
     if (reviewAspect !== (current.review_aspect ?? null))          changedFields.push('review_aspect');
     if (terminalCohort !== (current.terminal_cohort ?? null))      changedFields.push('terminal_cohort');
     if (terminalCohortPosition !== (current.terminal_cohort_position ?? null)) changedFields.push('terminal_cohort_position');
-    if (addDerivation !== comparableStored(current.add_derivation, 'notation'))       changedFields.push('add_derivation');
-    if (formulaOperator !== comparableStored(current.formula_operator, 'notation'))   changedFields.push('formula_operator');
-    if (expandedNotation !== comparableStored(current.expanded_notation, 'notation')) changedFields.push('expanded_notation');
-    if (movementNotationSubtitle !== comparableStored(current.movement_notation_subtitle, 'single_line')) changedFields.push('movement_notation_subtitle');
-    if (executionNotationSubtitle !== comparableStored(current.execution_notation_subtitle, 'single_line')) changedFields.push('execution_notation_subtitle');
+    if (text.add_derivation !== current.add_derivation)       changedFields.push('add_derivation');
+    if (text.formula_operator !== current.formula_operator)   changedFields.push('formula_operator');
+    if (text.expanded_notation !== current.expanded_notation) changedFields.push('expanded_notation');
+    if (text.movement_notation_subtitle !== current.movement_notation_subtitle) changedFields.push('movement_notation_subtitle');
+    if (text.execution_notation_subtitle !== current.execution_notation_subtitle) changedFields.push('execution_notation_subtitle');
     if (changedFields.length === 0) return { status: 'unchanged' };
 
     // The row leaving the held-out candidate set is publication, and the ruling
@@ -2714,26 +2741,18 @@ export const freestyleCurationService = {
     // A save that reached only the database would look done and be lost at the
     // next rebuild, so a file that cannot be written refuses the save.
     const submitted: Record<string, string | number | null> = {
-      canonical_name: canonicalName, adds, notation: movementNotation,
-      operational_notation: executionNotation, trick_family: family, base_trick: baseTrick,
+      canonical_name: nameForSave, adds, trick_family: family, base_trick: baseTrick,
       category, is_active: isActive, sort_order: sortOrder, review_status: reviewStatus,
-      description, short_description: shortDescription, execution_summary: executionSummary,
-      learning_notes: learningNotes, prerequisite_notes: prerequisiteNotes, pronunciation,
-      operational_notation_source: operationalNotationSource,
-      about_derivatives: aboutDerivatives, about_naming_note: aboutNamingNote,
       reverse_pair_base: reversePairBase, family_override: familyOverride, trick_kind: trickKind,
       review_aspect: reviewAspect,
       terminal_cohort: terminalCohort, terminal_cohort_position: terminalCohortPosition,
-      add_derivation: addDerivation, formula_operator: formulaOperator,
-      expanded_notation: expandedNotation,
-      movement_notation_subtitle: movementNotationSubtitle,
-      execution_notation_subtitle: executionNotationSubtitle,
+      ...text,
     };
     const savedFields = Object.fromEntries(changedFields.map((field) => [field, submitted[field] ?? null]));
 
     // A save that publishes also resolves the name's ruling, so the file for that
     // goes with it, and a name ruled to be another trick refuses before any write.
-    const publishedRuling = publishing ? rulingForPublication(slug, canonicalName) : null;
+    const publishedRuling = publishing ? rulingForPublication(slug, nameForSave) : null;
 
     writeFileThenCommit(
       writeAll([
@@ -2743,17 +2762,17 @@ export const freestyleCurationService = {
       () => {
         transaction(() => {
           freestyleTricks.updateScalars.run(
-            canonicalName, adds, movementNotation, executionNotation,
+            nameForSave, adds, text.notation, text.operational_notation,
             family, baseTrick, category, isActive, sortOrder, reviewStatus,
-            description, shortDescription, executionSummary, learningNotes,
-            prerequisiteNotes, pronunciation, operationalNotationSource,
-            aboutDerivatives, aboutNamingNote, reversePairBase,
+            text.description, text.short_description, text.execution_summary, text.learning_notes,
+            text.prerequisite_notes, text.pronunciation, text.operational_notation_source,
+            text.about_derivatives, text.about_naming_note, reversePairBase,
             familyOverride, trickKind, reviewAspect, terminalCohort, terminalCohortPosition,
-            addDerivation, formulaOperator, expandedNotation,
-            movementNotationSubtitle, executionNotationSubtitle, slug,
+            text.add_derivation, text.formula_operator, text.expanded_notation,
+            text.movement_notation_subtitle, text.execution_notation_subtitle, slug,
           );
           const resolvedAdjudication = publishing
-            ? resolveAdjudicationOnPublication(slug, canonicalName, actorMemberId)
+            ? resolveAdjudicationOnPublication(slug, nameForSave, actorMemberId)
             : null;
           appendAuditEntry({
             actionType:    'freestyle.trick.updated',
@@ -2763,11 +2782,16 @@ export const freestyleCurationService = {
             entityId:      slug,
             metadata:      {
               changedFields,
-              changes: auditChangesBetween({ ...current }, submitted, changedFields).forAudit(),
+              // The ruling's columns share no name with the trick's, so both sets of
+              // changes read as one table on the audit page.
+              changes: {
+                ...auditChangesBetween({ ...current }, submitted, changedFields).forAudit(),
+                ...resolvedAdjudication?.changes,
+              },
               published: publishing,
               // Present only when a ruling was resolved, so the trail says which
               // record moved rather than only that a publication happened.
-              ...(resolvedAdjudication ? { resolvedAdjudication } : {}),
+              ...(resolvedAdjudication ? { resolvedAdjudication: resolvedAdjudication.candidateId } : {}),
             },
           });
         });
@@ -2844,10 +2868,10 @@ export const freestyleCurationService = {
 
     if (existing) {
       const heldText = `"${aliasSlug}" is already an alias of this trick.`;
-      const identical = aliasText === comparableStored(existing.alias_text, 'single_line')
+      const identical = aliasText === existing.alias_text
         && aliasType === existing.alias_type
         && sourceId === (existing.source_id ?? null)
-        && provenanceNote === comparableStored(existing.provenance_note, 'multi_line');
+        && provenanceNote === existing.provenance_note;
       if (!identical) return { ending: 'already_held', text: heldText };
       return linkRepeat(
         actorMemberId, 'freestyle.trick_alias.created', 'freestyle.trick_alias.deleted',
@@ -2918,11 +2942,13 @@ export const freestyleCurationService = {
     // a reason by convention, and this is where that convention becomes a rule,
     // because after cutover this surface is the only writer.
     const diverges = aliasDisplay !== displayDefaultForAliasType(aliasType);
-    const submittedReason = cleanUserText(input.divergenceReason ?? '', 'multi_line', 'divergenceReason');
+    const submittedReason = textToStore(
+      input.divergenceReason, cleanUserText(input.divergenceReason ?? '', 'multi_line', 'divergenceReason'),
+      existing.display_reason, 'multi_line') ?? '';
     // An existing reason still standing is the row's own explanation, so leaving
     // the field untouched on an unrelated edit is not an unexplained exception.
-    const reason = submittedReason || (diverges ? (existing.display_reason ?? '').trim() : '');
-    if (diverges && reason.length < ALIAS_REASON_MIN) {
+    const reason = hasVisibleCharacter(submittedReason) ? submittedReason : (diverges ? existing.display_reason ?? '' : '');
+    if (diverges && (!hasVisibleCharacter(reason) || reason.trim().length < ALIAS_REASON_MIN)) {
       throw new ValidationError(
         aliasDisplay === 1
           ? 'Publishing an alias whose class would keep it hidden needs a reason saying why this trick needs it beside the name.'
@@ -2950,7 +2976,9 @@ export const freestyleCurationService = {
     }
     const provenanceNote = input.provenanceNote === undefined
       ? existing.provenance_note
-      : (cleanUserText(input.provenanceNote, 'multi_line', 'provenanceNote') || null);
+      : textToStore(
+        input.provenanceNote, nullIfEmpty(cleanUserText(input.provenanceNote, 'multi_line', 'provenanceNote')),
+        existing.provenance_note, 'multi_line');
     if ((provenanceNote ?? '').length > ALIAS_PROVENANCE_NOTE_MAX) {
       throw new ValidationError(
         `The provenance note must be ${ALIAS_PROVENANCE_NOTE_MAX} characters or fewer.`);
@@ -2961,9 +2989,9 @@ export const freestyleCurationService = {
     if (existing.alias_origin_producer === 'curator-application'
         && aliasType === existing.alias_type
         && aliasDisplay === existing.alias_display
-        && displayReason === comparableStored(existing.display_reason, 'multi_line')
+        && displayReason === existing.display_reason
         && sourceId === (existing.source_id ?? null)
-        && (provenanceNote || null) === comparableStored(existing.provenance_note, 'multi_line')) {
+        && provenanceNote === existing.provenance_note) {
       return { ending: 'own_repeat', text: CURATION_SUCCESS.aliasSaved };
     }
 
@@ -3324,7 +3352,7 @@ export const freestyleCurationService = {
     }
 
     const sourceLabel = cleanUserText(input.sourceLabel ?? '', 'single_line', 'sourceLabel');
-    if (!sourceLabel) {
+    if (!hasVisibleCharacter(sourceLabel)) {
       throw new ValidationError('Source label is required.');
     }
     if (sourceLabel.length > SOURCE_LABEL_MAX) {
@@ -3390,7 +3418,7 @@ export const freestyleCurationService = {
       slug:      r.slug,
       name:      r.modifier_name,
       addBonus:  r.add_bonus,
-      typeLabel: r.modifier_type,
+      typeLabel: MODIFIER_TYPE_LABEL[r.modifier_type] ?? r.modifier_type,
       editHref:  `/admin/freestyle/modifiers/${r.slug}/edit`,
     }));
     const submitted = opts.submitted ?? {};
@@ -3525,7 +3553,13 @@ export const freestyleCurationService = {
   ): UpdateModifierResult {
     const current = freestyleTrickModifiers.getBySlug.get(slug) as ModifierDbRow | undefined;
     if (!current) throw new NotFoundError(`No freestyle modifier "${slug}"`);
-    const fields = validateModifierFields(input);
+    const typed = validateModifierFields(input);
+    const fields: ModifierFields = {
+      ...typed,
+      name:         textToStore(input.modifierName, typed.name, current.modifier_name, 'single_line'),
+      notes:        textToStore(input.notes, typed.notes, current.notes, 'multi_line'),
+      beginnerNote: textToStore(input.beginnerNote, typed.beginnerNote, current.beginner_note, 'single_line'),
+    };
 
     const changed: string[] = [];
     if (fields.name !== current.modifier_name) changed.push('modifier_name');
@@ -3651,7 +3685,20 @@ export const freestyleCurationService = {
   updateFamily(slug: string, input: FreestyleFamilyInput, actorMemberId: string): UpdateFamilyResult {
     const current = familyRecord(slug);
     if (!current) throw new NotFoundError(`No freestyle family "${slug}"`);
-    const fields = validateFamilyFields(input);
+    const typed = validateFamilyFields(input);
+    const fields: FamilyFields = {
+      ...typed,
+      displayName:          textToStore(input.displayName, typed.displayName, current.displayName, 'single_line'),
+      hook:                 textToStore(input.hook, typed.hook, current.hook, 'single_line'),
+      description:          textToStore(input.description, typed.description, current.description, 'multi_line'),
+      plainLanguageReading: textToStore(
+        input.plainLanguageReading, typed.plainLanguageReading, current.plainLanguageReading, 'single_line'),
+      importance:           textToStore(input.importance, typed.importance, current.importance, 'multi_line'),
+      howToRecognize:       linesToStore(
+        input.howToRecognize, typed.howToRecognize, current.howToRecognize, current.howToRecognize.join('\n')),
+      sharedStructure:      textToStore(input.sharedStructure, typed.sharedStructure, current.sharedStructure, 'single_line'),
+      trickPageNote:        textToStore(input.trickPageNote, typed.trickPageNote, current.trickPageNote, 'multi_line'),
+    };
 
     // The edited roster must meet every family rule the current one meets.
     const roster = familyRecords();
@@ -3874,7 +3921,15 @@ export const freestyleCurationService = {
   updateSet(slug: string, input: FreestyleSetInput, actorMemberId: string): UpdateSetResult {
     const current = findCanonicalSetBySlug(slug);
     if (!current) throw new NotFoundError(`No freestyle set "${slug}"`);
-    const fields = validateSetFields(input);
+    const typed = validateSetFields(input);
+    const fields: SetFields = {
+      ...typed,
+      displayName: textToStore(input.displayName, typed.displayName, current.displayName, 'single_line'),
+      formula:     textToStore(input.formula, typed.formula, current.formula, 'single_line'),
+      explanation: textToStore(input.explanation, typed.explanation, current.movementExplanation, 'multi_line'),
+      relatedSets: linesToStore(
+        input.relatedSets, typed.relatedSets, current.storedRelatedSets, relatedSetLines(current.storedRelatedSets)),
+    };
     const introduced = introducedSetProblems(slug, {
       slug, setGroup: fields.setGroup, sortOrder: current.sortOrder,
       relatedSetSlugs: fields.relatedSets.map((r) => r.slug),
@@ -4061,7 +4116,14 @@ export const freestyleCurationService = {
   updateGlossaryTerm(slug: string, input: FreestyleGlossaryTermInput, actorMemberId: string): UpdateGlossaryTermResult {
     const current = findGlossaryTerm(slug);
     if (!current) throw new NotFoundError(`No glossary term "${slug}"`);
-    const fields = validateGlossaryFields(input);
+    const typed = validateGlossaryFields(input);
+    const fields: GlossaryFields = {
+      term:       textToStore(input.term, typed.term, current.term, 'single_line'),
+      definition: textToStore(input.definition, typed.definition, current.definition, 'multi_line'),
+      aliases:    linesToStore(input.aliases, typed.aliases, current.aliases, current.aliases.join('\n')),
+      moreHref:   textToStore(input.moreHref, typed.moreHref, current.moreHref, 'single_line'),
+      moreLabel:  textToStore(input.moreLabel, typed.moreLabel, current.moreLabel, 'single_line'),
+    };
     const introduced = introducedGlossaryProblems(slug, glossaryRuleInput(slug, fields));
     if (introduced.length > 0) throw new GlossaryValidationError(introduced);
 
@@ -4266,7 +4328,18 @@ export const freestyleCurationService = {
   updateOperator(slug: string, input: FreestyleOperatorInput, actorMemberId: string): UpdateOperatorResult {
     const current = findOperator(slug);
     if (!current) throw new NotFoundError(`No freestyle operator "${slug}"`);
-    const fields = validateOperatorFields(input);
+    const typed = validateOperatorFields(input);
+    const fields: OperatorFields = {
+      ...typed,
+      name:              textToStore(input.name, typed.name, current.name, 'single_line'),
+      definition:        textToStore(input.definition, typed.definition, current.definition, 'multi_line'),
+      decomposition:     textToStore(input.decomposition, typed.decomposition, current.decomposition, 'single_line'),
+      decompositionNote: textToStore(
+        input.decompositionNote, typed.decompositionNote, current.decompositionNote, 'multi_line'),
+      workedExamples:    linesToStore(
+        input.workedExamples, typed.workedExamples, current.workedExamples, current.workedExamples.join('\n')),
+      sourceNote:        textToStore(input.sourceNote, typed.sourceNote, current.sourceNote, 'multi_line'),
+    };
 
     const changed: string[] = [];
     if (fields.name !== current.name) changed.push('name');
@@ -4638,11 +4711,11 @@ function introducedGlossaryProblems(slug: string, edited: GlossaryRuleInput): st
 function validateGlossaryFields(input: FreestyleGlossaryTermInput): GlossaryFields {
   const errors: string[] = [];
   const term = cleanUserText(input.term ?? '', 'single_line', 'term');
-  if (!term) errors.push('Term is required.');
+  if (!hasVisibleCharacter(term)) errors.push('Term is required.');
   else if (term.length > GLOSSARY_TERM_MAX) errors.push(`Term must be ${GLOSSARY_TERM_MAX} characters or fewer.`);
 
   const definition = cleanUserText(input.definition ?? '', 'single_line', 'definition');
-  if (!definition) errors.push('Definition is required.');
+  if (!hasVisibleCharacter(definition)) errors.push('Definition is required.');
   else if (definition.length > GLOSSARY_LINE_MAX) errors.push(`Definition must be ${GLOSSARY_LINE_MAX} characters or fewer.`);
 
   const aliases = (input.aliases ?? '').split(/\r?\n/)
@@ -4654,7 +4727,9 @@ function validateGlossaryFields(input: FreestyleGlossaryTermInput): GlossaryFiel
   }
 
   const moreHref = cleanUserText(input.moreHref ?? '', 'single_line', 'moreHref');
-  const moreLabel = cleanUserText(input.moreLabel ?? '', 'single_line', 'moreLabel');
+  const labelText = cleanUserText(input.moreLabel ?? '', 'single_line', 'moreLabel');
+  // A label nobody can see would leave a link with no words, so it counts as none.
+  const moreLabel = hasVisibleCharacter(labelText) ? labelText : '';
   if ((moreHref === '') !== (moreLabel === '')) {
     errors.push('A deeper link and its label go together: give both or neither.');
   } else if (moreHref !== '' && !isSitePath(moreHref)) {
@@ -4758,13 +4833,18 @@ function setGroupLabel(key: string): string {
   return SET_SUBTYPE_SPECS.find((s) => s.key === key)?.label ?? key;
 }
 
+/** Related sets as the form shows them: one a line, with the link label if any. */
+function relatedSetLines(related: SetRecord['storedRelatedSets']): string {
+  return related.map((s) => (s.label ? `${s.slug} | ${s.label}` : s.slug)).join('\n');
+}
+
 function setInputOf(r: SetRecord): FreestyleSetInput {
   return {
     displayName:  r.displayName,
     setGroup:     r.subtype,
     formula:      r.formula,
     explanation:  r.movementExplanation,
-    relatedSets:  r.storedRelatedSets.map((s) => (s.label ? `${s.slug} | ${s.label}` : s.slug)).join('\n'),
+    relatedSets:  relatedSetLines(r.storedRelatedSets),
     heldFromList: r.heldFromEncyclopediaList ? '1' : '',
   };
 }
@@ -4819,7 +4899,7 @@ function introducedSetProblems(slug: string, edited: SetRuleInput): string[] {
 function validateSetFields(input: FreestyleSetInput): SetFields {
   const errors: string[] = [];
   const displayName = cleanUserText(input.displayName ?? '', 'single_line', 'displayName');
-  if (!displayName) errors.push('Display name is required.');
+  if (!hasVisibleCharacter(displayName)) errors.push('Display name is required.');
   else if (displayName.length > SET_NAME_MAX) errors.push(`Display name must be ${SET_NAME_MAX} characters or fewer.`);
 
   const setGroup = (input.setGroup ?? '').trim();
@@ -4829,7 +4909,7 @@ function validateSetFields(input: FreestyleSetInput): SetFields {
   if (formula.length > SET_LINE_MAX) errors.push(`Formula must be ${SET_LINE_MAX} characters or fewer.`);
 
   const explanation = cleanUserText(input.explanation ?? '', 'multi_line', 'explanation');
-  if (!explanation) errors.push('Plain explanation is required.');
+  if (!hasVisibleCharacter(explanation)) errors.push('Plain explanation is required.');
   else if (explanation.length > PROSE_MAX) errors.push(`Plain explanation must be ${PROSE_MAX} characters or fewer.`);
 
   const lines = (input.relatedSets ?? '').split(/\r?\n/)
@@ -4983,7 +5063,7 @@ function familyLines(raw: string | undefined, field: string): string[] {
 function validateFamilyFields(input: FreestyleFamilyInput): FamilyFields {
   const errors: string[] = [];
   const displayName = cleanUserText(input.displayName ?? '', 'single_line', 'displayName');
-  if (!displayName) errors.push('Display name is required.');
+  if (!hasVisibleCharacter(displayName)) errors.push('Display name is required.');
   else if (displayName.length > FAMILY_NAME_MAX) errors.push(`Display name must be ${FAMILY_NAME_MAX} characters or fewer.`);
 
   const tierRaw = (input.tier ?? '').trim();
@@ -5165,12 +5245,12 @@ export type UpdateModifierResult =
   | { status: 'confirm'; page: PageViewModel<FreestyleModifierConfirmContent> };
 
 function modifierTypeOptions(selected: string | undefined): FilterOption[] {
-  return MODIFIER_TYPES.map((t) => ({ value: t, label: t, selected: selected === t }));
+  return MODIFIER_TYPES.map((t) => ({ value: t, label: MODIFIER_TYPE_LABEL[t] ?? t, selected: selected === t }));
 }
 
 function validateModifierFields(input: FreestyleModifierInput): ModifierFields {
   const name = cleanUserText(input.modifierName ?? '', 'single_line', 'modifierName');
-  if (!name) throw new ValidationError('Modifier name is required.');
+  if (!hasVisibleCharacter(name)) throw new ValidationError('Modifier name is required.');
   if (name.length > MODIFIER_NAME_MAX) {
     throw new ValidationError(`Modifier name must be ${MODIFIER_NAME_MAX} characters or fewer.`);
   }

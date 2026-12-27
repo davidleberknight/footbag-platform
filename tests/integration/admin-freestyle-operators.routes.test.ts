@@ -301,6 +301,18 @@ describe('editing an operator', () => {
     expect(page).toContain('Zz Edited Example');
   });
 
+  // Defect caught: a curator renames an operator, the save succeeds, and the
+  // operators page keeps showing the modifier's name or the one written in code.
+  it('shows a saved name on the operators page, whether or not the operator is also a modifier', async () => {
+    const rowOf = (html: string, slug: string) =>
+      html.split(`id="operator-${slug}"`)[1]?.split('id="operator-')[0] ?? '';
+    expect((await postEdit('ducking', formOf('ducking', { name: 'Zz Renamed Ducking' }))).status).toBe(303);
+    expect((await postEdit('paradox', formOf('paradox', { name: 'Zz Renamed Paradox' }))).status).toBe(303);
+    const page = (await get('/freestyle/operators')).text;
+    expect(rowOf(page, 'ducking')).toContain('Zz Renamed Ducking');
+    expect(rowOf(page, 'paradox')).toContain('Zz Renamed Paradox');
+  });
+
   // Defect caught: taking an operator out of its group leaves it listed.
   it('takes an operator off the operators page when it leaves its group', async () => {
     expect((await get('/freestyle/operators')).text).toContain('/freestyle/modifier/spinning"');

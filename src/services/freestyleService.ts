@@ -417,6 +417,14 @@ export interface FreestyleSearchContent {
   hasMore: boolean;
   /** True when a well-formed query matched neither a family nor a trick. */
   hasNoResults: boolean;
+  /** The Emerging Vocabulary page's Name Archive, searched for the same text. */
+  nameArchiveHref: string;
+  /** The same address with no text, which the suggestions script fills in. */
+  nameArchiveBlankHref: string;
+}
+
+function nameArchiveSearchHref(query: string): string {
+  return `/freestyle/emerging-vocabulary?q=${encodeURIComponent(query)}#name-archive`;
 }
 
 const TRICK_SEARCH_MIN_LENGTH = 2;
@@ -478,7 +486,7 @@ function searchPublicFamilies(query: string, limit: number): FreestyleFamilySear
     }));
 }
 
-function runTrickSearch(query: string, limit: number, exactFirst = false): FreestyleTrickSearchResult[] {
+function runTrickSearch(query: string, limit: number): FreestyleTrickSearchResult[] {
   const q = query.trim();
   // The length gate reads the folded form, so a query made only of separators is
   // rejected here rather than reaching the slug arm as an empty pattern, which
@@ -486,7 +494,7 @@ function runTrickSearch(query: string, limit: number, exactFirst = false): Frees
   const slugQ = foldQueryToSlugForm(query);
   if (slugQ.length < TRICK_SEARCH_MIN_LENGTH) return [];
   return runSqliteRead('freestyleTricks.search', () => {
-    const rows = searchFreestyleTricksByText(q, slugQ, limit * 4, exactFirst);
+    const rows = searchFreestyleTricksByText(q, slugQ, limit * 4);
     const seen = new Set<string>();
     const out: FreestyleTrickSearchResult[] = [];
     for (const r of rows) {
@@ -807,6 +815,8 @@ interface TrickRefMediaRow {
   video_platform: string | null;
   uploaded_at: string;
   source_id: string | null;
+  start_seconds: number | null;
+  end_seconds: number | null;
 }
 
 // Cross-link surface for /freestyle/sets. Each row carries the
@@ -963,8 +973,9 @@ function operatorStatus(slug: string): { key: string; label: string } | null {
 }
 
 // Short type label for modifiers outside the curated index (fallback for the
-// stub page); the curated index uses its axis's typeLabel directly.
-const MODIFIER_TYPE_LABEL: Readonly<Record<string, string>> = {
+// stub page) and in the editors' type choices; the curated index uses its axis's
+// typeLabel directly.
+export const MODIFIER_TYPE_LABEL: Readonly<Record<string, string>> = {
   set: 'Set', body: 'Body', 'rotational-qualifier': 'Rotational',
 };
 
@@ -1122,7 +1133,10 @@ function buildOperatorIndexAxes(
       const row = rowBySlug.get(slug);
       return {
         slug,
-        name:       toTitleCase(row?.modifier_name ?? operatorFeelCard(slug)?.name ?? operatorTitleCase(slug)),
+        // The name saved in the operator editor comes ahead of the modifier's own
+        // name and of the names written in code, so a curator's edit shows.
+        name:       toTitleCase(findOperator(slug)?.name ?? row?.modifier_name
+          ?? operatorFeelCard(slug)?.name ?? operatorTitleCase(slug)),
         typeLabel:  axis.typeLabel,
         addLabel:   operatorAddLabel(row),
         notation:   operatorNotation(slug, row?.modifier_type),
@@ -1177,6 +1191,9 @@ export interface FreestyleTrickContent {
   // One table: the current records, highest count first, then the earlier
   // (superseded) ones, each of those labelled "Earlier record".
   records: FreestyleTrickRecordRowViewModel[];
+  // True when the records were set under more than one recorded name, so the
+  // table names each.
+  showRecordTrickNames: boolean;
   recordCount: number;                      // current holders only (superseded_by IS NULL)
   topValue: number | string | null;
   // Dictionary info, null when trick has no dictionary entry
@@ -2107,6 +2124,8 @@ export interface DictionaryLandingOnboarding {
   definitions: readonly { term: string; plain: string }[];
   example: { label: string; steps: readonly { name: string; note: string }[] };
   lenses: readonly { label: string; note: string }[];
+  // How to read a trick's row: its number, its code and its two controls.
+  rowReading: string;
   links: readonly { label: string; href: string }[];
 }
 
@@ -4430,8 +4449,10 @@ function buildFamilyGroup(
     ?? (familySlug.charAt(0).toUpperCase() + familySlug.slice(1));
   // Partition the (already rung-sorted) cards into operator-rung bands.
   // Cards are sorted rung-ascending, so each band is contiguous. The 3+
-  // band collects rung 3 and above. The anchor sits at the head of the
-  // base-form band, which opens the section unlabelled.
+  // band collects rung 3 and above. The anchor heads the base-form band, which
+  // opens the section unlabelled, even when it is itself built with operators:
+  // placed by its own count it would open a labelled band ahead of the base
+  // forms, and the same label would show again below them.
   const rungBandOf = (n: number): { rung: number; label: string | null } =>
     n <= 0 ? { rung: 0, label: null }
     : n === 1 ? { rung: 1, label: '1 Operator' }
@@ -4439,7 +4460,7 @@ function buildFamilyGroup(
     : { rung: 3, label: '3 or More Operators' };
   const rungGroups: FreestyleFamilyRungGroup[] = [];
   sorted.forEach((r, i) => {
-    const band = rungBandOf(rungOf(r.slug));
+    const band = rungBandOf(r.slug === familySlug ? 0 : rungOf(r.slug));
     const last = rungGroups[rungGroups.length - 1];
     if (last && last.rung === band.rung) last.cards.push(cards[i]!);
     else rungGroups.push({ rung: band.rung, label: band.label, cards: [cards[i]!] });
@@ -5267,7 +5288,7 @@ export const freestyleService = {
    */
   getSearchSuggestions(query: string, limit = 10): Array<FreestyleFamilySearchResult | FreestyleTrickSearchResult> {
     const families = searchPublicFamilies(query, 3);
-    const tricks = runTrickSearch(query, Math.max(limit - families.length, 1), true);
+    const tricks = runTrickSearch(query, Math.max(limit - families.length, 1));
     return [...families, ...tricks];
   },
 
@@ -5312,6 +5333,8 @@ export const freestyleService = {
         resultCount: results.length,
         hasMore,
         hasNoResults: hasQuery && !tooShort && familyResults.length === 0 && results.length === 0,
+        nameArchiveHref: nameArchiveSearchHref(query),
+        nameArchiveBlankHref: nameArchiveSearchHref(''),
       },
     };
   },
@@ -5423,10 +5446,17 @@ export const freestyleService = {
       : null;
     const pageTrickAdds = pageTrickAddsValue === null ? undefined : () => pageTrickAddsValue;
     const earlierRows = allTrickRows.filter(r => r.superseded_by);
+    // A record's name is never a link here: the reader is already on its trick's page.
+    const shapeRow = (r: FreestyleRecordRow, statusLabel: string | null): FreestyleTrickRecordRowViewModel => (
+      { ...shapeFreestyleRecord(r, undefined, pageTrickAdds), trickHref: null, statusLabel });
     const trickRecordRows: FreestyleTrickRecordRowViewModel[] = [
-      ...currentRows.map(r => ({ ...shapeFreestyleRecord(r, undefined, pageTrickAdds), statusLabel: null })),
-      ...earlierRows.map(r => ({ ...shapeFreestyleRecord(r, undefined, pageTrickAdds), statusLabel: 'Earlier record' })),
+      ...currentRows.map(r => shapeRow(r, null)),
+      ...earlierRows.map(r => shapeRow(r, 'Earlier record')),
     ];
+    // One trick can hold records under several of its names (one per side, say), and
+    // two of them read alike unless each says which name it was set under.
+    const showRecordTrickNames =
+      new Set(allTrickRows.map(r => r.trick_name?.trim().toLowerCase())).size > 1;
 
     const topValue = currentRows[0] ? recordCountValue(currentRows[0]) : null;
 
@@ -5744,6 +5774,7 @@ export const freestyleService = {
           pronunciation: dictRow?.pronunciation ?? null,
           trickTag,
           records:          trickRecordRows,
+          showRecordTrickNames,
           recordCount:      currentRows.length,
           topValue,
           dictEntry,
@@ -6648,6 +6679,9 @@ export const freestyleService = {
             { label: 'By Set', note: 'grouped by the named set they start with' },
             { label: 'By Modifier', note: 'grouped by the modifier they use, like Spinning or Paradox' },
           ],
+          rowReading:
+            'In each trick’s row, the number in parentheses is its ADD and the code after it is the trick’s ' +
+            'notation. Detail opens the trick’s page. Media opens its videos.',
           // Title Case with no closing stop; the one that asks a question keeps
           // its question mark. A label that names a Concepts section matches
           // that section's heading.

@@ -3390,7 +3390,7 @@ export const freestyleEvAdjudications = {
   get getForAuthoring() { return db.prepare(`
     SELECT candidate_id, submitted_name, normalized_name, ev_state, final_disposition,
            evidence_state, object_type, blocker_id, blocker_subtype, owner, source,
-           confidence, matched_existing_object, match_type, proposed_formula,
+           confidence, matched_existing_object, match_type, hold_kind, proposed_formula,
            residual_home, note, published_trick_slug, version,
            authored_notation, notation_evidence_basis, notation_derivation_method,
            notation_convention_id, notation_provenance_note,
@@ -3466,9 +3466,12 @@ export interface FreestyleTrickSearchRow {
 // query twice: as typed, for the name and alias arms, and folded to the
 // canonical underscore form, for the slug arm. Folding is what lets "double leg
 // over" find double_leg_over, and it keeps working when the visitor pastes the
-// underscore form instead. Name/slug matches rank ahead of alias-only matches;
-// the caller dedupes by slug (keeping the higher-ranked row) and trims to its
-// display limit.
+// underscore form instead. The trick whose name or slug is the whole query leads,
+// then one with an alias that is, displayed or not, so a trick named in full is
+// never buried or cut off behind the many whose names only contain the text. After
+// those, name/slug matches rank ahead of alias-only matches. The caller dedupes by
+// slug (keeping the higher-ranked row) and trims to its display limit; slug is the
+// last tiebreak because sort_order can tie.
 //
 // Search resolves ANY alias to its trick (a misspelling or an abbreviation still
 // finds the move), but the "also called" hint the caller renders is populated
@@ -3476,21 +3479,15 @@ export interface FreestyleTrickSearchRow {
 // search-only alias — a misspelling, an internal abbreviation — still returns
 // the trick but carries no alias text, so a misspelled or internal form is never
 // shown back to the visitor as an alternate name.
-//
-// `exactFirst` is for a short list, which could cut off the very trick a visitor
-// named in full: the trick whose name or slug is the whole query leads, then one
-// with an alias that is, and the rest keep their order.
 export function searchFreestyleTricksByText(
   query: string,
   slugQuery: string,
   limit: number,
-  exactFirst = false,
 ): FreestyleTrickSearchRow[] {
   const escapeLike = (s: string) => s.replace(/[%_\\]/g, c => '\\' + c);
   const like = `%${escapeLike(query)}%`;
   const slugLike = `%${escapeLike(slugQuery)}%`;
-  const exact = exactFirst ? query.toLowerCase() : null;
-  const exactSlug = exactFirst ? slugQuery : null;
+  const exact = query.toLowerCase();
   return db.prepare(`
     SELECT slug, canonical_name, adds, category, aliases_json,
            NULL AS matched_alias, sort_order, 0 AS match_rank,
@@ -3508,9 +3505,9 @@ export function searchFreestyleTricksByText(
       JOIN freestyle_tricks t ON t.slug = a.trick_slug AND t.is_active = 1
      WHERE (t.category IS NULL OR t.category NOT IN ('modifier', 'operator'))
        AND a.alias_text LIKE ? ESCAPE '\\'
-     ORDER BY exact_rank ASC, match_rank ASC, sort_order ASC
+     ORDER BY exact_rank ASC, match_rank ASC, sort_order ASC, slug ASC
      LIMIT ?
-  `).all(exact, exactSlug, like, slugLike, exact, exactSlug, like, limit) as FreestyleTrickSearchRow[];
+  `).all(exact, slugQuery, like, slugLike, exact, slugQuery, like, limit) as FreestyleTrickSearchRow[];
 }
 
 export const freestyleTrickAliases = {
@@ -6616,7 +6613,8 @@ export const media = {
   // guarantees at most one active row per (uploader, source_filename).
   get getCuratorMediaByFilename() { return db.prepare(`
     SELECT mi.id, mi.media_type, mi.video_platform, mi.video_id, mi.video_url,
-           mi.thumbnail_url, mi.caption, mi.s3_key_thumb, mi.s3_key_display
+           mi.thumbnail_url, mi.caption, mi.s3_key_thumb, mi.s3_key_display,
+           mi.start_seconds, mi.end_seconds
     FROM media_items mi
     JOIN members m ON m.id = mi.uploader_member_id
     WHERE mi.source_filename = ?
@@ -6631,7 +6629,8 @@ export const media = {
   // fixed page spot.
   get getCuratorMediaByVideoUrl() { return db.prepare(`
     SELECT mi.id, mi.media_type, mi.video_platform, mi.video_id, mi.video_url,
-           mi.thumbnail_url, mi.caption, mi.s3_key_thumb, mi.s3_key_display
+           mi.thumbnail_url, mi.caption, mi.s3_key_thumb, mi.s3_key_display,
+           mi.start_seconds, mi.end_seconds
     FROM media_items mi
     JOIN members m ON m.id = mi.uploader_member_id
     WHERE mi.video_platform = ?
@@ -6650,7 +6649,7 @@ export const media = {
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
-           mi.width_px, mi.height_px
+           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds
     FROM media_items mi
     JOIN members m ON m.id = mi.uploader_member_id
     WHERE m.is_system = 1
@@ -6683,7 +6682,8 @@ export const media = {
   // the browse read disagree with nothing to signal it.
   get listMediaByTrickTag() { return db.prepare(`
     SELECT mi.id, mi.video_id, mi.video_url, mi.thumbnail_url, mi.caption,
-           mi.video_platform, mi.uploaded_at, mi.source_id
+           mi.video_platform, mi.uploaded_at, mi.source_id,
+           mi.start_seconds, mi.end_seconds
     FROM media_items_linkable_video mi
     JOIN media_tags mt ON mt.media_id = mi.id
     JOIN tags t ON t.id = mt.tag_id
@@ -6785,7 +6785,7 @@ export const media = {
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
-           mi.width_px, mi.height_px
+           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds
     FROM media_items mi
     WHERE mi.id = ?
       AND mi.moderation_status = 'active'
@@ -6800,7 +6800,7 @@ export const media = {
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
-           mi.width_px, mi.height_px
+           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds
     FROM media_items mi
     JOIN members m ON m.id = mi.uploader_member_id
     WHERE mi.uploader_member_id = ?
@@ -7378,7 +7378,7 @@ export function queryGalleryItemsByCriteria(
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
-           mi.width_px, mi.height_px
+           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds
     FROM media_items mi
     JOIN media_tags mt ON mt.media_id = mi.id
     WHERE mi.moderation_status = 'active'
@@ -7416,7 +7416,7 @@ export function queryGalleryItemsByTagGroups(
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
-           mi.width_px, mi.height_px
+           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds
     FROM media_items mi
     WHERE mi.moderation_status = 'active'
       AND mi.is_avatar = 0
@@ -7467,7 +7467,7 @@ export function queryRecentCommunityMedia(
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
-           mi.width_px, mi.height_px
+           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds
     FROM media_items mi
     WHERE mi.moderation_status = 'active'
       AND mi.is_avatar = 0
@@ -7528,7 +7528,7 @@ export function queryGalleryItemsByCriteriaGrouped(
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
-           mi.width_px, mi.height_px,
+           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds,
            mi.source_id
     FROM media_items mi
     JOIN media_tags mt ON mt.media_id = mi.id
@@ -8737,6 +8737,8 @@ export interface CuratorSlotMediaRow {
   caption: string | null;
   s3_key_thumb: string | null;
   s3_key_display: string | null;
+  start_seconds: number | null;
+  end_seconds: number | null;
 }
 
 // Photo rows have s3_key_thumb / s3_key_display populated and the video_*
@@ -8770,6 +8772,8 @@ export interface CuratorGalleryRow {
   thumbnail_url: string | null;
   width_px: number | null;
   height_px: number | null;
+  start_seconds: number | null;
+  end_seconds: number | null;
 }
 
 export interface CuratorMediaCountRow {

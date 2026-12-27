@@ -507,13 +507,14 @@ describe('POST /admin/freestyle/records — typed text is cleaned before it is s
     expect(auditRows('rec_guard')).toHaveLength(0);
   });
 
-  // Defect caught: a value stored before cleaning existed reads as edited on every
-  // save, so the audit trail claims changes the curator never made.
-  it('does not report a stored value that only differs by what cleaning removes', async () => {
+  // Defect caught: a value stored before cleaning existed and left alone on the form
+  // reads as edited, or is quietly rewritten with nothing in the audit trail.
+  it('neither reports nor rewrites an untidy stored value the curator left alone', async () => {
     const res = await post('/admin/freestyle/records/rec_legacy_text/edit', admin(), validBody({
-      displayName: 'Legacy Holder', trickName: 'Legacy Trick Renamed', notes: 'Stored before cleaning.',
+      displayName: 'Legacy Holder', trickName: 'Legacy Trick Renamed', notes: 'Stored   before   cleaning.',
     }));
     expect(res.status).toBe(303);
+    expect(storedRecord('rec_legacy_text').notes).toBe('Stored   before   cleaning.');
     const changed = (JSON.parse(auditRows('rec_legacy_text')[0].metadata_json) as { changedFields: string[] }).changedFields;
     expect(changed).toContain('trick_name');
     expect(changed).not.toContain('notes');
@@ -732,6 +733,96 @@ describe('freestyle records — a save that changes nothing', () => {
     }
   });
 
+  // Defect caught: the browser's own handling of line breaks (dropped from a one-line
+  // box, sent as CRLF from a text area whose first line break it also drops) makes an
+  // untouched form read as an edit.
+  it('writes nothing for an untouched form a browser sent with its own line breaks', async () => {
+    const id = 'rec_browser_lines';
+    insertFreestyleRecord(db, {
+      id, display_name: 'Two\nLine   Holder', trick_name: 'Browser Lines Trick', value_numeric: 3,
+      notes: '\nLine   one.\n\n\n\nLine two.', curator_review_note: '\r\nReview   one.\r\nReview two.',
+      source: 'old   source',
+    });
+    const before = storedRecord(id);
+    const shown = (column: string) => String(before[column] ?? '');
+    const res = await post(editPath(id), admin(), {
+      recordType: shown('record_type'), personId: '', displayName: 'TwoLine   Holder',
+      trickName: shown('trick_name'), sortName: shown('sort_name'), addsCount: shown('adds_count'),
+      valueNumeric: '3', valueText: shown('value_text'), achievedDate: shown('achieved_date'),
+      datePrecision: shown('date_precision'), source: 'old   source', confidence: shown('confidence'),
+      videoUrl: shown('video_url'), videoTimecode: shown('video_timecode'), supersededBy: '',
+      notes: 'Line   one.\r\n\r\n\r\n\r\nLine two.', curatorReviewNote: 'Review   one.\r\nReview two.',
+    });
+    expect(res.status).toBe(303);
+    expect(storedRecord(id)).toEqual(before);
+    expect(auditRows(id)).toHaveLength(0);
+    expect(fs.existsSync(saveFile(id))).toBe(false);
+  });
+
+  // Defect caught: a curator tidies a value stored with stray spaces, the form says
+  // nothing was saved, and the untidy value stays on the public page.
+  it('saves and audits a tidied value, field by field', async () => {
+    const id = 'rec_tidied';
+    const untidy = {
+      display_name: 'Old   Shape', trick_name: 'Old   Trick', sort_name: 'old   sort',
+      source: 'old   source', video_timecode: '1:43  ', notes: 'Old   note.', curator_review_note: 'Old   review.',
+      achieved_date: ' 2020-06-01 ', video_url: ' https://vimeo.com/123456 ',
+    };
+    insertFreestyleRecord(db, { id, ...untidy });
+    const browser = new Browser(await createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+    const tidied: [field: string, column: keyof typeof untidy, typed: string][] = [
+      ['displayName', 'display_name', 'Old Shape'], ['trickName', 'trick_name', 'Old Trick'],
+      ['sortName', 'sort_name', 'old sort'],
+      ['source', 'source', 'old source'], ['videoTimecode', 'video_timecode', '1:43'],
+      ['notes', 'notes', 'Old note.'], ['curatorReviewNote', 'curator_review_note', 'Old review.'],
+      ['achievedDate', 'achieved_date', '2020-06-01'], ['videoUrl', 'video_url', 'https://vimeo.com/123456'],
+    ];
+    for (const [i, [field, column, typed]] of tidied.entries()) {
+      const saved = await browser.submit(theForm(await browser.visit(editPath(id)), editPath(id)), { [field]: typed });
+      expect(saved.html, field).toContain('form-success-banner');
+      expect(storedRecord(id)[column], field).toBe(typed);
+      const changes = auditRows(id).map((a) => (JSON.parse(a.metadata_json) as { changes: Record<string, unknown> }).changes);
+      expect(changes, field).toHaveLength(i + 1);
+      expect(changes, field).toContainEqual({ [column]: { before: untidy[column], after: typed } });
+    }
+  });
+
+  // Defect caught: a source of characters nobody can see passes the required check,
+  // so a record is published with no visible provenance.
+  it('refuses a source with no visible character on add and edit, and writes nothing', async () => {
+    const before = storedRecord('rec_guard');
+    const count = () => db.prepare('SELECT COUNT(*) AS n FROM freestyle_records').get();
+    const rows = count();
+    for (const target of ['/admin/freestyle/records', editPath('rec_guard')]) {
+      for (const source of ['\u200b', '\u2060 \u200d', '\u3164', '\u2800']) {
+        const res = await post(target, admin(), validBody({ source }));
+        expect(res.status, target).toBe(422);
+        expect(res.text, target).toContain('Source is required.');
+      }
+    }
+    expect(storedRecord('rec_guard')).toEqual(before);
+    expect(count()).toEqual(rows);
+    // A visible source beside an invisible character is still a source.
+    expect((await post('/admin/freestyle/records', admin(), validBody({ source: 'a\u200bb' }))).status).toBe(303);
+  });
+
+  // Defect caught: a record with nobody linked takes a holder name of characters
+  // nobody can see, and the public page lists it with a blank holder.
+  it('refuses a holder name with no visible character when no person is linked, on add and edit', async () => {
+    const before = storedRecord('rec_guard');
+    const count = () => db.prepare('SELECT COUNT(*) AS n FROM freestyle_records').get();
+    const rows = count();
+    for (const target of ['/admin/freestyle/records', editPath('rec_guard')]) {
+      for (const displayName of ['\u200b', '\u2060 \u200d', '\u3164', '\u2800', '\u0301']) {
+        const res = await post(target, admin(), validBody({ personId: '', displayName }));
+        expect(res.status, target).toBe(422);
+        expect(res.text, target).toContain('A record needs a linked historical record or a display name.');
+      }
+    }
+    expect(storedRecord('rec_guard')).toEqual(before);
+    expect(count()).toEqual(rows);
+  });
+
   // Defect caught: an edit to one field reads as no change, so the curator is sent
   // back to the form and what they typed is gone.
   it('saves an edit to any one field, and audits that field alone', async () => {
@@ -814,6 +905,26 @@ describe('freestyle records — two records cannot each have beaten the other', 
     insertFreestyleRecord(db, { id: 'rec_ring_b', display_name: 'Ring B', trick_name: 'Ring Trick', superseded_by: 'rec_ring_a' });
     db.prepare(`UPDATE freestyle_records SET superseded_by = 'rec_ring_b' WHERE id = 'rec_ring_a'`).run();
     expect((await link('rec_ring_a')).first.status).toBe(303);
+  });
+});
+
+describe('freestyle records — the record form names its types', () => {
+  // Defect caught: the add or edit form shows a stored code such as
+  // trick_consecutive_dex, which the curator has to decode, while the list page
+  // calls the same type by its name.
+  it('shows each type by the name the list page uses, and still submits its code', async () => {
+    const named = (html: string) => Object.fromEntries(
+      [...html.matchAll(/<option value="(trick_[a-z_]+)"[^>]*>([^<]*)<\/option>/g)].map((m) => [m[1], m[2]]));
+    const expected = {
+      trick_consecutive:        'Consecutive Completions',
+      trick_consecutive_dex:    'Consecutive Completions (Dex)',
+      trick_consecutive_juggle: 'Consecutive Juggle',
+    };
+    for (const page of ['/admin/freestyle/records/new', '/admin/freestyle/records/rec_linked/edit']) {
+      const res = await get(page, admin());
+      expect(res.status, page).toBe(200);
+      expect(named(res.text), page).toEqual(expected);
+    }
   });
 });
 

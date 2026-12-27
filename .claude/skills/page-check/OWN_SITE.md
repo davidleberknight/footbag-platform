@@ -19,6 +19,7 @@ site per session: a subagent uses its session's site and never starts one.
    ```
    D=<full path>
    export FOOTBAG_ENV=development SES_ADAPTER=stub TMPDIR=$D/tmp
+   export ALLOW_CURATED_SIDECAR_WRITES=0  # else a persona's curated save is refused
    export FOOTBAG_DB_PATH=$D/footbag.db FOOTBAG_MEDIA_DIR=$D/media
    export CURATED_ROOT_DIR=$D/curated CURATOR_SAVES_DIR=$D/curated/saves
    export PORT=3020 IMAGE_PORT=4020 WORKER_INTERNAL_PORT=3120

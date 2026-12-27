@@ -404,6 +404,9 @@ export interface VideoMediaItemOverrides {
   // foreign key, so the media_sources row must already exist; use
   // insertMediaSource for it. NULL (the default) is an unattributed clip.
   source_id?: string | null;
+  // A clip's bounds within a longer linked video; null (the default) is the whole video.
+  start_seconds?: number | null;
+  end_seconds?: number | null;
   tags?: string[];
 }
 
@@ -414,8 +417,8 @@ export function insertVideoMediaItem(db: BetterSqlite3.Database, o: VideoMediaIt
       id, created_at, created_by, updated_at, updated_by, version,
       uploader_member_id, media_type, is_avatar, caption, uploaded_at,
       video_platform, video_id, video_url, thumbnail_url,
-      width_px, height_px, moderation_status, source_id
-    ) VALUES (?, ?, 'test', ?, 'test', 1, ?, 'video', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      width_px, height_px, moderation_status, source_id, start_seconds, end_seconds
+    ) VALUES (?, ?, 'test', ?, 'test', 1, ?, 'video', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, nowIso(), nowIso(),
     o.uploader_member_id,
@@ -429,6 +432,8 @@ export function insertVideoMediaItem(db: BetterSqlite3.Database, o: VideoMediaIt
     o.height_px === undefined ? 720  : o.height_px,
     o.moderation_status ?? 'active',
     o.source_id ?? null,
+    o.start_seconds ?? null,
+    o.end_seconds ?? null,
   );
   attachMediaTags(db, id, o.tags ?? []);
   return id;

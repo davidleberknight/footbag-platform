@@ -6069,7 +6069,7 @@ function curatorMediaEditEnvelope(
     page: {
       sectionKey: 'admin', pageKey: 'admin_curator_edit', title,
       instructions: {
-        what: 'Edits one curated item\'s caption, hashtags and source, and for a linked video its address and clip times.',
+        what: 'Edits one curated item\'s caption, hashtags and source, and for a linked video its clip times.',
         headsUp: [
           'The file itself cannot be replaced. Delete the item and upload it again.',
           'The #curated hashtag cannot be removed.',

@@ -181,6 +181,7 @@ beforeAll(async () => {
     id: SOURCE_ID, source_type: 'curated', source_label: 'Outside catalogue',
   });
   insertFreestyleTrickModifier(db, { slug: 'pixie', modifier_name: 'pixie', modifier_type: 'set' });
+  insertFreestyleTrickModifier(db, { slug: 'spinning', modifier_name: 'spinning', modifier_type: 'body' });
 
   createApp = await importApp();
 });
@@ -770,6 +771,40 @@ describe('the ruling behind a published trick', () => {
     expect(meta.modifierSlugs).toEqual(['pixie']);
     expect(meta.notationEvidenceBasis).toBe('source-notation');
     expect(meta.resolvedAdjudication).toBe(id);
+  });
+
+  // Defect caught: what the curator wrote or chose on the form, or the ruling's state
+  // before it was resolved, is missing from the publication's record once the trick
+  // is edited, so nobody can tell what was first published.
+  it('keeps every choice made on the form, and the ruling before and after, in its one audit entry', async () => {
+    const id = publishableDraft('pub-choices', {
+      hold_kind: 'curator', match_type: 'none', matched_existing_object: 'an earlier match',
+    });
+    const res = await post(publishHref(id), validForm({
+      canonicalName: 'choices movement', description: 'Words  about the movement.',
+      aliases: 'Choices Nickname | Other Choices', modifierLinks: 'spinning | pixie',
+      sourceUrl: 'https://example.org/catalogue/choices', sourceAssertedNotation: 'clip > in > clip',
+    }));
+    expect(res.status).toBe(303);
+    const rows = publishAudits('choices_movement');
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.metadata_json)).toMatchObject({
+      description: 'Words about the movement.',
+      sourceUrl: 'https://example.org/catalogue/choices',
+      sourceAssertedNotation: 'clip > in > clip',
+      aliasSlugs: ['choices_nickname', 'other_choices'],
+      aliasTexts: ['Choices Nickname', 'Other Choices'],
+      modifierSlugs: ['spinning', 'pixie'],
+      resolvedAdjudication: id,
+      changes: {
+        ev_state:                { before: 'parser', after: 'canonical' },
+        hold_kind:               { before: 'curator', after: 'canonical' },
+        match_type:              { before: 'none', after: 'promoted-canonical' },
+        final_disposition:       { before: 'C', after: 'A' },
+        matched_existing_object: { before: 'an earlier match', after: 'choices_movement' },
+        published_trick_slug:    { before: null, after: 'choices_movement' },
+      },
+    });
   });
 
   it('refuses to publish under a slug the ruling is already recorded against', async () => {

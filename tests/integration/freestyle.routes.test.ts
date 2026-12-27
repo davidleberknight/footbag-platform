@@ -101,6 +101,17 @@ beforeAll(async () => {
     superseded_by:  'fr-public-linked',
   });
 
+  // Records with an ADD and a date, one of the two, and neither. A date before the
+  // sport existed is a placeholder and shows as no date.
+  for (const [key, adds, date] of [
+    ['both', 4, '2010-06-01'], ['adds', 5, '1905-07-01'], ['date', null, '2010-06-01'], ['none', null, '1905-07-01'],
+  ] as const) {
+    insertFreestyleRecord(db, {
+      id: `fr-phone-${key}`, display_name: `Phone ${key} holder`, trick_name: `Zzphone ${key}`,
+      value_numeric: 3, adds_count: adds, achieved_date: date, date_precision: 'month',
+    });
+  }
+
   // Player with their own freestyle records — HoF so page is publicly accessible
   insertHistoricalPerson(db, {
     person_id:    FREESTYLE_PLAYER_ID,
@@ -375,6 +386,31 @@ describe('GET /freestyle/records', () => {
     for (const headers of Object.values(pages)) {
       expect(headers).toEqual(ORDER.filter(h => headers.includes(h)));
     }
+  });
+
+  // Defect caught: a phone hides the ADD and Date columns, so a phone reader is never
+  // told either, or the line that stands in for them shows a stray dot or an empty
+  // line for a record with one of the two, or neither.
+  it('repeats the ADD and date in one line for phones, saying only what is known', async () => {
+    const lineIn = (html: string, holder: string, cell: string) => {
+      const row = html.split(/<tr[ >]/).find(r => r.includes('class="col-num"') && r.includes(holder)) ?? '';
+      const lines = [...row.matchAll(/<span class="record-phone-facts">([\s\S]*?)<\/span>/g)].map(m => m[1].trim());
+      expect(lines.length, holder).toBeLessThanOrEqual(1);
+      if (lines.length > 0) {
+        expect(row.match(new RegExp(`<td class="${cell}">([\\s\\S]*?)</td>`))?.[1], holder).toContain('record-phone-facts');
+      }
+      return lines[0] ?? null;
+    };
+    const records = (await page('/freestyle/records')).text;
+    expect(lineIn(records, 'Phone both holder', 'col-trick')).toBe('4 ADD · June 2010');
+    expect(lineIn(records, 'Phone adds holder', 'col-trick')).toBe('5 ADD');
+    expect(lineIn(records, 'Phone date holder', 'col-trick')).toBe('June 2010');
+    expect(lineIn(records, 'Phone none holder', 'col-trick')).toBeNull();
+    // A trick's own page has no Trick or ADD column, so only the date, by the holder.
+    const both = (await page('/freestyle/tricks/zzphone_both')).text;
+    expect(lineIn(both, 'Phone both holder', 'col-holder')).toBe('June 2010');
+    const none = (await page('/freestyle/tricks/zzphone_none')).text;
+    expect(lineIn(none, 'Phone none holder', 'col-holder')).toBeNull();
   });
 
   it('links resolved person_id to /history/:personId', async () => {

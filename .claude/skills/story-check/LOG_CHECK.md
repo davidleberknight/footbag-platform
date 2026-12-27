@@ -19,7 +19,7 @@ means; that the code logs it so is not evidence that it is right.
    a failure count is zero), ignoring ids, times and other counts.
 3. **Tie to an action** every warning, error, raw text and line saying something was refused, dropped
    or failed: by request id where the line has one, else by time and member, to a step in the walk's
-   `steps` and to the rows saved then (`sqlite3 -readonly database/footbag.db`). A member the walk
+   `steps` and to the rows saved then (`sqlite3 -readonly` on the database your task names). A member the walk
    never used is someone else on the site: say so, and judge the line all the same.
 4. **Give each group one verdict,** splitting it where its lines deserve different ones:
    **expected**, naming the passage or step that makes it so, or **finding**.

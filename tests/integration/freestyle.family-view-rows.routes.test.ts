@@ -68,8 +68,16 @@ beforeAll(async () => {
     { slug: 'blurry-whirl', canonical_name: 'blurry whirl', adds: '5', base_trick: 'whirl', trick_family: 'whirl', category: 'compound', notation: 'BLURRY WHIRL', operational_notation: 'CLIP > LEGGY IN [DEX] > OP OUT [DEX] > SAME CLIP [XBD] [DEL]', review_status: 'expert_reviewed', is_active: 1 },
     { slug: 'gyro-torque', canonical_name: 'gyro torque', adds: '6', base_trick: 'torque', trick_family: 'torque', category: 'compound', notation: 'GYRO TORQUE', operational_notation: 'CLIP > GYRO [BOD] > SAME IN [DEX] > OP OSIS [DEL]', review_status: 'expert_reviewed', is_active: 1 },
   ];
+  // A family whose own base trick is itself built with an operator.
+  for (const [slug, adds] of [['eggbeater', '3'], ['zz_egg_plain', '3'], ['zz_egg_one', '4'], ['zz_egg_two', '5']]) {
+    tricks.push({ slug, canonical_name: slug.replace(/_/g, ' '), adds, base_trick: 'eggbeater', trick_family: 'eggbeater', category: 'compound', is_active: 1 });
+  }
   for (const t of tricks) insertFreestyleTrick(db, t);
 
+  insertFreestyleTrickModifierLink(db, 'eggbeater', 'pixie');
+  insertFreestyleTrickModifierLink(db, 'zz_egg_one', 'pixie');
+  insertFreestyleTrickModifierLink(db, 'zz_egg_two', 'pixie');
+  insertFreestyleTrickModifierLink(db, 'zz_egg_two', 'stepping');
   insertFreestyleTrickModifierLink(db, 'smear', 'pixie');
   insertFreestyleTrickModifierLink(db, 'magellan', 'pixie');
   insertFreestyleTrickModifierLink(db, 'ripwalk', 'stepping');
@@ -171,6 +179,16 @@ describe('Family view — two-line row contract', () => {
     const section = res.text.slice(start, end);
     expect(section.indexOf('data-trick-slug="mirage"')).toBeGreaterThan(-1);
     expect(section.indexOf('data-trick-slug="mirage"')).toBeLessThan(section.indexOf('data-trick-slug="smear"'));
+  });
+
+  // Defect caught: the family's base trick is itself built with an operator, so it
+  // opens a "1 Operator" band of its own and the heading shows twice.
+  it('opens with the family base trick in the unlabelled band, and heads each operator count once', async () => {
+    const { text } = await getPage(familyPath('eggbeater'));
+    const section = text.slice(text.indexOf('id="family-eggbeater"')).split('</section>')[0]!;
+    const order = [...section.matchAll(/<h3 class="family-rung-header">([^<]+)<\/h3>|data-trick-slug="([^"]+)"/g)]
+      .map(m => m[1] ?? m[2]);
+    expect(order).toEqual(['eggbeater', 'zz_egg_plain', '1 Operator', 'zz_egg_one', '2 Operators', 'zz_egg_two']);
   });
 
   it('operational notation appears ONLY inside the JOB slot (no loose bracket tokens)', async () => {

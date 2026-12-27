@@ -15,20 +15,35 @@
   var input = form.querySelector('[data-trick-search-input]');
   var results = document.querySelector('[data-trick-search-results]');
   var url = form.getAttribute('data-suggest-url');
-  if (!input || !results || !url) return;
+  var archiveUrl = form.getAttribute('data-name-archive-url');
+  if (!input || !results || !url || !archiveUrl) return;
 
   var MIN_LENGTH = 2;
   var DEBOUNCE_MS = 150;
   var timer = null;
   var lastQuery = null;
+  // The text the results on the page are for: at first the search the server drew
+  // them for, which the value attribute keeps even when the browser restores typing.
+  var shownFor = input.defaultValue.trim();
 
   function render(items, query) {
     results.textContent = '';
+    shownFor = query;
     if (!items.length) {
       var none = document.createElement('p');
       none.className = 'text-muted';
       none.textContent = 'No tricks or family pages found matching "' + query + '".';
       results.appendChild(none);
+
+      var elsewhere = document.createElement('p');
+      elsewhere.className = 'text-muted';
+      elsewhere.appendChild(document.createTextNode('A name that is not in the Dictionary may be on record in '));
+      var archive = document.createElement('a');
+      archive.href = archiveUrl.split('?q=').join('?q=' + encodeURIComponent(query));
+      archive.textContent = 'Emerging Vocabulary';
+      elsewhere.appendChild(archive);
+      elsewhere.appendChild(document.createTextNode('.'));
+      results.appendChild(elsewhere);
       return;
     }
     var list = document.createElement('div');
@@ -71,6 +86,7 @@
     var q = input.value.trim();
     if (q.length < MIN_LENGTH) {
       results.textContent = '';
+      shownFor = '';
       lastQuery = null;
       return;
     }
@@ -86,9 +102,14 @@
         if (input.value.trim() === q) render(items, q);
       })
       .catch(function () {
-        // A failure says nothing about which tricks match: leave the results as they
-        // are, and let the same text be asked for again.
+        // A failure says nothing about which tricks match, so it never reports that
+        // none do. Results for the text in the box still stand; results for another
+        // text would read as its answer, so they go. The text can be asked for again.
         if (lastQuery === q) lastQuery = null;
+        if (input.value.trim() === q && shownFor !== q) {
+          results.textContent = '';
+          shownFor = '';
+        }
       });
   }
 

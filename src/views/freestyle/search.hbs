@@ -18,7 +18,8 @@
   <div class="card search-box-card">
     <div class="search-box-section">
       <form method="GET" action="/freestyle/search" class="search-box-form" role="search"
-            data-trick-search-form data-suggest-url="/freestyle/search/suggest">
+            data-trick-search-form data-suggest-url="/freestyle/search/suggest"
+            data-name-archive-url="{{siteHref content.nameArchiveBlankHref}}">
         <input type="text" name="q" minlength="2" maxlength="100"
                placeholder="Name or alias"
                value="{{content.query}}"
@@ -71,6 +72,7 @@
             <div class="empty-state">
               <p>No tricks or family pages found matching "{{content.query}}".</p>
               <p>Try browsing instead: <a href="/freestyle/tricks">the Trick Dictionary</a>, <a href="/freestyle/start">Getting Started</a> or the <a href="/freestyle/glossary">Glossary</a>.</p>
+              <p>A name that is not in the Dictionary may be on record in <a href="{{siteHref content.nameArchiveHref}}">Emerging Vocabulary</a>.</p>
             </div>
           {{/if}}
         {{/if}}

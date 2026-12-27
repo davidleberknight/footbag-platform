@@ -16,12 +16,15 @@
  *
  * Write discipline: updateRow validates the submitted fields (section, subsection,
  * and record type required; the section one of the four the public page reads; score
- * and rank each empty or a whole number; a score or a note present; the display
+ * and rank each empty or a whole number; a score, or a note with at least one
+ * visible character; the display
  * position a unique positive whole number, checked against the other rows before
  * the write with the column's UNIQUE constraint as the backstop). Every free-text
  * field is cleaned with the shared write-time text sanitizer before those checks
  * run (single-line for names, labels and dates, multi-line for the note), and the
- * changed-field list and the own-repeat check compare cleaned values. The update and
+ * own-repeat check compares cleaned values. An edit's text field is unchanged, and
+ * keeps its stored value, when the form sent back what it showed or the cleaned text
+ * equals what is stored; any other text is saved and audited. The update and
  * its one audit entry commit together in a single transaction, and an unchanged
  * submit writes neither; the id is not editable. Every write path first runs the
  * pre-go-live persona guard, so a seeded
@@ -49,6 +52,7 @@ import {
   INVALID_TEXT_ENCODING_MESSAGE,
   type TextShape,
 } from '../lib/textSanitizer';
+import { hasVisibleCharacter, textToStore } from '../lib/recordFormText';
 
 const CONSECUTIVE_FORM_INSTRUCTIONS = {
   what: 'Adds or edits one consecutive-kicks record.',
@@ -68,14 +72,6 @@ function cleanRowText(
     return '';
   }
   return result.text;
-}
-
-// A stored value read the way a cleaned submission is, so a value stored before
-// cleaning existed is not mistaken for a change. Empty reads as null.
-function comparableStored(stored: string | null, shape: TextShape): string | null {
-  const result = sanitizeUserText(stored ?? '', shape);
-  const text = result.status === 'ok' ? result.text : (stored ?? '');
-  return text === '' ? null : text;
 }
 
 // A pre-check rejects a duplicate display position before the insert, but two
@@ -358,25 +354,38 @@ export const consecutiveKicksCurationService = {
     const current = consecutiveKicksRecords.getForCurationById.get(id) as ConsecutiveCurationDbRow | undefined;
     if (!current) throw new NotFoundError(`No consecutive-kicks record "${id}"`);
 
-    const v = validateConsecutiveInput(input, id);
+    const cleaned = validateConsecutiveInput(input, id);
+    // A field left as the form showed it keeps its stored value, even one stored
+    // before cleaning existed, so an unedited field is neither rewritten nor audited.
+    const v: ValidatedConsecutive = {
+      ...cleaned,
+      section:    textToStore(input.section, cleaned.section, current.section, 'single_line'),
+      subsection: textToStore(input.subsection, cleaned.subsection, current.subsection, 'single_line'),
+      discipline: textToStore(input.discipline, cleaned.discipline, current.discipline, 'single_line'),
+      year:       textToStore(input.year, cleaned.year, current.year, 'single_line'),
+      player1:    textToStore(input.player1, cleaned.player1, current.player_1, 'single_line'),
+      player2:    textToStore(input.player2, cleaned.player2, current.player_2, 'single_line'),
+      note:       textToStore(input.note, cleaned.note, current.note, 'multi_line'),
+      eventDate:  textToStore(input.eventDate, cleaned.eventDate, current.event_date, 'single_line'),
+      eventName:  textToStore(input.eventName, cleaned.eventName, current.event_name, 'single_line'),
+      location:   textToStore(input.location, cleaned.location, current.location, 'single_line'),
+    };
 
     const changedFields: string[] = [];
     const mark = (changed: boolean, name: string) => { if (changed) changedFields.push(name); };
     mark(v.sortOrder !== current.sort_order, 'sort_order');
-    // Cleaned text fields compare against the stored value passed through the same
-    // cleaner, so a value stored before cleaning existed is not reported as edited.
-    mark(v.section !== comparableStored(current.section, 'single_line'), 'section');
-    mark(v.subsection !== comparableStored(current.subsection, 'single_line'), 'subsection');
-    mark(v.discipline !== comparableStored(current.discipline, 'single_line'), 'discipline');
-    mark(v.year !== comparableStored(current.year, 'single_line'), 'year');
+    mark(v.section !== current.section, 'section');
+    mark(v.subsection !== current.subsection, 'subsection');
+    mark(v.discipline !== current.discipline, 'discipline');
+    mark(v.year !== current.year, 'year');
     mark(v.rank !== (current.rank ?? null), 'rank');
-    mark(v.player1 !== comparableStored(current.player_1, 'single_line'), 'player_1');
-    mark(v.player2 !== comparableStored(current.player_2, 'single_line'), 'player_2');
+    mark(v.player1 !== current.player_1, 'player_1');
+    mark(v.player2 !== current.player_2, 'player_2');
     mark(v.score !== (current.score ?? null), 'score');
-    mark(v.note !== comparableStored(current.note, 'multi_line'), 'note');
-    mark(v.eventDate !== comparableStored(current.event_date, 'single_line'), 'event_date');
-    mark(v.eventName !== comparableStored(current.event_name, 'single_line'), 'event_name');
-    mark(v.location !== comparableStored(current.location, 'single_line'), 'location');
+    mark(v.note !== current.note, 'note');
+    mark(v.eventDate !== current.event_date, 'event_date');
+    mark(v.eventName !== current.event_name, 'event_name');
+    mark(v.location !== current.location, 'location');
 
     if (changedFields.length === 0) return { status: 'unchanged' };
 
@@ -576,8 +585,8 @@ function validateConsecutiveInput(input: ConsecutiveScalarInput, selfId: string)
   if (section && !PUBLIC_SECTIONS.includes(section)) {
     fieldErrors.section = 'Choose one of the sections the public page shows.';
   }
-  if (!subsection && !fieldErrors.subsection) fieldErrors.subsection = 'Subsection is required.';
-  if (!discipline && !fieldErrors.discipline) fieldErrors.discipline = 'Record type is required.';
+  if (!hasVisibleCharacter(subsection) && !fieldErrors.subsection) fieldErrors.subsection = 'Subsection is required.';
+  if (!hasVisibleCharacter(discipline) && !fieldErrors.discipline) fieldErrors.discipline = 'Record type is required.';
 
   const sortRaw = (input.sortOrder ?? '').trim();
   let sortOrder = 0;
@@ -593,7 +602,7 @@ function validateConsecutiveInput(input: ConsecutiveScalarInput, selfId: string)
 
   const rank = wholeOrNull(input.rank, 'rank', 'Rank', fieldErrors);
   const score = wholeOrNull(input.score, 'score', 'Score', fieldErrors);
-  if (score === null && note === null && !fieldErrors.score && !fieldErrors.note) {
+  if (score === null && !hasVisibleCharacter(note) && !fieldErrors.score && !fieldErrors.note) {
     fieldErrors.score = 'Enter a score or a note.';
   }
 

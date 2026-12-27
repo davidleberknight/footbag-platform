@@ -4,7 +4,14 @@
   Status), with one header wording, one empty marker and one video link. A page
   shows only the columns that mean something on it: showTrick, showHolder,
   showAdds and showStatus. label names the scroll box.
+
+  A phone has no room for the ADD and Date columns, so the stylesheet hides them
+  there and shows, at that width alone, one line in the row's first cell saying
+  the same: whichever of the two are known.
 --}}
+{{#*inline "record-phone-facts"}}
+{{#if achievedDate}}<span class="record-phone-facts">{{#if showAdds}}{{#if addsCount}}{{addsCount}} ADD · {{/if}}{{/if}}{{formatDate achievedDate}}</span>{{else if showAdds}}{{#if addsCount}}<span class="record-phone-facts">{{addsCount}} ADD</span>{{/if}}{{/if}}
+{{/inline}}
 <div class="records-table-wrap" tabindex="0" role="region" aria-label="{{label}}">
   <table class="data-table records-by-trick">
     <thead>
@@ -28,10 +35,11 @@
           <span class="record-review-flag">Name Not Yet Confirmed</span>
           <span class="record-review-note">{{reviewNote}}</span>
           {{/if}}
+          {{> record-phone-facts showAdds=../showAdds}}
         </td>
         {{/if}}
         {{#if ../showHolder}}
-        <td class="col-holder">{{#if holderHref}}<a href="{{siteHref holderHref}}">{{holderName}}</a>{{else}}{{holderName}}{{/if}}</td>
+        <td class="col-holder">{{#if holderHref}}<a href="{{siteHref holderHref}}">{{holderName}}</a>{{else}}{{holderName}}{{/if}}{{#unless ../showTrick}}{{> record-phone-facts showAdds=../showAdds}}{{/unless}}</td>
         {{/if}}
         <td class="col-num">{{countValue}}</td>
         {{#if ../showAdds}}<td class="col-adds">{{#if addsCount}}{{addsCount}}{{else}}-{{/if}}</td>{{/if}}

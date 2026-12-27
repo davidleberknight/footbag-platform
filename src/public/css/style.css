@@ -3594,6 +3594,8 @@ main pre[role="region"] { overflow-x: auto; }
   font-size: 0.9rem;
   color: var(--text-muted);
 }
+/* A record's ADD and date in one line, for phones, where their columns are hidden. */
+.record-phone-facts { display: none; }
 
 /* ── Trick hashtag token ─────────────────────────────────────────
    One token for a trick's #slug wherever it appears: browse rows, dictionary
@@ -4054,10 +4056,16 @@ a.hashtag--media:hover {
    data stays, so every later header sits over the wrong column. */
 @media (max-width: 768px) {
   .data-table .col-adds { display: none; }
-  /* A freestyle record's date is the column a phone reader needs least; hiding
-     it, and letting a holder's name wrap, keeps the record table narrow enough
-     to read without scrolling. */
+  /* A freestyle record's ADD and date move into one line under the name; that,
+     and letting a holder's name wrap, keeps the record table narrow enough to
+     read without scrolling. */
   .records-by-trick .col-date { display: none; }
+  .records-by-trick .record-phone-facts {
+    display: block;
+    margin-top: var(--space-xs);
+    font-size: 0.9rem;
+    color: var(--text-muted);
+  }
   .records-by-trick .col-holder { white-space: normal; }
 }
 

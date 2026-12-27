@@ -482,6 +482,7 @@ queue-member-question
 queue-question-body
 quick-actions
 radio-label
+record-phone-facts
 record-review-flag
 record-review-note
 records-by-trick

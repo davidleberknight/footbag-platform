@@ -21,7 +21,8 @@
  *     there is no hard delete on this surface.
  *
  * Write discipline: updateRecord validates the submitted fields (record type one of
- * the named types or a type some record holds, source required, at least one of a linked person id or a free
+ * the named types or a type some record holds, a source with at least one visible
+ * character, at least one of a linked person id or a free
  * text name present, a linked person id references a real historical person, date
  * precision and confidence within the column's allowed values, achieved date empty or
  * a real calendar day in 1970 or later that claims no more than its precision (the
@@ -32,8 +33,9 @@
  * free-text field (holder name, trick and sort names, value text, source, video
  * timecode, notes, curator review note) is cleaned with the shared write-time text
  * sanitizer before those
- * checks run, and the changed-field list and the own-repeat check compare cleaned
- * values. The
+ * checks run, and the own-repeat check compares cleaned values. An edit's text field
+ * is unchanged, and keeps its stored value, when the form sent back what it showed or
+ * the cleaned text equals what is stored; any other text is saved and audited. The
  * update and its one audit entry commit together in a single transaction, and an
  * unchanged submit writes neither; the record id is not editable. createRecord runs that same field validation, generates the new
  * record id, inserts the row, and commits with its own audit entry in one transaction.
@@ -66,6 +68,7 @@ import {
   INVALID_TEXT_ENCODING_MESSAGE,
   type TextShape,
 } from '../lib/textSanitizer';
+import { hasVisibleCharacter, textToStore } from '../lib/recordFormText';
 
 interface FilterOption {
   value: string;
@@ -293,14 +296,6 @@ function cleanRecordText(
   return result.text;
 }
 
-// A stored record value read the way a cleaned submission is, so a value stored
-// before cleaning existed is not mistaken for a change. Empty reads as null.
-function comparableStored(stored: string | null, shape: TextShape): string | null {
-  const result = sanitizeUserText(stored ?? '', shape);
-  const text = result.status === 'ok' ? result.text : (stored ?? '');
-  return text === '' ? null : text;
-}
-
 function storedRecordTypes(): string[] {
   return (freestyleRecords.listDistinctRecordTypes.all() as { record_type: string }[]).map((r) => r.record_type);
 }
@@ -332,8 +327,8 @@ function assertActorMayCurateFreestyle(actorMemberId: string): void {
   }
 }
 
-function options(values: string[], selected: string): FilterOption[] {
-  return values.map((v) => ({ value: v, label: v, selected: v === selected }));
+function options(values: string[], selected: string, labelOf: (value: string) => string = (v) => v): FilterOption[] {
+  return values.map((v) => ({ value: v, label: labelOf(v), selected: v === selected }));
 }
 
 function numOrEmpty(value: number | null): string {
@@ -442,7 +437,7 @@ export const freestyleRecordCurationService = {
         isNew: false,
         formAction,
         fields,
-        recordTypeOptions:    options(allowedRecordTypes(), fields.recordType),
+        recordTypeOptions:    options(allowedRecordTypes(), fields.recordType, recordTypeLabel),
         datePrecisionOptions: options(DATE_PRECISION_VALUES, fields.datePrecision),
         confidenceOptions:    options(CONFIDENCE_VALUES, fields.confidence),
         holderName,
@@ -497,7 +492,7 @@ export const freestyleRecordCurationService = {
         isNew: true,
         formAction,
         fields,
-        recordTypeOptions:    options(recordTypes, fields.recordType),
+        recordTypeOptions:    options(recordTypes, fields.recordType, recordTypeLabel),
         datePrecisionOptions: options(DATE_PRECISION_VALUES, fields.datePrecision),
         confidenceOptions:    options(CONFIDENCE_VALUES, fields.confidence),
         holderName: '',
@@ -521,29 +516,42 @@ export const freestyleRecordCurationService = {
     const current = freestyleRecords.getForCurationById.get(id) as RecordCurationDbRow | undefined;
     if (!current) throw new NotFoundError(`No freestyle record "${id}"`);
 
-    const v = validateRecordInput(input, id);
+    const cleaned = validateRecordInput(input, id);
+    // A field left as the form showed it keeps its stored value, even one stored
+    // before cleaning existed, so an unedited field is neither rewritten nor audited.
+    const v: ValidatedRecord = {
+      ...cleaned,
+      displayName:   textToStore(input.displayName, cleaned.displayName, current.display_name, 'single_line'),
+      trickName:     textToStore(input.trickName, cleaned.trickName, current.trick_name, 'single_line'),
+      sortName:      textToStore(input.sortName, cleaned.sortName, current.sort_name, 'single_line'),
+      valueText:     textToStore(input.valueText, cleaned.valueText, current.value_text, 'single_line'),
+      achievedDate:  textToStore(input.achievedDate, cleaned.achievedDate, current.achieved_date, 'single_line'),
+      source:        textToStore(input.source, cleaned.source, current.source, 'single_line'),
+      videoUrl:      textToStore(input.videoUrl, cleaned.videoUrl, current.video_url, 'single_line'),
+      videoTimecode: textToStore(input.videoTimecode, cleaned.videoTimecode, current.video_timecode, 'single_line'),
+      notes:         textToStore(input.notes, cleaned.notes, current.notes, 'multi_line'),
+      curatorReviewNote: textToStore(
+        input.curatorReviewNote, cleaned.curatorReviewNote, current.curator_review_note, 'multi_line'),
+    };
 
     const changedFields: string[] = [];
     const mark = (changed: boolean, name: string) => { if (changed) changedFields.push(name); };
     mark(v.recordType !== current.record_type, 'record_type');
     mark(v.personId !== emptyToNull(current.person_id), 'person_id');
-    // Cleaned text fields compare against the stored value passed through the same
-    // cleaner, and trimmed ones against it trimmed, so a value stored before cleaning
-    // existed is not reported as edited.
-    mark(v.displayName !== comparableStored(current.display_name, 'single_line'), 'display_name');
-    mark(v.trickName !== comparableStored(current.trick_name, 'single_line'), 'trick_name');
-    mark(v.sortName !== comparableStored(current.sort_name, 'single_line'), 'sort_name');
+    mark(v.displayName !== current.display_name, 'display_name');
+    mark(v.trickName !== current.trick_name, 'trick_name');
+    mark(v.sortName !== current.sort_name, 'sort_name');
     mark(v.addsCount !== (current.adds_count ?? null), 'adds_count');
     mark(v.valueNumeric !== (current.value_numeric ?? null), 'value_numeric');
-    mark(v.valueText !== comparableStored(current.value_text, 'single_line'), 'value_text');
-    mark(v.achievedDate !== emptyToNull(current.achieved_date), 'achieved_date');
+    mark(v.valueText !== current.value_text, 'value_text');
+    mark(v.achievedDate !== current.achieved_date, 'achieved_date');
     mark(v.datePrecision !== current.date_precision, 'date_precision');
-    mark(v.source !== comparableStored(current.source, 'single_line'), 'source');
+    mark(v.source !== current.source, 'source');
     mark(v.confidence !== current.confidence, 'confidence');
-    mark(v.videoUrl !== emptyToNull(current.video_url), 'video_url');
-    mark(v.videoTimecode !== comparableStored(current.video_timecode, 'single_line'), 'video_timecode');
-    mark(v.notes !== comparableStored(current.notes, 'multi_line'), 'notes');
-    mark(v.curatorReviewNote !== comparableStored(current.curator_review_note, 'multi_line'), 'curator_review_note');
+    mark(v.videoUrl !== current.video_url, 'video_url');
+    mark(v.videoTimecode !== current.video_timecode, 'video_timecode');
+    mark(v.notes !== current.notes, 'notes');
+    mark(v.curatorReviewNote !== current.curator_review_note, 'curator_review_note');
     mark(v.supersededBy !== emptyToNull(current.superseded_by), 'superseded_by');
 
     if (changedFields.length === 0) return { status: 'unchanged' };
@@ -682,10 +690,10 @@ function validateRecordInput(input: FreestyleRecordScalarInput, selfId: string):
   const notes         = text(input.notes, 'multi_line', 'notes');
   const curatorReviewNote = text(input.curatorReviewNote, 'multi_line', 'curatorReviewNote');
 
-  if (!source && !fieldErrors.source) fieldErrors.source = 'Source is required.';
+  if (!hasVisibleCharacter(source) && !fieldErrors.source) fieldErrors.source = 'Source is required.';
 
   const personId = emptyToNull(input.personId);
-  if (personId === null && displayName === null && !fieldErrors.displayName) {
+  if (personId === null && !hasVisibleCharacter(displayName) && !fieldErrors.displayName) {
     fieldErrors.displayName = 'A record needs a linked historical record or a display name.';
   }
   if (personId !== null && !historicalPersonLookup.personNameById.get(personId)) {

@@ -748,11 +748,11 @@ Success Criteria:
 
 - `/freestyle/search` is a server-rendered search page that works without JavaScript; `/freestyle/search/suggest` is the JSON endpoint backing the typeahead.
 - The page intro reads "Find a trick or family page by name."
-- Matching covers canonical names, slugs (a spaced query matches an underscore slug), and alias text. An alias hit resolves to the canonical trick and surfaces the matched alias alongside the result.
+- Matching covers canonical names, slugs (a spaced query matches an underscore slug), and alias text. An alias hit resolves to the canonical trick and surfaces the matched alias alongside the result when the Dictionary displays that alias; an alias kept for search only still finds the trick, without being shown.
 - Inactive tricks never appear in results or suggestions.
 - Family-page results render in their own band with a Family label, and only for family pages that actually render, so a search result never links to a page that would 404. The suggest endpoint prepends family items with a type label while trick items keep their own shape.
 - A query shorter than 2 characters yields a min-length notice; an over-long query yields no results; the page renders usably with no query at all.
-- The no-results state reads "No tricks or family pages found matching" the query.
+- The no-results state reads "No tricks or family pages found matching" the query, and links to the Emerging Vocabulary page's Name Archive searched for the same text.
 
 ### V_View_Trick_Records
 
@@ -777,7 +777,7 @@ Success Criteria:
 
 - `/freestyle/glossary` is the alphabetical A–Z term lookup: one entry per freestyle term with a concise plain-English definition and, where deeper material exists, a link to it. Entries are ordered alphabetically and deterministically; the page coins no doctrine of its own.
 - `/freestyle/concepts` (Freestyle Concepts) is the short conceptual reference: it explains the movement vocabulary (tricks, sets and modifiers, surfaces, dexterities, timing, notation and ADD, runs) as pedagogy layered over the canonical data, linking to the page that holds each topic's detail; it never contradicts or redefines canonical facts.
-- "Reading the Dictionary" (the trick-row contract, the browse views, and the kinds of object the platform keeps separate) lives on `/freestyle/tricks` as a collapsed disclosure above the browse controls, not on the Concepts page.
+- `/freestyle/tricks` explains how to read a trick's row (its ADD, its notation, and the Detail and Media controls) in the collapsed "How Tricks Are Built" panel above the browse controls, not on the Concepts page.
 - Deep links into Freestyle Concepts (term and section anchors) land on content the reader can see; a link into a collapsed region opens it.
 - `/freestyle/operators` presents the operator and modifier reference: what each operator is, from the operator registry, and each ADD value, from the modifier registry.
 - `/freestyle/modifier/{slug}` renders a modifier's detail page: a visitor can open it to read its definition, scoring and structural role, and related examples.
@@ -810,7 +810,7 @@ Success Criteria:
 - `/freestyle/start` is the novice entry page targeted by the landing page's "Start here" call to action, and ends with six short lessons, in order, as its next steps.
 - `/freestyle/families/{slug}` renders a family detail page for each official family. A family in the minor-lineage tier has no page (404), and no other surface links to it.
 - Family pages own same-family progression: ladders and next-step guidance within a family live on the family page, and trick pages link into them rather than duplicating them.
-- `/freestyle/history`, `/freestyle/competition`, and `/freestyle/partnerships` present editorial orientation content. `/freestyle/competition` is the one home for the competition formats, each named as the IFPA rules name it; the retired `/freestyle/about` answers with a permanent redirect to its formats section.
+- `/freestyle/history`, `/freestyle/competition`, and `/freestyle/partnerships` present editorial orientation content. `/freestyle/competition` is the one home for the competition formats, each under its common name; the retired `/freestyle/about` answers with a permanent redirect to its formats section.
 
 ### V_View_Emerging_Vocabulary
 
@@ -835,7 +835,7 @@ Story: As a visitor, I can browse the freestyle media hub so that I find the cur
 
 Success Criteria:
 
-- `/freestyle/media` presents the curated freestyle collections as a structured set of sections and folders, each folder linking to its named gallery.
+- `/freestyle/media` presents the curated freestyle collections as a structured set of sections and folders, each folder linking to its named gallery or to its own section of the page.
 - A folder whose gallery does not exist yet or holds nothing is left off until it has something to watch.
 - `/media/freestyle-tutorials` permanently redirects to `/freestyle/media` (the former tutorials index folded into the hub).
 - Per-trick media semantics (bare-slug hashtag galleries, the media line on trick pages) are owned by V_View_Trick_Reference_Videos; this hub is the collection-level entrance.
@@ -3421,7 +3421,7 @@ Success Criteria, Upload:
 - Uploaded photos go through the standard Sharp pipeline (DD §6.8): re-encode, strip metadata, generate thumb + display variants.
 - Uploaded videos go through the curator video pipeline (DD §6.8): ffmpeg full transcode with explicit malware-stripping options, producing a single standardized output rendition. Companion poster goes through the Sharp pipeline.
 - The resulting media_items row has uploader_member_id set to the system member id (the row where is_system=1). Admin actor is not stored on the media_items row.
-- Admin can specify a caption (plain text, max 500 characters; same security validation as M_Upload_Photo), an optional source id for URL references (it must name a source already in the media-source registry; an unknown id is refused), and clip ranges (startSeconds, endSeconds) for video reference media. Where a clip's source matters to members and admins, it is recorded as a hashtag.
+- Admin can specify a caption (plain text, max 500 characters; same security validation as M_Upload_Photo), an optional source id for URL references (it must name a source already in the media-source registry; an unknown id is refused), and clip ranges (startSeconds, endSeconds) for video reference media; a YouTube or Vimeo clip played on the site starts at the curator's start time. Where a clip's source matters to members and admins, it is recorded as a hashtag.
 - Before go-live, on a developer machine, admin assigns the upload to a category subdirectory under /curated/; a deployed host stores the upload in the database and media bucket with no category directory. The admin UI accepts an existing category or a new category name; entering a name not yet used creates the subdirectory on next deploy. Filesystem-driven; any /curated/{name}/ subdirectory is a valid category.
 - Admin can specify hashtags at upload time. Standardized event/club hashtags auto-link to the corresponding gallery per the Hashtags section. Freeform hashtags are browsable via the hashtag gallery at /media/browse?tag=<tag>. The `#curated` hashtag is auto-applied by the curator pipeline as the FH/admin uploader marker; it is reserved for system use and rejected if supplied by the admin in the input. Filtering by `#curated` returns the all-FH gallery.
 - Admin can specify an optional external URL on each uploaded item (media_items.external_url; e.g. link to creator page, source article, related event). Validated at the service boundary per DD §3.17. Persists on the row, and before go-live on a developer machine also on the file-paired sidecar (DD §1.13). The upload form works without JavaScript for photo and URL-reference uploads; admin S3-mode video uploads require JavaScript (the noscript banner warns).

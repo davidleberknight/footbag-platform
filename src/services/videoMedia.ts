@@ -6,6 +6,8 @@
 // is platform-aware: YouTube + Vimeo carry an iframe embed URL; S3 leaves
 // videoEmbedUrl null because the click handler swaps in a native <video>.
 
+import { startSecondsInVideoUrl } from '../lib/videoPlatforms';
+
 export type VideoPlatform = 'youtube' | 'vimeo' | 's3';
 
 export interface VideoMedia {
@@ -35,11 +37,26 @@ export interface VideoSourceRow {
   video_url: string | null;
   thumbnail_url: string | null;
   caption?: string | null;
+  // Required, so a caller whose query leaves the clip bounds out fails to compile
+  // rather than playing every clip from the beginning.
+  start_seconds: number | null | undefined;
+  end_seconds: number | null | undefined;
 }
 
 export interface ExpandVideoOptions {
   constructURL?: (key: string) => string;
   videoTitle?: string;
+}
+
+// Where the embedded player starts and stops, null for the video's own beginning
+// or end. The start a curator saved always wins, zero included, because it is the
+// later and more deliberate choice; with none saved, the time in the address the
+// curator pasted is the start. An end that is not after the start is dropped, or
+// the player would stop before showing anything.
+function clipBounds(row: VideoSourceRow): { start: number | null; end: number | null } {
+  const start = (row.start_seconds ?? startSecondsInVideoUrl(row.video_url ?? '')) || null;
+  const end = row.end_seconds && row.end_seconds > (start ?? 0) ? row.end_seconds : null;
+  return { start, end };
 }
 
 // constructURL is required when video_platform is 's3'; omitting it throws.
@@ -51,13 +68,15 @@ export function expandVideoFromMediaItem(
   if (!row.video_platform || !row.video_id) return null;
   const videoTitle = options.videoTitle ?? row.caption ?? '';
   const id = encodeURIComponent(row.video_id);
+  const { start, end } = clipBounds(row);
 
   if (row.video_platform === 'youtube') {
     return {
       videoPlatform: 'youtube',
       videoId: row.video_id,
       videoUrl: row.video_url ?? `https://www.youtube.com/watch?v=${id}`,
-      videoEmbedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0`,
+      videoEmbedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0`
+        + (start ? `&start=${start}` : '') + (end ? `&end=${end}` : ''),
       thumbnailUrl: row.thumbnail_url ?? `https://i.ytimg.com/vi/${row.video_id}/hqdefault.jpg`,
       videoTitle,
     };
@@ -67,7 +86,8 @@ export function expandVideoFromMediaItem(
       videoPlatform: 'vimeo',
       videoId: row.video_id,
       videoUrl: row.video_url ?? '',
-      videoEmbedUrl: `https://player.vimeo.com/video/${id}`,
+      // Vimeo's player reads its start from the part after the #, and has no end.
+      videoEmbedUrl: `https://player.vimeo.com/video/${id}` + (start ? `#t=${start}s` : ''),
       thumbnailUrl: row.thumbnail_url ?? '',
       videoTitle,
     };

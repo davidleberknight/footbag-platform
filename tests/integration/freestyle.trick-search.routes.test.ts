@@ -36,6 +36,15 @@ beforeAll(async () => {
   insertFreestyleTrick(db, { slug: 'cross_body_sole_stall', canonical_name: 'cross-body sole stall', adds: '3', category: 'dex', sort_order: 5 });
   // Folk-name alias pointing at an active canonical trick.
   insertFreestyleTrickAlias(db, 'tomahawk', 'paradox_whirl', 'tomahawk');
+  // A trick whose whole name is a common run of letters, late in the stored order,
+  // behind tricks that only contain it; one found in full by a name kept for search
+  // only; and two that tie on the stored order.
+  insertFreestyleTrick(db, { slug: 'zz_barrage', canonical_name: 'zz barrage', adds: '3', sort_order: 10 });
+  insertFreestyleTrick(db, { slug: 'zz_rage_two', canonical_name: 'zz rage two', adds: '3', sort_order: 11 });
+  insertFreestyleTrick(db, { slug: 'zz_other', canonical_name: 'zz other', adds: '3', sort_order: 12 });
+  insertFreestyleTrick(db, { slug: 'zz_enterrage', canonical_name: 'zz enterrage', adds: '3', sort_order: 11 });
+  insertFreestyleTrick(db, { slug: 'rage', canonical_name: 'rage', adds: '5', sort_order: 900 });
+  insertFreestyleTrickAlias(db, 'zz_rag', 'zz_other', 'rag', { alias_type: 'technical', alias_display: 0 });
   db.close();
   createApp = await importApp();
 });
@@ -113,6 +122,47 @@ describe('GET /freestyle/search (server-rendered)', () => {
   it('reports no matches for an unknown query', async () => {
     const { text } = await searchPage('zzzznotatrick');
     expect(text).toContain('No tricks or family pages found matching "zzzznotatrick"');
+  });
+
+  // Defect caught: a visitor who types a trick's whole name finds it far down the
+  // results page, behind tricks that only contain the word, though the suggestions
+  // put it first.
+  it('puts the trick named in full first, as the suggestions do, then the trick another name names in full', async () => {
+    const order = async (q: string) => [...(await searchPage(q)).text
+      .matchAll(/<div class="search-box-result">\s*<a href="\/freestyle\/tricks\/([^"]+)"/g)].map(m => m[1]);
+    expect(await order('rage')).toEqual(['rage', 'mirage', 'zz_barrage', 'zz_enterrage', 'zz_rage_two']);
+    expect(await order('RAGE')).toEqual(['rage', 'mirage', 'zz_barrage', 'zz_enterrage', 'zz_rage_two']);
+    expect(await order('rag')).toEqual(['zz_other', 'mirage', 'zz_barrage', 'zz_enterrage', 'zz_rage_two', 'rage']);
+    // A name kept for search only decides the order and is never shown.
+    expect((await searchPage('rag')).text).not.toContain('also:');
+    for (const q of ['rage', 'rag']) {
+      const suggested = await request(await createApp()).get('/freestyle/search/suggest').query({ q });
+      const tricks = suggested.body.filter((r: { type: string }) => r.type !== 'family');
+      expect(tricks.map((r: { slug: string }) => r.slug), q).toEqual(await order(q));
+    }
+  });
+
+  // Defect caught: a visitor whose name is not in the Dictionary is left at a dead
+  // end, or the link loses part of the name and searches the archive for something else.
+  it('links a search with no result to the Name Archive, open and searched for the same text', async () => {
+    const typed = 'zz "no" & #such+trick?';
+    const { text } = await searchPage(typed);
+    const href = text.match(/href="(\/freestyle\/emerging-vocabulary\?[^"]*)"/)?.[1] ?? '';
+    const link = new URL(href.replace(/&#x27;/g, "'").replace(/&amp;/g, '&'), 'http://site.invalid');
+    expect(link.searchParams.get('q')).toBe(typed);
+    expect([...link.searchParams.keys()]).toEqual(['q']);
+    expect(link.hash).toBe('#name-archive');
+
+    const archive = await request(await createApp()).get(link.pathname + link.search);
+    expect(archive.status).toBe(200);
+    expect(archive.text).toContain('id="name-archive"');
+    expect(archive.text).toMatch(/<details[^>]*id="name-archive-list" open>/);
+    expect(archive.text).toContain('name="q" value="zz &quot;no&quot; &amp; #such+trick?"');
+    // The suggestions script fills the typed text into the same address.
+    const blank = text.match(/ data-name-archive-url="([^"]*)"/)?.[1] ?? '';
+    expect(blank).toBe('/freestyle/emerging-vocabulary?q=#name-archive');
+    // A search that found something needs no such link.
+    expect((await searchPage('mirage')).text).not.toContain('href="/freestyle/emerging-vocabulary?');
   });
 
   it('excludes inactive tricks', async () => {

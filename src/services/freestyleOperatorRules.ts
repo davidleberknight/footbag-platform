@@ -12,6 +12,7 @@
  * it has one, is a group the browse view defines, and its position is a whole
  * number. Pure: no database, no I/O.
  */
+import { hasVisibleCharacter } from '../lib/recordFormText';
 import { isOperatorIndexAxis } from '../content/freestyleOperatorIndex';
 import { isModifierCluster } from '../content/freestyleModifierClusters';
 
@@ -56,8 +57,8 @@ export function operatorProblems(operators: readonly OperatorRuleInput[]): Opera
       problems.push({ slug: o.slug, field: 'slug', message: `"${o.slug}" is already an operator.` });
     }
     seen.add(o.slug);
-    if (!o.name.trim()) problems.push({ slug: o.slug, field: 'name', message: 'An operator has a name.' });
-    if (!o.definition.trim()) problems.push({ slug: o.slug, field: 'definition', message: 'An operator has a definition.' });
+    if (!hasVisibleCharacter(o.name)) problems.push({ slug: o.slug, field: 'name', message: 'An operator has a name.' });
+    if (!hasVisibleCharacter(o.definition)) problems.push({ slug: o.slug, field: 'definition', message: 'An operator has a definition.' });
     if (!isOperatorKind(o.kind)) problems.push({ slug: o.slug, field: 'kind', message: 'Choose a kind from the list.' });
     if (o.pageGroup === null) {
       if (o.pageOrder !== null) {

@@ -151,7 +151,8 @@ of `footbag_private_repo/issue_review.md`.
    the data yourself, in the background, before the walk: `./run_dev.sh`, or
    `./run_dev.sh --all-data` for a story that reads migrated data. When another
    session's site is up, run neither: start your own by `page-check`'s
-   `OWN_SITE.md`, whose copy holds the data already loaded. If
+   `OWN_SITE.md`, whose copy holds the data already loaded. To save curated
+   content as a persona, start either with `ALLOW_CURATED_SIDECAR_WRITES=0`. If
    `/dev/personas` lists nobody, run
    `./scripts/manage-test-personas.sh --seed-test-personas`. Stop the site
    once the logs are checked. For every success criterion ask two things: does the

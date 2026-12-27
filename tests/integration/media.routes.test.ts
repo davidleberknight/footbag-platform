@@ -91,6 +91,8 @@ interface VideoOverrides {
   thumbnail_url?: string | null;
   moderation_status?: 'active' | 'removed_by_admin';
   source_id?: string | null;
+  start_seconds?: number | null;
+  end_seconds?: number | null;
 }
 
 function insertVideo(db: BetterSqlite3.Database, o: VideoOverrides = {}): string {
@@ -130,6 +132,8 @@ function insertVideo(db: BetterSqlite3.Database, o: VideoOverrides = {}): string
     height_px: 720,
     moderation_status: o.moderation_status ?? 'active',
     source_id: o.source_id ?? null,
+    start_seconds: o.start_seconds ?? null,
+    end_seconds: o.end_seconds ?? null,
   });
 }
 
@@ -872,6 +876,31 @@ describe('GET /media/:galleryId/:mediaId (item detail) -- video platform renderi
     expect(res.status).toBe(200);
     expect(res.text).toContain('data-platform="vimeo"');
     expect(res.text).toContain('data-embed-url="https://player.vimeo.com/video/424242424"');
+  });
+
+  // Defect caught: a curator saves where a clip starts and stops, and the item's
+  // own page still plays the source video from its beginning.
+  it('plays a clip between the times a curator saved, in the gallery and on its own page', async () => {
+    const db = openDb();
+    const youtube = insertVideo(db, {
+      caption: 'yt-clip-marker', platform: 'youtube', video_id: 'CLIP_YT_ID', start_seconds: 12, end_seconds: 40,
+    });
+    const vimeo = insertVideo(db, {
+      caption: 'vimeo-clip-marker', platform: 'vimeo', video_id: '515151515', start_seconds: 75, end_seconds: 90,
+    });
+    tagAsCuratedFreestyleTrick(db, youtube);
+    tagAsCuratedFreestyleTrick(db, vimeo);
+    db.close();
+
+    const app = createApp();
+    for (const page of [`/media/${FH_GALLERY_ID}`, '/media/item']) {
+      const yt = await request(app).get(`${page}/${youtube}`);
+      expect(yt.status, page).toBe(200);
+      expect(yt.text, page).toContain('embed/CLIP_YT_ID?rel&#x3D;0&amp;start&#x3D;12&amp;end&#x3D;40"');
+      const vm = await request(app).get(`${page}/${vimeo}`);
+      expect(vm.status, page).toBe(200);
+      expect(vm.text, page).toContain('data-embed-url="https://player.vimeo.com/video/515151515#t&#x3D;75s"');
+    }
   });
 
   it('marks S3 video tiles as click-to-play facades with data-video-src for inline <video>', async () => {

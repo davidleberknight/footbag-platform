@@ -126,6 +126,7 @@ beforeAll(async () => {
   insertFreestyleEvAdjudication(db, {
     submitted_name: 'Candidate One', normalized_name: 'candidateone',
     ev_state: 'doctrine', final_disposition: 'C', blocker_id: 'Q02',
+    hold_kind: 'doctrine', match_type: 'none', matched_existing_object: 'an earlier match',
     note: 'appended=ev-restructure external-db-row slug=candidate_one',
     source: 'external', confidence: 'high', owner: 'james+red',
     published_trick_slug: 'candidate_one',
@@ -219,6 +220,25 @@ describe('publishing a linked candidate', () => {
     expect(entries[0]).toContain('"published":true');
     expect(entries[0]).toContain('resolvedAdjudication');
   });
+
+  // Defect caught: the ruling's earlier state is overwritten and kept nowhere, so an
+  // administrator cannot see what a publication changed on it or put it back.
+  it('keeps what each changed part of the ruling was and became, beside the trick\'s own changes', () => {
+    const meta = JSON.parse(auditMetadata('candidate_one')[0]!) as {
+      changes: Record<string, unknown>; changedFields: string[];
+    };
+    // The link to the trick was already recorded, so it did not change.
+    expect(meta.changes).not.toHaveProperty('published_trick_slug');
+    expect(meta.changes).toMatchObject({
+      is_active:               { before: 0, after: 1 },
+      ev_state:                { before: 'doctrine', after: 'canonical' },
+      hold_kind:               { before: 'doctrine', after: 'canonical' },
+      match_type:              { before: 'none', after: 'promoted-canonical' },
+      final_disposition:       { before: 'C', after: 'A' },
+      matched_existing_object: { before: 'an earlier match', after: 'candidate_one' },
+    });
+    expect(meta.changedFields).not.toContain('ev_state');
+  });
 });
 
 describe('publishing a name whose ruling carries no link yet', () => {
@@ -249,6 +269,7 @@ describe('publishing a name with no ruling behind it', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]).toContain('"published":true');
     expect(entries[0]).not.toContain('resolvedAdjudication');
+    expect(entries[0]).not.toContain('ev_state');
   });
 });
 

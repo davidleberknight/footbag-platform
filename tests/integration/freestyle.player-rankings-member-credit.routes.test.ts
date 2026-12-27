@@ -201,6 +201,16 @@ describe('world titles', () => {
   });
 });
 
+describe('the competition page', () => {
+  // Defect caught: the note on what the world titles count sits after the link to
+  // another page, so it reads as being about that page.
+  it('puts the note on what is counted directly under the world titles table', async () => {
+    const section = (await titles()).match(/<h2>Most World Titles<\/h2>[\s\S]*?<\/section>/)?.[0] ?? '';
+    expect(section).toMatch(/<\/table>\s*<\/div>\s*<p class="source-note">[^<]+<\/p>\s*<\/section>/);
+    expect((await titles()).match(/class="source-note"/g)).toHaveLength(1);
+  });
+});
+
 describe('partnerships', () => {
   // Defect caught: a pair with an account-only player is missing, or a player
   // with no page is a link to nowhere.
