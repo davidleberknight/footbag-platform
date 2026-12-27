@@ -5,8 +5,8 @@
  * viewers only, and anonymous responses carry no leader names (count chips
  * stay public). Each club entry renders up to LEADER_SUMMARY_CAP (=2) leader
  * names; remaining leaders collapse into a "+N more" overflow count.
- * Mirrors the detail-page status filter (provisional + claimed only;
- * superseded/rejected suppressed). No N+1 — single bulk query.
+ * Only members who co-lead the club here are named, never anyone from the old
+ * records. No N+1: single bulk query.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
@@ -21,12 +21,14 @@ import {
 import {
   insertTag,
   insertClub,
+  insertClubLeader,
   insertHistoricalPerson,
   insertLegacyMember,
   insertClubBootstrapLeader,
   insertLegacyClubCandidate,
   insertLegacyPersonClubAffiliation,
   insertMember,
+  insertMemberClubAffiliation,
   createTestSessionJwt,
   completeOnboarding,
 } from '../fixtures/factories';
@@ -48,7 +50,7 @@ function authCookie(): string {
 //   FIVE_LEADERS   — 5 leaders (overflow=3)
 //   ZERO_LEADERS   — 0 leaders (no summary block)
 // Plus one club in CANADA used to verify cross-country isolation.
-// Plus one club in USA with suppressed-only leaders to verify status filter.
+// Plus one club in USA whose only leaders are in the old records.
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
@@ -76,101 +78,61 @@ beforeAll(async () => {
     });
   };
 
-  const addLeader = (
-    clubId: string,
-    legacyId: string,
-    personId: string,
-    personName: string,
-    role: 'leader' | 'co-leader' = 'leader',
-    status: 'provisional' | 'claimed' | 'superseded' | 'rejected' = 'provisional',
+  const addLeader = (clubId: string, memberId: string, name: string) => {
+    insertMember(db, {
+      id: memberId, slug: memberId.replace(/-/g, '_'), display_name: name, login_email: `${memberId}@example.com`,
+    });
+    completeOnboarding(db, memberId);
+    insertClubLeader(db, { club_id: clubId, member_id: memberId });
+  };
+
+  // A leader in the old records, who never signed on here.
+  const addOldLeader = (
+    clubId: string, legacyId: string, name: string, status: 'provisional' | 'claimed' | 'superseded' | 'rejected',
   ) => {
-    insertLegacyMember(db, { legacy_member_id: legacyId, real_name: personName });
-    insertHistoricalPerson(db, {
-      person_id:        personId,
-      person_name:      personName,
-      legacy_member_id: legacyId,
-      source_scope:     'CANONICAL',
-    });
-    insertClubBootstrapLeader(db, {
-      club_id:          clubId,
-      legacy_member_id: legacyId,
-      role,
-      status,
-    });
+    insertLegacyMember(db, { legacy_member_id: legacyId, real_name: name });
+    insertClubBootstrapLeader(db, { club_id: clubId, legacy_member_id: legacyId, role: 'leader', status });
   };
 
   // ONE_LEADER — Alice
   const oneId = mkClub('club_country_one', 'Country One Leader Club');
-  addLeader(oneId, 'lm-cl-one-1', 'p-cl-one-1', 'Alice OneLeader');
+  addLeader(oneId, 'cl-one-1', 'Alice OneLeader');
 
-  // TWO_LEADERS — Bob (leader), Carol (co-leader). Filling the cap exactly.
+  // TWO_LEADERS: filling the cap exactly.
   const twoId = mkClub('club_country_two', 'Country Two Leaders Club');
-  addLeader(twoId, 'lm-cl-two-1', 'p-cl-two-1', 'Bob TwoLeader',    'leader');
-  addLeader(twoId, 'lm-cl-two-2', 'p-cl-two-2', 'Carol TwoCoLead',  'co-leader');
+  addLeader(twoId, 'cl-two-1', 'Bob TwoLeader');
+  addLeader(twoId, 'cl-two-2', 'Carol TwoCoLead');
 
-  // THREE_LEADERS — visible: Donovan (leader) + Eleanor (co-leader); overflow: Frank (co-leader).
-  // Sort: leader-role first, then alphabetical. Frank > Eleanor by name.
+  // THREE_LEADERS, added out of name order. Visible: Donovan, Eleanor; overflow: Frank.
   const threeId = mkClub('club_country_three', 'Country Three Leaders Club');
-  addLeader(threeId, 'lm-cl-three-1', 'p-cl-three-1', 'Donovan Threelead', 'leader');
-  addLeader(threeId, 'lm-cl-three-2', 'p-cl-three-2', 'Eleanor Threelead', 'co-leader');
-  addLeader(threeId, 'lm-cl-three-3', 'p-cl-three-3', 'Frank Threelead',   'co-leader');
+  addLeader(threeId, 'cl-three-3', 'Frank Threelead');
+  addLeader(threeId, 'cl-three-2', 'Eleanor Threelead');
+  addLeader(threeId, 'cl-three-1', 'Donovan Threelead');
 
-  // FIVE_LEADERS — leader (G), then 4 co-leaders sorted alphabetically (H, I, J, K).
-  // Visible: G + H. Overflow: I, J, K → +3.
+  // FIVE_LEADERS. Visible: George, Hannah; overflow: the other three.
   const fiveId = mkClub('club_country_five', 'Country Five Leaders Club');
-  addLeader(fiveId, 'lm-cl-five-1', 'p-cl-five-1', 'George Fivelead',  'leader');
-  addLeader(fiveId, 'lm-cl-five-2', 'p-cl-five-2', 'Hannah Fivelead',  'co-leader');
-  addLeader(fiveId, 'lm-cl-five-3', 'p-cl-five-3', 'Ivan Fivelead',    'co-leader');
-  addLeader(fiveId, 'lm-cl-five-4', 'p-cl-five-4', 'Judith Fivelead',  'co-leader');
-  addLeader(fiveId, 'lm-cl-five-5', 'p-cl-five-5', 'Kareem Fivelead',  'co-leader');
+  addLeader(fiveId, 'cl-five-1', 'George Fivelead');
+  addLeader(fiveId, 'cl-five-2', 'Hannah Fivelead');
+  addLeader(fiveId, 'cl-five-3', 'Ivan Fivelead');
+  addLeader(fiveId, 'cl-five-4', 'Judith Fivelead');
+  addLeader(fiveId, 'cl-five-5', 'Kareem Fivelead');
 
   // ZERO_LEADERS — no leader rows attached.
   mkClub('club_country_zero', 'Country Zero Leaders Club');
 
-  // SUPPRESSED-ONLY club: every leader row has status=superseded or rejected.
-  // Status filter must hide them; no leader summary block must render.
-  const suppId = mkClub('club_country_supp', 'Country Suppressed-Only Club');
-  addLeader(suppId, 'lm-cl-supp-1', 'p-cl-supp-1', 'Lana Supersede', 'leader',    'superseded');
-  addLeader(suppId, 'lm-cl-supp-2', 'p-cl-supp-2', 'Mike Rejected',  'co-leader', 'rejected');
-
-  // CLAIMED-status leader: must render (not just provisional).
-  const claimedId = mkClub('club_country_claimed', 'Country Claimed Leader Club');
-  addLeader(claimedId, 'lm-cl-cla-1', 'p-cl-cla-1', 'Nina Claimed', 'leader', 'claimed');
+  // OLD LEADERS ONLY: one row in each state the old records can leave.
+  const oldId = mkClub('club_country_supp', 'Country Old Leaders Club');
+  addOldLeader(oldId, 'lm-cl-supp-1', 'Lana Supersede', 'superseded');
+  addOldLeader(oldId, 'lm-cl-supp-2', 'Mike Rejected', 'rejected');
+  addOldLeader(oldId, 'lm-cl-supp-3', 'Nina Claimed', 'claimed');
+  addOldLeader(oldId, 'lm-cl-supp-4', 'Quinn Provisional', 'provisional');
 
   // Cross-country isolation: a Canadian club with its own leader. Visiting
   // /clubs/usa MUST NOT show this leader; /clubs/canada MUST.
   const caId = mkClub('club_country_ca', 'Canadian Isolation Club', 'Canada');
-  addLeader(caId, 'lm-cl-ca-1', 'p-cl-ca-1', 'Olive CanadaLead');
+  addLeader(caId, 'cl-ca-1', 'Olive CanadaLead');
 
-  // HP-less leader club: leader's legacy_member_id has a legacy_members row
-  // but no historical_persons row. Path-B contract: still renders on the
-  // country card via legacy_members.real_name fallback.
-  const hplessId = mkClub('club_country_hpless', 'Country HP-less Leader Club');
-  insertLegacyMember(db, { legacy_member_id: 'lm-cl-hpless-1', real_name: 'Quinn NoHP' });
-  // Intentionally NOT inserting a historical_persons row.
-  insertClubBootstrapLeader(db, {
-    club_id:          hplessId,
-    legacy_member_id: 'lm-cl-hpless-1',
-    role:             'leader',
-    status:           'provisional',
-  });
-
-  // Mixed club: one HP-having leader + one HP-less leader on the same club.
-  // Both must surface in the summary; sort uses COALESCE so they alphabetize
-  // together rather than HP-less rows clumping at the end.
-  const mixedId = mkClub('club_country_mixed', 'Country Mixed HP Leader Club');
-  // HP-having: 'Aaron Mixed' — alphabetically first
-  addLeader(mixedId, 'lm-cl-mixed-1', 'p-cl-mixed-1', 'Aaron Mixed', 'leader');
-  // HP-less: 'Bella Mixed' — second alphabetically; same role
-  insertLegacyMember(db, { legacy_member_id: 'lm-cl-mixed-2', real_name: 'Bella Mixed' });
-  insertClubBootstrapLeader(db, {
-    club_id:          mixedId,
-    legacy_member_id: 'lm-cl-mixed-2',
-    role:             'leader',
-    status:           'provisional',
-  });
-
-  // Vitality fixtures. Helper: attach N "members" (legacy_person_club_affiliations
+  // Vitality fixtures. Helper: attach N names from the old site's club list (legacy_person_club_affiliations
   // with status='confirmed_current') to a club via a legacy_club_candidates row.
   // Each affiliation needs a historical_person_id (CHECK constraint: HP-id OR
   // legacy_member_id must be non-null).
@@ -199,13 +161,28 @@ beforeAll(async () => {
     }
   };
 
-  // Active + leaders + members → "X leaders · Y members" (no trailing status chip).
-  // (TWO_LEADERS already has 2 leaders; attach 5 historical members to it.)
-  attachMembers(twoId, 5, 'two');
+  // Members who joined the club here, the only people a member number counts.
+  const joinMembers = (clubId: string, n: number, prefix: string): void => {
+    for (let i = 0; i < n; i++) {
+      const id = `joined-${prefix}-${i}`;
+      insertMember(db, { id, slug: `joined_${prefix}_${i}`, login_email: `joined-${prefix}-${i}@example.com` });
+      completeOnboarding(db, id);
+      insertMemberClubAffiliation(db, id, clubId);
+    }
+  };
 
-  // Active + no leaders + members → "No known leaders yet · 4 members".
+  // Active + leaders + members → leaders and members chips (no trailing status chip).
+  // (TWO_LEADERS already has 2 leaders.) The 5 old names are never in the number.
+  attachMembers(twoId, 5, 'two');
+  joinMembers(twoId, 3, 'two');
+
+  // Active + no leaders + members → the members chip alone.
   const memOnlyId = mkClub('club_country_members_only', 'Country Members-Only Club');
   attachMembers(memOnlyId, 4, 'memonly');
+  joinMembers(memOnlyId, 1, 'memonly');
+
+  // Active + no leaders + old names only → no chips.
+  attachMembers(mkClub('club_country_old_names', 'Country Old Names Club'), 4, 'oldnames');
 
   // Inactive → "Historical club" appended even when leaders/members present.
   const histTagId = insertTag(db, { standard_type: 'club', tag_normalized: '#club_country_historical' });
@@ -217,7 +194,7 @@ beforeAll(async () => {
     country: 'USA',
     status:  'inactive',
   });
-  addLeader(histId, 'lm-cl-hist-1', 'p-cl-hist-1', 'Hattie History', 'leader');
+  addLeader(histId, 'cl-hist-1', 'Hattie History');
   attachMembers(histId, 3, 'hist');
 
   // Sparse → "No known leaders yet · Needs update" (no leaders, no members).
@@ -274,15 +251,11 @@ describe('GET /clubs/usa — leader summary on club cards', () => {
     expect(cardSlice).toMatch(/\+3 more/);
   });
 
-  it('puts leader-role names before co-leader-role names in the visible cap', async () => {
-    const app = createApp();
-    const res = await request(app).get('/clubs/usa').set('Cookie', authCookie());
+  it('shows the names in alphabetical order', async () => {
+    const res = await request(createApp()).get('/clubs/usa').set('Cookie', authCookie());
     const cardSlice = sliceCard(res.text, 'club_country_three');
-    const leaderIdx   = cardSlice.indexOf('Donovan Threelead');
-    const coleaderIdx = cardSlice.indexOf('Eleanor Threelead');
-    expect(leaderIdx).toBeGreaterThan(0);
-    expect(coleaderIdx).toBeGreaterThan(0);
-    expect(leaderIdx).toBeLessThan(coleaderIdx);
+    expect(cardSlice.indexOf('Donovan Threelead')).toBeGreaterThan(0);
+    expect(cardSlice.indexOf('Donovan Threelead')).toBeLessThan(cardSlice.indexOf('Eleanor Threelead'));
   });
 
   it('omits the Leaders summary block entirely when a club has zero leaders', async () => {
@@ -293,20 +266,15 @@ describe('GET /clubs/usa — leader summary on club cards', () => {
     expect(cardSlice).not.toContain('Leaders:');
   });
 
-  it('hides leaders whose status is superseded or rejected', async () => {
+  it('names and counts nobody from the old records, whatever state their row is in', async () => {
     const app = createApp();
     const res = await request(app).get('/clubs/usa').set('Cookie', authCookie());
     const cardSlice = sliceCard(res.text, 'club_country_supp');
-    expect(cardSlice).not.toContain('Lana Supersede');
-    expect(cardSlice).not.toContain('Mike Rejected');
+    for (const name of ['Lana Supersede', 'Mike Rejected', 'Nina Claimed', 'Quinn Provisional']) {
+      expect(cardSlice).not.toContain(name);
+    }
     expect(cardSlice).not.toContain('class="club-leaders-summary"');
-  });
-
-  it('renders leaders with status=claimed (not just provisional)', async () => {
-    const app = createApp();
-    const res = await request(app).get('/clubs/usa').set('Cookie', authCookie());
-    const cardSlice = sliceCard(res.text, 'club_country_claimed');
-    expect(cardSlice).toContain('Nina Claimed');
+    expect(cardSlice).not.toContain('club-meta-chip');
   });
 
   it('does not leak Canadian leaders onto the USA country page', async () => {
@@ -315,25 +283,6 @@ describe('GET /clubs/usa — leader summary on club cards', () => {
     expect(res.text).not.toContain('Olive CanadaLead');
   });
 
-  it('renders an HP-less leader using the legacy_members.real_name fallback', async () => {
-    const app = createApp();
-    const res = await request(app).get('/clubs/usa').set('Cookie', authCookie());
-    const cardSlice = sliceCard(res.text, 'club_country_hpless');
-    expect(cardSlice).toContain('Quinn NoHP');
-  });
-
-  it('renders HP-having and HP-less leaders side-by-side on the same club', async () => {
-    const app = createApp();
-    const res = await request(app).get('/clubs/usa').set('Cookie', authCookie());
-    const cardSlice = sliceCard(res.text, 'club_country_mixed');
-    expect(cardSlice).toContain('Aaron Mixed');
-    expect(cardSlice).toContain('Bella Mixed');
-    // COALESCE sort: Aaron (HP-having) before Bella (HP-less); same role.
-    const aIdx = cardSlice.indexOf('Aaron Mixed');
-    const bIdx = cardSlice.indexOf('Bella Mixed');
-    expect(aIdx).toBeGreaterThan(0);
-    expect(bIdx).toBeGreaterThan(aIdx);
-  });
 });
 
 describe('GET /clubs/usa — vitality metadata row', () => {
@@ -353,7 +302,7 @@ describe('GET /clubs/usa — vitality metadata row', () => {
     const cardSlice = sliceCard(res.text, 'club_country_two');
     expect(cardSlice).toContain('class="club-meta-row club-meta-row--known-leaders"');
     expect(cardSlice).toContain('2 leaders');
-    expect(cardSlice).toContain('5 members');
+    expect(cardSlice).toContain('>3 registered members<');
     // Status chip suppressed when implicit in the count chips.
     expect(cardSlice).not.toContain('Known leaders');
     expect(cardSlice).not.toContain('Historical club');
@@ -365,7 +314,7 @@ describe('GET /clubs/usa — vitality metadata row', () => {
     const res = await request(app).get('/clubs/usa').set('Cookie', authCookie());
     const cardSlice = sliceCard(res.text, 'club_country_members_only');
     expect(cardSlice).toContain('class="club-meta-row club-meta-row--member-activity"');
-    expect(cardSlice).toContain('4 members');
+    expect(cardSlice).toContain('>1 registered member<');
     // What the platform knows, not what it has failed to learn. Saying no
     // leaders are known describes this platform's records rather than the club.
     expect(cardSlice).not.toContain('No known leaders yet');
@@ -411,14 +360,14 @@ describe('GET /clubs/usa — anonymous viewers see no leader names', () => {
     expect(res.text).not.toContain('Alice OneLeader');
     expect(res.text).not.toContain('Bob TwoLeader');
     expect(res.text).not.toContain('George Fivelead');
-    expect(res.text).not.toContain('Nina Claimed');
-    expect(res.text).not.toContain('Quinn NoHP');
   });
 
   it('still renders the public vitality count chips unauthenticated', async () => {
     const res = await page('/clubs/usa');
     expect(sliceCard(res.text, 'club_country_two')).toContain('2 leaders');
-    expect(sliceCard(res.text, 'club_country_two')).toContain('5 members');
+    expect(sliceCard(res.text, 'club_country_two')).toContain('>3 registered members<');
+    // Names from the old site's list alone give a visitor no number.
+    expect(sliceCard(res.text, 'club_country_old_names')).not.toContain('club-meta-chip');
     // And the no-signal club stays chipless for an anonymous viewer too: the
     // chips say what the platform knows, which does not depend on who is asking.
     expect(sliceCard(res.text, 'club_country_zero')).not.toContain('club-meta-chip');

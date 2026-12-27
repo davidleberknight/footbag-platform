@@ -30,6 +30,7 @@ import {
   insertFreestyleTrickSourceLink,
   insertFreestyleTrickModifier,
   insertFreestyleTrickModifierLink,
+  insertFreestyleOperator,
   createTestSessionJwt,
 } from '../fixtures/factories';
 
@@ -815,11 +816,13 @@ describe('POST /admin/freestyle/tricks/:slug/edit — successful save', () => {
   });
 
   it('shows the saved banner and the new value on the follow-up GET, and only with the save cookie', async () => {
-    const save = await post('/admin/freestyle/tricks/save_ok/edit', admin(), validBody({ canonicalName: 'Save Ok', reviewStatus: 'curated' }));
+    const save = await post('/admin/freestyle/tricks/save_ok/edit', admin(), validBody({ canonicalName: 'Save Ok', movementNotation: 'CLIP > OP IN [DEX] second_marker' }));
+    expect(save.status).toBe(303);
     const res = await get(save.headers.location as string, `${admin()}; ${flashCookieOf(save)}`);
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/class="form-success-banner" role="status">Saved\./);
     expect(res.text).toContain('Save Ok');
+    expect(res.text).toContain('second_marker');
 
     const bare = await get('/admin/freestyle/tricks/save_ok/edit?saved=1', admin());
     expect(bare.status).toBe(200);
@@ -1956,5 +1959,208 @@ describe('freestyle write paths — seeded-persona admin is refused (403) on all
     const res = await post('/admin/freestyle/tricks/mod_host/modifiers/ducking/3/delete', persona(), {});
     expect(res.status).toBe(403);
     expect(modifierLink('mod_host', 'ducking', 3)).toBeDefined();
+  });
+});
+
+describe('a save that changes nothing', () => {
+  beforeAll(() => {
+    insertFreestyleTrick(db, {
+      slug: 'same_save', canonical_name: 'same save', adds: '2', trick_family: 'whirl',
+      base_trick: 'whirl', category: 'compound', review_status: 'curated', is_active: 1,
+      notation: 'CLIP > OP IN [DEX] move_marker',
+      operational_notation: 'CLIP > OP CLIP [XBD] exec_marker [DEL]',
+    });
+    insertFreestyleTrickAlias(db, 'same_alias', 'same_save', 'Same Alias', {
+      alias_type: 'common', alias_display: 1, provenance_note: 'Heard in a clip.',
+      alias_origin_producer: 'curator-application',
+    });
+  });
+
+  // Defect caught: saving an untouched trick form writes an empty audit row and
+  // tells the curator a change was saved.
+  it('writes no audit row for a trick form saved untouched, and claims no save', async () => {
+    const before = trickRow('same_save').updated_at;
+    const res = await post('/admin/freestyle/tricks/same_save/edit', admin(), validBody({ canonicalName: 'same save' }));
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/admin/freestyle/tricks/same_save/edit');
+    expect(auditRows('same_save')).toHaveLength(0);
+    expect(flashCookieOf(res)).toBeUndefined();
+    expect(trickRow('same_save').updated_at).toBe(before);
+  });
+
+  // Defect caught: re-saving an alias the curator already maintains here writes an
+  // audit row recording no difference.
+  it('writes no audit row for an alias already maintained here and saved untouched', async () => {
+    const path = '/admin/freestyle/tricks/same_save/aliases/same_alias';
+    const body = { aliasType: 'common', aliasDisplay: 'on', sourceId: '', provenanceNote: 'Heard in a clip.' };
+    const res = await post(path, admin(), body);
+    expect(res.status).toBe(303);
+    expect(auditByAction('same_alias', 'freestyle.trick_alias.updated')).toHaveLength(0);
+    expect(flashCookieOf(res)).toBeUndefined();
+
+    const changed = await post(path, admin(), { ...body, provenanceNote: 'Heard in two clips.' });
+    expect(changed.status).toBe(303);
+    expect(auditByAction('same_alias', 'freestyle.trick_alias.updated')).toHaveLength(1);
+  });
+});
+
+describe('a repeated add or attach that differs from what is stored', () => {
+  beforeAll(() => {
+    insertFreestyleTrick(db, {
+      slug: 'differ_host', canonical_name: 'differ host', adds: '2',
+      category: 'compound', review_status: 'curated', is_active: 1,
+    });
+  });
+
+  async function pageAfter(res: { status: number; headers: Record<string, string> }): Promise<string> {
+    expect(res.status).toBe(303);
+    const flash = flashCookieOf(res as never);
+    return (await get(res.headers.location, flash ? `${admin()}; ${flash}` : admin())).text;
+  }
+
+  // Defect caught: a second add with another class or note is dropped, and the
+  // curator is sent back as though it had been stored.
+  it('says the alias is already there when any submitted field differs', async () => {
+    const path = '/admin/freestyle/tricks/differ_host/aliases';
+    const first = { aliasText: 'Differ Word', aliasType: 'common', provenanceNote: 'First note.' };
+    expect((await post(path, admin(), first)).status).toBe(303);
+
+    const changes: Record<string, string>[] = [
+      { aliasType: 'technical' }, { provenanceNote: 'Second note.' }, { sourceId: 'src_a' }, { aliasText: 'differ-word' },
+    ];
+    for (const change of changes) {
+      const html = await pageAfter(await post(path, admin(), { ...first, ...change }));
+      expect(html, JSON.stringify(change))
+        .toMatch(/class="form-notice" role="status">&quot;differ_word&quot; is already an alias of this trick\./);
+    }
+    expect(aliasRow('differ_word')).toMatchObject({ alias_type: 'common', provenance_note: 'First note.' });
+    expect(auditByAction('differ_word', 'freestyle.trick_alias.created')).toHaveLength(1);
+  });
+
+  // Defect caught: a corrected address or ADD posted for a source already attached
+  // is dropped without a word.
+  it('says the source is already linked when the address or the asserted ADD differs', async () => {
+    const path = '/admin/freestyle/tricks/differ_host/sources';
+    const first = { sourceId: 'src_a', externalUrl: 'http://example.test/one', assertedAdds: '2' };
+    expect((await post(path, admin(), first)).status).toBe(303);
+
+    const changes: Record<string, string>[] = [{ externalUrl: 'http://example.test/two' }, { assertedAdds: '3' }];
+    for (const change of changes) {
+      const html = await pageAfter(await post(path, admin(), { ...first, ...change }));
+      expect(html, JSON.stringify(change))
+        .toMatch(/class="form-notice" role="status">This trick is already linked to &quot;Source A&quot;/);
+    }
+    expect(sourceLink('differ_host', 'src_a'))
+      .toMatchObject({ external_url: 'http://example.test/one', asserted_adds: 2 });
+
+    // The same values again are the curator's own repeat, and say nothing new.
+    const repeat = await post(path, admin(), first);
+    expect(repeat.status).toBe(303);
+    expect(flashCookieOf(repeat)).toBeUndefined();
+  });
+});
+
+describe('a refused alias edit keeps what was typed', () => {
+  // Defect caught: the refused form shows the stored checkbox, so correcting the
+  // one named field and saving again stores the opposite of what was chosen.
+  it('keeps the display box as the curator left it, checked or not', async () => {
+    insertFreestyleTrick(db, {
+      slug: 'box_host', canonical_name: 'box host', adds: '2', review_status: 'curated', is_active: 1,
+    });
+    insertFreestyleTrickAlias(db, 'box_shown', 'box_host', 'Box Shown', { alias_type: 'common', alias_display: 1 });
+    insertFreestyleTrickAlias(db, 'box_hidden', 'box_host', 'Box Hidden', { alias_type: 'historical', alias_display: 0 });
+    const box = (html: string, alias: string): string =>
+      html.split(`action="/admin/freestyle/tricks/box_host/aliases/${alias}"`)[1]!
+        .match(/<input type="checkbox" name="aliasDisplay"[^>]*>/)![0];
+
+    const unchecked = await post('/admin/freestyle/tricks/box_host/aliases/box_shown', admin(), { aliasType: 'common' });
+    expect(unchecked.status).toBe(422);
+    expect(box(unchecked.text, 'box_shown')).not.toContain('checked');
+
+    const checked = await post('/admin/freestyle/tricks/box_host/aliases/box_hidden', admin(),
+      { aliasType: 'historical', aliasDisplay: 'on' });
+    expect(checked.status).toBe(422);
+    expect(box(checked.text, 'box_hidden')).toContain('checked');
+    expect(box(checked.text, 'box_shown')).toContain('checked');
+  });
+});
+
+describe('detaching a source records everything the link held', () => {
+  // Defect caught: a detached link's notation, category, reference and notes are
+  // gone for good, because the audit row kept only its address and ADD.
+  it('keeps every stored column in the audit row', async () => {
+    insertFreestyleTrick(db, {
+      slug: 'full_link_host', canonical_name: 'full link host', adds: '2', review_status: 'curated', is_active: 1,
+    });
+    insertFreestyleTrickSourceLink(db, 'full_link_host', 'src_a', {
+      external_url: 'http://example.test/full', external_ref: 'entry 41', asserted_adds: 2,
+      asserted_notation: 'CLIP > OP IN [DEX]', asserted_category: 'compound', notes: 'Page 12.',
+    });
+    expect((await post('/admin/freestyle/tricks/full_link_host/sources/src_a/delete', admin(), {})).status).toBe(303);
+    const audits = auditByAction('full_link_host:src_a', 'freestyle.trick_source_link.deleted');
+    expect(audits).toHaveLength(1);
+    expect(audits.map((a) => JSON.parse(a.metadata_json))).toEqual([{
+      trickSlug: 'full_link_host', sourceId: 'src_a',
+      externalUrl: 'http://example.test/full', externalRef: 'entry 41', assertedAdds: 2,
+      assertedNotation: 'CLIP > OP IN [DEX]', assertedCategory: 'compound', notes: 'Page 12.',
+    }]);
+  });
+});
+
+describe('removing a trick\'s last alias', () => {
+  // Defect caught: the removed name comes straight back on the public pages, read
+  // from the list of names the original load left on the trick.
+  it('takes the name off the trick page and the dictionary', async () => {
+    insertFreestyleTrick(db, {
+      slug: 'last_alias_host', canonical_name: 'last alias host', adds: '3', trick_family: 'whirl', base_trick: 'whirl',
+      review_status: 'curated', is_active: 1, aliases_json: '["Zanzibar Flip"]',
+    });
+    insertFreestyleTrickAlias(db, 'zanzibar_flip', 'last_alias_host', 'Zanzibar Flip', { alias_type: 'common', alias_display: 1 });
+    // Its own page, and the dictionary's list of the tricks at its ADD.
+    const pages = ['/freestyle/tricks/last_alias_host', '/freestyle/tricks/3'];
+    for (const path of pages) {
+      expect((await request(createApp()).get(path)).text, `${path} before`).toContain('Zanzibar Flip');
+    }
+    expect((await post('/admin/freestyle/tricks/last_alias_host/aliases/zanzibar_flip/delete', admin(), {})).status).toBe(303);
+    for (const path of pages) {
+      const res = await request(createApp()).get(path);
+      expect(res.status, path).toBe(200);
+      expect(res.text, `${path} after`).not.toContain('Zanzibar Flip');
+    }
+  });
+});
+
+describe('names and ADD values that belong to the modifier and operator editors', () => {
+  // Defect caught: a trick row that stands for a modifier or operator outside the
+  // modifier category takes a new ADD here, out of step with the modifier registry.
+  it('refuses a change to the ADD of a row whose kind is modifier or operator', async () => {
+    for (const kind of ['modifier', 'operator'] as const) {
+      const slug = `kind_${kind}`;
+      insertFreestyleTrick(db, {
+        slug, canonical_name: `kind ${kind}`, adds: '1', trick_family: 'whirl', base_trick: 'whirl',
+        category: 'body', trick_kind: kind, review_status: 'curated', is_active: 1,
+      });
+      const body = validBody({
+        canonicalName: `kind ${kind}`, category: 'body', trickKind: kind, movementNotation: '', executionNotation: '',
+      });
+      const res = await post(`/admin/freestyle/tricks/${slug}/edit`, admin(), { ...body, adds: '2' });
+      expect(res.status, kind).toBe(422);
+      expect(trickRow(slug).adds, kind).toBe('1');
+      const kept = await post(`/admin/freestyle/tricks/${slug}/edit`, admin(), { ...body, adds: '1', pronunciation: 'kynd' });
+      expect(kept.status, kind).toBe(303);
+    }
+  });
+
+  // Defect caught: an alias takes a modifier's own address, so a link or a search
+  // for the modifier lands on one trick instead.
+  it('refuses an alias whose slug is a registered modifier or an operator', async () => {
+    insertFreestyleOperator(db, { slug: 'zz_operator' });
+    for (const text of ['Ducking', 'zz operator']) {
+      const res = await post('/admin/freestyle/tricks/alias_host/aliases', admin(), { aliasText: text, aliasType: 'common' });
+      expect(res.status, text).toBe(422);
+      expect(res.text, text).toContain('is already a modifier or operator');
+    }
+    expect(aliasRow('ducking')).toBeUndefined();
+    expect(aliasRow('zz_operator')).toBeUndefined();
   });
 });

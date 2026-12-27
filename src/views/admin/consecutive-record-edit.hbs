@@ -91,7 +91,7 @@
     </form>
 
     {{#unless content.isNew}}
-    <p><a href="{{content.deleteHref}}" class="btn btn-outline btn-sm">Delete Record</a></p>
+    <form method="POST" action="{{content.deleteHref}}" class="inline-form"><button type="submit" class="btn btn-outline btn-sm">Delete Record</button></form>
     {{/unless}}
 
     <p><a href="{{content.backHref}}" class="btn btn-outline btn-sm">Back to Consecutive-Kicks Records</a></p>

@@ -1,0 +1,21 @@
+{{! The questions put to the member on a work-queue item and the answers that
+    came back, drawn the same on an open and a closed item's page, whatever has
+    become of the member since. An erasure clears the words and keeps the rows,
+    so each piece of text is drawn only where it is still held. }}
+{{#each memberQuestions}}
+  <div class="queue-member-question">
+    <p class="card-meta">
+      Asked {{this.sentAtDisplay}}{{#if this.subject}}: <strong>{{this.subject}}</strong>{{/if}} ({{this.answerKindLabel}})
+    </p>
+    {{! The question itself. Without it an administrator reads an answer
+        without being able to see what was asked, which is unusable once more
+        than a day has passed or the colleague who asked is not the one
+        reading. }}
+    {{#if this.body}}<p class="queue-question-body">{{this.body}}</p>{{/if}}
+    {{#if this.isAnswered}}
+      <p class="card-meta">Answered {{this.answeredAtDisplay}}: <strong>{{this.outcomeLabel}}</strong></p>
+      {{#if this.note}}<p class="queue-question-body">{{this.note}}</p>{{/if}}
+    {{/if}}
+    {{#if this.closedUnanswered}}<p class="card-meta">Closed before the member answered.</p>{{/if}}
+  </div>
+{{/each}}

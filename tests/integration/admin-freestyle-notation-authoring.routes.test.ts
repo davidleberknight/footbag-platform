@@ -277,6 +277,42 @@ describe('rewriting a draft', () => {
   it('advances the row version so the record counts its own edits', async () => {
     expect(ruling(CANDIDATES[1]).version).toBe(3); // seeded at 1, two saves
   });
+
+  describe('a draft of its own', () => {
+    const OWN = 'ev-author-own';
+    const path = `/admin/freestyle/notation-backlog/${OWN}/author`;
+    beforeAll(() => {
+      insertFreestyleEvAdjudication(db, {
+        candidate_id: OWN, submitted_name: 'Own Draft', normalized_name: 'owndraft',
+        ev_state: 'parser', final_disposition: 'C', evidence_state: 'compositional-name-only',
+        blocker_id: 'D7', blocker_subtype: 'settled-modifier-on-published-terminal',
+        owner: 'james', source: 'SG', confidence: 'high',
+      });
+    });
+
+    // Defect caught: a rewritten provenance note leaves an audit row that shows no
+    // difference, so what the note said before is lost.
+    it('records the provenance note and the one it replaced', async () => {
+      await post(path, validForm({ provenanceNote: 'First note.' }));
+      await post(path, validForm({ provenanceNote: 'Second note.' }));
+      const entries = auditRows(OWN).map((r) => JSON.parse(r.metadata_json));
+      expect(entries.map((m) => [m.previousProvenanceNote, m.provenanceNote]))
+        .toEqual([[null, 'First note.'], ['First note.', 'Second note.']]);
+    });
+
+    // Defect caught: saving an untouched draft writes an audit row recording no
+    // change, restamps the author, and says a change was saved.
+    it('writes nothing when the draft is saved as it stands', async () => {
+      const before = ruling(OWN);
+      const audits = auditRows(OWN).length;
+      const res = await post(path, validForm({ provenanceNote: 'Second note.' }));
+      expect(res.status).toBe(303);
+      expect(res.headers.location).toBe(path);
+      expect(auditRows(OWN)).toHaveLength(audits);
+      expect(ruling(OWN)).toEqual(before);
+      expect(flashCookieOf(res)).toBeUndefined();
+    });
+  });
 });
 
 describe('a derivation and its convention', () => {

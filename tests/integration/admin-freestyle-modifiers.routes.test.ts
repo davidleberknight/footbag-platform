@@ -76,6 +76,17 @@ beforeAll(async () => {
   });
   insertFreestyleTrick(db, { slug: 'browse_trick', canonical_name: 'browse trick', adds: '4', base_trick: 'whirl', trick_family: 'whirl', category: 'compound' });
   insertFreestyleTrickModifierLink(db, 'browse_trick', 'browse_mod');
+  // A held-out trick the public dictionary does not show still owns its slug.
+  insertFreestyleTrick(db, { slug: 'hidden_trick', canonical_name: 'hidden trick', adds: '4', category: 'compound', review_status: 'pending', is_active: 0 });
+  // A compound that lists its base's own modifier beside the one it adds. The base
+  // (4) already counts carried_mod, so its ADD of 5 is the base plus beyond_mod.
+  insertFreestyleTrickModifier(db, { slug: 'carried_mod', modifier_name: 'carried mod', add_bonus: 1, modifier_type: 'body' });
+  insertFreestyleTrickModifier(db, { slug: 'beyond_mod', modifier_name: 'beyond mod', add_bonus: 1, modifier_type: 'body' });
+  insertFreestyleTrick(db, { slug: 'carry_base', canonical_name: 'carry base', adds: '4', base_trick: 'whirl', trick_family: 'whirl', category: 'compound' });
+  insertFreestyleTrickModifierLink(db, 'carry_base', 'carried_mod');
+  insertFreestyleTrick(db, { slug: 'carry_compound', canonical_name: 'carry compound', adds: '5', base_trick: 'carry_base', trick_family: 'whirl', category: 'compound' });
+  insertFreestyleTrickModifierLink(db, 'carry_compound', 'carried_mod', 1);
+  insertFreestyleTrickModifierLink(db, 'carry_compound', 'beyond_mod', 2);
   db.close();
   createApp = await importApp();
   adapterModule = await import('../../src/adapters/curatedAuthoringAdapter');
@@ -106,6 +117,7 @@ describe('POST /admin/freestyle/modifiers (create)', () => {
     ['an alias slug', 'taken_alias'],
     ['an existing modifier', 'edited_mod'],
     ['a fixed notation word', 'toe'],
+    ['a hidden trick\'s slug', 'hidden_trick'],
   ])('refuses %s as the slug, creating nothing', async (_label, slug) => {
     const before = modifier(slug);
     const res = await request(await app()).post('/admin/freestyle/modifiers').set('Cookie', admin())
@@ -171,6 +183,24 @@ describe('POST /admin/freestyle/modifiers/:slug/edit', () => {
     expect(res.text).toContain('name="confirm" value="1"');
     expect(modifier('edited_mod')!.add_bonus).toBe(1);
     expect(audits('edited_mod', 'freestyle.modifier.updated')).toBe(0);
+  });
+
+  // Defect caught: a trick that also lists a modifier its base already carries is
+  // summed twice, so the confirm page leaves out a trick the change does put out of
+  // step, or names one it does not.
+  it('counts a modifier the base already carries once, as the trick page does', async () => {
+    const confirm = async (slug: string, name: string) => request(await app())
+      .post(`/admin/freestyle/modifiers/${slug}/edit`).set('Cookie', admin()).type('form')
+      .send({ modifierName: name, addBonus: '2', modifierType: 'body', notes: '' });
+
+    const beyond = (await confirm('beyond_mod', 'beyond mod')).text;
+    const row = beyond.split('href="/admin/freestyle/tricks/carry_compound/edit"')[1]?.split('</tr>')[0];
+    expect(row?.match(/<td>(\d+)<\/td>/g)).toEqual(['<td>5</td>', '<td>6</td>']);
+
+    // The base moves with its own modifier; the compound's sum above it does not.
+    const carried = (await confirm('carried_mod', 'carried mod')).text;
+    expect(carried).toContain('href="/admin/freestyle/tricks/carry_base/edit"');
+    expect(carried).not.toContain('/admin/freestyle/tricks/carry_compound/edit');
   });
 
   // Defect caught: a confirmed ADD change rewrites a trick's own stored ADD, or

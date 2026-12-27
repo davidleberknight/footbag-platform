@@ -34,6 +34,16 @@
  *   - The member's surface is owner-only and slug-scoped. Ownership is part of
  *     the row lookup rather than a check afterwards, so another member's message
  *     id does not resolve at all.
+ *   - A birth-date question shows the member the date on their own account, on
+ *     that owner-only page alone: the date enters no email, audit row, log line
+ *     or flash. With no date on file there is nothing to confirm, so the page
+ *     offers only entering one, and a confirmation is refused while the
+ *     question waits.
+ *   - A confirmation carries the stored date its page showed. While the question
+ *     waits, one whose shown date is missing or is no longer the date on file is
+ *     refused, so a member never confirms a date they did not read. Any refusal
+ *     that redraws the page keeps the confirming choice chosen only while the
+ *     date shown still stands.
  *   - Human-authored text (the subject, the body, the member's note) is cleaned
  *     with the shared write-time sanitizer before validation, so markup and
  *     control characters never reach the purgeable columns; render escaping
@@ -57,8 +67,8 @@
  *     exist.
  *
  * Persistence: member_messages (read and write), work_queue_items (read, plus
- * the park release on an answer), audit_entries (append), outbox_emails (via the
- * email service).
+ * the park release on an answer), members (the birth date on file, read for its
+ * owner's page), audit_entries (append), outbox_emails (via the email service).
  *
  * Side effects: audit append (member_message.sent, member_message.answered),
  * outbox enqueue (member_question_waiting), work-queue park release on an answer.
@@ -72,6 +82,7 @@ import { emailService } from './emailService';
 import { memberService, birthMonthOptions, SelectOption } from './memberService';
 import { memberOnboardingService } from './memberOnboardingService';
 import { NotFoundError, ValidationError } from './serviceErrors';
+import { formatDateDisplay } from './dateFormat';
 import { PageViewModel } from '../types/page';
 import { BirthDateParts, assembleBirthDate, splitBirthDateParts } from '../lib/birthDate';
 import { cleanUserText, type TextShape } from '../lib/textSanitizer';
@@ -157,6 +168,11 @@ export interface MemberQuestionView {
   body: string;
   /** Pre-shaped so the template never branches on the stored enum. */
   asksBirthDate: boolean;
+  /** The member's own date of birth as they read it, on a question that asks
+   *  about it. Null when none is on file, which leaves nothing to confirm. */
+  birthDateOnFile: string | null;
+  /** The same date as stored, which the form sends back with the answer. */
+  shownBirthDate: string;
   sentAt: string;
   answerAction: string;
   /** What the member typed, echoed back on a rejected answer so they correct
@@ -174,6 +190,7 @@ export interface MemberQuestionView {
 export interface SubmittedAnswer {
   messageId: string;
   dateAnswer: string;
+  shownBirthDate: string;
   birth: BirthDateParts;
   note: string;
 }
@@ -207,6 +224,12 @@ function cleanText(val: unknown, shape: TextShape, fieldName: string): string {
 function sameBirthDate(stored: BirthDateParts, entered: BirthDateParts): boolean {
   const asEntered = splitBirthDateParts(assembleBirthDate(entered));
   return asEntered.day === stored.day && asEntered.month === stored.month && asEntered.year === stored.year;
+}
+
+/** The date of birth on the member's account, or null when there is none. */
+function storedBirthDate(memberId: string): string | null {
+  const row = account.findBirthDateById.get(memberId) as { birth_date: string | null } | undefined;
+  return row?.birth_date || null;
 }
 
 export const memberMessageService = {
@@ -243,9 +266,14 @@ export const memberMessageService = {
     const item = workQueue.findById.get(input.queueItemId) as
       | { status: string; task_type: string; entity_type: string; entity_id: string }
       | undefined;
-    const recipient = item && item.status === 'open' ? questionRecipientFor(item) : null;
+    if (!item || item.status !== 'open') {
+      throw new NotFoundError(`No open item: ${input.queueItemId}`);
+    }
+    // The item is still open, so its page must say why the question was refused
+    // rather than that the matter is closed.
+    const recipient = questionRecipientFor(item);
     if (!recipient) {
-      throw new NotFoundError(`No open item resolving to one member: ${input.queueItemId}`);
+      throw new ValidationError('Nobody on this item can be asked a question right now.');
     }
     // The page a question is read on is a member surface, and the onboarding
     // gate holds an unfinished registrant out of it. Sending anyway would put a
@@ -326,23 +354,34 @@ export const memberMessageService = {
       expected_answer_kind: string; sent_at: string;
     }>;
 
+    const storedDate = rows.some((r) => r.expected_answer_kind === 'confirm_birth_date')
+      ? storedBirthDate(member.id)
+      : null;
+    const birthDateOnFile = storedDate ? formatDateDisplay(storedDate, { style: 'long' }) : null;
+
     const submitted = opts.submitted;
     const questions: MemberQuestionView[] = rows.map((r) => {
       // Only the question the member actually answered gets their work back;
       // the others render empty, as they were.
       const own = submitted?.messageId === r.id ? submitted : null;
+      const asksBirthDate = r.expected_answer_kind === 'confirm_birth_date';
       return {
         messageId:      r.id,
         subject:        r.subject ?? '',
         body:           r.body_text ?? '',
-        asksBirthDate:  r.expected_answer_kind === 'confirm_birth_date',
+        asksBirthDate,
+        birthDateOnFile: asksBirthDate ? birthDateOnFile : null,
+        shownBirthDate: asksBirthDate ? storedDate ?? '' : '',
         sentAt:         r.sent_at,
         answerAction:   `/members/${slug}/questions/${r.id}/answer`,
         day:            own?.birth.day ?? '',
         year:           own?.birth.year ?? '',
         note:           own?.note ?? '',
-        confirmChecked: own?.dateAnswer === 'confirm',
-        correctChecked: own?.dateAnswer === 'correct',
+        // A date that has changed since the refused page was shown is one the
+        // member has not confirmed, so the choice does not come back chosen.
+        confirmChecked: own?.dateAnswer === 'confirm' && own.shownBirthDate === storedDate,
+        // With no date to confirm, entering one is the only choice, so it comes chosen.
+        correctChecked: own?.dateAnswer === 'correct' || (asksBirthDate && birthDateOnFile === null),
         monthOptions:   birthMonthOptions(own?.birth.month ?? ''),
       };
     });
@@ -377,6 +416,9 @@ export const memberMessageService = {
      *  again rather than assumed, because assuming "the date is correct" would
      *  close a fraud review with the opposite of what they meant. */
     dateAnswer: string;
+    /** The stored date the answered page showed. Absent reads as a date that
+     *  no longer stands, so a confirmation without it is refused. */
+    shownBirthDate?: string;
     birth?: BirthDateParts;
     note: unknown;
   }): { status: 'answered' | 'own_repeat'; outcome: 'acknowledged' | 'confirmed' | 'corrected' } {
@@ -414,6 +456,20 @@ export const memberMessageService = {
     let correction: BirthDateParts | null = null;
 
     if (expectedKind === 'confirm_birth_date') {
+      // With no date on file, the one answer is a date the member enters. Only
+      // while the question waits: a repeat is judged on what was answered then.
+      if (row && !(input.dateAnswer === 'correct' && hasTypedDate)) {
+        const storedDate = storedBirthDate(input.memberId);
+        if (!storedDate) {
+          throw new ValidationError('There is no date of birth on your account. Enter it below.');
+        }
+        // What is confirmed is the date the member read, never one saved since.
+        if (input.dateAnswer === 'confirm' && input.shownBirthDate !== storedDate) {
+          throw new ValidationError(
+            'The date of birth on your account has changed since this page was shown. Check it and answer again.',
+          );
+        }
+      }
       if (input.dateAnswer !== 'confirm' && input.dateAnswer !== 'correct') {
         throw new ValidationError(
           'Choose whether the date on your account is correct, or give the right one.',

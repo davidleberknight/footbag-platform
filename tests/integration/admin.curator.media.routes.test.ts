@@ -610,6 +610,31 @@ describe('admin curator media routes — sidecar-backed (URL reference)', () => 
     expect(res.text).toContain('value="12"');
   });
 
+  // Defect caught: a clip edited to end before it starts is a server error after
+  // the file on disk has already taken the refused range.
+  it('refuses an edit whose clip does not end after it starts, leaving the item and its file alone', async () => {
+    const slug = `clipe_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const { mediaId, sidecarPath } = seedSidecarRow(slug);
+    const before = fs.readFileSync(sidecarPath, 'utf-8');
+    const res = await request(createApp())
+      .post(`/admin/curator/media/${mediaId}/edit`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ caption: 'clip caption', tags: '#freestyle', sourceId: 'src_route', startSeconds: '40', endSeconds: '12', externalUrl: '' });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('The clip must end after it starts.');
+    expect(res.text).toContain('value="40"');
+    expect(res.text).toContain('value="12"');
+    expect(fs.readFileSync(sidecarPath, 'utf-8')).toBe(before);
+    const db = new BetterSqlite3(dbPath);
+    try {
+      expect(db.prepare('SELECT start_seconds, end_seconds FROM media_items WHERE id = ?').get(mediaId))
+        .toEqual({ start_seconds: null, end_seconds: null });
+    } finally {
+      db.close();
+    }
+  });
+
   it('GET edit form for a DB-direct photo does NOT show URL-reference fields', async () => {
     const caption = `GETED_DBDIRECT_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const mediaId = await uploadPhotoViaRoute(caption, []);

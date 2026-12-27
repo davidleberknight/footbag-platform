@@ -3,8 +3,8 @@ test_club_hashtag_derivation.py
 ===============================
 
 Holds the club hashtag rule both club loaders share. A club's hashtag is its
-permanent public address, so it names the country and the place, and a club that
-shares its place is told apart by its own name, never by a number.
+permanent public address, so it names the country, the city and the club's own name
+where it has one, and never tells two clubs apart by a number.
 
 The expected hashtags live in tests/fixtures/clubHashtagCases.json, which the
 app's own derivation test also reads: a club loaded here and the same club
@@ -49,17 +49,16 @@ def _club(key: str, name: str, city: str = "Paris", launch: bool = True) -> dict
             "region": "", "launch": launch}
 
 
-def test_the_city_named_club_takes_the_plain_hashtag_whatever_the_row_order():
+def test_each_club_keeps_its_own_hashtag_whatever_the_row_order():
     rows = [_club("crew", "Les Rois"), _club("city", "Paris Footbag Club")]
     for order in (rows, rows[::-1]):
         tags, unnamed = curation.assign_club_tags(order, set(), {})
-        assert tags == {"city": "#club_france_paris", "crew": "#club_france_paris_rois"} or \
-            tags == {"city": "#club_france_paris", "crew": "#club_france_paris_les_rois"}
+        assert tags == {"city": "#club_france_paris", "crew": "#club_france_paris_les_rois"}
         assert unnamed == []
 
 
 def test_a_launch_club_chooses_before_one_that_is_not_live_at_launch():
-    rows = [_club("later", "Paris Footbag Club", launch=False), _club("launch", "Les Rois")]
+    rows = [_club("later", "Paris Footbag Club", launch=False), _club("launch", "Paris Hacky Sack Club")]
     tags, unnamed = curation.assign_club_tags(rows, set(), {})
     assert tags == {"launch": "#club_france_paris"}
     assert [line.split(" ")[0] for line in unnamed] == ["later"]

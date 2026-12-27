@@ -79,6 +79,8 @@
  *   - Photo upload uses Sharp (aspect-preserving thumb, 800px-wide display, EXIF/ICC
  *     stripped); video upload uses ffmpeg curator transcode.
  *   - Magic-byte rejection for unsupported formats.
+ *   - A video link's clip must end after it starts, checked on add and on edit
+ *     before any file is written.
  *   - A shared photo, member or curated, is refused outside 1.91:1 landscape to
  *     3:4 portrait, judged on its upright dimensions and before anything is
  *     stored; avatars and video posters keep the wider 4:1 limit.
@@ -589,18 +591,13 @@ export function withPlayerCredits(tags: string[], addPlayer: string | undefined)
 // for use as both the on-disk binary name under /curated/{category}/ and
 // the media_items.source_filename DB value. Strips any path components
 // (defends against `../` traversal hidden in the upload's own filename),
-// drops the original extension, lowercases, normalizes unicode to ASCII
-// where possible, and collapses non-`[a-z0-9]` runs to single hyphens.
+// drops the original extension, and folds the rest by the one slug rule,
+// its underscores written as hyphens.
 // Falls back to `upload` if the input has no usable characters. Caller
 // reattaches the format-detected extension (e.g. .mp4, .jpg).
 export function deriveCuratorSlug(sourceFilename: string): string {
   const base = path.basename(sourceFilename ?? '').replace(/\.[^.]*$/, '');
-  const slug = base
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
+  const slug = slugifyForTag(base).replace(/_/g, '-').slice(0, 80).replace(/-+$/, '');
   return slug.length === 0 ? 'upload' : slug;
 }
 
@@ -2466,6 +2463,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       input = { ...input, tags: checkedMediaTags(input.tags) };
       const normalizedExternalUrl = await normalizeExternalUrlOrThrow(input.externalUrl);
       assertKnownSourceId(input.sourceId);
+      assertClipOrder(input.startSeconds, input.endSeconds);
 
       if (!isVideoLinkPlatform(input.videoPlatform)) {
         throw new ValidationError('Choose YouTube, Vimeo, TikTok or Instagram for the video platform.');
@@ -2664,6 +2662,12 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       if (!row) {
         throw new NotFoundError(`Curator media not found: ${input.mediaId}`);
       }
+      // The pair the row would end up with, an untouched bound read from the row,
+      // judged before any file is written.
+      assertClipOrder(
+        input.startSeconds !== undefined ? input.startSeconds : (row.start_seconds ?? null),
+        input.endSeconds !== undefined ? input.endSeconds : (row.end_seconds ?? null),
+      );
 
       const now = new Date().toISOString();
       const isUrlReference = isVideoLinkPlatform(row.video_platform);
@@ -5484,6 +5488,20 @@ export async function createPlannedCuratorGallery(
   }
 }
 
+const CLIP_ORDER_REFUSAL = 'The clip must end after it starts. Enter an end later than the start.';
+
+/** Whether a clip with both bounds given ends at or before its start, which the
+ *  stored row refuses. */
+function clipEndsTooSoon(start: number | null, end: number | null): boolean {
+  return start !== null && end !== null && end <= start;
+}
+
+function assertClipOrder(start: number | null, end: number | null): void {
+  if (clipEndsTooSoon(start, end)) {
+    throw new ValidationError(CLIP_ORDER_REFUSAL, { fieldErrors: { endSeconds: CLIP_ORDER_REFUSAL } });
+  }
+}
+
 /** A whole number of seconds typed into a clip field; null when left empty. */
 function clipSeconds(raw: string): number | null | 'invalid' {
   const t = raw.trim();
@@ -5548,6 +5566,7 @@ export async function shareCuratorMedia(
     const start = clipSeconds(input.startSeconds);
     const end = clipSeconds(input.endSeconds);
     if (start === 'invalid' || end === 'invalid') return refuse('A clip starts and ends at a whole number of seconds.', 'startSeconds');
+    if (clipEndsTooSoon(start, end)) return refuse(CLIP_ORDER_REFUSAL, 'endSeconds');
     startSeconds = start;
     endSeconds = end;
   }

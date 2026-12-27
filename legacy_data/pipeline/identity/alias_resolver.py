@@ -14,8 +14,9 @@ producing duplicate person rows. All identity-resolution paths must use this
 module so normalization and resolution rules are consistent.
 
 Invariant: no new person_id should be assigned for a display_name whose
-normalized form matches any alias in overrides/person_aliases.csv that
-points to (or via its person_canon resolves to) an existing canonical person.
+normalized form matches any alias in overrides/person_aliases.csv that is not
+marked rejected and points to (or via its person_canon resolves to) an existing
+canonical person.
 
 Public API:
     normalize_name(name)                  → str
@@ -98,7 +99,7 @@ class AliasResolver:
     Resolution rules (apply in order):
 
       (a) Build a "canonical index": normalized canonical_name → person_id.
-      (b) For each alias row:
+      (b) For each alias row whose status is not "rejected":
            - If person_canon normalizes to an entry in the canonical index,
              use that person_id as the alias target. This catches self-pointing
              aliases whose target person_id is the duplicate row itself — the
@@ -122,6 +123,7 @@ class AliasResolver:
     _loaded: int = field(init=False, default=0)
     _skipped_self_pointing: int = field(init=False, default=0)
     _skipped_stale_target: int = field(init=False, default=0)
+    _skipped_rejected: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
         # Build canonical index: normalized name → pid, and pid → display name
@@ -145,6 +147,11 @@ class AliasResolver:
                 target_pid = (row.get("person_id") or "").strip()
                 canon_raw = (row.get("person_canon") or "").strip()
                 if not alias_raw:
+                    continue
+                # A rejected row is a ruling that the two names are different
+                # people, so it must never link them.
+                if (row.get("status") or "").strip().lower() == "rejected":
+                    self._skipped_rejected += 1
                     continue
 
                 alias_norm = normalize_name(alias_raw)
@@ -215,6 +222,7 @@ class AliasResolver:
             "aliases_loaded": self._loaded,
             "aliases_skipped_stale_target": self._skipped_stale_target,
             "aliases_skipped_conflict": self._skipped_self_pointing,
+            "aliases_skipped_rejected": self._skipped_rejected,
             "canonical_persons": len(self._pid_to_name),
         }
 

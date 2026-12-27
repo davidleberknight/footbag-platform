@@ -2,20 +2,25 @@
  * Unit tests for the club-creation hashtag suggestion at
  * src/public/js/club-create.js.
  *
- * When the member leaves the city field, the script fills the hashtag field
- * from the city. The server saves whatever the field holds, so the suggestion
- * must follow the server's own tag slug rule: a suggestion that differs from it
- * becomes the club's permanent hashtag and address.
+ * The script fills the hashtag field from the club's city and name. The server
+ * saves whatever the field holds, so the suggestion must follow the server's own
+ * rule: a suggestion that differs from it becomes the club's permanent hashtag
+ * and address.
  */
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { slugifyForTag } from '../../src/services/slugify';
+import { CLUB_FILLER_WORDS } from '../../src/services/clubTag';
 
 const SCRIPT_SRC = fs.readFileSync(
   path.resolve(__dirname, '../../src/public/js/club-create.js'),
   'utf8',
+);
+const FIELD_SRC = fs.readFileSync(path.resolve(__dirname, '../../src/public/js/hashtag-field.js'), 'utf8');
+const CASES: Array<{ why: string; name: string; country: string; city: string; taken: string[]; tag: string | null }> = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '../fixtures/clubHashtagCases.json'), 'utf8'),
 );
 // The page loads the shared folding script and its table before club-create.js.
 const FOLD_SRC = fs.readFileSync(path.resolve(__dirname, '../../src/public/js/fold-token.js'), 'utf8');
@@ -27,10 +32,12 @@ function mountForm(slugValue = '', extraHtml = '', cityValue = ''): { city: HTML
   document.body.innerHTML = `
     ${extraHtml}
     <input id="city" type="text" value="${cityValue}">
-    <input id="slug" type="text" value="${slugValue}">`;
+    <input id="slug" type="text" value="${slugValue}" data-hashtag-kind="club" data-hashtag-country-from="country" data-club-filler-words="${CLUB_FILLER_WORDS}">`;
   // eslint-disable-next-line no-new-func
   new Function(FOLD_SRC)();
   (window as unknown as { footbagFold: { useTable(m: Record<string, string>): void } }).footbagFold.useTable(TABLE.map);
+  // eslint-disable-next-line no-new-func
+  new Function(FIELD_SRC)();
   // eslint-disable-next-line no-new-func
   new Function(SCRIPT_SRC)();
   return {
@@ -75,7 +82,7 @@ describe('club-create.js hashtag suggestion', () => {
     country.value = 'Brazil';
     country.dispatchEvent(new Event('change'));
     expect(slug.readOnly).toBe(false);
-    expect(slug.value).toBe('sao_paulo');
+    expect(slug.value).toBe('sao_paulo_paulista');
 
     const shownBack = mountForm('kept_tag');
     expect(shownBack.slug.readOnly).toBe(false);
@@ -92,6 +99,32 @@ describe('club-create.js hashtag suggestion', () => {
     const typed = mountForm('zurich_kickers', '', 'Zürich');
     leaveCity(typed.city, 'Basel');
     expect(typed.slug.value).toBe('zurich_kickers');
+  });
+
+  // Defect caught: letters with no a to z form are dropped from the default, so
+  // the club's permanent hashtag is offered from part of the city's name.
+  it('suggests nothing from a city holding letters with no a to z form', () => {
+    const partly = mountForm();
+    leaveCity(partly.city, 'Osaka 大阪');
+    expect(partly.slug.value).toBe('');
+    // The field is open, so the member can type one.
+    expect(partly.slug.readOnly).toBe(false);
+  });
+
+  // Defect caught: the form suggests one hashtag and the site's rule makes another,
+  // so a club created here is named differently from one carried over.
+  it('suggests the shared cases\' hand-written hashtag, country, city and own name', () => {
+    const tokens: Record<string, string> = { 'United States': 'usa' };
+    const cases = CASES.filter((c) => c.city !== '' && c.taken.length === 0);
+    expect(cases.length).toBeGreaterThan(5);
+    for (const c of cases) {
+      const token = tokens[c.country] ?? c.country.toLowerCase();
+      const { city, slug } = mountForm('', `<input id="name" value="${c.name}">
+        <select id="country"><option value="${c.country}" data-hashtag-token="${token}">${c.country}</option></select>`);
+      (document.getElementById('country') as HTMLSelectElement).value = c.country;
+      leaveCity(city, c.city);
+      expect(`#club_${token}_${slug.value}`, c.why).toBe(c.tag);
+    }
   });
 
   it('leaves a hashtag the member typed alone', () => {

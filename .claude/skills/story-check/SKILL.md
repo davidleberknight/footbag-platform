@@ -41,8 +41,8 @@ found and the next saving to try.
 
 **Small sessions, and agents for the work.** A topic takes three sessions:
 text check and answers; hunt, walk and their answers; new tests. Each starts
-fresh from `C/next.md` and ends by updating it, then by the "Ending a session"
-paragraph of `footbag_private_repo/issue_review.md`. The main session
+fresh from `C/next.md` and the "Starting a session" paragraph, and ends by updating
+`C/next.md`, then by the "Ending a session" paragraph, both of `footbag_private_repo/issue_review.md`. The main session
 assigns, judges and talks to the maintainer, from an agent's report and the
 lines it cites, never by reading the whole file it wrote. Agents read code, drive pages, write fixes and run tests, and return a short
 result; those that touch the same file work in turn. If the session is
@@ -93,7 +93,8 @@ npx tsx scripts/bug-hunt-inventory.ts --cost
 
 Record each stage when it ends: `check`, `answers` (add
 `--rulings C/rulings.json`), `hunt` (add `--from C/trace.json`), `walk`,
-`tests` (add `--findings C/findings.json`, refused while one is open). Record
+`tests` (add `--findings C/findings.json`, refused while one is open; where the
+folder is gone, make that file with an empty list). Record
 `answers` again, with `--rulings`, as soon as a later ruling is given: until
 then no hunter has it, and a story it rewords is rechecked.
 
@@ -172,8 +173,9 @@ of `footbag_private_repo/issue_review.md`.
    - A background job's Operation lines (when it runs, what follows a missed
      run, its alarms, how long its records are kept) are criteria: Opus sets
      them beside the job registry and the alarms in `terraform/`.
-   - Before recording `walk`, settle each criterion the walk did not reach:
-     name the code or test that carries it out, or write it as a finding.
+   - Before recording `walk`, see that every hunt and walk finding is in
+     `C/findings.json` with its outcome, and settle each criterion the walk did
+     not reach: name the code or test that carries it out, or write it as a finding.
    - A page several stories share is recorded once. After a fix, walk only
      what it changed.
 5. **New tests.** By `write-tests`: brand new tests of the stories' flow and

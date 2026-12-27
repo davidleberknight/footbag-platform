@@ -15,7 +15,12 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertFreestyleTrickModifier, insertFreestyleGlossaryTerm } from '../fixtures/factories';
+import {
+  insertFreestyleTrick,
+  insertFreestyleTrickModifier,
+  insertFreestyleTrickModifierLink,
+  insertFreestyleGlossaryTerm,
+} from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3094');
 
@@ -32,6 +37,12 @@ beforeAll(async () => {
   insertFreestyleGlossaryTerm(db, { slug: 'quux-dex', term: 'Quux-Dex' });
   // No glossary entry: the slug is title-cased.
   insertFreestyleTrickModifier(db, { slug: 'plainmod' });
+  // A registry name the slug cannot spell, on a trick that uses it beside one
+  // whose registry name is only the slug's own spelling.
+  insertFreestyleTrickModifier(db, { slug: 'blurmod', modifier_name: 'high-stepping blur' });
+  insertFreestyleTrick(db, { slug: 'factmove', canonical_name: 'factmove', adds: '4', trick_family: 'factbase', base_trick: 'factbase' });
+  insertFreestyleTrickModifierLink(db, 'factmove', 'blurmod', 1);
+  insertFreestyleTrickModifierLink(db, 'factmove', 'plainmod', 2);
   db.close();
   createApp = await importApp();
 });
@@ -69,5 +80,16 @@ describe('a modifier page names its operator from the glossary when no feel card
     const res = await page('/freestyle/modifier/plainmod');
     expect(res.status).toBe(200);
     expect(headingAndTitle(res.text).h1).toBe('Plainmod');
+  });
+});
+
+describe('the facts on a trick page name each modifier as the registry does', () => {
+  // Defect caught: an administrator renames a modifier and every trick page goes on
+  // showing the title-cased slug ("Blurmod").
+  it('shows the registry name, and the title-cased slug where the registry only repeats it', async () => {
+    const res = await page('/freestyle/tricks/factmove');
+    expect(res.status).toBe(200);
+    expect(res.text).toMatch(/class="structural-fact"><a href="\/freestyle\/modifier\/blurmod">High-Stepping Blur<\/a>/);
+    expect(res.text).toMatch(/class="structural-fact"><a href="\/freestyle\/modifier\/plainmod">Plainmod<\/a>/);
   });
 });

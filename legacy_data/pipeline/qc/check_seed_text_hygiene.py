@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-QC: committed seed CSVs carry readable text, not encoding damage.
+QC: committed seed, event and contest CSVs carry readable text, not encoding damage.
 
 A seed CSV is an input the production load consumes, so damage that reaches one
 reaches members. This check reads the committed seed files directly and fails on
@@ -8,7 +8,7 @@ text that is provably mangled rather than merely unusual.
 
 ## What counts as damage
 
-Three signatures, each decidable without guessing at intent:
+Six signatures, each decidable without guessing at intent:
 
 1. Double encoding. UTF-8 bytes that were read through a single-byte codepage and
    then stored produce text that can be encoded back to single bytes and decoded
@@ -40,14 +40,23 @@ Three signatures, each decidable without guessing at intent:
    inequality can carry them too. A whitelisted element name inside a tag is
    decidable in the way the three signatures above are.
 
+5. Central European text read as Western. Polish, Czech and Slovak text stored in
+   Latin-2 and read as Latin-1 turns some letters into signs: "Rafał" reads
+   "Rafa³" and "Dżem" reads "D¿em". The tell is one of those signs touching a
+   letter. A letter that turns into another letter ("Staroń" into "Staroñ")
+   cannot be told from correct text and is not caught here.
+
+6. Control characters. A dash stored through a Windows codepage can survive as an
+   invisible control character, which no correct value holds.
+
 Deliberately NOT flagged: ordinary non-ASCII text. Accented, Cyrillic, and CJK
 values are correct data and the point of the check is to protect them. Signature 3
 is written to leave them alone — a genuinely accented Latin name keeps its ASCII
 letters, and real Cyrillic is outside the Latin-1 supplement entirely.
 
-Existing mojibake detectors elsewhere in the pipeline match a different corruption
-class (single-byte codepage artifacts in person names) and would not catch either
-signature above, which is why this is its own check rather than a reuse.
+Existing mojibake detectors elsewhere in the pipeline read person names only, where
+any of the signs in signature 5 is damage. Club text uses those signs correctly
+("20 m³", "¿Quieres jugar?"), which is why this is its own check rather than a reuse.
 
 ## Exit codes
 
@@ -68,8 +77,9 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 LEGACY_ROOT = SCRIPT_DIR.parents[1]
 
-# Seed files scanned, with the column that identifies a row in the failure
-# report. Every committed seed carrying text a person typed is listed here.
+# Files scanned, with the column that identifies a row in the failure report.
+# Every committed seed carrying text a person typed is listed here, with the
+# event and contest names.
 # The club-member seed carries display names and aliases typed into the legacy
 # database, which is where encoding damage concentrates. The URL-verdicts seed
 # is deliberately left out: it holds URLs, timestamps and machine-written
@@ -77,7 +87,16 @@ LEGACY_ROOT = SCRIPT_DIR.parents[1]
 SCANNED_SEEDS: tuple[tuple[str, str], ...] = (
     ("seed/clubs.csv", "legacy_club_key"),
     ("seed/club_members.csv", "legacy_club_key"),
+    ("event_results/canonical_input/events.csv", "event_key"),
+    ("event_results/canonical_input/event_disciplines.csv", "event_key"),
 )
+
+# The Latin-1 signs that stand for letters in Latin-2, where they touch a letter.
+# One that ends a word needs two letters before it, so "20 m³" passes.
+_LATIN2_SIGN_RE = re.compile(r"[¦±³¶¹¼¾](?=[^\W\d_])|(?<=[^\W\d_]{2})[¦±³¶¹¼¾]|(?<=[^\W\d_])¿")
+# A word opening with the sign for "ż" could be Spanish, unless no question closes.
+_LATIN2_OPENING_RE = re.compile(r"¿(?=[^\W\d_])[^?]*\Z")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
 _NUMERIC_ENTITY_RE = re.compile(r"&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});")
 
@@ -155,6 +174,22 @@ def scan_seed(path: Path, key_field: str) -> list[dict[str, str]]:
                                   "the reader as literal markup",
                     })
                     continue
+                control = _CONTROL_RE.search(value)
+                if control:
+                    findings.append({
+                        "key": row_key, "field": field, "kind": "control character",
+                        "value": value,
+                        "detail": f"contains the invisible character {control.group(0)!r}",
+                    })
+                    continue
+                if _LATIN2_SIGN_RE.search(value) or _LATIN2_OPENING_RE.search(value):
+                    findings.append({
+                        "key": row_key, "field": field, "kind": "central european misread",
+                        "value": value,
+                        "detail": "a sign stands where a letter belongs: Polish, Czech or "
+                                  "Slovak text (Latin-2) was read as Western (Latin-1)",
+                    })
+                    continue
                 if looks_like_codepage_mismatch(value):
                     findings.append({
                         "key": row_key, "field": field, "kind": "codepage mismatch",
@@ -175,8 +210,9 @@ def main() -> int:
     args = parser.parse_args()
 
     print("=== seed text hygiene ===")
-    print("Invariant: a committed seed value is readable text, never double-encoded,")
-    print("never a literal HTML numeric character reference, and never HTML markup.")
+    print("Invariant: a committed value is readable text, never double-encoded or read")
+    print("through the wrong codepage, and never a literal HTML numeric character")
+    print("reference, HTML markup or a control character.")
 
     total_findings: list[tuple[str, dict[str, str]]] = []
     scanned = 0
@@ -206,9 +242,8 @@ def main() -> int:
     for rel, f in total_findings:
         print(f"  {rel}  {f['key']}  {f['field']}  [{f['kind']}]  {f['value']!r}  {f['detail']}")
     print()
-    print("The club seed (seed/clubs.csv) and the club-member seed")
-    print("(seed/club_members.csv) are committed and edited by hand: correct the")
-    print("named rows there, then rebuild.")
+    print("Each file named above is committed and edited by hand: correct the named")
+    print("rows there, then rebuild with ./run_pipeline.sh csv_only.")
     return 1
 
 

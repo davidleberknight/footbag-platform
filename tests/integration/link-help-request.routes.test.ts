@@ -856,6 +856,22 @@ describe('admin review', () => {
     const res = await itemPageOf(memberId).set('Cookie', adminCookie());
     expect(res.text).toContain('has not attempted a claim');
   });
+
+  // Defect caught: an administrator comparing a member with an old account sees
+  // that account's birth date but not the member's, unless a claim had failed.
+  it('shows the member own birth date with no claim attempted, and nothing where none is on file', async () => {
+    const memberId = seedRequester();
+    db.prepare('UPDATE members SET birth_date = ? WHERE id = ?').run('1983-06-01', memberId);
+    await askAdminToLink(memberId, 'Nothing tried yet.');
+    const shown = await itemPageOf(memberId).set('Cookie', adminCookie());
+    expect(shown.text).toContain('has not attempted a claim');
+    expect(shown.text.match(/Date of birth on this account: <strong>1983-06-01<\/strong>/g)).toHaveLength(1);
+
+    db.prepare('UPDATE members SET birth_date = NULL WHERE id = ?').run(memberId);
+    const blank = await itemPageOf(memberId).set('Cookie', adminCookie());
+    expect(blank.text).toContain('has not attempted a claim');
+    expect(blank.text).not.toContain('Date of birth on this account');
+  });
 });
 
 /**

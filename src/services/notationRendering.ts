@@ -115,55 +115,58 @@ const ROLE_LABELS: Record<NotationRole, string> = {
 // OP, IN, OUT, TOE) carry layer-disambiguated wording so the same token reads
 // distinctly across the semantic and operational layers. Keyed UPPERCASE for
 // case-insensitive lookup; bracket-form body-component flags handled
-// separately below.
+// separately below. An operator's or base trick's label holds its wording and an
+// optional closing note in parentheses, never its ADD: an administrator can change
+// an ADD, so the figure is read from the dictionary as the label is drawn.
+// Barraging is never scored in its own right, so it names what is.
 const WORD_TOKEN_LABELS: Record<string, string> = {
   // ── Base trick families (core_family) ─────────────────────────────────
-  WHIRL:     'Whirl, base trick family (3 ADD)',
-  MIRAGE:    'Mirage, base trick family (2 ADD)',
-  OSIS:      'Osis, base trick family (3 ADD)',
-  TORQUE:    'Torque, base trick family (4 ADD; quantum osis)',
-  BUTTERFLY: 'Butterfly, base trick family (3 ADD)',
-  EGGBEATER: 'Eggbeater, base trick family (3 ADD; atomic legover)',
-  LEGOVER:   'Legover, base trick family (2 ADD)',
-  PICKUP:    'Pickup, base trick family (2 ADD)',
-  BLENDER:   'Blender, base trick family (4 ADD; whirling osis)',
-  DRIFTER:   'Drifter, base trick family (3 ADD)',
-  BARFLY:    'Barfly, base trick family (4 ADD)',
-  SWIRL:     'Swirl, base trick family (3 ADD)',
+  WHIRL:     'Whirl, base trick family',
+  MIRAGE:    'Mirage, base trick family',
+  OSIS:      'Osis, base trick family',
+  TORQUE:    'Torque, base trick family (quantum osis)',
+  BUTTERFLY: 'Butterfly, base trick family',
+  EGGBEATER: 'Eggbeater, base trick family (atomic legover)',
+  LEGOVER:   'Legover, base trick family',
+  PICKUP:    'Pickup, base trick family',
+  BLENDER:   'Blender, base trick family (whirling osis)',
+  DRIFTER:   'Drifter, base trick family',
+  BARFLY:    'Barfly, base trick family',
+  SWIRL:     'Swirl, base trick family',
 
   // ── Body modifiers (modifier) ─────────────────────────────────────────
-  PARADOX:   'Paradox, dex relationship (+1 ADD)',
-  SYMPOSIUM: 'Symposium, body modifier (+1 ADD)',
-  DUCKING:   'Ducking, body modifier (+1 ADD)',
-  STEPPING:  'Stepping, set modifier (+1 ADD)',
-  TAPPING:   'Tapping, body modifier (+1 ADD; distinct from Stepping)',
-  DIVING:    'Diving, body modifier (+1 ADD)',
+  PARADOX:   'Paradox, dex relationship',
+  SYMPOSIUM: 'Symposium, body modifier',
+  DUCKING:   'Ducking, body modifier',
+  STEPPING:  'Stepping, set modifier',
+  TAPPING:   'Tapping, body modifier (distinct from Stepping)',
+  DIVING:    'Diving, body modifier',
   BARRAGING: 'Barraging, a historical naming pattern for Furious-set structures, not a separately scored operator; where a trick is ruled Furious, ADD decomposition uses Furious (+2)',
-  WEAVING:   'Weaving, ducking launch set (+1 ADD, carried by the duck its launch incorporates)',
-  MIRAGING:  'Miraging, historical mirage-family nickname (+1 ADD; not a canonical set)',
-  BACKSIDE:  'Backside, body modifier (+1 ADD; Symposium-equivalent)',
-  TERRAGING: 'Terraging, body modifier (+3 ADD)',
-  XDEX:      'X-Dex, conditional +1 ADD; scored only where the notation carries [XDEX]',
+  WEAVING:   'Weaving, ducking launch set (carried by the duck its launch incorporates)',
+  MIRAGING:  'Miraging, historical mirage-family nickname (not a canonical set)',
+  BACKSIDE:  'Backside, body modifier (Symposium-equivalent)',
+  TERRAGING: 'Terraging, body modifier',
+  XDEX:      'X-Dex (scored only where the notation carries [XDEX])',
 
   // ── Rotation modifiers (rotation) ─────────────────────────────────────
-  SPINNING:   'Spinning, rotation modifier (+1 ADD)',
-  WHIRLING:   'Whirling, rotation modifier (+1 ADD; underlies Blender)',
-  SWIRLING:   'Swirling, whirl-and-swirl launch set (+1 ADD)',
-  BLAZING:    'Blazing, whirl-chassis launch set (+1 ADD; an uptime whirl the following trick is performed off of)',
+  SPINNING:   'Spinning, rotation modifier',
+  WHIRLING:   'Whirling, rotation modifier (underlies Blender)',
+  SWIRLING:   'Swirling, whirl-and-swirl launch set',
+  BLAZING:    'Blazing, whirl-chassis launch set (an uptime whirl the following trick is performed off of)',
   INSPINNING: 'Inspinning, rotation modifier (distinct from Spinning)',
-  GYRO:       'Gyro, rotation modifier (+1 ADD; underlies Mobius)',
+  GYRO:       'Gyro, rotation modifier (underlies Mobius)',
 
   // ── Set modifiers (set) ───────────────────────────────────────────────
-  BLURRY:   'Blurry, set modifier (+1 ADD)',
-  ATOMIC:   'Atomic, set modifier (+1)',
-  NUCLEAR:  'Nuclear, set modifier (+2 ADD; Paradox + Illusion)',
-  QUANTUM:  'Quantum, set modifier (+1 ADD)',
-  PIXIE:    'Pixie, set modifier (+1 ADD)',
-  FAIRY:    'Fairy, set modifier (+1 ADD)',
-  FURIOUS:  'Furious, set modifier (+2; two-dex set)',
-  POGO:     'Pogo, set modifier (0 ADD; non-scoring)',
-  SHOOTING: 'Shooting, set modifier (+3 ADD)',
-  ROOTED:   'Rooted, set modifier (0 ADD; held position)',
+  BLURRY:   'Blurry, set modifier',
+  ATOMIC:   'Atomic, set modifier',
+  NUCLEAR:  'Nuclear, set modifier (Paradox + Illusion)',
+  QUANTUM:  'Quantum, set modifier',
+  PIXIE:    'Pixie, set modifier',
+  FAIRY:    'Fairy, set modifier',
+  FURIOUS:  'Furious, set modifier (two-dex set)',
+  POGO:     'Pogo, set modifier',
+  SHOOTING: 'Shooting, set modifier',
+  ROOTED:   'Rooted, set modifier (held position)',
 
   // ── Delay surfaces ────────────────────────────────────────────────────
   CLIPPER: 'Clipper, delay surface (foundational stall)',
@@ -284,6 +287,31 @@ function classifyToken(
   return { role: 'unresolved', resolvedName: null };
 }
 
+// The ADD the dictionary holds for a token: what an operator adds, or what a base
+// trick is worth. Null when it holds none, so no unrecorded figure is printed.
+function addFigure(
+  word: string,
+  role: NotationRole,
+  resolvedName: string | null,
+  ctx: NotationLookupContext,
+): string | null {
+  if (role === 'core_family') {
+    const adds = ctx.bySlug.get(resolvedName ?? '')?.adds;
+    return adds && Number.isFinite(Number(adds)) ? `${adds} ADD` : null;
+  }
+  if (role !== 'set' && role !== 'modifier' && role !== 'rotation') return null;
+  const bonus = ctx.modifierBySlug.get(word.toLowerCase())?.add_bonus;
+  if (bonus === undefined || word === 'BARRAGING') return null;
+  return bonus === 0 ? '0 ADD' : `+${bonus} ADD`;
+}
+
+/** The label with the figure in its closing parentheses, ahead of any note. */
+function withAddFigure(label: string, figure: string | null): string {
+  if (figure === null) return label;
+  const noted = /^(.*) \((.*)\)$/.exec(label);
+  return noted ? `${noted[1]} (${figure}; ${noted[2]})` : `${label} (${figure})`;
+}
+
 // ── Public shape function ────────────────────────────────────────────────
 
 /**
@@ -309,7 +337,7 @@ export function shapeNotationDisplay(
   const tokens: NotationToken[] = rawTokens.map(text => {
     const { role, resolvedName } = classifyToken(text, ctx);
     // Per-token label preference order:
-    //   1. WORD_TOKEN_LABELS[UPPER(text)],per-token specific override
+    //   1. WORD_TOKEN_LABELS[UPPER(text)],per-token override plus its stored ADD
     //   2. BODY_COMPONENT_LABELS[text]   ,bracketed body-component flags
     //   3. ROLE_LABELS[role] + resolved  ,core_family with slug suffix
     //   4. ROLE_LABELS[role]             ,generic role fallback
@@ -320,7 +348,9 @@ export function shapeNotationDisplay(
     const fallback = role === 'core_family' && resolvedName
       ? `${baseLabel}: ${resolvedName}`
       : baseLabel;
-    const label = wordLabel ?? bracketLabel ?? fallback;
+    const label = wordLabel !== undefined
+      ? withAddFigure(wordLabel, addFigure(upper, role, resolvedName, ctx))
+      : bracketLabel ?? fallback;
     return { text, role, cssRole: role.replace(/_/g, '-'), label };
   });
 

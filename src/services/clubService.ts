@@ -62,10 +62,15 @@
  *     good: an administrator's move gives the club a new tag row and leaves the
  *     old one in place, so no later club can take the old hashtag.
  *   - Every club hashtag opens with the club's country token, on every path that
- *     makes one: `#club_{country}_{city}` by default, and a creator or an
+ *     makes one: country, city, then the club's own name where it has one
+ *     (`defaultClubSlug`), and a creator or an
  *     administrator varies only the part after the country. No path adds a number
  *     to tell two clubs apart; promotion refuses a candidate nothing distinguishes.
- *   - The slug, typed or made from the city, folds by the one rule (`slugifyForTag`).
+ *   - The slug, typed or made by default, folds by the one rule (`slugifyForTag`).
+ *     A city holding letters with no a to z form gives no default, so the creator
+ *     types a hashtag. A country page groups its regions, and names their anchors,
+ *     by the same rule; a region in another script keeps its own spelling and takes
+ *     a numbered anchor.
  *     A typed slug first loses a pasted `#club_` and country
  *     (`stripStandardPrefix`), so the prefix is never stored twice. A typed slug that the strip or the fold
  *     changes creates nothing: `createClub` answers `slug_folded` so the creator
@@ -140,7 +145,7 @@
  *     claim and is never revived.
  *   - Co-leader contact exposure (`showContact` on `ClubLeader`) is role-based
  *     and member-scoped: current co-leaders' emails render to authenticated
- *     viewers only; provisional bootstrap entries never expose contact. On the
+ *     viewers only. On the
  *     club detail page, leader identities are member-visible too: the
  *     view-model carries an empty leaders list for anonymous viewers.
  *   - When showContact is false the contact email is absent from the rendered HTML in
@@ -155,23 +160,16 @@
  *     onboarding wizard (membershipPrompt).
  *   - showContact fails closed for unknown or newly-introduced leader statuses: a new status maps
  *     to false unless its mapping explicitly chooses true with documented justification.
- *   - Bootstrap leader rendering (`club_bootstrap_leaders`) is read-only at the
- *     rendering path: it surfaces identity (display name, role, status), not
- *     authority. A provisional row confers nothing. A confirmed claim, made when
- *     the claiming member completes onboarding, makes them a live co-leader in
- *     `club_leaders`, with the edit permissions and contact exposure every
- *     co-leader holds, unless the club is at its five-co-leader cap or they
- *     already co-lead three clubs. Claim, reassignment, and contact-exposure
- *     transitions are owned by explicit governance flows that mutate
- *     `club_bootstrap_leaders` or `club_leaders` separately from the
- *     public-page read path.
- *   - Clubs outside the pre_populate bootstrap cohort carry no
- *     `club_bootstrap_leaders` rows; there the public page surfaces
- *     affiliation-inferred leaders (`legacy_person_club_affiliations` rows
- *     tagged leader / co-leader / contact) as provisional leaders, labeled and
- *     never contact-exposed, deduplicated by person id against bootstrap rows
- *     and dropped once a real member claims. This is the permanent leadership
- *     source for those clubs; the legacy dump and mirror are the only such data.
+ *   - Only a member who co-leads the club here is shown or counted as its leader.
+ *     Nobody from the old records is, whatever role those records give them: a
+ *     `club_bootstrap_leaders` row only decides who is asked at sign-up whether
+ *     they lead the club. A confirmed claim, made when the claiming member
+ *     completes onboarding, makes them a live co-leader in `club_leaders`, with
+ *     the edit permissions and contact exposure every co-leader holds, unless the
+ *     club is at its five-co-leader cap or they already co-lead three clubs.
+ *   - An active club carried over from the old site says that nobody has signed
+ *     on, on its page and its country card, until its first member joins. Past
+ *     memberships count, so the note never returns.
  *   - A member holding any current club affiliation holds exactly one primary.
  *     Every path that creates an affiliation makes it primary when the member
  *     held none, and leaving the primary promotes the earliest-joined survivor
@@ -179,13 +177,15 @@
  *     held affiliation is primary changes only through the member's explicit swap,
  *     which clears the outgoing designation before setting the incoming one
  *     because the one-primary index is enforced row by row.
- *   - The club roster and every member count read both memberships a club can
- *     have: the imported affiliations and the members who joined here. A person
- *     holding one of each is listed and counted once, as their live member
- *     identity. Leaving retires the imported row alongside the live one, so the
- *     roster reflects the member's own action rather than the import alone. The
- *     country page counts live co-leaders as leaders for the same reason: a
- *     club created here has no bootstrap row and is not leaderless.
+ *   - The club roster reads both memberships a club can have: the imported
+ *     affiliations and the members who joined here. A person holding one of
+ *     each is listed once, as their live member identity. Every other imported
+ *     name, contacts and leaders included, is marked unconfirmed. Every member count,
+ *     on a club card and on the world map, covers only living members who
+ *     joined here, each once per club and once per country, and a country counts
+ *     only the clubs its directory lists; a club or a country with none shows
+ *     no number. Leaving retires the imported row alongside the live one, so the
+ *     roster reflects the member's own action rather than the import alone.
  *   - Cover photo: the creator, and later any current co-leader from the club
  *     page, may upload a cover photo; a member who does not co-lead the club is
  *     refused as not-found. It goes through the Share Media photo path and its
@@ -295,9 +295,9 @@ import {
 } from './countryUtils';
 import { COUNTRY_CHOICE_MESSAGE, capitalizeLowercaseCity } from './memberLocationRules';
 import { descriptionMentionsIndividuals } from '../lib/clubDescriptionPrivacy';
-import { slugifyForTag } from './slugify';
+import { hasUnconvertibleLetters, slugifyForTag } from './slugify';
 import { checkTypedSlug, stripStandardPrefix } from './typedTokenRules';
-import { deriveClubTag, stableClubId } from './clubTag';
+import { CLUB_FILLER_WORDS, defaultClubSlug, deriveClubTag, stableClubId } from './clubTag';
 import {
   IndistinctClubError, PossibleDuplicateError, findPossibleDuplicates, sameClubIdentity, type PossibleDuplicate,
 } from './clubDuplicates';
@@ -324,24 +324,24 @@ function slugifyCountry(country: string): string {
   return countrySlug(country);
 }
 
-function slugifyRegion(region: string): string {
-  return region.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-}
-
 // Legacy club regions are free text, so one physical region arrives spelled
 // several ways: an extra internal space, a hyphen where a space belongs, an
 // accented or a plain vowel. Grouping on the raw string splits one region into
 // several sections, and two spellings that slug identically collide onto the
 // same anchor id, which sends a region link to the wrong section. This fold is
 // the grouping key only. Stored values stay exactly as the legacy database
-// holds them, because the seed is the record of what the source said.
+// holds them, because the seed is the record of what the source said. A region
+// the rule cannot convert whole is keyed by its own spelling, so two regions in
+// another script never merge.
 function foldRegion(region: string): string {
-  return region
-    .normalize('NFKD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
+  const slug = hasUnconvertibleLetters(region) ? '' : slugifyForTag(region);
+  return slug || region.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+// A region's anchor is its folded name. One with no folded name is numbered by
+// its place on the page; the hyphen keeps that apart from every folded name.
+function regionAnchor(key: string, index: number): string {
+  return /^[a-z0-9_]+$/.test(key) ? key : `other-${index + 1}`;
 }
 
 export const CLUB_REGION_REQUIRED_MESSAGE =
@@ -811,9 +811,11 @@ export interface PublicClubSummary {
   externalUrl: string | null;
   standardTagNormalized: string;
   standardTagDisplay: string;
-  leaders: ClubLeaderSummary[];   // ≤ LEADER_SUMMARY_CAP; empty when no provisional/claimed leaders exist
+  leaders: ClubLeaderSummary[];   // ≤ LEADER_SUMMARY_CAP; empty when no member co-leads the club
   leadersOverflow: number;        // count beyond the cap; 0 when total ≤ cap
   vitality: ClubVitalitySignals;  // pre-shaped display signals for the metadata row
+  /** Carried over from the old site, and nobody has ever joined it here. */
+  noneJoinedYet: boolean;
 }
 
 // Cap on visible leader names per club card on /clubs/:country. Names beyond
@@ -826,10 +828,10 @@ export const LEADER_SUMMARY_CAP = 2;
 // "active" wording (which would imply real-time activity tracking the
 // platform does not yet do) and avoids governance-flavored words.
 export type ClubStatusLabel =
-  | 'Known leaders'      // active club with at least one provisional/claimed leader
-  | 'Member activity'    // active club with no leaders but historical members
+  | 'Known leaders'      // active club with at least one co-leader
+  | 'Member activity'    // active club with no leaders but members who joined here
   | 'Historical club'    // clubs.status='inactive' (deactivated; preserved publicly)
-  | 'Needs update';      // active club with no leaders, no members
+  | 'Needs update';      // active club with no leaders and nobody who joined here
 
 export interface ClubVitalitySignals {
   // Raw counts (also surfaced for tests + future use).
@@ -858,19 +860,16 @@ export interface ClubVitalitySignals {
 }
 
 // Lightweight projection of ClubLeader for country-page card rendering.
-// status is carried for forward-compat (future badge variants on cards) but
-// the v1 country-page template renders names only.
 export interface ClubLeaderSummary {
   displayName: string;
-  status: ClubLeaderStatus;
 }
 
 // One roster entry on the club detail page. The single members list carries
-// confirmed and pending affiliations together; rendering consumes pre-shaped
-// fields only. href points at the live member profile when the person has
+// members who joined here and imported names together; rendering consumes
+// pre-shaped fields only. href points at the live member profile when the person has
 // claimed a member account, otherwise at the historical-person page,
-// and is null when neither exists. statusNote labels pending rows as
-// unconfirmed; null for confirmed members.
+// and is null when neither exists. statusNote labels an imported name as
+// unconfirmed; null for a member who joined here.
 export interface ClubMemberSummary {
   name: string;
   href: string | null;
@@ -891,22 +890,13 @@ export interface ClubMemberSummary {
   location: string | null;
 }
 
-export type ClubLeaderStatus = 'provisional' | 'claimed' | 'verified';
-
-// View-model for a club leader on /clubs/:key. Future-proofed for the claim
-// flow: once claim plumbing lands, the service mapping (not the contract)
-// is what evolves. status drives both badge text and the showContact gate;
-// rendering only consumes pre-shaped fields.
+// View-model for a club leader on /clubs/:key: a member who co-leads the club
+// here. Rendering only consumes pre-shaped fields.
 export interface ClubLeader {
-  personId?: string;            // historical_persons.person_id; matches a leader to its roster row
-  href?: string;                // the record's page; absent when the record holds only a name
-  claimedMemberId?: string;     // members.id once the claim flow links a member; absent until then
-  displayName: string;          // canonical person_name from historical_persons
+  claimedMemberId: string;      // members.id
+  displayName: string;
   role: 'leader' | 'co-leader';
   roleLabel: string;            // pre-shaped display text for the role enum
-  status: ClubLeaderStatus;
-  badgeLabel?: string;          // pre-shaped display text (e.g. 'Provisional leader')
-  badgeNote?: string;           // pre-shaped explanatory text under the badge
   showContact: boolean;         // member-visible-by-role gate: true only for current leaders shown to an authenticated viewer
   contactEmail?: string;        // present only when showContact === true
   // WhatsApp is opt-in per co-leader on top of the same authenticated-viewer
@@ -1052,7 +1042,7 @@ export interface PublicClubDetail extends PublicClubSummary {
   /** When and where the club kicks, on one line; null when it has not said. */
   kicks: string | null;
   countrySlug: string;
-  members: ClubMemberSummary[]; // full roster: confirmed members plus 'pending' legacy affiliations labeled unconfirmed
+  members: ClubMemberSummary[]; // full roster: members who joined here plus imported names labeled unconfirmed
   leaders: ClubLeader[];
   viewerIsMember: boolean;
   viewerCanJoin: boolean;
@@ -1155,7 +1145,7 @@ function computeVitality(
     chips.push(`${knownLeadersCount} leader${knownLeadersCount === 1 ? '' : 's'}`);
   }
   if (memberCount > 0) {
-    chips.push(`${memberCount} member${memberCount === 1 ? '' : 's'}`);
+    chips.push(`${memberCount} registered member${memberCount === 1 ? '' : 's'}`);
   }
   // A club deactivated on purpose is different: somebody decided that, so it is
   // worth saying. The counts already imply the two positive labels.
@@ -1180,6 +1170,7 @@ function computeVitality(
 function toPublicClubSummary(
   row: PublicClubRow,
   vitality: ClubVitalitySignals,
+  noneJoinedYet: boolean,
   leaders: ClubLeaderSummary[] = [],
   leadersOverflow: number = 0,
 ): PublicClubSummary {
@@ -1200,96 +1191,22 @@ function toPublicClubSummary(
     leaders,
     leadersOverflow,
     vitality,
+    noneJoinedYet,
   };
 }
 
-// Flat row from clubs.listBootstrapLeadersByClubId. The query LEFT JOINs both
-// historical_persons (for canonical name + person_id) and legacy_members (for
-// the two fallback name columns: real_name first, display_name second). All
-// four name-source fields are nullable. Single shaping sites below
-// (toClubLeader / toClubLeaderSummary) decide displayName + linkability.
-interface BootstrapLeaderRow {
-  person_id: string | null;
-  // 1 when the historical record has a page to link; the country summary's bulk read omits it.
-  person_has_page?: number;
-  hp_person_name: string | null;
-  lm_real_name: string | null;
-  lm_display_name: string | null;
-  role: 'leader' | 'co-leader';
-  status: 'provisional' | 'claimed';
-  imported_member_id: string | null;
-  claimed_member_id: string | null;
-}
-
-// Flat row from clubs.listAllBootstrapLeaders — adds club_id for grouping.
-interface BootstrapLeaderRowWithClubId extends BootstrapLeaderRow {
-  club_id: string;
-}
-
-// Fallback chain for displayName. Empty strings are treated the same as NULL
-// (the legacy_members import has populated either real_name or display_name
-// for any given row, but not always both, and unset columns are stored as
-// empty strings, not NULL). Literal string of last resort keeps the contract
-// total so templates never branch on identity completeness.
-function pickDisplayName(row: BootstrapLeaderRow): string {
-  const candidates = [row.hp_person_name, row.lm_real_name, row.lm_display_name];
-  for (const c of candidates) {
-    if (c && c.trim() !== '') return c;
-  }
-  return '(unknown leader)';
-}
-
-// Single mapping site for DB row -> country-page summary projection.
-function toClubLeaderSummary(row: BootstrapLeaderRowWithClubId): ClubLeaderSummary {
-  return {
-    displayName: pickDisplayName(row),
-    status: row.status,
-  };
-}
-
-// Single mapping site for DB status -> view-model. Decouples the enum from
-// rendered text so the template branches on field presence, not status
-// values. New statuses (e.g. 'verified') only require a new branch here.
-//
-// Identity completeness is a service concern, not a template concern: the
-// template branches on href presence (a record with a page to link) but
-// never infers identity completeness from any other field.
-function toClubLeader(row: BootstrapLeaderRow): ClubLeader {
-  // Privacy gate: provisional leaders never expose contact email regardless
-  // of source-data presence. Future statuses may opt in via this same gate.
-  const showContact = false;
-
-  let badgeLabel: string | undefined;
-  let badgeNote: string | undefined;
-  if (row.status === 'provisional') {
-    badgeLabel = 'Provisional leader';
-    badgeNote  = 'imported from historical records';
-  }
-
-  const leader: ClubLeader = {
-    displayName: pickDisplayName(row),
-    role:        row.role,
-    roleLabel:   row.role === 'leader' ? 'Leader' : 'Co-leader',
-    status:      row.status,
-    showContact,
-    // A bootstrap row is an imported record, not a member account, so there is
-    // no opt-in to read and no number to show.
-    showWhatsapp: false,
-  };
-  if (row.person_id)        leader.personId        = row.person_id;
-  const href = row.person_has_page === 1 ? personHref(null, row.person_id) : null;
-  if (href)                 leader.href            = href;
-  if (row.claimed_member_id) leader.claimedMemberId = row.claimed_member_id;
-  if (badgeLabel) leader.badgeLabel = badgeLabel;
-  if (badgeNote)  leader.badgeNote  = badgeNote;
-  return leader;
+// The active clubs carried over from the old site that nobody has ever joined here.
+function neverJoinedClubIds(): Set<string> {
+  const rows = clubs.listCarriedOverNeverJoined.all() as Array<{ club_id: string }>;
+  return new Set(rows.map((r) => r.club_id));
 }
 
 // Directory discovery ordering: a visitor browsing "find a club near you" should
 // meet live clubs first, with dormant and archival records sinking so the archive
-// never dominates discovery. Live clubs (known leadership) lead, member-activity
-// clubs follow, then active-but-empty "Needs update" rows, then deactivated
-// "Historical club" rows. Records stay listed and searchable, just lower. Equal
+// never dominates discovery. Clubs with known leaders lead, clubs members have
+// joined here follow, then "Needs update" rows with neither, then deactivated
+// "Historical club" rows. Imported names are not activity, so a club with only
+// those ranks with the ones that have nothing recorded. Records stay listed and searchable, just lower. Equal
 // rank falls back to alphabetical.
 function clubDiscoveryRank(s: PublicClubSummary): number {
   switch (s.vitality.statusLabel) {
@@ -1310,10 +1227,11 @@ function byClubDiscovery(a: PublicClubSummary, b: PublicClubSummary): number {
 function toPublicClubDetail(
   row: PublicClubDetailRow,
   vitality: ClubVitalitySignals,
+  noneJoinedYet: boolean,
   members: ClubMemberSummary[],
   leaders: ClubLeader[],
 ): PublicClubDetail {
-  const summary = toPublicClubSummary(row, vitality);
+  const summary = toPublicClubSummary(row, vitality, noneJoinedYet);
   const detail: PublicClubDetail = {
     ...summary,
     leaders,
@@ -1350,16 +1268,12 @@ function toPublicClubDetail(
   return detail;
 }
 
-// AffiliationRow (shape returned by db.ts listMembersByClubId). The club detail
-// path splits historical affiliations into leader / contact / member buckets
-// from this row: leader / co-leader / contact rows surface as provisional
-// leaders for clubs outside the bootstrap cohort (affiliationRowToClubLeader),
-// and every row feeds the member roster (toClubMemberSummary).
+// AffiliationRow (shape returned by db.ts listMembersByClubId): one old name on
+// the club's roster (toClubMemberSummary).
 interface AffiliationRow {
   person_id: string | null;
   person_has_page: number;    // 1 when the historical record has a page to link
   person_name: string;
-  inferred_role: 'member' | 'contact' | 'leader' | 'co-leader';
   resolution_status: 'confirmed_current' | 'promoted' | 'pending';
   member_id: string | null;   // the member holding this identity; NULL when nobody does
   member_slug: string | null; // that member's profile, unless they are deceased or erased
@@ -1395,21 +1309,20 @@ interface LiveMemberRow {
   member_is_active_player: number | null;
 }
 
-// A live affiliation is a member saying so themselves, which is the confirmed
-// case by definition: there is no unconfirmed live membership to note.
+// A live affiliation is a member saying so themselves, so the rest of the row
+// is shaped as a confirmed one.
 function liveMemberToAffiliationRow(row: LiveMemberRow): AffiliationRow {
-  return { ...row, inferred_role: 'member', resolution_status: 'confirmed_current' };
+  return { ...row, resolution_status: 'confirmed_current' };
 }
 
 // Shapes one roster entry for the club detail members list. Confirmed members
 // who have claimed a member account link to their live member profile;
-// everyone else links to the historical-person page when one exists. Pending
-// rows carry a status note so they are never presented as confirmed current
-// membership.
-function toClubMemberSummary(row: AffiliationRow): ClubMemberSummary {
-  const isUnconfirmed = row.resolution_status === 'pending';
+// everyone else links to the historical-person page when one exists. An
+// imported name with no current membership beside it carries a status note,
+// whatever the old record's own status, so it is never presented as one.
+function toClubMemberSummary(row: AffiliationRow, origin: 'imported' | 'joined_here'): ClubMemberSummary {
   let href: string | null = null;
-  if (!isUnconfirmed && row.member_slug) {
+  if (row.resolution_status !== 'pending' && row.member_slug) {
     href = `/members/${row.member_slug}`;
   } else if (row.person_has_page === 1) {
     // A record holding only a name has no page, so its name shows unlinked.
@@ -1425,7 +1338,7 @@ function toClubMemberSummary(row: AffiliationRow): ClubMemberSummary {
   return {
     name: row.person_name,
     href,
-    statusNote: isUnconfirmed ? '(historical member, unconfirmed current)' : null,
+    statusNote: origin === 'imported' ? '(historical member, unconfirmed current)' : null,
     genderLabel,
     tierBadge,
     isActivePlayer: row.member_is_active_player === 1,
@@ -1435,33 +1348,6 @@ function toClubMemberSummary(row: AffiliationRow): ClubMemberSummary {
     // The roster shows city and country only, never the region.
     location: personLocation(row.member_city, null, row.member_country)?.text ?? null,
   };
-}
-
-// Surfaces an affiliation-inferred leader as a provisional club leader for a
-// club outside the pre_populate bootstrap cohort. Those clubs carry no
-// club_bootstrap_leaders rows, and the legacy dump and mirror are their only
-// leadership source, so their historically-listed leader / co-leader / contact
-// people show here, labeled and clearly unverified, until a real member claims
-// leadership. The contact gate stays closed and status is always 'provisional'
-// because the affiliation was inferred from mirror data, not claimed by a real
-// member; a claim supersedes it (person-id dedup at the call site drops the ghost).
-function affiliationRowToClubLeader(row: AffiliationRow): ClubLeader {
-  const isCoLeader = row.inferred_role === 'co-leader';
-  const isContact  = row.inferred_role === 'contact';
-  const leader: ClubLeader = {
-    displayName: row.person_name,
-    role:        isCoLeader ? 'co-leader' : 'leader',
-    roleLabel:   isContact ? 'Contact' : (isCoLeader ? 'Co-leader' : 'Leader'),
-    status:      'provisional',
-    badgeLabel:  'Provisional leader',
-    badgeNote:   'imported from historical records',
-    showContact: false,
-    showWhatsapp: false,
-  };
-  if (row.person_id) leader.personId = row.person_id;
-  const href = row.person_has_page === 1 ? personHref(null, row.person_id) : null;
-  if (href) leader.href = href;
-  return leader;
 }
 
 // ── Clubs index ────────────────────────────────────────────────────────────────
@@ -1476,15 +1362,12 @@ export interface CountrySummary {
   memberBin: 0 | 1 | 2 | 3 | 4 | 5 | 6;
 }
 
-// Bin boundaries for the /clubs world-map choropleth. Driven by the
-// per-country distribution of club members: the imported
-// legacy_person_club_affiliations rows plus the current member_club_affiliations
-// of members who joined here. Six lit bins + bin 0 (clubs row exists but no affiliations) give a
-// smooth 6-step sequential green
-// ramp; USA's 1153 sits alone in bin 6, Canada plus the three
-// 100-200 cohorts populate bin 5, and the long tail spreads evenly
-// across bins 1-4.
-//   0       no affiliations    → no fill class beyond .has-clubs
+// Bin boundaries for the /clubs world-map choropleth. The input is a country's
+// count of living members who joined one of its clubs here; imported names are
+// never counted. Six lit bins + bin 0 (the country has clubs but no such
+// member) give a 6-step sequential green ramp. The boundaries are a fixed
+// editorial bucketing, not fitted to the current figures.
+//   0       no members         → no fill class beyond .has-clubs
 //   1-2     trace              → bin 1
 //   3-9     small              → bin 2
 //   10-29   medium-small       → bin 3
@@ -1782,13 +1665,7 @@ export class ClubService {
 
       const country = matchedRows[0].country;
 
-      // Group by club_id for O(1) per-club lookup (single round trip, no N+1).
-      const leaderRows = clubs.listAllBootstrapLeaders.all() as BootstrapLeaderRowWithClubId[];
-      const leadersByClubId = new Map<string, BootstrapLeaderRowWithClubId[]>();
-      for (const lr of leaderRows) {
-        if (!leadersByClubId.has(lr.club_id)) leadersByClubId.set(lr.club_id, []);
-        leadersByClubId.get(lr.club_id)!.push(lr);
-      }
+      const neverJoined = neverJoinedClubIds();
 
       const memberCountRows = clubs.listMemberCountsForAllClubs.all() as MemberCountRow[];
       const memberCountByClubId = new Map<string, number>();
@@ -1796,32 +1673,23 @@ export class ClubService {
         memberCountByClubId.set(mr.club_id, mr.member_count);
       }
 
-      // Live co-leaders count here exactly as they do on the club's own page.
-      // A club created on the platform has no bootstrap row at all, so counting
-      // those alone would tell the directory that the newest real clubs are the
-      // most neglected ones. A bootstrap row already claimed by its member is
-      // dropped: that person is on the live list under their member identity.
-      const liveLeaderRows = clubLeaders.listCurrentLeadersForAllClubs.all() as Array<{
-        club_id: string; member_id: string; role: 'leader' | 'co-leader'; display_name: string;
+      // The co-leaders each club's own page names, grouped by club in one read.
+      const leaderRows = clubLeaders.listCurrentLeadersForAllClubs.all() as Array<{
+        club_id: string; display_name: string;
       }>;
-      const liveLeadersByClubId = new Map<string, Array<{ member_id: string; display_name: string }>>();
-      for (const lr of liveLeaderRows) {
-        if (!liveLeadersByClubId.has(lr.club_id)) liveLeadersByClubId.set(lr.club_id, []);
-        liveLeadersByClubId.get(lr.club_id)!.push(lr);
+      const leadersByClubId = new Map<string, ClubLeaderSummary[]>();
+      for (const lr of leaderRows) {
+        if (!leadersByClubId.has(lr.club_id)) leadersByClubId.set(lr.club_id, []);
+        leadersByClubId.get(lr.club_id)!.push({ displayName: lr.display_name });
       }
 
       const summarizeLeaders = (clubId: string): { leaders: ClubLeaderSummary[]; leadersOverflow: number; total: number } => {
-        const live = liveLeadersByClubId.get(clubId) ?? [];
-        const claimedMemberIds = new Set(live.map((l) => l.member_id));
-        const bootstrap = (leadersByClubId.get(clubId) ?? [])
-          .filter((r) => !r.claimed_member_id || !claimedMemberIds.has(r.claimed_member_id));
-        const all: ClubLeaderSummary[] = [
-          ...live.map((l) => ({ displayName: l.display_name, status: 'claimed' as const })),
-          ...bootstrap.map(toClubLeaderSummary),
-        ];
-        const visible = all.slice(0, LEADER_SUMMARY_CAP);
-        const overflow = Math.max(0, all.length - LEADER_SUMMARY_CAP);
-        return { leaders: visible, leadersOverflow: overflow, total: all.length };
+        const all = leadersByClubId.get(clubId) ?? [];
+        return {
+          leaders: all.slice(0, LEADER_SUMMARY_CAP),
+          leadersOverflow: Math.max(0, all.length - LEADER_SUMMARY_CAP),
+          total: all.length,
+        };
       };
       const buildSummary = (row: PublicClubRow): PublicClubSummary => {
         const { leaders, leadersOverflow, total: knownLeadersCount } = summarizeLeaders(row.club_id);
@@ -1832,6 +1700,7 @@ export class ClubService {
         return toPublicClubSummary(
           row,
           vitality,
+          neverJoined.has(row.club_id),
           isAuthenticated ? leaders : [],
           isAuthenticated ? leadersOverflow : 0,
         );
@@ -1864,10 +1733,11 @@ export class ClubService {
         regions = [...buckets.entries()]
           .map(([key, bucket]) => ({
             region: dominantRegionLabel(bucket.labelCounts),
-            regionSlug: slugifyRegion(key),
+            key,
             clubs: bucket.clubs.sort(byClubDiscovery),
           }))
-          .sort((a, b) => a.region.localeCompare(b.region, undefined, { sensitivity: 'base' }));
+          .sort((a, b) => a.region.localeCompare(b.region, undefined, { sensitivity: 'base' }))
+          .map(({ key, ...group }, index) => ({ ...group, regionSlug: regionAnchor(key, index) }));
       } else {
         regions = [{
           region: null,
@@ -1914,17 +1784,13 @@ export class ClubService {
         });
       }
 
-      // The roster carries both confirmed members and 'pending' legacy
-      // affiliations. Pending rows are surfaced honestly with a per-entry
-      // unconfirmed status note (see member shaping below), never presented
-      // as confirmed current membership.
+      // The old names on the roster, each marked unconfirmed (toClubMemberSummary).
       const affiliationRows = clubs.listMembersByClubId.all(row.club_id) as AffiliationRow[];
 
       // Leader identities on the detail page are member-visible: names render
       // to authenticated viewers only (gated below, where the view-model is
       // composed). Contact email is member-visible by role: current
-      // (claimed/assigned) leaders expose it to authenticated viewers;
-      // provisional entries never expose contact.
+      // co-leaders expose it to authenticated viewers.
       const liveLeaderRows = clubLeaders.listCurrentLeadersForClubPage.all(row.club_id) as Array<{
         member_id: string;
         role: 'leader' | 'co-leader';
@@ -1933,7 +1799,7 @@ export class ClubService {
         whatsapp: string | null;
         whatsapp_visible: number;
       }>;
-      const liveLeaders: ClubLeader[] = liveLeaderRows.map((l) => {
+      const leaders: ClubLeader[] = liveLeaderRows.map((l) => {
         const digits = isAuthenticated && l.whatsapp_visible === 1 && l.whatsapp
           ? whatsappDigits(l.whatsapp)
           : null;
@@ -1941,7 +1807,6 @@ export class ClubService {
           displayName: l.display_name,
           role:        l.role,
           roleLabel:   l.role === 'leader' ? 'Leader' : 'Co-leader',
-          status:      'claimed',
           claimedMemberId: l.member_id,
           showContact: isAuthenticated && !!l.login_email,
           showWhatsapp: digits !== null,
@@ -1953,29 +1818,6 @@ export class ClubService {
         }
         return leader;
       });
-      // Bootstrap rows render only while unclaimed: a claimed row's person is
-      // already on the live list above under their member identity. The full
-      // row set still feeds the person-id dedup below so a claimed person's
-      // affiliation-inferred ghost does not reappear as provisional.
-      const allBootstrapRows = clubs.listBootstrapLeadersByClubId.all(row.club_id) as BootstrapLeaderRow[];
-      const bootstrapLeaders: ClubLeader[] = allBootstrapRows
-        .filter((r) => r.status === 'provisional')
-        .map(toClubLeader);
-
-      // Clubs without bootstrap leader rows (everything outside the pre_populate
-      // cohort) surface their affiliation-inferred leaders instead: rows tagged
-      // role='leader' / 'co-leader' / 'contact' render as provisional leaders,
-      // deduplicated against bootstrap rows by person_id so a claimed person's
-      // ghost never reappears.
-      const bootstrapPersonIds = new Set(
-        allBootstrapRows.map((r) => r.person_id).filter((id): id is string => !!id),
-      );
-      const affiliationLeaders: ClubLeader[] = affiliationRows
-        .filter((r) => r.inferred_role === 'leader' || r.inferred_role === 'co-leader' || r.inferred_role === 'contact')
-        .filter((r) => !r.person_id || !bootstrapPersonIds.has(r.person_id))
-        .map(affiliationRowToClubLeader);
-      const leaders: ClubLeader[] = [...liveLeaders, ...bootstrapLeaders, ...affiliationLeaders];
-
       // A lone "(Co-leader)" reads as a contradiction when no leader is shown
       // beside it; present the single known leader entry as Leader. The stored
       // role is unchanged; only the display label adjusts.
@@ -1984,9 +1826,7 @@ export class ClubService {
       }
 
       // Members-only roster (DATA_GOVERNANCE §7): the list renders only for
-      // member viewers, as the controller gates it. One alphabetical list carries confirmed members
-      // ('confirmed_current' / 'promoted') and 'pending' rows together; pending
-      // entries carry a status note so they are never presented as confirmed.
+      // member viewers, as the controller gates it. One alphabetical list carries both.
       // Both rosters, merged: the imported one and the members who joined here.
       // A member who confirmed their imported affiliation holds a row in each,
       // so the imported row is dropped where the live one exists and the person
@@ -1994,18 +1834,18 @@ export class ClubService {
       const liveMemberRows = clubs.listLiveMembersByClubId.all(row.club_id) as LiveMemberRow[];
       const liveMemberIds = new Set(liveMemberRows.map((r) => r.member_id));
       const memberRows = affiliationRows
-        .filter((r) => r.inferred_role === 'member')
         .filter((r) => !r.member_id || !liveMemberIds.has(r.member_id));
       const members: ClubMemberSummary[] = isAuthenticated
         ? [
-            ...memberRows.map(toClubMemberSummary),
-            ...liveMemberRows.map((r) => toClubMemberSummary(liveMemberToAffiliationRow(r))),
+            ...memberRows.map((r) => toClubMemberSummary(r, 'imported')),
+            ...liveMemberRows.map((r) => toClubMemberSummary(liveMemberToAffiliationRow(r), 'joined_here')),
           ].sort((a, b) => a.name.localeCompare(b.name))
         : [];
 
-      // Vitality signals: counts mirror the auth-gated members list scope
-      // so the snapshot agrees with the visible roster. Run the bulk
-      // member-count query once, look up this one club_id from the result.
+      // Vitality signals: the member count covers only members who joined here,
+      // so it can be smaller than the roster above, which also lists imported
+      // names. Run the bulk member-count query once, look up this one club_id
+      // from the result.
       const memberCountRows = clubs.listMemberCountsForAllClubs.all() as MemberCountRow[];
       const memberCount = memberCountRows.find((r) => r.club_id === row.club_id)?.member_count ?? 0;
       const vitality = computeVitality(row, leaders.length, memberCount);
@@ -2014,7 +1854,9 @@ export class ClubService {
       // public never receives leader names. Gated here at the data level so
       // no template branch can leak them. Vitality above still counts the
       // full leader set; its chips render on the public country page.
-      const club = toPublicClubDetail(row, vitality, members, isAuthenticated ? leaders : []);
+      const club = toPublicClubDetail(
+        row, vitality, neverJoinedClubIds().has(row.club_id), members, isAuthenticated ? leaders : [],
+      );
 
       // A legacy free-text description that embeds member lists or contact data
       // is roster/contact-class data: member-only, never on the anonymous shell.
@@ -2025,10 +1867,7 @@ export class ClubService {
         club.descriptionGated = true;
       }
 
-      // Leaderless = no live co-leader. Bootstrap/affiliation provisional
-      // entries are historical display, not operational leadership, so they do
-      // not count here.
-      club.isLeaderless = liveLeaders.length === 0;
+      club.isLeaderless = leaders.length === 0;
 
       // The media block and the linked hashtag show only when media carries
       // the club's hashtag.
@@ -2103,7 +1942,7 @@ export class ClubService {
         // benefits; co-leading fewer than three clubs; club under the
         // 5-co-leader cap; and not already a co-leader here.
         const canBecomeMember = club.viewerIsMember || club.viewerCanJoin;
-        if (canBecomeMember && !club.viewerIsLeader && liveLeaders.length < MAX_COLEADERS_PER_CLUB) {
+        if (canBecomeMember && !club.viewerIsLeader && leaders.length < MAX_COLEADERS_PER_CLUB) {
           const tier = getTierStatus(viewerMemberId);
           const ap = getActivePlayerStatus(viewerMemberId);
           const hasTier1Benefits = (tier != null && tier.tier_status !== 'tier0') || ap.is_active_player === 1;
@@ -2880,6 +2719,9 @@ export class ClubService {
    * The creation form's countries, each with the short name that opens its
    * clubs' hashtags, so the form can show the fixed part before anything is sent.
    */
+  /** The words the create form's script leaves out of a club's own name. */
+  readonly hashtagFillerWords = CLUB_FILLER_WORDS;
+
   countryOptions(selected: string): Array<{ value: string; label: string; selected: boolean; hashtagToken: string }> {
     return locationPickers(selected, '').countryOptions
       .map((option) => ({ ...option, hashtagToken: slugifyCountry(option.value) }));
@@ -2942,7 +2784,7 @@ export class ClubService {
 
     const kick = readKickTimes(input.kickTimes ?? NO_KICK_TIMES, fieldErrors);
 
-    // A typed hashtag folds by the one rule, like the default made from the city,
+    // A typed hashtag folds by the one rule, like the default made from the city and name,
     // and every check below judges the folded form. The field already shows
     // `#club_` and the country, which the creator cannot vary, so a whole hashtag
     // pasted into it loses that prefix rather than storing it twice; the fold
@@ -2952,10 +2794,11 @@ export class ClubService {
     const rawSlug = input.slug.trim();
     const typedSlug = stripStandardPrefix(rawSlug, 'club', countryToken);
     // A typed hashtag is judged by the shared slug rules (letters with no a to z
-    // form are refused, then the length bounds); one made from the city by the
+    // form are refused, then the length bounds); one made by default by the
     // checks below.
     const typedCheck = typedSlug ? checkTypedSlug(typedSlug, 'club', countryToken) : null;
-    const slug = typedCheck ? (typedCheck.ok ? typedCheck.slug : '') : slugifyForTag(city);
+    const defaultSlug = hasUnconvertibleLetters(city) ? '' : defaultClubSlug(name, country, city);
+    const slug = typedCheck ? (typedCheck.ok ? typedCheck.slug : '') : defaultSlug;
     if (typedCheck && !typedCheck.ok) {
       fieldErrors.slug = typedCheck.message;
     } else if (!slug && typedSlug) {

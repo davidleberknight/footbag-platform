@@ -35,9 +35,22 @@ const CLUBS: Array<{ id: string; name: string; city: string; region: string | nu
   { id: 'club-fr-lav', name: 'Laval Footbag', city: 'Laval', region: 'quebec', country: 'Canada' },
 ];
 
+// A letter with a stroke is not an accented plain letter, and a region in
+// another script has no a to z form at all.
+const POLISH: typeof CLUBS = [
+  { id: 'club-pl-1', name: 'Stroke Letter Club', city: 'Zgierz', region: 'Łódzkie', country: 'Poland' },
+  { id: 'club-pl-2', name: 'Plain Letter Club', city: 'Kutno', region: 'Lodzkie', country: 'Poland' },
+  { id: 'club-pl-3', name: 'Southern Club', city: 'Tarnów', region: 'Małopolskie', country: 'Poland' },
+];
+const JAPANESE: typeof CLUBS = [
+  { id: 'club-jp-1', name: 'Osaka Club', city: 'Osaka', region: '大阪府', country: 'Japan' },
+  { id: 'club-jp-2', name: 'Kyoto Club', city: 'Kyoto', region: '京都府', country: 'Japan' },
+  { id: 'club-jp-3', name: 'Kyoto Second Club', city: 'Uji', region: '京都府', country: 'Japan' },
+];
+
 beforeAll(async () => {
   const db = createTestDb(dbPath);
-  for (const c of CLUBS) {
+  for (const c of [...CLUBS, ...POLISH, ...JAPANESE]) {
     insertClub(db, {
       id: c.id, name: c.name, city: c.city, region: c.region, country: c.country,
       status: 'active', publiclyVisible: true,
@@ -80,6 +93,31 @@ describe('country page region grouping', () => {
     const ids = anchorIds(await countryPage());
     expect(ids).toContain('ontario');
     expect(new Set(ids)).toEqual(new Set(['british_columbia', 'ontario', 'quebec']));
+  });
+
+  // Defect caught: Łódzkie and Lodzkie, one region, show as two sections, one of
+  // them under an anchor with its first letter missing.
+  it('a stroked letter and its plain spelling share one section', async () => {
+    const res = await request(createApp()).get('/clubs/poland');
+    expect(res.status).toBe(200);
+    expect(anchorIds(res.text).sort()).toEqual(['lodzkie', 'malopolskie']);
+  });
+
+  // Defect caught: every region written in another script folds to nothing, so
+  // different regions merge into one section that no jump link can reach.
+  it('regions in another script stay apart, each with an anchor its link reaches', async () => {
+    const res = await request(createApp()).get('/clubs/japan');
+    expect(res.status).toBe(200);
+    const sections = res.text.split('<section ').slice(1);
+    const ids = sections.map((s) => /^id="(region-[^"]+)"/.exec(s)?.[1]);
+    expect(ids).toHaveLength(2);
+    expect(ids.every(Boolean)).toBe(true);
+    expect(new Set(ids).size).toBe(2);
+    const links = [...res.text.matchAll(/href="#(region-[^"]*)"/g)].map((m) => m[1]);
+    expect(links).toEqual(ids);
+    const kyoto = sections.find((s) => s.includes('Kyoto Club'))!;
+    expect(kyoto).toContain('Kyoto Second Club');
+    expect(kyoto).not.toContain('Osaka Club');
   });
 
   it('the heading shows the spelling most of the region\'s clubs use', async () => {

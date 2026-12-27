@@ -452,15 +452,14 @@ describe('leader contact is member-visible by role', () => {
     expect(res.text).not.toContain('555 0999');
   });
 
-  it('provisional entries never expose contact, even to authenticated viewers', async () => {
+  it('an old contact is not listed beside the co-leader, even to authenticated viewers', async () => {
     const viewerId = seedMember();
     const res = await request(createApp())
       .get(`/clubs/${clubKey}`)
       .set('Cookie', cookieFor(viewerId));
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Provisional leader');
-    // The only mailto link on the page belongs to the live co-leader, never to
-    // a provisional entry.
+    expect(res.text.match(/class="club-leader-name"/g)).toHaveLength(1);
+    // The only mailto link on the page belongs to the co-leader.
     const mailtos = res.text.match(/mailto:[^"]+/g) ?? [];
     expect(mailtos.every((m) => m.includes(leaderEmail))).toBe(true);
   });

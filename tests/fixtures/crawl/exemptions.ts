@@ -314,10 +314,4 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
  * positive control cannot run in this fixture; the leak check still guards
  * every page against them.
  */
-export const CANARY_CONTROL_EXEMPTIONS: ReadonlyArray<{ field: string; reason: 'fixture-gap'; why: string }> = [
-  {
-    field: 'birth date', reason: 'fixture-gap',
-    why: 'A member\'s birth date renders only as claim evidence on an administrator\'s link-help card, '
-      + 'which needs a pending claim against an old account the fixture does not seed.',
-  },
-];
+export const CANARY_CONTROL_EXEMPTIONS: ReadonlyArray<{ field: string; reason: 'fixture-gap'; why: string }> = [];

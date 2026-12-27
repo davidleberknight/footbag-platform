@@ -318,7 +318,7 @@ describe('admin gate — parameterized GET (detail routes sit behind the gate)',
     '/admin/mailing-lists/ph', '/admin/mailing-lists/ph/edit', '/admin/mailing-lists/ph/compose',
     '/admin/broadcasts/ph', '/admin/historical-records/ph/correction',
     '/admin/events/ph/results', '/admin/events/ph/results/entries/ph',
-    '/admin/events/ph/results/disciplines/ph',
+    '/admin/events/ph/results/disciplines/ph', '/admin/work-queue/ph',
   ];
 
   it('redirects the unauthenticated, 403s a non-admin, and 404s an admin on a placeholder id', async () => {

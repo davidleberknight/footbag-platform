@@ -42,7 +42,8 @@
  *     notice gave nor the member's response; all stay on the decision row.
  *   - Each act's writes, audit row and notice are one transaction.
  *   - A resubmitted decision identical to any on the member's file is a repeat:
- *     it writes no second row and carries on from where the first stopped.
+ *     it writes and sends nothing, and says the decision is already on file. A
+ *     repeated expulsion carries on to a deletion the first left unfinished.
  *   - A decision dated before another on file, entered late, is recorded,
  *     audited and emailed but changes no restriction: the later decision
  *     stands. An expulsion always takes effect.
@@ -69,7 +70,7 @@ import {
 } from '../db/db';
 import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
-import { assertAdministrator } from './adminActGuards';
+import { assertAdministrator, boardSuspensionRuns, isExpelled } from './adminActGuards';
 import { getDefaultAccountDeletionService } from './accountDeletionService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { barredEmailHash } from '../lib/barredEmailHash';
@@ -161,6 +162,7 @@ export type RestrictResult = { status: 'restricted' } | { status: 'already_restr
 export type LiftResult = { status: 'lifted' } | { status: 'not_restricted' };
 export type DecisionResult =
   | { status: 'recorded'; outcome: Exclude<DisciplineOutcome, 'expelled'> }
+  | { status: 'already_recorded' }
   | { status: 'expelled' }
   | { status: 'expelled_storage_failed' };
 
@@ -202,11 +204,6 @@ function parseDate(value: string, label: string): string {
 
 function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
-}
-
-/** A board suspension still running today. */
-function boardSuspensionRuns(row: { restricted_until: string | null }, now: Date): boolean {
-  return row.restricted_until !== null && row.restricted_until > todayIso(now);
 }
 
 /**
@@ -291,10 +288,6 @@ function againstDecisionsOnFile(memberId: string, d: CheckedDecision): { repeat:
     repeat:     onFile.some((row) => sameDecision(row, d)),
     superseded: d.outcome !== 'expelled' && onFile.some((row) => row.decision_date > d.decisionDate),
   };
-}
-
-function isExpelled(memberId: string): boolean {
-  return decisionsOnFile(memberId).some((d) => d.outcome === 'expelled');
 }
 
 /** Nothing follows an expulsion but the same decision again, which finishes the deletion. */
@@ -409,16 +402,16 @@ export const memberDisciplineService = {
 
   /**
    * Check a decision as recording it would, writing nothing, and say what it
-   * would do to the member's restriction.
+   * would do to the member's restriction, and whether it is already on file.
    */
   previewDecision(
     actorId: string, memberId: string, input: DecisionInput, now: Date = new Date(),
-  ): { decision: CheckedDecision; effect: RestrictionEffect } {
+  ): { decision: CheckedDecision; effect: RestrictionEffect; repeat: boolean } {
     refuseDisciplineTarget(actorId, readRow(memberId));
     const decision = checkDecision(input, now);
     const { repeat, superseded } = againstDecisionsOnFile(memberId, decision);
     if (!repeat) refuseFurtherDecision(memberId);
-    return { decision, effect: restrictionEffect(decision, superseded, now) };
+    return { decision, effect: restrictionEffect(decision, superseded, now), repeat };
   },
 
   /**
@@ -508,7 +501,9 @@ export const memberDisciplineService = {
     });
 
     if (decision.outcome !== 'expelled') {
-      return { status: 'recorded', outcome: decision.outcome };
+      return committed.repeat
+        ? { status: 'already_recorded' }
+        : { status: 'recorded', outcome: decision.outcome };
     }
     if (committed.row.deleted_at) return { status: 'expelled' };
     const deletion = await getDefaultAccountDeletionService().requestAccountDeletion({

@@ -51,7 +51,7 @@ const EXPECTED: ReadonlyArray<readonly [string, string]> = [
   ['/groups/list/hof', '/hof'],
   ['/groups/list/85', '/hof'],
   ['/clubs/show/nyfa', '/clubs/club_usa_new_york'],
-  ['/clubs/show/1230848919', '/clubs/club_canada_montreal'],
+  ['/clubs/show/1230848919', '/clubs/club_canada_montreal_aki_quebec'],
   ['/clubs/index', '/clubs'],
   ['/footbags', '/equipment'],
   ['/footbags/patterns', '/equipment/patterns'],

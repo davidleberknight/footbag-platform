@@ -12,9 +12,11 @@ Resolution chain:
   * Club: `legacy_club_key` → `legacy_club_candidates.mapped_club_id` → `clubs.id`.
           Requires IP Item 3a cutover (Phase H `06_cutover_pre_populated_clubs.py`)
           to have run and populated `mapped_club_id` for bootstrap-eligible rows.
-  * Person: CSV `person_id` must exist in `historical_persons`. Rows that
-          fail this check are reported as "missing person in HP" and skipped;
-          we never create persons here.
+  * Person: a blank CSV `person_id` is a contact who never competed; the row
+          loads on the account number alone, and the page shows the old
+          account's name. A `person_id` that is given must exist in
+          `historical_persons`: one that does not is reported as "missing
+          person in HP" and skipped. We never create persons here.
 
 Pattern: DELETE + INSERT, cur.rowcount-accurate counters. Mirrors the
 post-audit fixes applied to 09_load_enrichment_to_sqlite.py.
@@ -232,7 +234,7 @@ def main() -> int:
             print(f"  WARN: no mapped_club_id for club_key={club_key!r}")
             continue
 
-        if not pid or pid not in known_pids:
+        if pid and pid not in known_pids:
             missing_person += 1
             skipped("person_id not in historical_persons", club_id=club_id)
             print(

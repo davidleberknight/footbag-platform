@@ -20,6 +20,7 @@ import {
   cleanupTestDb,
   importApp,
 } from '../fixtures/testDb';
+import { insertFreestyleTrickAlias } from '../fixtures/factories';
 import { insertTrickAsRebuilt } from '../fixtures/stagedFormula';
 
 const { dbPath } = setTestEnv('3173');
@@ -35,8 +36,8 @@ beforeAll(async () => {
     adds: '5', base_trick: 'flurry', trick_family: 'flurry',
     category: 'compound', review_status: 'expert_reviewed', is_active: 1,
     operational_notation: 'CLIP > (back) SPIN [BOD] > SAME IN [DEX] > SAME IN [DEX] > OP OUT [DEX] > SAME TOE [DEL]',
-    aliases_json: '["gyro flurry"]',
   });
+  insertFreestyleTrickAlias(db, 'gyro_flurry', 'flurricane', 'gyro flurry');
   db.close();
   createApp = await importApp();
 });

@@ -9,15 +9,8 @@ A seed row whose legacy key the curator retired in overrides/club_duplicates.csv
 creates no club, so a duplicate adjudicated once is suppressed on every path that
 reads that file.
 
-Hashtag algorithm — #club_{slug}, city-first cascade:
-  1. #club_{city_slug}
-  2. #club_{country_slug}_{city_slug}
-  3. #club_{country_slug}_{city_slug}_{name_slug}
-  Fallback (empty city or city==country): #club_{name_slug}, then country prefix.
-  4. Append _2, _3, ... as last resort for true duplicates
-
-Slugify: unicode → ASCII, lowercase, non-[a-z0-9] → underscore,
-         collapse runs, strip leading/trailing underscores.
+Hashtags come from the shared rule in club_curation.py: country, city, then the
+club's own name where it has one.
 
 Usage:
   python legacy_data/scripts/load_clubs_seed.py [--db path/to/footbag.db]

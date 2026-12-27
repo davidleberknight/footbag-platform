@@ -9,7 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Make pipeline.identity importable when this script is run directly.
 sys.path.insert(0, str(REPO_ROOT / "legacy_data" / "scripts"))
-from club_curation import load_club_duplicate_pairs  # noqa: E402
+from club_curation import club_contact_ids, load_club_duplicate_pairs  # noqa: E402
 
 sys.path.insert(0, str(REPO_ROOT / "legacy_data"))
 from pipeline.identity.alias_resolver import normalize_name  # noqa: E402
@@ -110,21 +110,46 @@ def repoint_duplicates(out: pd.DataFrame, keep_map: dict[str, str], valid_club_k
     return out
 
 
+def infer_roles(out: pd.DataFrame, clubs: pd.DataFrame) -> list[str]:
+    """The role each roster row carries: 'contact' where the club's own old page
+    lists that account as a contact, else 'member'.
+
+    A club in the public group keeps 'member' for everyone, because its contacts
+    are loaded as its leadership candidates and would otherwise be recorded twice.
+    Run after the duplicate merge, so a merged listing's contacts join the kept
+    club as members.
+    """
+    contacts = {
+        (norm_text(club["club_key"]), account)
+        for club in clubs.to_dict("records")
+        if norm_text(club["bootstrap_eligible"]) != "1"
+        for account in club_contact_ids(club)
+    }
+    return [
+        "contact" if (key, norm_text(account)) in contacts else "member"
+        for key, account in zip(out["club_key"], out["mirror_member_id"])
+    ]
+
+
 def dedupe_resolved(out: pd.DataFrame) -> pd.DataFrame:
     """After a duplicate merge a resolved person can appear once per source club.
     Collapse resolved persons to one row per (club_key, matched_person_id), keeping
-    the highest-confidence row. Unmatched / conflict rows (no matched_person_id) are
-    unioned untouched, never person-deduped.
+    the highest-confidence row, and between equals the one naming a contact.
+    Unmatched / conflict rows (no matched_person_id) are unioned untouched, never
+    person-deduped.
     """
     pid = out["matched_person_id"].astype(str).str.strip()
     resolved = out[pid != ""].copy()
     unresolved = out[pid == ""].copy()
     if not resolved.empty:
         resolved["_score"] = pd.to_numeric(resolved["affiliation_confidence_score"], errors="coerce").fillna(0.0)
+        resolved["_contact"] = (
+            resolved["inferred_role"].eq("contact") if "inferred_role" in resolved.columns else False
+        )
         resolved = (
-            resolved.sort_values("_score", ascending=False, kind="stable")
+            resolved.sort_values(["_score", "_contact"], ascending=False, kind="stable")
             .drop_duplicates(subset=["club_key", "matched_person_id"], keep="first")
-            .drop(columns=["_score"])
+            .drop(columns=["_score", "_contact"])
         )
     return pd.concat([resolved, unresolved], ignore_index=True)
 
@@ -136,7 +161,11 @@ def main() -> None:
     club_members = pd.read_csv(CLUB_MEMBERS_CSV, dtype=str).fillna("")
     persons = pd.read_csv(PERSON_UNIVERSE_CSV, dtype=str).fillna("")
 
-    require_columns(club_candidates, {"club_key", "name"}, "legacy_club_candidates.csv")
+    require_columns(
+        club_candidates,
+        {"club_key", "name", "contact_member_id", "other_contact_member_ids", "bootstrap_eligible"},
+        "legacy_club_candidates.csv",
+    )
     require_columns(persons, {"person_id", "person_name", "person_name_norm", "linkable_for_clubs"}, "persons_enriched_for_clubs.csv")
     require_columns(club_members, {"legacy_club_key"}, "club_members.csv")
 
@@ -195,7 +224,6 @@ def main() -> None:
             "linkable_for_clubs": linkable_for_clubs,
             "match_status": match_status,
             "affiliation_confidence_score": round(score, 4),
-            "inferred_role": "member",
         })
 
     out = pd.DataFrame(rows)
@@ -205,6 +233,7 @@ def main() -> None:
     # collapse resolved persons duplicated across the two source clubs.
     keep_map = load_duplicate_keep_map()
     out = repoint_duplicates(out, keep_map, set(clubs_min["club_key"]))
+    out["inferred_role"] = infer_roles(out, club_candidates)
     out = out.merge(clubs_min, on="club_key", how="left")
     out = dedupe_resolved(out)
 

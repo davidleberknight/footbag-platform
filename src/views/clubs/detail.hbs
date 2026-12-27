@@ -20,6 +20,10 @@
     <p class="notice-card notice-card--warn">This club is inactive. It stays reachable by direct link but does not appear in the club directory. A co-leader can reactivate it at any time.</p>
     {{/if}}
 
+    {{#if content.club.noneJoinedYet}}
+    <p id="club-none-joined" class="notice-card">This club was listed on the previous footbag.org. None of its members have signed on to the new site yet.</p>
+    {{/if}}
+
     {{#if content.club.coverPhoto}}
     <img id="club-cover-photo" class="cover-photo" src="{{content.club.coverPhoto.url}}" alt="{{content.club.coverPhoto.alt}}"{{#if content.club.coverPhoto.widthPx}} width="{{content.club.coverPhoto.widthPx}}" height="{{content.club.coverPhoto.heightPx}}"{{/if}}>
     {{/if}}
@@ -133,18 +137,8 @@
       <ul class="club-member-list">
         {{#each content.club.leaders}}
         <li class="club-member-entry">
-          {{#if href}}
-            <a class="club-leader-name" href="{{href}}">{{displayName}}</a>
-          {{else}}
-            <span class="club-leader-name">{{displayName}}</span>
-          {{/if}}
+          <span class="club-leader-name">{{displayName}}</span>
           <span class="text-muted fs-sm">({{roleLabel}})</span>
-          {{#if badgeLabel}}
-            <span class="badge">{{badgeLabel}}</span>
-          {{/if}}
-          {{#if badgeNote}}
-            <p class="text-muted fs-sm">{{badgeNote}}</p>
-          {{/if}}
           {{#if showContact}}
             <a class="club-leader-email" href="mailto:{{contactEmail}}">{{contactEmail}}</a>
           {{/if}}

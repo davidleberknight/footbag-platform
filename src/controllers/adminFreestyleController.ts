@@ -373,8 +373,10 @@ export const adminFreestyleController = {
     };
     try {
       refuseShape(parsed);
-      freestyleCurationService.saveAuthoredNotation(candidateId, submitted, req.user!.userId);
-      redirectSaved(req, res, `/admin/freestyle/notation-backlog/${candidateId}/author`);
+      const result = freestyleCurationService.saveAuthoredNotation(candidateId, submitted, req.user!.userId);
+      const authorPath = `/admin/freestyle/notation-backlog/${candidateId}/author`;
+      if (result.status === 'saved') redirectSaved(req, res, authorPath);
+      else res.redirect(303, authorPath);
     } catch (err) {
       // A validation failure re-renders the form with what was submitted and the
       // per-field messages, the same shape the trick edit uses.
@@ -495,7 +497,8 @@ export const adminFreestyleController = {
   },
 
   // Scalar-row save. Updates the trick row's own editable fields; success redirects
-  // back to the edit page with a saved indicator, a validation failure re-renders
+  // back to the edit page with a saved indicator, an unchanged submit returns there
+  // without one, a validation failure re-renders
   // the form (submitted values + per-field errors) with 422, and an unknown slug
   // is a 404.
   update(req: Request, res: Response, next: NextFunction): void {
@@ -537,8 +540,9 @@ export const adminFreestyleController = {
 
     try {
       refuseShape(parsed);
-      freestyleCurationService.updateTrickScalars(slug, input, req.user!.userId);
-      redirectSaved(req, res, `/admin/freestyle/tricks/${slug}/edit`);
+      const result = freestyleCurationService.updateTrickScalars(slug, input, req.user!.userId);
+      if (result.status === 'saved') redirectSaved(req, res, trickEditPath(slug));
+      else res.redirect(303, trickEditPath(slug));
     } catch (err) {
       if (err instanceof ValidationError) {
         const vm = freestyleCurationService.getTrickEditPage(slug, {
@@ -982,21 +986,6 @@ export const adminFreestyleController = {
     }
   },
 
-  // The confirm page before a delete: a deletion cannot be undone, so the final
-  // button sits behind a page that names the row. An unknown id is a 404.
-  consecutiveDeleteConfirm(req: Request, res: Response, next: NextFunction): void {
-    try {
-      const vm = consecutiveKicksCurationService.getDeleteConfirmPage(String(req.params.id));
-      if (!vm) {
-        renderNotFound(res);
-        return;
-      }
-      res.render('admin/consecutive-record-delete-confirm', vm);
-    } catch (err) {
-      next(err);
-    }
-  },
-
   // Hard-delete one consecutive-kicks row by its stable id. Success redirects to
   // the browse; an unknown id is a 404.
   consecutiveDelete(req: Request, res: Response, next: NextFunction): void {
@@ -1220,8 +1209,8 @@ export const adminFreestyleController = {
         }));
         return;
       }
-      freestyleCurationService.createSet(input, req.user!.userId);
-      redirectSaved(req, res, `/admin/freestyle/sets/${input.slug}/edit`);
+      const slug = freestyleCurationService.createSet(input, req.user!.userId);
+      redirectSaved(req, res, `/admin/freestyle/sets/${slug}/edit`);
     } catch (err) {
       if (err instanceof SetValidationError) {
         res.status(422).render('admin/freestyle-set-form',
@@ -1310,8 +1299,8 @@ export const adminFreestyleController = {
         }));
         return;
       }
-      freestyleCurationService.createGlossaryTerm(input, req.user!.userId);
-      redirectSaved(req, res, `/admin/freestyle/glossary/${input.slug}/edit`);
+      const slug = freestyleCurationService.createGlossaryTerm(input, req.user!.userId);
+      redirectSaved(req, res, `/admin/freestyle/glossary/${slug}/edit`);
     } catch (err) {
       if (err instanceof GlossaryValidationError) {
         res.status(422).render('admin/freestyle-glossary-term-form',
@@ -1369,21 +1358,6 @@ export const adminFreestyleController = {
     }
   },
 
-  // The confirm page before a removal: links to the term's anchor stop working,
-  // so the final button sits behind a page that names the term. Unknown is a 404.
-  removeGlossaryTermConfirm(req: Request, res: Response, next: NextFunction): void {
-    try {
-      res.render('admin/freestyle-glossary-term-remove-confirm',
-        freestyleCurationService.getGlossaryRemovePage(str(req.params.slug)));
-    } catch (err) {
-      if (err instanceof NotFoundError) {
-        renderNotFound(res);
-        return;
-      }
-      next(err);
-    }
-  },
-
   /** GET /admin/freestyle/operators */
   operators(_req: Request, res: Response, next: NextFunction): void {
     try {
@@ -1414,8 +1388,8 @@ export const adminFreestyleController = {
         }));
         return;
       }
-      freestyleCurationService.createOperator(input, req.user!.userId);
-      redirectSaved(req, res, `/admin/freestyle/operators/${input.slug}/edit`);
+      const slug = freestyleCurationService.createOperator(input, req.user!.userId);
+      redirectSaved(req, res, `/admin/freestyle/operators/${slug}/edit`);
     } catch (err) {
       if (err instanceof OperatorValidationError) {
         res.status(422).render('admin/freestyle-operator-form',

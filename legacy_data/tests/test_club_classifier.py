@@ -18,6 +18,7 @@ Run from repo root:
 """
 from __future__ import annotations
 
+import csv
 import importlib.util
 from pathlib import Path
 
@@ -133,14 +134,51 @@ def test_apply_classification_overrides_fails_fast_on_stale_key():
 def test_real_classification_overrides_keep_or_hold_the_ruled_clubs():
     real = REPO_ROOT / "legacy_data" / "overrides" / "club_classification_overrides.csv"
     m = mod02.load_classification_overrides(real)
-    # Two clubs with too little evidence to list wait for their past members to
-    # confirm them, which a dormant or junk record never gets.
+    # Clubs with too little evidence to list, the one whose own page says it has
+    # no active players, and the older name of a club listed under its new one
+    # wait for their past members to confirm them, which a junk record never gets.
     held = {k for k, v in m.items() if v != "pre_populate"}
-    assert held == {"1270756352", "1588977636"}
+    assert held == {"1270756352", "1588977636", "1067016491", "1021573277"}
     assert {m[k] for k in held} == {"onboarding_visible"}
     # The four new-club rescues are present by key.
     for key in ("1721169686", "1728989660", "1751979051", "1768623634"):
         assert m.get(key) == "pre_populate"
+
+
+# Real clubs the rules miss: the rules read results and events, and only the
+# first contact on a club's page.
+RULED_IN = {
+    "memphis": "Memphis Footworks",
+    "1005960946": "FootbagDenmark",
+    "1173308481": "Nordlicht Footbag Club e.V.",
+    "1733841713": "FLOP - FOOTBAG LOVERS OF PORTLAND",
+    "1093025280": "Footbag Táchira Venezuela",
+    "988620638": "PSF Polish Footbag Association",
+    "1183473386": "UCV Footbag Club",
+    "1500439365": "Wellington Hack Crew",
+    "1726511220": "Georgia Tech Hacky Sack",
+    "1551261205": "Wexford Footbag Club",
+    "1630823010": "Nevada County Footbag Club",
+    "1739719807": "Hildesheim Footbag Club",
+    "1682533744": "Indy Hacky Sack Circle",
+    "1067891303": "Fusion Footbag",
+    "1236990799": "San Diego Fury",
+    "1698840698": "Bellas Artes Footbag Club",
+}
+
+
+def test_clubs_ruled_real_are_listed_under_the_name_their_record_carries():
+    overrides = REPO_ROOT / "legacy_data" / "overrides"
+    m = mod02.load_classification_overrides(overrides / "club_classification_overrides.csv")
+    with (REPO_ROOT / "legacy_data" / "seed" / "clubs.csv").open(encoding="utf-8", newline="") as f:
+        names = {r["legacy_club_key"]: r["name"] for r in csv.DictReader(f)}
+    retired = mod02.load_club_duplicate_overrides(overrides / "club_duplicates.csv")
+    # A wrong key would list some other club, or a record a merge retires.
+    assert {k: names.get(k) for k in RULED_IN} == RULED_IN
+    assert {k: m.get(k) for k in RULED_IN} == {k: "pre_populate" for k in RULED_IN}
+    assert not set(RULED_IN) & set(retired)
+    # A page one person made, with no sign of a group, is not listed by hand.
+    assert "1754009835" not in m
 
 
 # ─── item 5: unified duplicate-canonical map (02 suppress + 06 merge) ────────

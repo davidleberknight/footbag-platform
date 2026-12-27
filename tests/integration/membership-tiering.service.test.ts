@@ -6,7 +6,7 @@
  *   - Tier 0 / Tier 1 / Tier 2 → Tier 3 governance with correct underlying
  *   - Tier 0 with AP → Tier 3 ends AP (paired ledger writes in one transaction)
  *   - HoF / BAP induction on Tier 0/1/2 grants Tier 2; on Tier 3 updates underlying
- *   - governance_removed reverts to underlying from latest governance_set
+ *   - governance_removed reverts to the underlying tier in force, which a claim or its undoing may have moved
  *   - DB CHECK rejection when governance rows omit underlying tier columns
  *   - Admin override writes a correct row with mandatory reason text
  */
@@ -434,6 +434,27 @@ describe('setGovernanceTier3', () => {
     mts.setGovernanceTier3(ADMIN_ID, id);
 
     expect(() => mts.setGovernanceTier3(ADMIN_ID, id)).toThrow(/already Tier 3/);
+  });
+
+  // Defect caught: the write trusts the page to have checked, so a request that
+  // skips the review seats someone who has died, is suspended or is no person.
+  it('refuses a deceased, a suspended and the system account, writing nothing, and accepts an administrator-restricted member', () => {
+    const at = '2026-01-01T00:00:00.000Z';
+    for (const [state, says] of [
+      [{ is_deceased: 1 }, /deceased/],
+      [{ restricted_at: at, restriction_reason: 'Board decision', restricted_until: '2099-01-01' }, /suspended/],
+      [{ is_system: 1 }, /own account/],
+    ] as const) {
+      const id = freshMember(state);
+      let thrown: unknown;
+      try { mts.setGovernanceTier3(ADMIN_ID, id); } catch (err) { thrown = err; }
+      expect((thrown as Error | undefined)?.name, String(says)).toBe('ValidationError');
+      expect((thrown as Error).message).toMatch(says);
+      expect(tierGrants(id)).toHaveLength(0);
+    }
+    const restricted = freshMember({ restricted_at: at, restriction_reason: 'Under review' });
+    mts.setGovernanceTier3(ADMIN_ID, restricted);
+    expect(mts.getTierStatus(restricted).tier_status).toBe('tier3');
   });
 
   it('writes both the tier-grant and AP-end rows in the same transaction (atomicity)', () => {
@@ -900,6 +921,80 @@ describe('applyLegacyClaimBoardGrantInTx', () => {
     expect(JSON.parse(audit.metadata_json ?? '{}')).toMatchObject({
       from: 'tier3', to: 'tier3', from_underlying: 'tier2', to_underlying: 'tier1',
     });
+
+    mts.removeGovernanceTier3(ADMIN_ID, id, 'Term ended.');
+    expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier1', underlying_tier_status: null });
+    expect(tierGrants(id).at(-1)).toMatchObject({
+      change_type: 'governance_removed', old_underlying_tier_status: 'tier1', new_tier_status: 'tier1',
+    });
+  });
+
+  function seatedFromTier1(): string {
+    const id = freshMember();
+    mts.applyPurchaseGrant(id, id, freshPayment(id, 'tier1'), 'tier1');
+    mts.setGovernanceTier3(ADMIN_ID, id, 'Elected to the board.');
+    return id;
+  }
+
+  // Defect caught: a director who claims a record carrying either honor, or a
+  // paid Tier 2, leaves the board at Tier 1 without the Tier 2 it brings.
+  it.each([
+    ['Hall of Fame', { hasHof: true }],
+    ['Big Add Posse', { hasBap: true }],
+    ['a paid Tier 2', { everPaidTier2: true }],
+  ])('a sitting director who claims a record carrying %s returns to Tier 2', (_basis, standing) => {
+    const id = seatedFromTier1();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...NO_STANDING, ...standing }, {});
+    expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier3', underlying_tier_status: 'tier2' });
+    // Defect caught: the tier a director returns to moves with nothing in the
+    // audit log to say why.
+    const [audit] = auditFor(id, 'tier.legacy_claim_grant');
+    expect(JSON.parse(audit.metadata_json ?? '{}')).toMatchObject({
+      from: 'tier3', to: 'tier3', from_underlying: 'tier1', to_underlying: 'tier2',
+    });
+
+    mts.removeGovernanceTier3(ADMIN_ID, id, 'Term ended.');
+    expect(mts.getTierStatus(id).tier_status).toBe('tier2');
+  });
+
+  // Defect caught: undoing a wrong claim leaves the Tier 2 it brought waiting
+  // under the seat, and the member keeps it for life when the seat ends.
+  it('undoing a claim made while seated puts back the tier the director returns to', () => {
+    const id = seatedFromTier1();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...NO_STANDING, hasHof: true }, {});
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
+    expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier3', underlying_tier_status: 'tier1' });
+
+    mts.removeGovernanceTier3(ADMIN_ID, id, 'Term ended.');
+    expect(mts.getTierStatus(id).tier_status).toBe('tier1');
+  });
+
+  // Defect caught: undoing the claim also takes the Tier 2 of an honor an
+  // administrator granted the same director.
+  it('undoing a claim made while seated keeps the Tier 2 of an honor granted after it', () => {
+    const id = seatedFromTier1();
+    mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, { ...NO_STANDING, everPaidTier2: true }, {});
+    mts.applyHonorGrant(ADMIN_ID, id, 'bap', 2020);
+    mts.applyAutoLinkRevertGrantInTx({ type: 'member', id }, id, {});
+    mts.removeGovernanceTier3(ADMIN_ID, id, 'Term ended.');
+    expect(mts.getTierStatus(id).tier_status).toBe('tier2');
+  });
+
+  // Defect caught: a claim that brings less than the director already has
+  // lowers the tier they return to.
+  it('a claim bringing Tier 1 or nothing leaves the tier under the seat alone, and is not audited as a change', () => {
+    for (const [paid, standing] of [
+      ['tier2', NO_STANDING],
+      ['tier2', { ...NO_STANDING, everPaidTier1Lifetime: true }],
+      ['tier1', { ...NO_STANDING, everPaidTier1Lifetime: true }],
+    ] as const) {
+      const id = freshMember();
+      mts.applyPurchaseGrant(id, id, freshPayment(id, paid), paid);
+      mts.setGovernanceTier3(ADMIN_ID, id, 'Elected to the board.');
+      mts.applyLegacyClaimGrantInTx({ type: 'member', id }, id, standing, {});
+      expect(mts.getTierStatus(id)).toEqual({ tier_status: 'tier3', underlying_tier_status: paid });
+      expect(auditFor(id, 'tier.legacy_claim_grant')).toHaveLength(0);
+    }
   });
 });
 

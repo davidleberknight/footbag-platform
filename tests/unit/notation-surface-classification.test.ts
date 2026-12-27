@@ -15,6 +15,7 @@
  */
 import { describe, it, expect } from 'vitest';
 
+import type { FreestyleTrickModifierRow, FreestyleTrickRow } from '../../src/db/db';
 import { buildNotationLookupContext, shapeNotationDisplay } from '../../src/services/notationRendering';
 
 type Scoring = 'delay' | 'unusual' | 'unusual_and_delay';
@@ -66,5 +67,37 @@ describe('Movement Notation surface tokens', () => {
     const t = shaped('PEAK');
     expect(t.role).toBe('unresolved');
     expect(t.label).toBe('Unrecognized, community notation may be evolving');
+  });
+});
+
+describe('Movement Notation ADD figures', () => {
+  const ctx = buildNotationLookupContext(
+    [{ slug: 'whirl', adds: '4' }, { slug: 'osis', adds: null }] as FreestyleTrickRow[],
+    [
+      { slug: 'blurry', modifier_type: 'set', add_bonus: 2 },
+      { slug: 'spinning', modifier_type: 'body', add_bonus: 3 },
+      { slug: 'nuclear', modifier_type: 'set', add_bonus: 2 },
+      { slug: 'rooted', modifier_type: 'set', add_bonus: 0 },
+    ] as FreestyleTrickModifierRow[],
+    [],
+  );
+  const labelOf = (token: string) => shapeNotationDisplay(token, ctx)!.tokens.map((t) => t.label).join('|');
+
+  // Defect caught: an administrator changes a modifier's or a trick's ADD and the
+  // hover label goes on stating the old figure beside a total worked out from the new.
+  it('states the ADD the dictionary holds, keeping any note', () => {
+    expect(labelOf('BLURRY')).toBe('Blurry, set modifier (+2 ADD)');
+    expect(labelOf('SPINNING')).toBe('Spinning, rotation modifier (+3 ADD)');
+    expect(labelOf('NUCLEAR')).toBe('Nuclear, set modifier (+2 ADD; Paradox + Illusion)');
+    expect(labelOf('ROOTED')).toBe('Rooted, set modifier (0 ADD; held position)');
+    expect(labelOf('WHIRL')).toBe('Whirl, base trick family (4 ADD)');
+  });
+
+  // Defect caught: a figure nobody recorded is printed for a word the dictionary
+  // gives no ADD.
+  it('states no figure where the dictionary holds none', () => {
+    expect(labelOf('OSIS')).toBe('Osis, base trick family');
+    expect(labelOf('PIXIE')).toBe('Pixie, set modifier');
+    expect(labelOf('GYRO')).toBe('Gyro, rotation modifier (underlies Mobius)');
   });
 });

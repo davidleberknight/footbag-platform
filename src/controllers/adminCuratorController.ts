@@ -514,7 +514,7 @@ export const adminCuratorController = {
           return;
         }
         if (err instanceof ValidationError) {
-          await renderEditRefused(err.message, form);
+          await renderEditRefused(err.message, form, err.fieldErrors);
           return;
         }
         throw err;

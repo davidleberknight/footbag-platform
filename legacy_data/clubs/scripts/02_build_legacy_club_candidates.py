@@ -14,8 +14,11 @@ sys.path.insert(0, str(REPO_ROOT / "legacy_data"))
 from pipeline.identity.alias_resolver import normalize_name  # noqa: E402
 
 sys.path.insert(0, str(REPO_ROOT / "legacy_data" / "scripts"))
-from club_curation import load_club_duplicate_pairs  # noqa: E402
+from club_curation import (  # noqa: E402
+    HOST_CLUB_ALIASES, load_club_duplicate_pairs, load_persons_by_account,
+)
 
+PERSONS_CSV = REPO_ROOT / "legacy_data" / "event_results" / "canonical_input" / "persons.csv"
 CLUBS_CSV = REPO_ROOT / "legacy_data" / "seed" / "clubs.csv"
 CLUB_MEMBERS_CSV = REPO_ROOT / "legacy_data" / "seed" / "club_members.csv"
 PERSON_UNIVERSE_CSV = REPO_ROOT / "legacy_data" / "clubs" / "out" / "persons_enriched_for_clubs.csv"
@@ -37,30 +40,6 @@ RECENT_EDIT_YEAR = 2016        # R7                  (--recent-edit-year)
 NEW_CLUB_YEAR = 2022           # R9                  (--new-club-year)
 LARGE_MEMBER_COUNT = 10        # R10                 (--large-member-count)
 KNOWN_PLAYER_COUNT = 3         # R10                 (--known-player-count)
-
-# Small alias table for host_club text on events.csv that doesn't
-# normalize-equal a clubs.csv name. Keys/values are already-normalized
-# strings (via norm_name). Keeping this list tight and explicit so the
-# mapping is auditable; only entries with an unambiguous clubs.csv
-# counterpart are included. Each comment notes the raw source → target
-# pair and why the default normalization misses it.
-HOST_CLUB_ALIASES = {
-    # "Rien N'est Hacky - RNH Footbag" vs "1. Rien N'est Hacky - RNH Footbag"
-    # (clubs.csv prefixes a leading "1. ").
-    "rien n'est hacky   rnh footbag":
-        "1. rien n'est hacky   rnh footbag",
-    # "Sole Purpose Footbag Club" vs "Sole Purpose" (clubs.csv omits suffix).
-    "sole purpose footbag club":
-        "sole purpose",
-    # "Jyväskylän Footbag-klubi" vs "Jyväskylän Footbag-klubi, JFK"
-    # (clubs.csv appends an acronym suffix).
-    "jyväskylän footbag klubi":
-        "jyväskylän footbag klubi, jfk",
-    # "Hradec Kralove Footbag Club" vs "Hradec Králové Footbag Club"
-    # (diacritic difference: norm_name does not strip accents).
-    "hradec kralove footbag club":
-        "hradec králové footbag club",
-}
 
 
 def load_club_duplicate_overrides(path: Path = DUPLICATE_OVERRIDES_CSV) -> set[str]:
@@ -340,15 +319,19 @@ def compute_contact_member_last_year(
     clubs: pd.DataFrame,
     affiliations: pd.DataFrame,
     person_universe: pd.DataFrame,
+    persons_by_account: dict[str, dict],
 ) -> pd.DataFrame:
     """
-    For each club row with a non-empty `contact_member_id`, resolve the
-    contact mirror_member_id → matched_person_id (via affiliations MATCHED)
-    → person_universe.last_year, and return the highest last_year.
+    For each club row with a non-empty `contact_member_id`, find the contact's
+    person and return that person's last competition year.
+
+    The person is the competition record carrying the contact's account number
+    (`persons_by_account`). Only where no record carries it does the name match
+    recorded in the affiliations decide, taking the highest year: a name can be
+    spelled two ways or belong to someone else, an account number cannot.
 
     Returns a DF with columns (_club_key, contact_member_last_year). Clubs
-    whose contact cannot be matched (contact_member_id empty, or not
-    MATCHED in affiliations, or matched person has no last_year) are
+    whose contact cannot be found, or whose person has no last_year, are
     absent from the returned DF; the caller merges with how='left' so
     those rows surface as NaN and `classify_row` can decide whether to
     fall back to the any-member substitute.
@@ -373,34 +356,24 @@ def compute_contact_member_last_year(
     pu = pu.dropna(subset=["last_year_int"])
     pu["last_year_int"] = pu["last_year_int"].astype(int)
 
-    # mirror_member_id → max last_year across any matched appearances
-    mm_to_ly = matched.merge(
+    # mirror_member_id → max last_year across any name-matched appearances
+    by_name = matched.merge(
         pu[["person_id", "last_year_int"]],
         left_on="matched_person_id",
         right_on="person_id",
         how="inner",
-    )
-    if mm_to_ly.empty:
-        return pd.DataFrame({"_club_key": [], "contact_member_last_year": []})
-    mm_agg = mm_to_ly.groupby("mirror_member_id").agg(
-        last_year=("last_year_int", "max"),
-    ).reset_index()
+    ).groupby("mirror_member_id")["last_year_int"].max().to_dict()
+    by_person = pu.groupby("person_id")["last_year_int"].max().to_dict()
 
-    # Join clubs → contact_member_id → last_year
-    cdf = clubs[["_club_key", "contact_member_id"]].copy()
-    cdf["contact_member_id"] = cdf["contact_member_id"].map(norm_text)
-    merged = cdf.merge(
-        mm_agg,
-        left_on="contact_member_id",
-        right_on="mirror_member_id",
-        how="inner",
-    )
-    if merged.empty:
-        return pd.DataFrame({"_club_key": [], "contact_member_last_year": []})
+    rows = []
+    for club_key, raw_account in zip(clubs["_club_key"], clubs["contact_member_id"]):
+        account = norm_text(raw_account)
+        person = persons_by_account.get(account)
+        last_year = by_person.get(person["person_id"]) if person else by_name.get(account)
+        if account and last_year is not None:
+            rows.append((club_key, last_year))
 
-    out = merged[["_club_key", "last_year"]].rename(
-        columns={"last_year": "contact_member_last_year"}
-    )
+    out = pd.DataFrame(rows, columns=["_club_key", "contact_member_last_year"])
     out["contact_member_last_year"] = out["contact_member_last_year"].astype("Int64")
     return out
 
@@ -493,8 +466,8 @@ def classify_row(row: pd.Series) -> dict:
       Two paths:
         - **Real signal** — clubs with a non-empty `contact_member_id`
           (captured from the legacy members/profile/{ID} pages) use
-          `contact_member_last_year` directly. If the contact is
-          present in the mirror but NOT matched to a historical person
+          `contact_member_last_year` directly. If neither the contact's
+          account number nor their name finds a historical person
           with a known last_year, contact_competed_2020_plus is False
           (strict; no fall-through to the broader substitute because we
           now have real data saying the contact did not compete).
@@ -703,7 +676,8 @@ def main(argv: list[str] | None = None) -> None:
 
     # Contact-member activity signal (real §10.1 R3/R4/R5 input where
     # contact_member_id was captured upstream).
-    contact_ly = compute_contact_member_last_year(df, affiliations, person_universe)
+    contact_ly = compute_contact_member_last_year(
+        df, affiliations, person_universe, load_persons_by_account(PERSONS_CSV))
     df = df.merge(contact_ly, on="_club_key", how="left")
     df["contact_member_last_year"] = df["contact_member_last_year"].astype("Int64")
 
@@ -746,7 +720,8 @@ def main(argv: list[str] | None = None) -> None:
     if "club_id" in df.columns:
         out_cols.append("club_id")
     out_cols += ["_club_key", "name"]
-    for optional in ["city", "region", "country", "contact_member_id", "external_url", "description", "created", "last_updated"]:
+    for optional in ["city", "region", "country", "contact_member_id", "other_contact_member_ids",
+                     "external_url", "description", "created", "last_updated"]:
         if optional in df.columns:
             out_cols.append(optional)
 

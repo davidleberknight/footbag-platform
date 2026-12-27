@@ -310,6 +310,19 @@ describe('a sanctioned event', () => {
 });
 
 describe('the event hashtag', () => {
+  // Defect caught: a blank hashtag is made from a title with some of its letters
+  // dropped, fixing a permanent hashtag that is not the event's name.
+  it('asks for a hashtag when the title holds letters with no a to z form', async () => {
+    const title = 'Osaka 大阪 Open';
+    const stored = () => withDb((db) => db.prepare('SELECT COUNT(*) AS n FROM events WHERE title = ?').get(title) as { n: number }).n;
+    const refused = await create(tier1, form({ title, country: 'Japan', region: '', slug: '' }));
+    expect(refused.status).toBe(422);
+    expect(stored()).toBe(0);
+    const made = await create(tier1, form({ title, country: 'Japan', region: '', slug: 'osaka_open' }));
+    expect(made.status).toBe(303);
+    expect(stored()).toBe(1);
+  });
+
   // Defect caught: a blank hashtag field makes no tag, or a tag that repeats
   // the year the hashtag already carries.
   it('is made from the title, without its year, when left blank', async () => {

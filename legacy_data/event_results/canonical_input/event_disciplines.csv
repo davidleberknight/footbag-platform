@@ -1296,7 +1296,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2001_swiss_footjam,mens_open_freestyle,Mens Open Freestyle,freestyle,singles,5,complete,,0
 2001_swiss_footjam,mens_open_freestyle_swiss_ranking,Mens Open Freestyle Swiss Ranking,freestyle,singles,6,complete,,0
 2001_texas_state,30_second_shred_intermediate,30 Second Shred - Intermediate,freestyle,singles,1,unresolved,,0
-2001_texas_state,30_second_shred_open,30 Second Shred ? Open,freestyle,singles,2,complete,,0
+2001_texas_state,30_second_shred_open,30 Second Shred - Open,freestyle,singles,2,complete,,0
 2001_texas_state,golf,Golf,golf,singles,3,complete,,0
 2001_texas_state,intermediate_net,Intermediate Net,net,singles,4,complete,,0
 2001_texas_state,intermediate_freestyle,Intermediate Freestyle,freestyle,singles,5,complete,,0
@@ -1619,7 +1619,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2003_seapa_nz,unknown,5 Minute Timed Consecutives,sideline,singles,6,mostly_complete,,0
 2003_texas_state,freestyle_30_second_shred,Freestyle - 30 Second Shred,freestyle,singles,1,unresolved,,0
 2003_texas_state,freestyle_open,Freestyle - Open,freestyle,singles,2,unresolved,,0
-2003_texas_state,freestyle_intermediate,Freestyle ? Intermediate,freestyle,singles,3,complete,,0
+2003_texas_state,freestyle_intermediate,Freestyle - Intermediate,freestyle,singles,3,complete,,0
 2003_texas_state,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,4,complete,,0
 2003_texas_state,intermediate_golf,Intermediate Golf,golf,singles,5,complete,,0
 2003_texas_state,intermediate_singles_net,Intermediate Singles Net,net,singles,6,complete,,0
@@ -1889,7 +1889,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2005_fiesta,shred_30,Shred 30,freestyle,singles,7,complete,,0
 2005_funtastik_summer,doubles_net_intermediate,Doubles Net- Intermediate,net,doubles,1,mostly_complete,,0
 2005_funtastik_summer,doubles_net_novice,Doubles Net- Novice,net,doubles,2,complete,,0
-2005_funtastik_summer,freestyle_novice,Freestyle ? Novice,freestyle,singles,3,complete,,0
+2005_funtastik_summer,freestyle_novice,Freestyle - Novice,freestyle,singles,3,complete,,0
 2005_funtastik_summer,freestyle_amateur,Freestyle-Amateur,freestyle,singles,4,complete,,0
 2005_funtastik_summer,golf_amateur,Golf -Amateur,golf,singles,5,complete,,0
 2005_funtastik_summer,masters_singles_net,Master's Singles Net,net,singles,6,complete,,0
@@ -2085,7 +2085,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2006_finnish,shred_30,Shred 30,freestyle,singles,6,complete,,0
 2006_finnish,women_singles_net,Women Singles Net,net,singles,7,complete,,0
 2006_funtastik_summer,doubles_net_intermediate,Doubles Net- Intermediate,net,doubles,1,complete,,0
-2006_funtastik_summer,freestyle_novice,Freestyle ? Novice,freestyle,singles,2,complete,,0
+2006_funtastik_summer,freestyle_novice,Freestyle - Novice,freestyle,singles,2,complete,,0
 2006_funtastik_summer,freestyle_amateur,Freestyle-Amateur,freestyle,singles,3,complete,,0
 2006_funtastik_summer,golf_amateur,Golf -Amateur,golf,singles,4,complete,,0
 2006_funtastik_summer,masters_singles_net,Master's Singles Net,net,singles,5,complete,,0
@@ -2299,7 +2299,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2007_finnish,open_shred_30,Open Shred 30,freestyle,singles,5,complete,,0
 2007_finnish,open_singles_net,Open Singles Net,net,singles,6,complete,,0
 2007_finnish,women_singles_net,Women Singles Net,net,singles,7,complete,,0
-2007_footbagmania_polish,big_one_trick_competition,Big One ? Trick Competition,freestyle,singles,1,complete,,0
+2007_footbagmania_polish,big_one_trick_competition,Big One - Trick Competition,freestyle,singles,1,complete,,0
 2007_footbagmania_polish,circle_contest,Circle Contest,freestyle,singles,2,complete,,0
 2007_footbagmania_polish,doubles_net,Doubles Net,net,doubles,3,complete,,0
 2007_footbagmania_polish,intermediate_freestyle,Intermediate Freestyle,freestyle,singles,4,complete,,0
@@ -4423,9 +4423,9 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2026_copa_venezuela,open_singles_masculino,*Open Singles Masculino*,net,singles,2,partial,,0
 2026_copa_venezuela,open_doubles_masculinos,*Open Doubles Masculinos*,net,doubles,3,partial,,0
 2026_copa_venezuela,open_mixtos,*Open Mixtos*,net,doubles,4,partial,,0
-2026_akisphere,double_doubles,Double  Doubles,net,doubles,1,partial,,0
-2026_akisphere,simple_singles,Simple  Singles,net,singles,2,partial,,0
-2026_akisphere,double_mixte_mixed_doubles,Double Mixte  Mixed Doubles,net,doubles,3,partial,,0
+2026_akisphere,double_doubles,Double - Doubles,net,doubles,1,partial,,0
+2026_akisphere,simple_singles,Simple - Singles,net,singles,2,partial,,0
+2026_akisphere,double_mixte_mixed_doubles,Double Mixte - Mixed Doubles,net,doubles,3,partial,,0
 2026_czech_champioships,open_singles_net,Open Singles Net,net,singles,1,partial,,0
 2026_czech_champioships,open_doubles_net,Open Doubles Net,net,doubles,2,partial,,0
 2026_eugene_spring_golf,mixed_doubles_net,Mixed Doubles Net,net,doubles,1,partial,,0

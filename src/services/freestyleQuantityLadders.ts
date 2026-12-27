@@ -9,8 +9,8 @@
  *
  * Reversible content overlay. Adding/retiring a ladder or a member is a
  * one-line edit; no DB column, no schema change, no `trick_family` re-home.
- * A member slug that is not active in `freestyle_tricks` renders as a
- * "missing" rung (the resolver flags it via `present: false` at shape time).
+ * A member slug that is not active in `freestyle_tricks` keeps its rung, named
+ * without a link (the resolver flags it via `present: false` at shape time).
  */
 
 export interface QuantityLadder {

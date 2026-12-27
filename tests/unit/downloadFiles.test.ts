@@ -16,6 +16,13 @@ describe('download file names', () => {
       .toBe('rm_rf_participants_20270102.csv');
   });
 
+  // Defect caught: a letter that is not an accented plain one (Polish Ł) is
+  // dropped, so the file is named for a different place than its event.
+  it('converts letters by the same rule as slugs and hashtags', () => {
+    expect(downloadFilename('Zürich Łódź', 'checkin', '2027-07-30', 'pdf'))
+      .toBe('zurich_lodz_checkin_20270730.pdf');
+  });
+
   // Defect caught: a title of only symbols or another script yields a file
   // named "_kind_date", or an over-long title an unbounded name.
   it('falls back to a plain name and bounds the length', () => {

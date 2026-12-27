@@ -143,10 +143,10 @@ a member picker's search box runs the search. Another joins only when a story or
 for it. Never add a hidden submit button, or a script that sends a form.
 `tests/unit/enter-key-conformance.test.ts` holds the lists.
 
-An action that permanently loses data or stops money (cancelling a recurring donation, removing a
-record row) goes through a server-rendered confirm page that states the consequence in body colour
-under a `.notice notice-warn` caution and ends in the final button, the pattern of the club
-leave-confirm page. A browser confirm dialog is never the only guard, because the page must work
+An action that permanently loses a member's data or stops money (cancelling a recurring donation,
+deleting an account) goes through a server-rendered confirm page that states the consequence in body
+colour under a `.notice notice-warn` caution and ends in the final button, the pattern of the club
+leave-confirm page. An administrator's action takes no confirm step unless its story asks for one. A browser confirm dialog is never the only guard, because the page must work
 without JavaScript. A typed reason is asked for only where the audit trail needs one.
 
 No decorative arrows and the resting-underline rule: DESIGN_DECISIONS "Link and Disclosure

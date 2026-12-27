@@ -8,7 +8,6 @@
  *     member (latest signal per member wins); queue items name the members
  *     whose latest signal was negative (admin-only authorship exposure)
  *   - `leaderless_active_club` predicate
- *   - `stale_provisional_leader` predicate
  *   - `quiet_club` predicate: an active club with a co-leader able to act and
  *     no sign of life for 730 days (hosted events, joins, co-leaders added,
  *     members' own acts on the club, "active" signals, co-leader sign-ins).
@@ -408,26 +407,6 @@ function findLeaderlessActiveClubs(): LeaderlessClubRow[] {
 }
 
 // ---------------------------------------------------------------------------
-// Stale provisional leader predicate
-// ---------------------------------------------------------------------------
-
-interface StaleLeaderRow {
-  bootstrap_leader_id: string;
-  club_id: string;
-  club_name: string;
-  city: string | null;
-  region: string | null;
-  country: string | null;
-  club_status: string;
-  role: string;
-  provisional_since: string;
-}
-
-function findStaleProvisionalLeaders(): StaleLeaderRow[] {
-  return clubCleanupPredicates.staleProvisionalLeaders.all() as StaleLeaderRow[];
-}
-
-// ---------------------------------------------------------------------------
 // Resolution tracking
 // ---------------------------------------------------------------------------
 
@@ -481,11 +460,11 @@ const CANDIDATE_FLAG_PREDICATE = 'candidate_flags';
 const DUPLICATE_PREDICATE_PREFIX = 'duplicate:';
 
 // The club-side predicates the working queue assembles. A resolution is keyed
-// on club and predicate, and the queue only ever looks up these four names, so
+// on club and predicate, and the queue only ever looks up these names, so
 // a row stored under any other name can never be matched again: it would sit in
 // the parked listing permanently with nothing able to reach it.
 const CLUB_PREDICATES: ReadonlySet<string> = new Set([
-  'crowdsource_viability', 'leaderless_active', 'stale_provisional', 'quiet', 'member_report',
+  'crowdsource_viability', 'leaderless_active', 'quiet', 'member_report',
 ]);
 
 // A club with co-leaders is quiet once the site has seen no sign of life from
@@ -562,7 +541,7 @@ function parkAnnotationFrom(res: CandidateResolutionRow | undefined): string | n
 // ---------------------------------------------------------------------------
 
 export type PredicateSource =
-  | 'crowdsource_viability' | 'leaderless_active' | 'stale_provisional' | 'quiet' | 'member_report';
+  | 'crowdsource_viability' | 'leaderless_active' | 'quiet' | 'member_report';
 
 // One member's word that a club is no longer active, as the admin row shows
 // it: who said so, where they said it, how they are tied to the club, when,
@@ -1201,36 +1180,6 @@ function assembleQueue(prefetched?: {
 
   items.push(...memberReportItems(resolutions, claims, pendingRuleDemotion));
 
-  const staleLeaders = findStaleProvisionalLeaders();
-  const staleByClub = new Map<string, StaleLeaderRow[]>();
-  for (const row of staleLeaders) {
-    const arr = staleByClub.get(row.club_id) ?? [];
-    arr.push(row);
-    staleByClub.set(row.club_id, arr);
-  }
-  for (const [clubId, leaders] of staleByClub) {
-    if (pendingRuleDemotion.has(clubId)) continue;
-    const first = leaders[0];
-    if (isResolved(resolutions, clubId, 'stale_provisional', newestEvidenceFor(clubId), first.club_status)) continue;
-    items.push({
-      clubId,
-      clubName: first.club_name,
-      clubCity: first.city,
-      clubRegion: first.region,
-      clubCountry: first.country,
-      clubStatus: first.club_status,
-      predicate: 'stale_provisional',
-      predicateLabel: 'Stale Provisional Leader',
-      detail: `${leaders.length} provisional leader(s) since ${first.provisional_since.slice(0, 10)}`,
-      recommendedAction: 'Review or dismiss',
-      showLeaderlessControls: false,
-      flagCount: leaders.length,
-      openSince: first.provisional_since,
-      claimLabel: claimLabelFrom(claims, 'club', clubId),
-      insightNotes: insightNotesFor(clubInsightNotes.listByClub.all(clubId)),
-    });
-  }
-
   // A club with co-leaders the site has heard nothing from for the quiet
   // period. Nothing applies this item: the admin asks the co-leaders, and
   // decides. Any sign of life clears it, because the predicate is evaluated
@@ -1566,7 +1515,6 @@ function pairOpenSince(pair: DuplicatePair): string {
 const PARKED_PREDICATE_LABELS: Record<string, string> = {
   crowdsource_viability: 'Crowdsource Viability',
   leaderless_active: 'Needs Leader',
-  stale_provisional: 'Stale Provisional Leader',
   quiet: 'Quiet for Two Years',
   member_report: 'Reported by members as no longer active',
   promotable_candidate: 'Promotable Candidate',
@@ -1581,7 +1529,6 @@ const CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'possible_duplicate', label: 'Possible Duplicates' },
   { value: 'crowdsource_viability', label: 'Crowdsource Viability' },
   { value: 'leaderless_active', label: 'Needs Leader' },
-  { value: 'stale_provisional', label: 'Stale Provisional Leader' },
   { value: 'quiet', label: 'Quiet for Two Years' },
   { value: 'member_report', label: 'Reported by members as no longer active' },
   { value: 'candidate_flag', label: 'Wizard Flags by Candidate' },
@@ -2338,7 +2285,7 @@ function bulkParkGroup(
 ): { parkedCount: number } {
   reasonText = cleanReason(reasonText);
   const validGroups: ReadonlySet<string> = new Set([
-    'crowdsource_viability', 'leaderless_active', 'stale_provisional', 'quiet', 'member_report',
+    'crowdsource_viability', 'leaderless_active', 'quiet', 'member_report',
     'candidate_flag',
   ]);
   if (!validGroups.has(group)) {

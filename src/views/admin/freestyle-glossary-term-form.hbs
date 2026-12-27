@@ -49,10 +49,10 @@
       <div class="form-actions">
         <button type="submit" class="btn btn-primary btn-sm">Save Term</button>
         <a href="{{content.cancelHref}}" class="btn btn-outline btn-sm">Cancel</a>
-        {{#if content.removeHref}}
-        <a href="{{siteHref content.removeHref}}" class="btn btn-outline btn-sm">Remove Term</a>
-        {{/if}}
       </div>
     </form>
+    {{#if content.removeHref}}
+    <form method="POST" action="{{content.removeHref}}" class="inline-form"><button type="submit" class="btn btn-outline btn-sm">Remove Term</button></form>
+    {{/if}}
   </section>
 </div>

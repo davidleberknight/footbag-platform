@@ -35,12 +35,14 @@
   // The server's suggestion rule (suggestEventSlug): the folded title, without
   // a standalone year equal to the event's own, since the hashtag already
   // carries it; an event ticked as the World Footbag Championships takes the
-  // standard worlds and host country instead.
+  // standard worlds and host country instead. A title holding letters with no a
+  // to z form suggests nothing, so the creator types a hashtag.
   function suggestion() {
     if (isWorlds()) {
       var country = countryInput ? fold.slugify(countryInput.value) : '';
       return country ? 'worlds_' + country : 'worlds';
     }
+    if (fold.hasUnconvertible(titleInput.value)) return '';
     var y = year();
     return fold.slugify(titleInput.value)
       .split('_')

@@ -398,6 +398,55 @@ describe('what the form refuses', () => {
     expect(res.text).toContain('is not a registered modifier');
   });
 
+  // Defect caught: a trick published as a modifier or an operator has no page of
+  // its own, because those categories belong to the modifier and operator editors.
+  it('neither offers nor accepts the modifier and operator categories', async () => {
+    for (const category of ['modifier', 'operator']) {
+      insertFreestyleTrick(db, {
+        slug: `fixture_${category}`, canonical_name: `fixture ${category}`, adds: '1', category,
+      });
+    }
+    const id = publishableDraft('pub-modifier-category');
+    const form = await get(publishHref(id), admin());
+    const offered = form.text.split('<select id="category"')[1]!.split('</select>')[0]!;
+    expect(offered).toContain('value="compound"');
+    expect(offered).not.toContain('value="modifier"');
+    expect(offered).not.toContain('value="operator"');
+
+    for (const category of ['modifier', 'operator']) {
+      const res = await post(publishHref(id), validForm({ canonicalName: 'misfiled movement', category }));
+      expect(res.status, category).toBe(422);
+      expect(res.text, category).toContain('Choose a trick category');
+    }
+    expect(trick('misfiled_movement')).toBeUndefined();
+  });
+
+  // Defect caught: an address typed without choosing its source is dropped, and
+  // the publish reports success.
+  it('refuses a source address with no source chosen, and keeps what was typed', async () => {
+    const id = publishableDraft('pub-orphan-url', {
+      notation_evidence_basis: 'footage', notation_derivation_method: 'reconstruction',
+    });
+    const res = await post(publishHref(id), validForm({
+      canonicalName: 'orphan movement', sourceId: '', sourceAssertedNotation: '',
+      sourceUrl: 'https://example.org/orphan',
+    }));
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('Choose the source this address belongs to');
+    expect(res.text).toContain('value="https://example.org/orphan"');
+    expect(trick('orphan_movement')).toBeUndefined();
+  });
+
+  // Defect caught: publishing gives a trick an alias that is a modifier's own
+  // address.
+  it('refuses an alias that is a registered modifier', async () => {
+    const id = publishableDraft('pub-alias-modifier');
+    const res = await post(publishHref(id), validForm({ canonicalName: 'pixie alias attempt', aliases: 'Pixie' }));
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('is already a modifier or operator');
+    expect(trick('pixie_alias_attempt')).toBeUndefined();
+  });
+
   // Defect caught: markup in an alias reaches the derived slug, so a tagged
   // spelling of an existing trick's name slips past the collision check.
   it('cleans an alias before deriving its slug, so a tagged spelling still collides', async () => {

@@ -190,6 +190,19 @@ describe('GET /freestyle/operators — compact modifier index', () => {
     }
   });
 
+  // Defect caught: a public page tells visitors which guides the site has not
+  // written yet. A definition still awaiting confirmation keeps its label, because
+  // that one says something about the operator.
+  it('labels no operator as having no guide yet, and keeps the label on an unconfirmed definition', async () => {
+    for (const path of ['/freestyle/operators', '/freestyle/modifier/miraging']) {
+      const res = await page(path);
+      expect(res.status, path).toBe(200);
+      expect(res.text, path).not.toContain('operator-status-pill--platform-tracked');
+      expect(res.text, path).not.toMatch(/no guide yet/i);
+    }
+    expect((await page('/freestyle/modifier/double')).text).toContain('operator-status-pill--doctrine-pending');
+  });
+
   it('does not present barraging as a two-dex set', async () => {
     // The operator authority holds that Furious is the canonical two-dex uptime
     // set and barraging is only a legacy name for it. The decomposition summary

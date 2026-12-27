@@ -768,13 +768,23 @@ export function insertFreestyleTrickSourceLink(
   db: BetterSqlite3.Database,
   trick_slug: string,
   source_id: string,
-  o: { external_url?: string | null; asserted_adds?: number | null } = {},
+  o: {
+    external_ref?: string | null;
+    external_url?: string | null;
+    asserted_adds?: number | null;
+    asserted_notation?: string | null;
+    asserted_category?: string | null;
+    notes?: string | null;
+  } = {},
 ): void {
   db.prepare(`
     INSERT INTO freestyle_trick_source_links
       (trick_slug, source_id, external_ref, external_url, asserted_adds, asserted_notation, asserted_category, notes)
-    VALUES (?, ?, NULL, ?, ?, NULL, NULL, NULL)
-  `).run(trick_slug, source_id, o.external_url ?? null, o.asserted_adds ?? null);
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    trick_slug, source_id, o.external_ref ?? null, o.external_url ?? null, o.asserted_adds ?? null,
+    o.asserted_notation ?? null, o.asserted_category ?? null, o.notes ?? null,
+  );
 }
 
 // ── Freestyle record ──────────────────────────────────────────────────────────

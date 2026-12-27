@@ -82,8 +82,8 @@ describe('creating a club', () => {
     let req = request(createApp()).post('/clubs/create').set('Cookie', cookieFor(creator()));
     for (const [k, v] of Object.entries({ ...body('Nelson'), ...FORM })) req = req.field(k, v);
     expect((await req).status).toBe(303);
-    expect(kicks('t.tag_normalized', '#club_new_zealand_nelson')).toEqual(TIMES);
-    const page = await request(createApp()).get('/clubs/club_new_zealand_nelson');
+    expect(kicks('t.tag_normalized', '#club_new_zealand_nelson_kickers')).toEqual(TIMES);
+    const page = await request(createApp()).get('/clubs/club_new_zealand_nelson_kickers');
     expect(page.text).toContain(SHOWN);
   });
 
@@ -99,7 +99,7 @@ describe('creating a club', () => {
     expect(noZone.text).toContain('Choose the time zone for this time.');
     expect(noZone.text).toContain('name="kick_mon" value="1" checked');
     expect(noZone.text).not.toContain('name="kick_tue" value="1" checked');
-    expect(kicks('t.tag_normalized', '#club_new_zealand_napier')).toBeUndefined();
+    expect(kicks('t.tag_normalized', '#club_new_zealand_napier_kickers')).toBeUndefined();
   });
 
   // Defect caught: a second submit that changed only the time is reported as
@@ -110,7 +110,7 @@ describe('creating a club', () => {
     expect((await post('/clubs/create', first, cookie)).status).toBe(303);
     expect((await post('/clubs/create', first, cookie)).status).toBe(303);
     expect((await post('/clubs/create', { ...first, kick_time: '19:00' }, cookie)).status).toBe(422);
-    expect(kicks('t.tag_normalized', '#club_new_zealand_gisborne')).toEqual(TIMES);
+    expect(kicks('t.tag_normalized', '#club_new_zealand_gisborne_kickers')).toEqual(TIMES);
   });
 });
 

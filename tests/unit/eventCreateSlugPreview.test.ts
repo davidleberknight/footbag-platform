@@ -85,6 +85,16 @@ describe('event-create.js hashtag field', () => {
     }
   });
 
+  // Defect caught: letters with no a to z form are dropped from the default, so
+  // the event's permanent hashtag is offered from part of its title.
+  it('fills nothing from a title holding letters with no a to z form', () => {
+    const f = mountForm({ country: 'Japan' });
+    type(f.date, '2027-07-04', 'change');
+    type(f.title, 'Osaka 大阪 Open');
+    expect(f.slug.value).toBe('');
+    expect(f.slug.readOnly).toBe(false);
+  });
+
   // Defect caught: an event ticked as the World Footbag Championships is
   // filled from its title instead of the standard worlds and host country, or
   // keeps the Worlds form once unticked, or the browser fills a different

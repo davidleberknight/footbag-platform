@@ -12,7 +12,7 @@ import rawRequest from 'supertest';
 import BetterSqlite3 from 'better-sqlite3';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, createMemberAtTier, createTestSessionJwt, insertAuditEntry } from '../fixtures/factories';
+import { insertMember, createMemberAtTier, createTestSessionJwt, insertAuditEntry, insertMemberTierGrant } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3143');
 
@@ -231,6 +231,7 @@ describe('the honor grant and board pickers', () => {
   it('puts the take-back and board-removal forms on each holder\'s own row', async () => {
     const db = new BetterSqlite3(dbPath);
     insertMember(db, { id: 'hg_row_hof', slug: 'hg_row_hof', display_name: 'Rowan Hof', real_name: 'Rowan Hof', login_email: 'hg-row-hof@example.com', is_hof: 1 });
+    insertMemberTierGrant(db, { member_id: 'hg_row_hof', new_tier_status: 'tier2', reason_code: 'honor.hof_tier2_grant' });
     insertMember(db, { id: 'hg_row_board', slug: 'hg_row_board', display_name: 'Rhea Board', real_name: 'Rhea Board', login_email: 'hg-row-board@example.com', is_board: 1 });
     db.close();
     const page = await request(createApp()).get('/admin/honor-grants').set('Cookie', adminCookie());

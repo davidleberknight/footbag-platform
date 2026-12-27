@@ -44,7 +44,9 @@
  *       to a page, one line per item naming its task, its area or Shared, how
  *       long it has waited and who holds it, with a Claim button and an Open
  *       link. With no kind asked for it shows the first kind in the registry's
- *       order with anything open under the narrowing in force. Plain links
+ *       order with anything open under the narrowing in force. An item whose
+ *       member was asked a question also says whether the latest one is still
+ *       waiting, and for how long, or has been answered. Plain links
  *       narrow it to the viewer's own areas, one area, the shared items or the
  *       items nobody holds a live claim on, and lead back to everything. A page
  *       past the last shows the last page, because a close can empty it while
@@ -52,13 +54,18 @@
  *     - the item page (GET /admin/work-queue/:id), one skeleton for every
  *       type: the type's declared what, why and what to do, who or what it
  *       concerns, the evidence, who holds it, then the actions its type
- *       declares. A parked item shows why it is parked and the control to take
+ *       declares. Every question put to the member on it stays shown with its
+ *       answer when the member can no longer be asked; only the form for
+ *       asking goes. A refused question comes back in that form as typed. A
+ *       parked item shows why it is parked and the control to take
  *       it back instead of its actions. A subject who is a prospective member
  *       is shown by id, never named or linked
  *     - the same address once the item is closed, read-only: what the task was
  *       and whom it concerned, its status, who closed it (the platform where no
- *       administrator did), when in UTC, the decision and the reason. No action
- *       is offered and no member-written message is read. Null for an unknown
+ *       administrator did), when in UTC, the decision, the reason, and any
+ *       question put to the member with their answer and note. No action is
+ *       offered, and the message a member's request was opened with is not
+ *       read. Null for an unknown
  *       id, and the open-item read stays null for a closed one, so an action on
  *       a closed item is refused as work no longer open
  *     - the parked page (GET /admin/work-queue/parked), not narrowed
@@ -128,6 +135,8 @@
  *
  * Persistence:
  *   work_queue_items, work_queue_topic_owners, audit_entries;
+ *   member_messages (read only: the questions put to a member on an item, which
+ *   MemberMessageService writes);
  *   member_announcements (read only: a held announcement's words and author on
  *   its item page; the decisions on it belong to BroadcastService). A sanction
  *   request's answers and its submitter are read through EventService, which
@@ -451,6 +460,8 @@ export interface ContactRequestRow {
   claimedByMemberId: string | null;
   claimedByName: string | null;
   claimedAt: string | null;
+  /** The latest question put to the member on this item, read for the list. */
+  latestQuestion?: { isAnswered: boolean; sentAtIso: string } | null;
 }
 
 function validateCategory(c: unknown): ContactCategory {
@@ -699,6 +710,15 @@ export interface MemberQuestionAdminView {
   note: string | null;
   sentAtDisplay: string;
   answeredAtDisplay: string | null;
+  /** True on a closed item whose question was never answered. */
+  closedUnanswered: boolean;
+}
+
+/** A refused question as the administrator typed it, drawn back into the form. */
+export interface SubmittedMemberQuestion {
+  subject: string;
+  body: string;
+  answerKind: string;
 }
 
 export interface WorkQueueViewItem {
@@ -752,9 +772,11 @@ export interface WorkQueueViewItem {
    *  Only the two that genuinely need the member's own answer, and only once
    *  the member can actually reach the page it is read on. */
   canAskMember: boolean;
-  /** A draft question for this matter, or null where there is nothing to suggest. */
-  askPrefill: { subject: string; body: string; answerKind: string } | null;
-  /** True when the page was opened by the ask deep link, so its composer is already open. */
+  /** What the ask form holds: a refused question as typed, else a draft for this
+   *  matter, or null where there is nothing to suggest. */
+  askPrefill: SubmittedMemberQuestion | null;
+  /** True when the page was opened by the ask deep link, or redrawn after a
+   *  refused question, so its composer is already open. */
   askOpen: boolean;
   /** Why the control is absent on an item that would otherwise carry it. Null
    *  when it is shown, and on every item the channel does not serve. */
@@ -764,7 +786,7 @@ export interface WorkQueueViewItem {
    *  The item's status stays open throughout. */
   awaitingMemberSince: string | null;
   /** Questions already put to this member on this item, newest last, with the
-   *  answer where one has come back. */
+   *  answer where one has come back, whether or not they can be asked now. */
   memberQuestions: MemberQuestionAdminView[];
 }
 
@@ -826,6 +848,9 @@ export interface WorkQueueRowViewModel {
   areaLabel: string;
   waitingLabel: string;
   claimLabel: string;
+  /** Whether the latest question to the member is waiting or answered; null
+   *  where none was put. */
+  questionLabel: string | null;
   canClaim: boolean;
   claimAction: string;
   openHref: string;
@@ -889,7 +914,8 @@ export interface WorkQueueFact {
   keepsLines?: boolean;
 }
 
-/** A closed item's page: what it was and how it ended, with nothing to act on. */
+/** A closed item's page: what it was, how it ended and any question put to the
+ *  member with their answer, with nothing to act on. */
 export interface ClosedWorkQueueItemContent extends WorkQueueOutcomeContent {
   closed: {
     /** What the task was; null only for a type since withdrawn. */
@@ -898,6 +924,8 @@ export interface ClosedWorkQueueItemContent extends WorkQueueOutcomeContent {
     entityHref: string | null;
     memberRecordHref: string | null;
     entityReference: WorkQueueViewItem['entityReference'];
+    /** Questions put to the member while the item was open, with any answers. */
+    memberQuestions: MemberQuestionAdminView[];
   };
   /** Status, who closed it, when, the decision and the reason. */
   facts: WorkQueueFact[];
@@ -1477,6 +1505,18 @@ function daysWaiting(openedAtIso: string, nowMs: number): number {
   return Math.max(1, Math.floor((nowMs - Date.parse(openedAtIso)) / 86_400_000));
 }
 
+/**
+ * What a list row says of the latest question put to the member. Days are whole
+ * days elapsed, counted as the item's own wait beside it is, so a question never
+ * reads as older than the item it was asked from.
+ */
+function questionLabelFor(question: ContactRequestRow['latestQuestion'], nowMs: number): string | null {
+  if (!question) return null;
+  if (question.isAnswered) return 'the member has answered';
+  const days = Math.floor((nowMs - Date.parse(question.sentAtIso)) / 86_400_000);
+  return `asked the member ${days <= 0 ? 'less than a day' : dayCount(days)} ago, no answer yet`;
+}
+
 /** A kind's count line, said the same way on the dashboard card and the list. */
 function countLine(open: number, oldestDays: number | null, unclaimedStale: number, staleDays: number): string {
   if (open === 0 || oldestDays === null) return 'Nothing open.';
@@ -1530,6 +1570,9 @@ interface OpenItemRow {
   claimed_by_member_id: string | null;
   claimed_by_name: string | null;
   claimed_at: string | null;
+  /** The latest question's state, carried by the open listing alone. */
+  question_status?: 'sent' | 'answered' | null;
+  question_sent_at?: string | null;
 }
 
 /**
@@ -1620,6 +1663,9 @@ function toListRow(r: OpenItemRow): ContactRequestRow {
     claimedByMemberId: r.claimed_by_member_id,
     claimedByName: r.claimed_by_name,
     claimedAt: r.claimed_at,
+    latestQuestion: r.question_status && r.question_sent_at
+      ? { isAnswered: r.question_status === 'answered', sentAtIso: r.question_sent_at }
+      : null,
   };
 }
 
@@ -1691,6 +1737,7 @@ function shapeWorkQueueItem(
   askRequested: boolean,
   owners: AreaOwners,
   linkPick?: LinkTargetPickForm,
+  submittedQuestion?: SubmittedMemberQuestion,
 ): WorkQueueViewItem {
   // A claim expires, so an item whose holder never came back is offered to
   // everyone again rather than sitting silently under a name.
@@ -1708,7 +1755,9 @@ function shapeWorkQueueItem(
   const askable = recipient !== null;
   const memberCanRead = recipient?.canRead ?? false;
   const canAskMember = askable && memberCanRead;
-  const questions = askable ? buildMemberQuestions(raw.id) : [];
+  // What was asked and answered stays on record whatever becomes of the member;
+  // only asking again depends on whether they can be asked.
+  const questions = buildMemberQuestions(raw.id, false);
 
   const evidence = shapeEvidence(raw);
 
@@ -1743,8 +1792,8 @@ function shapeWorkQueueItem(
       : null,
     awaitingMemberSince: questions.find((q) => !q.isAnswered)?.sentAtDisplay ?? null,
     memberQuestions: questions,
-    askPrefill: canAskMember ? ASK_PREFILLS[raw.taskType] ?? null : null,
-    askOpen: canAskMember && askRequested,
+    askPrefill: canAskMember ? submittedQuestion ?? ASK_PREFILLS[raw.taskType] ?? null : null,
+    askOpen: canAskMember && (askRequested || submittedQuestion !== undefined),
   };
 }
 
@@ -1793,8 +1842,9 @@ const OUTCOME_LABELS: Record<string, string> = {
   corrected:    'Corrected the date',
 };
 
-/** The questions put to the member on one item, oldest first. */
-function buildMemberQuestions(queueItemId: string): MemberQuestionAdminView[] {
+/** The questions put to the member on one item, oldest first. Closing the item
+ *  ends an unanswered one, and the closed page says so. */
+function buildMemberQuestions(queueItemId: string, isItemClosed: boolean): MemberQuestionAdminView[] {
   const rows = memberMessages.listForQueueItem.all(queueItemId) as Array<{
     subject: string | null; body_text: string | null; expected_answer_kind: string;
     status: string; outcome: string | null; note_text: string | null;
@@ -1809,6 +1859,7 @@ function buildMemberQuestions(queueItemId: string): MemberQuestionAdminView[] {
     note:              r.note_text,
     sentAtDisplay:     r.sent_at.slice(0, 10),
     answeredAtDisplay: r.answered_at ? r.answered_at.slice(0, 10) : null,
+    closedUnanswered:  isItemClosed && r.status !== 'answered',
   }));
 }
 
@@ -2516,6 +2567,7 @@ export const adminWorkQueueService = {
           : r.claimedByMemberId === opts.adminMemberId
             ? 'Claimed by you'
             : `Claimed by ${r.claimedByName ?? 'another administrator'}`,
+        questionLabel: questionLabelFor(r.latestQuestion, nowMs),
         canClaim: !live,
         claimAction: `/admin/work-queue/${encodeURIComponent(r.id)}/claim`,
         openHref: itemHref(r.id, state),
@@ -2593,12 +2645,13 @@ export const adminWorkQueueService = {
    * what to do, who or what it concerns, the evidence, who is holding it, then
    * the actions. Null for an unknown or closed id: a closed one has its own
    * read-only page and nothing here to act on. `ask` opens the question composer already drafted;
+   * `submittedQuestion` opens it holding a refused question as typed;
    * `linkPick` is the link-help approve form posted back by one of its pickers.
    */
   getWorkQueueItemPage(
     queueItemId: string,
     adminMemberId: string,
-    opts: { state?: WorkQueueListQuery; ask?: boolean; nowMs?: number; linkPick?: LinkTargetPickForm } & WorkQueueOutcomeOptions = {},
+    opts: { state?: WorkQueueListQuery; ask?: boolean; nowMs?: number; linkPick?: LinkTargetPickForm; submittedQuestion?: SubmittedMemberQuestion } & WorkQueueOutcomeOptions = {},
   ): PageViewModel<WorkQueueItemContent> | null {
     return runSqliteRead('admin work queue item page', () => this.readWorkQueueItemPage(queueItemId, adminMemberId, opts));
   },
@@ -2606,7 +2659,7 @@ export const adminWorkQueueService = {
   readWorkQueueItemPage(
     queueItemId: string,
     adminMemberId: string,
-    opts: { state?: WorkQueueListQuery; ask?: boolean; nowMs?: number; linkPick?: LinkTargetPickForm } & WorkQueueOutcomeOptions = {},
+    opts: { state?: WorkQueueListQuery; ask?: boolean; nowMs?: number; linkPick?: LinkTargetPickForm; submittedQuestion?: SubmittedMemberQuestion } & WorkQueueOutcomeOptions = {},
   ): PageViewModel<WorkQueueItemContent> | null {
     const found = workQueue.findOpenForAdminById.get(queueItemId) as
       | (OpenItemRow & { parked_at: string | null; park_reason: string | null; parked_by_name: string | null })
@@ -2616,7 +2669,7 @@ export const adminWorkQueueService = {
     const state = parseListState(opts.state ?? {});
     const owners = readAreaOwners();
     const raw = toAdminRow(found);
-    const item = shapeWorkQueueItem(raw, adminMemberId, opts.ask ?? false, owners, opts.linkPick);
+    const item = shapeWorkQueueItem(raw, adminMemberId, opts.ask ?? false, owners, opts.linkPick, opts.submittedQuestion);
     const descriptor = workQueueDescriptorFor(raw.taskType);
     const isParked = found.parked_at !== null;
     const heldBy = isParked
@@ -2673,7 +2726,8 @@ export const adminWorkQueueService = {
   /**
    * One closed item, resolved or dismissed, read-only at the address it had
    * while open, so any administrator can see how a matter was settled. Null for
-   * an unknown or an open id. It never reads the member's own message.
+   * an unknown or an open id. It shows any question put to the member and what
+   * they answered; the message a request was opened with is never read.
    */
   getClosedWorkQueueItemPage(
     queueItemId: string,
@@ -2716,7 +2770,7 @@ export const adminWorkQueueService = {
         page: {
           sectionKey: 'admin', pageKey: 'admin_work_queue_item', title,
           instructions: {
-            what: 'One closed work-queue item: what it was, who closed it, when, and the decision and reason on record.',
+            what: 'One closed work-queue item: what it was, who closed it, when, the decision and reason on record, and any question put to the member.',
           },
         },
         navigation: {
@@ -2730,6 +2784,7 @@ export const adminWorkQueueService = {
             entityHref: raw.entityHref,
             memberRecordHref: memberRecordHrefFor(raw),
             entityReference: entityReferenceFor(raw),
+            memberQuestions: buildMemberQuestions(raw.id, true),
           },
           facts,
         },

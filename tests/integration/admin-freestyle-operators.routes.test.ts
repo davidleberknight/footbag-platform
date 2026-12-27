@@ -192,6 +192,14 @@ describe('adding an operator', () => {
     expect((await get('/freestyle/modifier/zz_new_op')).status).toBe(200);
   });
 
+  // Defect caught: a slug typed with a trailing space is stored without it, and the
+  // curator is sent to an address that is not the operator's.
+  it('lands on the stored operator when the slug was typed with a space around it', async () => {
+    const res = await postNew(newForm({ slug: ' zz_spaced ', name: 'Zz Spaced', pageGroup: '', pageOrder: '' }));
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/admin/freestyle/operators/zz_spaced/edit');
+  });
+
   // Defect caught: an operator outside any group is listed anyway.
   it('lists an operator in no group nowhere on the operators page', async () => {
     expect((await postNew(newForm({ slug: 'zz_unlisted', name: 'Zz Unlisted', pageGroup: '', pageOrder: '' }))).status).toBe(303);

@@ -389,12 +389,14 @@ describe('GET /clubs/club_evergreen — authenticated', () => {
     expect(res.text).toMatch(/<span>Phantom Unresolved<\/span>\s*<span class="text-muted fs-sm">\(historical member, unconfirmed current\)<\/span>/);
   });
 
-  it('does not attach the unconfirmed status note to confirmed members', async () => {
-    const app = createApp();
-    const res = await request(app)
-      .get('/clubs/club_evergreen')
-      .set('Cookie', authCookie());
-    expect(res.text).not.toMatch(/Zephyr Kickflip<\/a>\s*<span class="text-muted fs-sm">\(historical member/);
-    expect(res.text).not.toMatch(/Yara Unclaimed<\/a>\s*<span class="text-muted fs-sm">\(historical member/);
+  // Defect caught: an old record's own word that someone is a current member
+  // passes them off as one, though they never joined the club here.
+  it('marks a name the old records call confirmed as unconfirmed too, with an account here or without', async () => {
+    const res = await request(createApp()).get('/clubs/club_evergreen').set('Cookie', authCookie());
+    for (const name of ['Zephyr Kickflip', 'Yara Unclaimed']) {
+      const at = res.text.indexOf(`>${name}</a>`);
+      expect(at, name).toBeGreaterThan(-1);
+      expect(res.text.slice(at, res.text.indexOf('</li>', at)), name).toContain('unconfirmed');
+    }
   });
 });

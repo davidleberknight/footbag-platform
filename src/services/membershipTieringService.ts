@@ -67,8 +67,9 @@
  *     as the tier row, and carries a composed reason on both the ledger row and
  *     the audit row. A badge set without its tier row, or a governance-
  *     significant write with a null reason, are the two failures this prevents.
- *   - Taking back an honor clears the badge and its year and leaves the
- *     membership tier alone: a member may hold that tier for reasons unconnected
+ *   - Taking back an honor clears the badge and its year, unless the member's
+ *     claimed competition record carries the same honor, when both stay. It
+ *     leaves the membership tier alone: a member may hold that tier for reasons unconnected
  *     to the honor, and a correction does not guess which.
  *   - Refund does not write a `revoke` row.
  *   - An administrator's reason (tier override, honor removal, board change,
@@ -77,8 +78,10 @@
  *   - A legacy-claim grant never lowers the member's tier: a member's claimed
  *     bases are evaluated together, so a lower later source never discards a
  *     higher tier an earlier claimed source conferred (a floor guard mirroring
- *     the purchase grant). A marker row is still written for every claim, and
- *     an audit row only for a claim that changed the tier.
+ *     the purchase grant). A sitting director stays at Tier 3, and a claim that
+ *     brings Tier 2 raises the tier under the seat instead. A marker row is
+ *     still written for every claim, and an audit row only for a claim that
+ *     changed the tier or the tier under a seat.
  *   - A claim of a director's legacy account (the board flag set on the current
  *     roster at cutover) writes a second row in the same transaction: a
  *     `governance_set` to Tier 3 with reason `legacy.claim_board_grant`, through
@@ -101,7 +104,7 @@
  *     admin-role grant or revoke) queues that notice best-effort inside the
  *     act's transaction, keyed on the act's audit row. Removing an honor
  *     granted in error leaves the tier alone, so it sends nothing; its audit
- *     row keeps the induction year it cleared.
+ *     row keeps the induction year it cleared, or records that the badge stayed.
  *   - An automatic tier write never leaves a sitting administrator below
  *     Tier 2: a Tier 3 removal or auto-link revert that would do so is followed
  *     in the same transaction by the role's Tier 2 grant, recorded on that
@@ -129,10 +132,17 @@
  *   - Tier 0 Active Player ending on purchase, an administrator's tier override
  *     or a Tier 3 grant runs in the same transaction as the tier write (calls
  *     `ActivePlayerService.endOnTierUpgrade` or `endOnTier3Grant`).
- *   - Deleting or expelling a director ends their board standing through
- *     `endBoardStandingOnDeletionInTx`, in the deletion's transaction, with the
- *     same ledger and audit rows an administrator's removal writes. It sends no
- *     tier notice: the deletion's own notice covers it.
+ *   - Deleting or expelling a director, or marking one deceased, ends their
+ *     board standing through `endBoardStandingInTx`, in the caller's
+ *     transaction, with the same ledger and audit rows an administrator's
+ *     removal writes. It sends no tier notice: a deletion's own notice covers
+ *     it, and a deceased member is sent nothing.
+ *   - Board standing is refused for a deceased member, a member the board has
+ *     expelled or whose suspension still runs, and the platform's own account
+ *     (`boardStandingRefusal`), in the search, on the preview and in the write
+ *     alike. An administrator's own restriction does not refuse it, taking a
+ *     director off the board is never refused for these states, and the
+ *     standing a legacy claim inherits is outside this rule.
  *   - Every administrator act here re-reads that its actor is an administrator
  *     (`assertAdministrator`), and a tier override is refused on a deleted or
  *     erased account.
@@ -140,7 +150,8 @@
  *     for the platform's own account (`adminRoleRefusal`), on the preview, the
  *     grant and the recovery claim alike.
  *   - `tierAfterBoardStanding` is the one answer to what a director returns to,
- *     so a page never names a tier the removal would not save.
+ *     so a page never names a tier the removal would not save. Both read the
+ *     underlying tier in force, never the one recorded when the seat was set.
  *
  * Persistence:
  *   member_tier_grants, member_tier_current, members (flag and role fields),
@@ -172,7 +183,9 @@ import {
 import { appendAuditEntry, findStandingOwnAct, type AuditActorType } from './auditService';
 import { emailService } from './emailService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
-import { assertAdministrator, assertStandingCorrectable, isAdministrator } from './adminActGuards';
+import {
+  assertAdministrator, assertStandingCorrectable, boardSuspensionRuns, isAdministrator, isExpelled,
+} from './adminActGuards';
 import { endOnTier3Grant, endOnTierUpgrade } from './activePlayerService';
 import { workQueueService, ADMIN_LOSS_TASK_TYPE } from './workQueueService';
 import { readIntConfig } from './configReader';
@@ -1020,11 +1033,27 @@ const HONOR_REMOVAL_REASON_CODE: Record<'hof' | 'bap', string> = {
 /** Whether the member holds this honour by grant, removals accounted for. */
 function holdsHonorNow(memberId: string, honor: 'hof' | 'bap'): boolean {
   return memberTier.hasHonorGrant.get(
-    memberId, HONOR_REASON_CODE[honor], memberId, HONOR_REMOVAL_REASON_CODE[honor],
+    memberId, HONOR_REASON_CODE[honor], HONOR_REMOVAL_REASON_CODE[honor],
   ) !== undefined;
 }
 
-interface HonorState {
+/** A current holder of an honor, whichever way it came to them. */
+export interface HonorHolderRow {
+  id: string;
+  display_name: string | null;
+  slug: string | null;
+  inducted_year: number | null;
+  /** 1 where an administrator's grant stands, so there is one to take back. */
+  has_standing_grant: 0 | 1;
+}
+
+/** Everyone who carries the honor's badge now, by name. */
+export function listHonorHolders(honor: 'hof' | 'bap'): HonorHolderRow[] {
+  const statement = honor === 'hof' ? memberTier.listCurrentHofHolders : memberTier.listCurrentBapHolders;
+  return statement.all(HONOR_REASON_CODE[honor], HONOR_REMOVAL_REASON_CODE[honor]) as HonorHolderRow[];
+}
+
+export interface HonorState {
   carriesBadge: boolean;
   inductedYear: number | null;
   backedByRecord: boolean;
@@ -1039,7 +1068,7 @@ interface HonorState {
  * nothing about. Reading the ledger alone would offer to grant an honour they
  * already hold, and would then let a correction clear a badge the archive backs.
  */
-function honorState(memberId: string, honor: 'hof' | 'bap'): HonorState {
+export function honorState(memberId: string, honor: 'hof' | 'bap'): HonorState {
   const row = memberTier.getHonorState.get(memberId) as
     | {
         is_hof: number; is_bap: number;
@@ -1055,9 +1084,10 @@ function honorState(memberId: string, honor: 'hof' | 'bap'): HonorState {
 
 /**
  * True when the member already holds a tier grant for this exact honor. HoF and
- * BAP are independent, so a member may hold one of each. The admin honor-grant
- * surface calls this to block a duplicate before offering it; applyHonorGrant
- * re-checks the same condition inside its transaction as the authoritative guard.
+ * BAP are independent, so a member may hold one of each. A badge from a claimed
+ * record has no grant and answers false here; `honorState` says who carries the
+ * badge. applyHonorGrant re-checks both inside its transaction as the
+ * authoritative guard.
  */
 export function hasHonorGrant(memberId: string, honor: 'hof' | 'bap'): boolean {
   return holdsHonorNow(memberId, honor);
@@ -1075,8 +1105,8 @@ export function hasHonorGrant(memberId: string, honor: 'hof' | 'bap'): boolean {
  *   honor already held writes nothing inside the transaction (no ledger row,
  *   audit row, or congrats email) and returns `own_repeat` when this actor's
  *   grant with the same induction year stands, otherwise `already_held` (HoF and
- *   BAP stay independent). hasHonorGrant exposes the same check for a pre-commit
- *   preview.
+ *   BAP stay independent). A badge carried from a claimed record has no grant
+ *   and is refused, so a review asks both `hasHonorGrant` and `honorState`.
  */
 /**
  * The reason an honour grant carries. It is formulaic by nature: the honour was
@@ -1093,8 +1123,11 @@ function honorReasonText(honor: 'hof' | 'bap', inductionYear: number | null): st
 
 const EARLIEST_INDUCTION_YEAR = 1972;
 
-/** The induction year an administrator supplied, or null when they gave none. */
-function validateInductionYear(raw: number | null | undefined): number | null {
+/**
+ * The induction year an administrator supplied, or null when they gave none.
+ * The one range check: the grant's review asks it as the grant does.
+ */
+export function validateInductionYear(raw: number | null | undefined): number | null {
   if (raw === null || raw === undefined) return null;
   const year = Number(raw);
   if (!Number.isInteger(year)) {
@@ -1231,7 +1264,9 @@ export type RemoveHonorGrantResult =
  * away, because that is not the platform's to decide. What it can do is undo
  * its own record of a grant that should never have been made.
  *
- * The badge and its year go, and a reversing ledger row records the correction.
+ * The badge and its year go, unless the member's claimed competition record
+ * carries the same honour, when both stay. A reversing ledger row records the
+ * correction either way.
  * The ledger is append-only, so the original grant row stays exactly where it
  * is and the trail shows both the grant and its withdrawal. The member's tier
  * is deliberately left alone: they may hold Tier 2 for reasons that have
@@ -1247,7 +1282,7 @@ export function removeHonorGrant(
 ): RemoveHonorGrantResult {
   const validatedReason = validateReasonText(reasonText);
   if (!validatedReason) {
-    throw new ValidationError('Enter the reason this honour is being taken back.');
+    throw new ValidationError('Enter the reason this honor is being taken back.');
   }
 
   return transaction(() => {
@@ -1337,11 +1372,17 @@ export function removeHonorGrant(
  * granted tier is the higher of this claim's mapped tier and the current tier —
  * the same floor guard `applyPurchaseGrant` uses.
  *
+ * A sitting director stays at Tier 3. A claim that maps to Tier 2 sets the tier
+ * they return to when the seat ends to Tier 2, as an honor granted to a
+ * director does; one that maps lower leaves it alone, since a director never
+ * returns below Tier 1.
+ *
  * Caller owns the transaction so the grant is atomic with the merge writes.
  * A marker row is written for every claim even when the resulting tier does not
  * change, so the ledger carries one row per claim; the audit row is written only
- * when the tier changes, and names whoever performed the claim. AP is ended only
- * on an actual upgrade out of Tier 0 (same rule as `applyPurchaseGrant`).
+ * when the tier or the underlying tier changes, and names whoever performed the
+ * claim. AP is ended only on an actual upgrade out of Tier 0 (same rule as
+ * `applyPurchaseGrant`).
  */
 export function applyLegacyClaimGrantInTx(
   actor: { type: 'member' | 'admin'; id: string },
@@ -1361,6 +1402,10 @@ export function applyLegacyClaimGrantInTx(
   const grantTier: MemberTier =
     TIER_RANK[claimBasisTier] > TIER_RANK[current.tier_status] ? claimBasisTier : current.tier_status;
 
+  const grantUnderlying: UnderlyingTier | null =
+    grantTier !== 'tier3' ? null
+      : claimBasisTier === 'tier2' ? 'tier2' : current.underlying_tier_status;
+
   if (current.tier_status === 'tier0' && grantTier !== 'tier0') {
     endOnTierUpgrade(memberId, now);
   }
@@ -1372,16 +1417,17 @@ export function applyLegacyClaimGrantInTx(
     oldTier:          current.tier_status,
     newTier:          grantTier,
     oldUnderlying:    current.underlying_tier_status,
-    newUnderlying:    grantTier === 'tier3' ? current.underlying_tier_status : null,
+    newUnderlying:    grantUnderlying,
     reasonCode:       'legacy.claim_tier_grant',
     reasonText:       null,
     relatedPaymentId: null,
     now,
   });
 
-  // The ledger row above says this claim was weighed. A claim that moved no
-  // tier granted nothing, and the claim's own audit row already records it.
-  if (grantTier === current.tier_status) return;
+  // The ledger row above says this claim was weighed. A claim that moved
+  // neither the tier nor the tier under a seat granted nothing, and the claim's
+  // own audit row already records it.
+  if (grantTier === current.tier_status && grantUnderlying === current.underlying_tier_status) return;
 
   audit({
     actionType: 'tier.legacy_claim_grant',
@@ -1393,7 +1439,10 @@ export function applyLegacyClaimGrantInTx(
       ...metadata,
       from:                     current.tier_status,
       to:                       grantTier,
-      claim_basis_tier:         claimBasisTier,
+      ...(grantTier === 'tier3'
+        ? { from_underlying: current.underlying_tier_status, to_underlying: grantUnderlying }
+        : {}),
+      claim_basis_tier:        claimBasisTier,
       has_hof:                  hasHof,
       has_bap:                  hasBap,
       ever_paid_tier2:          everPaidTier2,
@@ -1546,6 +1595,29 @@ export function applyAutoLinkRevertGrantInTx(
 }
 
 /**
+ * Why this account cannot be put on the board, or null when it can. Asked by
+ * the board form's search, its review and the write itself, so all three refuse
+ * the same people. A suspended person is not a member while the suspension
+ * runs, and an expelled one is not a member from the decision on, though their
+ * account can outlast it while its deletion is still finishing. The decision on
+ * file tells an expelled member's restriction from an administrator's own,
+ * which does not refuse. Never asked about taking a director off.
+ */
+export function boardStandingRefusal(memberId: string): string | null {
+  const row = account.findMemberForAdminRecord.get(memberId) as
+    | { is_system: number; is_deceased: number; restricted_until: string | null }
+    | undefined;
+  if (!row) return null;
+  if (row.is_system === 1) return "This is the platform's own account, so it cannot be put on the board.";
+  if (row.is_deceased === 1) return 'This member is marked deceased, so they cannot be put on the board.';
+  if (isExpelled(memberId)) return 'The board has expelled this member, so they cannot be put on the board.';
+  if (boardSuspensionRuns(row)) {
+    return 'The board has suspended this member, so they cannot be put on the board until the suspension ends.';
+  }
+  return null;
+}
+
+/**
  * Promote a member to Tier 3 (governance director).
  *
  * Underlying-tier mapping:
@@ -1556,7 +1628,9 @@ export function applyAutoLinkRevertGrantInTx(
  * Tier 0 members with current Active Player have AP ended in the same
  * transaction (tier3_grant_ended_active_player).
  *
- * Already-Tier-3 members are rejected with ConflictError.
+ * Already-Tier-3 members are rejected with ConflictError. A deceased member, a
+ * member the board has suspended or expelled and the platform's own account are
+ * rejected with ValidationError (`boardStandingRefusal`).
  */
 export function setGovernanceTier3(
   actorId: string,
@@ -1570,6 +1644,8 @@ export function setGovernanceTier3(
     if (current.tier_status === 'tier3') {
       throw new ConflictError(`member ${memberId} is already Tier 3`);
     }
+    const refusal = boardStandingRefusal(memberId);
+    if (refusal) throw new ValidationError(refusal);
     const { auditId } = setGovernanceTier3InTx({
       actorId,
       actorType:  'admin',
@@ -1690,8 +1766,9 @@ export function applyLegacyClaimBoardGrantInTx(
 }
 
 /**
- * Remove Tier 3 governance status. Reverts the member to the underlying tier
- * captured by the latest governance_set row.
+ * Remove Tier 3 governance status. Reverts the member to the underlying tier in
+ * force when the seat ends, which an honor, a claim or the undoing of a claim
+ * may have moved since the seat was set.
  *
  * A sitting administrator never ends below Tier 2: when the underlying tier is
  * Tier 1, the role's Tier 2 grant follows the governance_removed row in the
@@ -1720,10 +1797,11 @@ export function removeGovernanceTier3(
 }
 
 /**
- * The board-removal write both paths share: an administrator's removal, and an
- * account deletion or expulsion ending the seat of a director who is leaving.
- * Writes the ledger row, clears the board badge and audits, in the caller's
- * transaction, and sends nothing: the caller's own notice covers it.
+ * The board-removal write every path shares: an administrator's removal, and an
+ * account deletion, an expulsion or a deceased marking ending the seat of a
+ * director who is gone. Writes the ledger row, clears the board badge and
+ * audits, in the caller's transaction, and sends nothing: any notice is the
+ * caller's.
  */
 function removeGovernanceTier3InTx(
   actor: { type: 'member' | 'admin'; id: string },
@@ -1731,16 +1809,16 @@ function removeGovernanceTier3InTx(
   reason: string | null,
 ): { heldTier: UnderlyingTier; auditId: string } {
   const now = new Date().toISOString();
-  const latestGov = memberTier.getLatestGovernanceSet.get(memberId) as
-    | MemberTierGrantLatestRow
-    | undefined;
-  if (!latestGov || !latestGov.new_underlying_tier_status) {
+  // The underlying tier in force, as every review shows it: a claim, or the
+  // undoing of one, moves it after the seat was set. The row that set the seat
+  // answers only where the current row carries none.
+  const revertTo = getCurrent(memberId).underlying_tier_status
+    ?? (memberTier.getLatestGovernanceSet.get(memberId) as MemberTierGrantLatestRow | undefined)
+      ?.new_underlying_tier_status;
+  if (!revertTo) {
     // Defensive: a Tier 3 member should always have a governance_set row.
-    throw new ConflictError(
-      `member ${memberId} is Tier 3 but has no prior governance_set row`,
-    );
+    throw new ConflictError(`member ${memberId} is Tier 3 but has no underlying tier on record`);
   }
-  const revertTo = latestGov.new_underlying_tier_status;
 
   insertGrant({
     actorId: actor.id,
@@ -1779,11 +1857,12 @@ function removeGovernanceTier3InTx(
 }
 
 /**
- * End the board standing of a member whose account is being deleted, in the
- * deletion's own transaction, so nobody keeps a seat on a deleted account.
- * Returns whether there was any to end.
+ * End the board standing of a member whose account is being deleted or who is
+ * being marked deceased, in that act's own transaction, so neither can keep a
+ * seat. Sends nothing, and does nothing for a member who is not a director.
+ * Returns whether there was any standing to end.
  */
-export function endBoardStandingOnDeletionInTx(
+export function endBoardStandingInTx(
   actor: { type: 'member' | 'admin'; id: string },
   memberId: string,
   reason: string | null,

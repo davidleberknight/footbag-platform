@@ -2226,9 +2226,8 @@ p.badge { display: block; width: fit-content; }
 .clubs-map-svg path.has-clubs:hover { fill: var(--primary-dk); }
 /* Sequential green choropleth keyed on memberBin (0-6) from
    clubService.memberCountBin. Tier 0 falls through to .has-clubs (the
-   palest fill, clubs row exists but zero affiliations); tiers 1-6 are
-   light→dark across the affiliations-per-country distribution
-   (boundaries: 1-2 / 3-9 / 10-29 / 30-99 / 100-299 / 300+). */
+   palest fill, a country with clubs but no registered members); tiers 1-6
+   are light→dark by registered members per country (boundaries: 1-2 / 3-9 / 10-29 / 30-99 / 100-299 / 300+). */
 .clubs-map-svg path.clubs-map-tier-1 { fill: var(--map-tier-1); }
 .clubs-map-svg path.clubs-map-tier-2 { fill: var(--map-tier-2); }
 .clubs-map-svg path.clubs-map-tier-3 { fill: var(--map-tier-3); }
@@ -7065,7 +7064,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
   border-radius: var(--radius-2xs);
   white-space: nowrap;
 }
-.operator-status-pill--platform-tracked { background: var(--parch-250); color: var(--steel-600); }
 .operator-status-pill--doctrine-pending { background: var(--parch-250); color: var(--pending-umber); }
 .operator-row-descriptor {
   font-size: 0.9rem;

@@ -60,12 +60,15 @@ function currentAffiliationCount(clubId: string): number {
 
 // The country tiles carry their member count in the map data island rather than
 // in visible text, so the assertion reads it from there.
-function mapCountFor(html: string, country: string): number {
+function mapEntryFor(html: string, country: string): { total: number; memberCount: number } | undefined {
   const island = html.slice(html.indexOf('id="clubs-map-data"'));
   const json = island.slice(island.indexOf('>') + 1, island.indexOf('</script>'));
-  const entry = (JSON.parse(json) as Array<{ name: string; memberCount: number }>)
+  return (JSON.parse(json) as Array<{ name: string; total: number; memberCount: number }>)
     .find((c) => c.name === country);
-  return entry?.memberCount ?? 0;
+}
+
+function mapCountFor(html: string, country: string): number {
+  return mapEntryFor(html, country)?.memberCount ?? 0;
 }
 
 // The club page names people in more than one place, so roster assertions read
@@ -78,11 +81,16 @@ function rosterBlock(html: string): string {
   return list === -1 ? '' : html.slice(list, html.indexOf('</ul>', list));
 }
 
-// The country page renders one list entry per club, keyed by club id.
+// The country page renders one card per club, keyed by club id.
 function clubCard(html: string, clubId: string): string {
   const start = html.indexOf(`data-club-id="${clubId}"`);
   expect(start).toBeGreaterThan(-1);
-  return html.slice(start, html.indexOf('</li>', start));
+  return html.slice(start, html.indexOf('</article>', start));
+}
+
+// The member number a club card shows, or null when it shows none.
+function cardCount(html: string, clubId: string): string | null {
+  return clubCard(html, clubId).match(/>([^<>]*\bmembers?)</)?.[1] ?? null;
 }
 
 beforeAll(async () => {
@@ -221,7 +229,7 @@ describe('a club roster shows the members who joined it', () => {
 
     // The count chip lives on the club's directory card.
     const directory = await request(app).get('/clubs/usa').set('Cookie', cookieFor(ONLOOKER));
-    expect(clubCard(directory.text, CLUB_LIVE)).toContain('1 member');
+    expect(cardCount(directory.text, CLUB_LIVE)).toBe('1 registered member');
   });
 
   it('the roster still renders to members only', async () => {
@@ -314,11 +322,13 @@ describe('a club roster shows the members who joined it', () => {
 describe('a member whose imported row names them is one person everywhere', () => {
   const COUNTRY = 'Twicelandia';
   const CLUB = 'club-roster-once';
+  const SECOND_CLUB = 'club-roster-once-second';
 
   // Three members of one club. Two hold an imported row and a live membership:
   // one row names only the old account, and the other names the competition
   // record of a member hidden from member search. The third is hidden too and
-  // has only the imported row, so nothing but that row can show them.
+  // has only the imported row, so nothing but that row can show them. The first
+  // has also joined a second club in the same country.
   beforeAll(() => {
     const db = new BetterSqlite3(dbPath);
     insertClub(db, {
@@ -362,6 +372,18 @@ describe('a member whose imported row names them is one person everywhere', () =
         display_name: name,
       });
     }
+    insertClub(db, {
+      id: SECOND_CLUB,
+      name: 'Listed Once Second Club',
+      city: 'Twiceville',
+      country: COUNTRY,
+      hashtag_tag_id: insertTag(db, {
+        tag_normalized: '#club_listed_once_second',
+        tag_display: '#club_listed_once_second',
+        standard_type: 'club',
+      }),
+    });
+    insertMemberClubAffiliation(db, 'roster-once-account', SECOND_CLUB, { is_primary: 0 });
     db.close();
   });
 
@@ -386,9 +408,14 @@ describe('a member whose imported row names them is one person everywhere', () =
     }
   });
 
-  it('is counted once on the country tile', async () => {
+  // Defect caught: someone in two clubs of one country is counted twice on the
+  // map, or someone who never joined here is counted at all.
+  it('is counted once in each club they joined and once in the country', async () => {
     const page = await request(createApp()).get('/clubs');
-    expect(mapCountFor(page.text, COUNTRY)).toBe(3);
+    expect(mapCountFor(page.text, COUNTRY)).toBe(2);
+    const directory = await request(createApp()).get('/clubs/twicelandia');
+    expect(cardCount(directory.text, CLUB)).toBe('2 registered members');
+    expect(cardCount(directory.text, SECOND_CLUB)).toBe('1 registered member');
   });
 });
 
@@ -500,18 +527,18 @@ describe('a member who has died or deleted their account is out of the club', ()
     expect(roster.split('<li ').length - 1).toBe(3);
   });
 
-  // Defect caught: the club's figure disagrees with its own roster by counting
-  // the people who left it.
+  // Defect caught: the club's figure counts people who died or deleted their
+  // account, beside the one living member who joined here.
   it('is not in the club member count', async () => {
     const page = await request(createApp()).get('/clubs/departlandia').set('Cookie', cookieFor(ONLOOKER));
     expect(page.status).toBe(200);
-    expect(clubCard(page.text, CLUB)).toMatch(/\b3 members\b/);
+    expect(cardCount(page.text, CLUB)).toBe('1 registered member');
   });
 
   // Defect caught: the map counts people who have died or deleted their account.
   it('is not in the country count', async () => {
     const page = await request(createApp()).get('/clubs');
-    expect(mapCountFor(page.text, COUNTRY)).toBe(3);
+    expect(mapCountFor(page.text, COUNTRY)).toBe(1);
   });
 });
 
@@ -535,7 +562,7 @@ describe('an erased account does not bring its old club row back', () => {
     }
   };
 
-  const expectListed = async (names: string[], when: string) => {
+  const expectListed = async (names: string[], joinedHere: number, when: string) => {
     const club = await request(createApp()).get('/clubs/club_purged_members').set('Cookie', cookieFor(ONLOOKER));
     const roster = rosterBlock(club.text);
     for (const name of [...ERASED, HONOREE, ...STAYING]) {
@@ -543,9 +570,9 @@ describe('an erased account does not bring its old club row back', () => {
     }
     expect.soft(roster.split('<li ').length - 1, `entries ${when}`).toBe(names.length);
     const directory = await request(createApp()).get('/clubs/purgelandia').set('Cookie', cookieFor(ONLOOKER));
-    expect.soft(clubCard(directory.text, CLUB), `club count ${when}`).toMatch(new RegExp(`\\b${names.length} members\\b`));
+    expect.soft(cardCount(directory.text, CLUB), `club count ${when}`).toBe(joinedHere ? `${joinedHere} registered member` : null);
     const index = await request(createApp()).get('/clubs');
-    expect.soft(mapCountFor(index.text, COUNTRY), `country count ${when}`).toBe(names.length);
+    expect.soft(mapCountFor(index.text, COUNTRY), `country count ${when}`).toBe(joinedHere);
   };
 
   // Defect caught: someone who deleted their account is listed as a member of
@@ -594,6 +621,8 @@ describe('an erased account does not bring its old club row back', () => {
         resolution_status: status, resolved_club_id: CLUB, inferred_role: 'member', display_name: name,
       });
     }
+    // One of the five also joined here, so the counts have somebody to lose.
+    insertMemberClubAffiliation(db, 'roster-purged-both', CLUB);
     insertLegacyPersonClubAffiliation(db, {
       id: 'lpca-purged-unheld',
       historical_person_id: insertHistoricalPerson(db, {
@@ -603,7 +632,7 @@ describe('an erased account does not bring its old club row back', () => {
       inferred_role: 'member', display_name: 'Stan Stays',
     });
     const before = rows();
-    await expectListed([...ERASED, HONOREE, ...STAYING], 'before the deletion');
+    await expectListed([...ERASED, HONOREE, ...STAYING], 1, 'before the deletion');
 
     for (const [suffix] of leaving) {
       const res = await request(createApp())
@@ -616,7 +645,7 @@ describe('an erased account does not bring its old club row back', () => {
     // A living member claims the fifth record during the grace period.
     member('retaker', 'Rex Retaken', byRetaken);
     db.close();
-    await expectListed(STAYING, 'during the grace period');
+    await expectListed(STAYING, 0, 'during the grace period');
     expect(rows(), 'the rows wait for the erasure').toEqual(before);
 
     const { JOBS } = await import('../../src/services/jobRegistry');
@@ -624,73 +653,9 @@ describe('an erased account does not bring its old club row back', () => {
       reapExpiredMediaJobs: async () => ({ reclaimedIds: [] }),
       now: new Date(Date.parse(isoDaysFromNow(400))),
     });
-    await expectListed(STAYING, 'after the erasure');
+    await expectListed(STAYING, 0, 'after the erasure');
     const retired = { resolution_status: 'former_only', updated_by: 'operations_purge', version: 2 };
     expect(rows()).toEqual({ ...before, account: retired, record: retired, both: retired });
-  });
-});
-
-describe('a leader named by the old records who has died or deleted their account', () => {
-  const CLUB = 'club-roster-old-leaders';
-  const DEPARTED = ['Lena Leaderdied', 'Lars Leaderdeleted', 'Lou Claimederased'];
-  const STAYING = ['Lila Livingleader', 'Uma Unheldleader'];
-
-  beforeAll(() => {
-    const db = new BetterSqlite3(dbPath);
-    insertClub(db, {
-      id: CLUB,
-      name: 'Old Leaders Club',
-      city: 'Leadville',
-      country: 'Leaderlandia',
-      hashtag_tag_id: insertTag(db, {
-        tag_normalized: '#club_old_leaders',
-        tag_display: '#club_old_leaders',
-        standard_type: 'club',
-      }),
-    });
-    for (const [suffix, name, holder] of [
-      ['died', 'Lena Leaderdied', { is_deceased: 1 }],
-      ['deleted', 'Lars Leaderdeleted', { deleted_at: '2026-01-01T00:00:00.000Z' }],
-      ['claimed', 'Lou Claimederased', { deleted_at: '2026-01-01T00:00:00.000Z' }],
-      ['living', 'Lila Livingleader', {}],
-      ['unheld', 'Uma Unheldleader', null],
-    ] as const) {
-      const legacyId = `LM-OLD-LEADER-${suffix}`;
-      const memberId = `roster-old-leader-${suffix}`;
-      insertLegacyMember(db, { legacy_member_id: legacyId, real_name: name });
-      if (holder) {
-        insertMember(db, {
-          id: memberId, slug: `roster_old_leader_${suffix}`, real_name: name, display_name: name,
-          login_email: `roster_old_leader_${suffix}@example.com`,
-          // An erasure clears the old account from the member and leaves the
-          // claimed leadership naming them, so only the claim reaches them.
-          legacy_member_id: suffix === 'claimed' ? null : legacyId, ...holder,
-        });
-        completeOnboarding(db, memberId);
-      }
-      insertClubBootstrapLeader(db, {
-        club_id: CLUB, legacy_member_id: legacyId, role: 'co-leader',
-        ...(suffix === 'claimed' ? { status: 'claimed', claimed_member_id: memberId } : {}),
-      });
-    }
-    db.close();
-  });
-
-  // Defect caught: a club's page or its directory card tells members that
-  // someone who has died, or who deleted their account, leads the club.
-  it('is not named or counted, while a living leader and one nobody holds still are', async () => {
-    const club = await request(createApp()).get('/clubs/club_old_leaders').set('Cookie', cookieFor(ONLOOKER));
-    const directory = await request(createApp()).get('/clubs/leaderlandia').set('Cookie', cookieFor(ONLOOKER));
-    const card = clubCard(directory.text, CLUB);
-    for (const name of STAYING) {
-      expect.soft(club.text, `${name} on the club page`).toContain(name);
-      expect.soft(card, `${name} on the card`).toContain(name);
-    }
-    for (const name of DEPARTED) {
-      expect.soft(club.text, `${name} on the club page`).not.toContain(name);
-      expect.soft(card, `${name} on the card`).not.toContain(name);
-    }
-    expect(card).toMatch(/\b2 leaders\b/);
   });
 });
 
@@ -805,19 +770,17 @@ describe('an erased account stays out of the clubs the old records tie it to', (
   });
 
   // Defect caught: months after deleting their account, somebody is named to
-  // the members as a leader of their old club.
+  // the members as a leader of their old club, or the erasure closes a
+  // leadership that was not theirs.
   it('is no leader on the club page or the country card, whether they had claimed the leadership or not', async () => {
     const page = await seen('/clubs/club_erased_led');
     const card = clubCard((await seen('/clubs/erasedlandia')).text, LED);
-    for (const name of ['Rita Retakenleader', 'Olga Oldleader']) {
-      expect.soft(page.text, `${name} on the club page`).toContain(name);
-      expect.soft(card, `${name} on the card`).toContain(name);
-    }
-    for (const name of ['Vic Vacatedleader', 'Cleo Claimedleader', 'Hilda Honoredleader']) {
+    for (const name of [
+      'Rita Retakenleader', 'Olga Oldleader', 'Vic Vacatedleader', 'Cleo Claimedleader', 'Hilda Honoredleader',
+    ]) {
       expect.soft(page.text, `${name} on the club page`).not.toContain(name);
       expect.soft(card, `${name} on the card`).not.toContain(name);
     }
-    expect.soft(card).toMatch(/\b2 leaders\b/);
 
     const rows = read<{ id: string }>(`
       SELECT id, status, claimed_member_id, version FROM club_bootstrap_leaders WHERE club_id = ? ORDER BY id
@@ -869,7 +832,7 @@ describe('an erased account stays out of the clubs the old records tie it to', (
       expect.soft(roster, key).toContain('Lee Waitingliving');
       expect.soft(roster, key).not.toContain('Wes Waitinggone');
       expect.soft(roster, key).not.toContain('Hope Waitinghonoree');
-      expect.soft(clubCard(directory.text, id), key).toMatch(/\b1 member\b/);
+      expect.soft(cardCount(directory.text, id), key).toBe('1 registered member');
       expect.soft(read(`
         SELECT member_id FROM member_club_affiliations WHERE club_id = ? AND is_current = 1
       `, id), key).toEqual([{ member_id: 'roster-erased-living' }]);
@@ -889,11 +852,130 @@ describe('the clubs directory counts the same people', () => {
     expect(card).toContain('Olive Onlooker');
   });
 
-  it('a country tile counts unanswered and live memberships, and nothing a member or admin has resolved', async () => {
+  // Defect caught: a name from the old site's list, answered or not, is counted
+  // as a member of the country.
+  it('a country tile counts who joined here and no imported row, whatever its answer', async () => {
     const page = await request(createApp()).get('/clubs');
     expect(page.status).toBe(200);
-    // One imported row still awaiting an answer plus one member who joined
-    // here; the declined row and the de-listed row are not membership.
-    expect(mapCountFor(page.text, FARAWAY_COUNTRY)).toBe(2);
+    expect(mapCountFor(page.text, FARAWAY_COUNTRY)).toBe(1);
+  });
+});
+
+describe('a country counts members of the clubs its directory lists', () => {
+  // One country for each way a club stays out of the directory, holding an empty
+  // listed club beside the unlisted one, and one country whose club is listed.
+  const COUNTRIES = [
+    ['Inactivelandia', { id: 'club-roster-unlisted-inactive', tag: '#club_unlisted_inactive', status: 'inactive' }],
+    ['Fixtureidlandia', { id: 'club-test-roster-unlisted', tag: '#club_unlisted_by_id', status: 'active' }],
+    ['Fixturetaglandia', { id: 'club-roster-unlisted-tag', tag: '#club_test_roster_unlisted', status: 'active' }],
+    ['Listedlandia', { id: 'club-roster-listed', tag: '#club_roster_listed', status: 'active' }],
+  ] as const;
+
+  beforeAll(() => {
+    const db = new BetterSqlite3(dbPath);
+    const club = (id: string, tag: string, country: string, status: 'active' | 'inactive') => insertClub(db, {
+      id, name: `Club ${id}`, city: 'Listville', country, status,
+      hashtag_tag_id: insertTag(db, { tag_normalized: tag, tag_display: tag, standard_type: 'club' }),
+    });
+    for (const [country, holder] of COUNTRIES) {
+      club(holder.id, holder.tag, country, holder.status);
+      if (country !== 'Listedlandia') {
+        club(`club-roster-empty-${country.toLowerCase()}`, `#club_roster_empty_${country.toLowerCase()}`, country, 'active');
+      }
+      const memberId = `roster-in-${country.toLowerCase()}`;
+      insertMember(db, {
+        id: memberId, slug: memberId.replaceAll('-', '_'), login_email: `${memberId}@example.com`,
+      });
+      completeOnboarding(db, memberId);
+      insertMemberClubAffiliation(db, memberId, holder.id);
+    }
+    db.close();
+  });
+
+  // Defect caught: the map says a country has registered members, and its page
+  // then lists only clubs with none, because the members' club is hidden.
+  it('shows no number for a country whose only members are in an inactive or a test club', async () => {
+    const page = await request(createApp()).get('/clubs');
+    for (const country of ['Inactivelandia', 'Fixtureidlandia', 'Fixturetaglandia']) {
+      expect.soft(mapEntryFor(page.text, country), country).toMatchObject({ total: 1, memberCount: 0 });
+    }
+    expect(mapEntryFor(page.text, 'Listedlandia')).toMatchObject({ total: 1, memberCount: 1 });
+  });
+});
+
+describe('a member number covers only members who joined the club here', () => {
+  const COUNTRY = 'Countlandia';
+  const JOINED = 'club-roster-count-joined';
+  const OLD_NAMES = 'club-roster-count-old';
+
+  // One club with an ordinary member, one an administrator restricted, one the
+  // board suspended and one who has left; and one club with old names only.
+  beforeAll(() => {
+    const db = new BetterSqlite3(dbPath);
+    for (const [id, tag, name] of [
+      [JOINED, '#club_count_joined', 'Count Joined Club'], [OLD_NAMES, '#club_count_old', 'Count Old Names Club'],
+    ]) {
+      insertClub(db, {
+        id, name, city: 'Countville', country: COUNTRY,
+        hashtag_tag_id: insertTag(db, { tag_normalized: tag, tag_display: tag, standard_type: 'club' }),
+      });
+    }
+    const restricted = { restricted_at: isoDaysFromNow(-1), restricted_by: ONLOOKER, restriction_reason: 'Under review.' };
+    for (const [suffix, extra, isCurrent] of [
+      ['ordinary', {}, 1],
+      ['restricted', restricted, 1],
+      ['suspended', { ...restricted, restricted_until: isoDaysFromNow(30) }, 1],
+      ['left', {}, 0],
+    ] as const) {
+      const id = `roster-count-${suffix}`;
+      insertMember(db, { id, slug: `roster_count_${suffix}`, login_email: `roster_count_${suffix}@example.com`, ...extra });
+      completeOnboarding(db, id);
+      insertMemberClubAffiliation(db, id, JOINED, { is_current: isCurrent, is_primary: isCurrent });
+    }
+    const candidate = insertLegacyClubCandidate(db, {
+      legacy_club_key: 'legacy_count_old', display_name: 'Count Old Names Club', country: COUNTRY,
+      classification: 'pre_populate', mapped_club_id: OLD_NAMES,
+    });
+    for (const [suffix, name, status] of [
+      ['pending', 'Pat Pendingname', 'pending'], ['confirmed', 'Con Confirmedname', 'confirmed_current'],
+    ] as const) {
+      insertLegacyPersonClubAffiliation(db, {
+        id: `lpca-count-${suffix}`,
+        historical_person_id: insertHistoricalPerson(db, {
+          person_id: `person-count-${suffix}`, person_name: name, country: 'US',
+        }),
+        legacy_club_candidate_id: candidate, resolution_status: status,
+        ...(status === 'pending' ? {} : { resolved_club_id: OLD_NAMES }),
+        inferred_role: 'member', display_name: name,
+      });
+    }
+    db.close();
+  });
+
+  // Defect caught: a visitor reads a club size made of names nobody confirmed,
+  // or the club vanishes from the directory for having no members here.
+  it('shows no number for a club with old names only, and still lists it', async () => {
+    const page = await request(createApp()).get('/clubs/countlandia');
+    expect(clubCard(page.text, OLD_NAMES)).toContain('Count Old Names Club');
+    expect(cardCount(page.text, OLD_NAMES)).toBeNull();
+  });
+
+  // Defect caught: a restriction or a suspension quietly takes a member out of
+  // their club's number, or a member who left stays in it.
+  it('counts a restricted and a suspended member, and not one who left', async () => {
+    const page = await request(createApp()).get('/clubs/countlandia');
+    expect(cardCount(page.text, JOINED)).toBe('3 registered members');
+    const index = await request(createApp()).get('/clubs');
+    expect(mapCountFor(index.text, COUNTRY)).toBe(3);
+  });
+
+  // Defect caught: dropping the old names from the count drops them from the
+  // members' roster as well.
+  it('keeps the old names on the roster members see, the unanswered one marked', async () => {
+    const page = await request(createApp()).get('/clubs/club_count_old').set('Cookie', cookieFor(ONLOOKER));
+    const entries = rosterBlock(page.text).split('<li ').slice(1);
+    expect(entries).toHaveLength(2);
+    expect(entries.find((e) => e.includes('Pat Pendingname'))).toContain('unconfirmed');
+    expect(entries.some((e) => e.includes('Con Confirmedname'))).toBe(true);
   });
 });

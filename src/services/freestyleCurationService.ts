@@ -60,7 +60,8 @@
  *     `freestyle.set.updated` audit row in one transaction.
  *   - The glossary editor (`freestyle_glossary_terms`): listing the A–Z glossary
  *     entries, adding one, editing one entry's term, definition, aliases and
- *     deeper link with its label, and removing one behind a confirm page. A slug
+ *     deeper link with its label, and removing one straight from its edit page,
+ *     which says the removal takes effect at once. A slug
  *     is never edited, because other pages link to its anchor. A save is refused,
  *     with every reason and the submitted values kept, when a field fails its own
  *     check or the glossary would break a glossary rule it did not break before
@@ -225,6 +226,7 @@ import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import type { ActionEnding } from '../lib/actionOutcome';
 import { checkAddMatchesScoringBrackets } from '../lib/freestyleNotation';
 import { trickNameToSlug } from './freestyleRecordShaping';
+import { linksBeyondBase } from './freestyleService';
 import {
   DISPLAY_NAME_ROW_EXCEPTIONS,
   GENUINE_HYPHEN_TOKENS,
@@ -619,6 +621,10 @@ export interface CurationLinkOutcome {
   text: string;
 }
 
+/** Whether an edit form's save wrote anything: a submit that matches the stored
+ *  row writes no row and no audit entry, and claims no save. */
+export type CurationSaveResult = { status: 'saved' } | { status: 'unchanged' };
+
 /** A curator action that landed, with the success message the page shows. */
 export interface CurationActionOutcome {
   ending: 'advance' | 'own_repeat';
@@ -721,7 +727,11 @@ interface SourceLinkKeyDbRow {
   trick_slug: string;
   source_id: string;
   external_url: string | null;
+  external_ref: string | null;
   asserted_adds: number | null;
+  asserted_notation: string | null;
+  asserted_category: string | null;
+  notes: string | null;
 }
 interface SourceRegistryRow { id: string; source_label: string; }
 interface ModifierLinkDbRow {
@@ -739,6 +749,24 @@ interface ModifierLinkKeyDbRow { trick_slug: string; modifier_slug: string; appl
 // schema comment's examples, and some rows carry none).
 function allowedCategories(): string[] {
   return (freestyleTricks.listDistinctCategories.all() as { category: string }[]).map((r) => r.category);
+}
+
+// Categories that say a row stands for a modifier or operator rather than a trick.
+// The public pages drop such a row, so publishing a trick never files one there.
+const NON_TRICK_CATEGORIES: ReadonlySet<string> = new Set(['modifier', 'operator']);
+
+function publishableCategories(): string[] {
+  return allowedCategories().filter((c) => !NON_TRICK_CATEGORIES.has(c));
+}
+
+// An unchecked checkbox submits nothing, so absence is the hidden state.
+function aliasDisplayFrom(submitted: string | undefined): 0 | 1 {
+  return submitted === 'on' || submitted === '1' ? 1 : 0;
+}
+
+// A modifier's or operator's slug is its own page's address, so no alias takes it.
+function isModifierOrOperatorSlug(slug: string): boolean {
+  return freestyleTrickModifiers.getBySlug.get(slug) !== undefined || findOperator(slug) !== null;
 }
 
 const REVIEW_STATUS_LABELS: Record<string, string> = {
@@ -1660,11 +1688,12 @@ export const freestyleCurationService = {
   // The previous notation and its provenance go into the audit entry. The ledger
   // is curation history rather than personal data, and a notation that was
   // replaced is exactly what an audit of this surface needs to be able to read.
+  // A submit that matches the stored draft writes nothing.
   saveAuthoredNotation(
     candidateId: string,
     input: FreestyleNotationAuthoringInput,
     actorMemberId: string,
-  ): void {
+  ): CurationSaveResult {
     assertActorMayCurateFreestyle(actorMemberId);
     const current = freestyleEvAdjudications.getForAuthoring.get(candidateId) as AuthoringDbRow | undefined;
     if (!current) throw new NotFoundError(`No adjudication "${candidateId}"`);
@@ -1725,19 +1754,27 @@ export const freestyleCurationService = {
     }
 
     const conventionForSave = derivationMethod === CONVENTION_DERIVATION ? conventionId : null;
+    const noteForSave = provenanceNote === '' ? null : provenanceNote;
+    if (notation === comparableStored(current.authored_notation, 'notation')
+        && evidenceBasis === current.notation_evidence_basis
+        && derivationMethod === current.notation_derivation_method
+        && conventionForSave === (current.notation_convention_id ?? null)
+        && noteForSave === comparableStored(current.notation_provenance_note, 'multi_line')) {
+      return { status: 'unchanged' };
+    }
     writeFileThenCommit(() => getCuratedAuthoringAdapter().saveRulingFields(candidateId, {
       authored_notation: notation,
       notation_evidence_basis: evidenceBasis,
       notation_derivation_method: derivationMethod,
       notation_convention_id: conventionForSave,
-      notation_provenance_note: provenanceNote === '' ? null : provenanceNote,
-    }), () => transaction(() => {
+      notation_provenance_note: noteForSave,
+    }),() => transaction(() => {
       freestyleEvAdjudications.saveAuthoredNotation.run(
         notation,
         evidenceBasis,
         derivationMethod,
-        derivationMethod === CONVENTION_DERIVATION ? conventionId : null,
-        provenanceNote === '' ? null : provenanceNote,
+        conventionForSave,
+        noteForSave,
         actorMemberId,
         actorMemberId,
         candidateId,
@@ -1753,7 +1790,8 @@ export const freestyleCurationService = {
           notation,
           evidenceBasis,
           derivationMethod,
-          conventionId:     derivationMethod === CONVENTION_DERIVATION ? conventionId : null,
+          conventionId:     conventionForSave,
+          provenanceNote:   noteForSave,
           scoringBrackets:  countScoringBrackets(notation),
           // What this replaced. Null throughout on a first authoring, which is
           // how the log distinguishes writing from rewriting.
@@ -1761,9 +1799,11 @@ export const freestyleCurationService = {
           previousEvidenceBasis:    current.notation_evidence_basis,
           previousDerivationMethod: current.notation_derivation_method,
           previousConventionId:     current.notation_convention_id,
+          previousProvenanceNote:   current.notation_provenance_note,
         },
       });
     }));
+    return { status: 'saved' };
   },
 
   // The publication form for one authored draft. Everything the draft already
@@ -1822,7 +1862,7 @@ export const freestyleCurationService = {
           sourceAssertedNotation: sub ? (sub.sourceAssertedNotation ?? '') : '',
           modifierLinks: sub ? (sub.modifierLinks ?? '') : '',
         },
-        categoryOptions: allowedCategories().map((c) => ({
+        categoryOptions: publishableCategories().map((c) => ({
           value: c, label: c, selected: (sub?.category ?? 'compound') === c,
         })),
         sourceOptions: (freestyleTrickSources.listAll.all() as { id: string; source_label: string }[])
@@ -1917,6 +1957,8 @@ export const freestyleCurationService = {
     const category = (input.category ?? '').trim();
     if (!category) {
       fieldErrors.category = 'Choose a category.';
+    } else if (NON_TRICK_CATEGORIES.has(category)) {
+      fieldErrors.category = 'A modifier or operator is not published here. Choose a trick category.';
     } else if (!allowedCategories().includes(category)) {
       fieldErrors.category = 'Choose a category the dictionary already uses.';
     }
@@ -1963,6 +2005,8 @@ export const freestyleCurationService = {
         fieldErrors.aliases = `"${aliasSlug}" is already a canonical trick slug.`;
       } else if (freestyleTrickAliases.getByAliasSlug.get(aliasSlug)) {
         fieldErrors.aliases = `"${aliasSlug}" is already an alias.`;
+      } else if (isModifierOrOperatorSlug(aliasSlug)) {
+        fieldErrors.aliases = `"${aliasSlug}" is already a modifier or operator slug, so it cannot be an alias.`;
       } else if (aliasRows.some((a) => a.slug === aliasSlug)) {
         fieldErrors.aliases = `"${aliasSlug}" is listed twice.`;
       } else {
@@ -1988,6 +2032,9 @@ export const freestyleCurationService = {
     }
     if (assertedNotation && !sourceId) {
       fieldErrors.sourceAssertedNotation = 'Name the source that stated this notation.';
+    }
+    if (sourceUrl && !sourceId) {
+      fieldErrors.sourceUrl = 'Choose the source this address belongs to, or clear the address.';
     }
 
     // 10. Modifier links, when given, name real modifiers.
@@ -2174,7 +2221,9 @@ export const freestyleCurationService = {
           label: ALIAS_TYPE_LABELS[t] ?? t,
           selected: t === typeSelected,
         })),
-        isDisplayed: a.alias_display === 1,
+        isDisplayed: edit
+          ? aliasDisplayFrom(edit.submitted.aliasDisplay) === 1
+          : a.alias_display === 1,
         displayLabel: a.alias_display === 1 ? 'Shown beside the trick name' : 'Search only',
         divergesFromClass: a.alias_display !== displayDefaultForAliasType(a.alias_type),
         divergenceReason: edit ? (edit.submitted.divergenceReason ?? '') : (a.display_reason ?? '').trim(),
@@ -2393,7 +2442,9 @@ export const freestyleCurationService = {
   // and publication also resolves the name's adjudication where one exists; see
   // resolveAdjudicationOnPublication below for what that means and why it
   // commits inside this method's transaction rather than after it.
-  updateTrickScalars(slug: string, input: FreestyleTrickScalarInput, actorMemberId: string): void {
+  //
+  // An unchanged submit writes nothing.
+  updateTrickScalars(slug: string, input: FreestyleTrickScalarInput, actorMemberId: string): CurationSaveResult {
     assertActorMayCurateFreestyle(actorMemberId);
     const current = freestyleTricks.getForCurationBySlug.get(slug) as CurationEditDbRow | undefined;
     if (!current) throw new NotFoundError(`No freestyle trick "${slug}"`);
@@ -2413,11 +2464,14 @@ export const freestyleCurationService = {
     const adds = addsRaw === '' ? null : addsRaw;
     if (adds !== null && adds !== 'modifier' && !/^\d+$/.test(adds)) {
       fieldErrors.adds = 'ADD must be empty, a whole number, or "modifier".';
-    } else if (current.category === 'modifier' && adds !== (current.adds ?? null)) {
-      // A modifier's own ADD lives in the modifier registry and changes in the
-      // modifier editor, so an edit here would put this row out of step with it.
+    } else if (
+      (current.category === 'modifier' || current.trick_kind === 'modifier' || current.trick_kind === 'operator')
+      && adds !== (current.adds ?? null)
+    ) {
+      // A modifier's or operator's own ADD lives in the modifier registry and changes
+      // in the modifier editor, so an edit here would put this row out of step with it.
       fieldErrors.adds =
-        "A modifier's own ADD is not changed here. It changes in the modifier editor.";
+        "A modifier's or operator's own ADD is not changed here. It changes in the modifier editor.";
     }
 
     const categoryRaw = (input.category ?? '').trim();
@@ -2636,6 +2690,7 @@ export const freestyleCurationService = {
     if (expandedNotation !== comparableStored(current.expanded_notation, 'notation')) changedFields.push('expanded_notation');
     if (movementNotationSubtitle !== comparableStored(current.movement_notation_subtitle, 'single_line')) changedFields.push('movement_notation_subtitle');
     if (executionNotationSubtitle !== comparableStored(current.execution_notation_subtitle, 'single_line')) changedFields.push('execution_notation_subtitle');
+    if (changedFields.length === 0) return { status: 'unchanged' };
 
     // The row leaving the held-out candidate set is publication, and the ruling
     // for the name resolves with it. Both writes and the audit entry commit
@@ -2670,12 +2725,10 @@ export const freestyleCurationService = {
     const publishedRuling = publishing ? rulingForPublication(slug, canonicalName) : null;
 
     writeFileThenCommit(
-      changedFields.length > 0
-        ? writeAll([
-          () => getCuratedAuthoringAdapter().saveTrickFields(slug, savedFields),
-          ...(publishedRuling ? [saveRulingResolution(slug, publishedRuling.candidate_id)] : []),
-        ])
-        : null,
+      writeAll([
+        () => getCuratedAuthoringAdapter().saveTrickFields(slug, savedFields),
+        ...(publishedRuling ? [saveRulingResolution(slug, publishedRuling.candidate_id)] : []),
+      ]),
       () => {
         transaction(() => {
           freestyleTricks.updateScalars.run(
@@ -2709,6 +2762,7 @@ export const freestyleCurationService = {
         });
       },
     );
+    return { status: 'saved' };
   },
 
   // Add one alias to a trick. The alias slug is derived from the submitted display
@@ -2716,9 +2770,11 @@ export const freestyleCurationService = {
   // lowercase-underscore form. Rejected (ValidationError, re-rendered inline) when
   // the text is empty or over-long, the type is not a recognized one, the derived
   // slug is empty, or the slug collides: an alias slug may not equal any canonical
-  // trick slug (checked across every row regardless of status), nor an existing
-  // alias slug (the global primary key). The insert and its audit entry commit in
-  // one transaction. source_id and notes are left unset in this surface.
+  // trick slug (checked across every row regardless of status), a registered
+  // modifier or operator, nor an existing alias slug (the global primary key). An
+  // alias this trick already has is a repeat only when every submitted field matches
+  // it; otherwise the answer says it is already there. The insert and its audit
+  // entry commit in one transaction.
   addAlias(trickSlug: string, input: FreestyleAliasInput, actorMemberId: string): CurationLinkOutcome {
     assertActorMayCurateFreestyle(actorMemberId);
     const trick = freestyleTricks.getForCurationBySlug.get(trickSlug) as CurationEditDbRow | undefined;
@@ -2752,15 +2808,11 @@ export const freestyleCurationService = {
     // alias_slug is the global primary key: reject a duplicate distinctly from a
     // slug already owned by a different trick.
     const existing = freestyleTrickAliases.getByAliasSlug.get(aliasSlug) as FullAliasDbRow | undefined;
-    if (existing) {
-      if (existing.trick_slug === trickSlug) {
-        return linkRepeat(
-          actorMemberId, 'freestyle.trick_alias.created', 'freestyle.trick_alias.deleted',
-          'freestyle_trick_alias', aliasSlug, `"${aliasSlug}" is already an alias of this trick.`,
-          CURATION_SUCCESS.aliasAdded,
-        );
-      }
+    if (existing && existing.trick_slug !== trickSlug) {
       throw new ValidationError(`"${aliasSlug}" is already an alias of another trick ("${existing.trick_slug}").`);
+    }
+    if (!existing && isModifierOrOperatorSlug(aliasSlug)) {
+      throw new ValidationError(`"${aliasSlug}" is already a modifier or operator slug, so it cannot be an alias.`);
     }
 
     const aliasDisplay = displayDefaultForAliasType(aliasType);
@@ -2777,6 +2829,19 @@ export const freestyleCurationService = {
     if ((provenanceNote ?? '').length > ALIAS_PROVENANCE_NOTE_MAX) {
       throw new ValidationError(
         `The provenance note must be ${ALIAS_PROVENANCE_NOTE_MAX} characters or fewer.`);
+    }
+
+    if (existing) {
+      const heldText = `"${aliasSlug}" is already an alias of this trick.`;
+      const identical = aliasText === comparableStored(existing.alias_text, 'single_line')
+        && aliasType === existing.alias_type
+        && sourceId === (existing.source_id ?? null)
+        && provenanceNote === comparableStored(existing.provenance_note, 'multi_line');
+      if (!identical) return { ending: 'already_held', text: heldText };
+      return linkRepeat(
+        actorMemberId, 'freestyle.trick_alias.created', 'freestyle.trick_alias.deleted',
+        'freestyle_trick_alias', aliasSlug, heldText, CURATION_SUCCESS.aliasAdded,
+      );
     }
 
     try {
@@ -2816,7 +2881,8 @@ export const freestyleCurationService = {
   // genuinely needs the exception. Rejected (ValidationError) when the class is not
   // a stored one. Unknown or wrong-trick alias is a NotFoundError (mapped to 404).
   // The update and its audit entry, carrying both the previous and the new values,
-  // commit in one transaction.
+  // commit in one transaction. A submit that changes nothing on a row already
+  // maintained here writes nothing.
   updateAlias(
     trickSlug: string,
     aliasSlug: string,
@@ -2833,8 +2899,7 @@ export const freestyleCurationService = {
     if (!ALIAS_TYPES.includes(aliasType)) {
       throw new ValidationError('Choose an alias type.');
     }
-    // An unchecked checkbox submits nothing, so absence is the hidden state.
-    const aliasDisplay = input.aliasDisplay === 'on' || input.aliasDisplay === '1' ? 1 : 0;
+    const aliasDisplay = aliasDisplayFrom(input.aliasDisplay);
 
     // A publication state that follows the class needs no defending. One set
     // against it is a judgement the class cannot record, and an unexplained one
@@ -2878,6 +2943,17 @@ export const freestyleCurationService = {
     if ((provenanceNote ?? '').length > ALIAS_PROVENANCE_NOTE_MAX) {
       throw new ValidationError(
         `The provenance note must be ${ALIAS_PROVENANCE_NOTE_MAX} characters or fewer.`);
+    }
+
+    // Saving a row already maintained here as it stands changes nothing. A committed
+    // row is still written, because saving it is how a curator takes it over.
+    if (existing.alias_origin_producer === 'curator-application'
+        && aliasType === existing.alias_type
+        && aliasDisplay === existing.alias_display
+        && displayReason === comparableStored(existing.display_reason, 'multi_line')
+        && sourceId === (existing.source_id ?? null)
+        && (provenanceNote || null) === comparableStored(existing.provenance_note, 'multi_line')) {
+      return { ending: 'own_repeat', text: CURATION_SUCCESS.aliasSaved };
     }
 
     writeFileThenCommit(saveAlias(aliasSlug, trickSlug, {
@@ -2964,8 +3040,9 @@ export const freestyleCurationService = {
 
   // Attach one existing registry source to a trick. Rejected (ValidationError,
   // re-rendered inline) when no source is chosen, the id is not a registry source,
-  // the trick is already linked to it (the composite primary key), or the asserted
-  // ADD is neither empty nor a whole number. external_url is trimmed to NULL when
+  // or the asserted ADD is neither empty nor a whole number. A source the trick is
+  // already linked to saves nothing: the curator's own identical submit repeats its
+  // outcome, and one with other details is told the link stands. external_url is trimmed to NULL when
   // blank; external_ref, asserted_notation, asserted_category, and notes stay unset
   // in this surface (notes is saved as null, so the save file records the row whole). The insert and its audit entry commit in one transaction.
   // Creating new registry sources is not part of this surface.
@@ -2980,21 +3057,24 @@ export const freestyleCurationService = {
       throw new ValidationError('Choose a source from the list.');
     }
 
-    if (freestyleTrickSourceLinks.getLink.get(trickSlug, sourceId)) {
-      return linkRepeat(
-        actorMemberId, 'freestyle.trick_source_link.created', 'freestyle.trick_source_link.deleted',
-        'freestyle_trick_source_link', `${trickSlug}:${sourceId}`,
-        `This trick is already linked to "${source.source_label}".`,
-        CURATION_SUCCESS.sourceAttached,
-      );
-    }
-
     const externalUrl = emptyToNull(input.externalUrl);
     const assertedRaw = (input.assertedAdds ?? '').trim();
     if (assertedRaw !== '' && !/^\d+$/.test(assertedRaw)) {
       throw new ValidationError('Asserted ADD must be empty or a whole number.');
     }
     const assertedAdds = assertedRaw === '' ? null : parseInt(assertedRaw, 10);
+
+    const held = freestyleTrickSourceLinks.getLink.get(trickSlug, sourceId) as SourceLinkKeyDbRow | undefined;
+    if (held) {
+      const heldText = `This trick is already linked to "${source.source_label}".`;
+      if (externalUrl !== (held.external_url ?? null) || assertedAdds !== (held.asserted_adds ?? null)) {
+        return { ending: 'already_held', text: heldText };
+      }
+      return linkRepeat(
+        actorMemberId, 'freestyle.trick_source_link.created', 'freestyle.trick_source_link.deleted',
+        'freestyle_trick_source_link', `${trickSlug}:${sourceId}`, heldText, CURATION_SUCCESS.sourceAttached,
+      );
+    }
 
     try {
       writeFileThenCommit(
@@ -3052,8 +3132,12 @@ export const freestyleCurationService = {
         metadata:      {
           trickSlug,
           sourceId,
-          externalUrl:  link.external_url,
-          assertedAdds: link.asserted_adds,
+          externalUrl:      link.external_url,
+          externalRef:      link.external_ref,
+          assertedAdds:     link.asserted_adds,
+          assertedNotation: link.asserted_notation,
+          assertedCategory: link.asserted_category,
+          notes:            link.notes,
         },
       });
     }));
@@ -3382,7 +3466,7 @@ export const freestyleCurationService = {
     if (freestyleTrickModifiers.getBySlug.get(slug)) {
       throw new ValidationError(`A modifier "${slug}" already exists.`);
     }
-    if (freestyleTricks.getBySlug.get(slug) || freestyleTrickAliases.getByAliasSlug.get(slug)) {
+    if (freestyleTricks.getForCurationBySlug.get(slug) || freestyleTrickAliases.getByAliasSlug.get(slug)) {
       throw new ValidationError(`"${slug}" is already a trick or alias slug, so it cannot also be a modifier.`);
     }
     if (isFixedNotationWord(slug)) {
@@ -3718,9 +3802,9 @@ export const freestyleCurationService = {
   // Create one set. The slug is permanent and names one set only; it may equal
   // a trick or modifier slug, because a name that is both has both pages. The
   // new set goes at the end of its group. The row, its save file and its audit
-  // entry land together behind the persona guard. Throws SetValidationError on
-  // bad input.
-  createSet(input: FreestyleSetInput, actorMemberId: string): void {
+  // entry land together behind the persona guard. Returns the stored slug. Throws
+  // SetValidationError on bad input.
+  createSet(input: FreestyleSetInput, actorMemberId: string): string {
     const slug = (input.slug ?? '').trim();
     const errors: string[] = [];
     if (!slug) errors.push('Slug is required.');
@@ -3765,6 +3849,7 @@ export const freestyleCurationService = {
       if (isDuplicateKeyError(err)) throw new SetValidationError([`A set "${slug}" already exists.`]);
       throw err;
     }
+    return slug;
   },
 
   // Edit one set. Every field is validated, and the edited sets must still meet
@@ -3893,6 +3978,7 @@ export const freestyleCurationService = {
           how: 'Change the fields and save. Aliases take one per line.',
           headsUp: [
             'A change shows on the public glossary as soon as it is saved.',
+            'Removing the term takes effect at once, and links to it stop working.',
             'The slug is permanent.',
           ],
         },
@@ -3904,34 +3990,10 @@ export const freestyleCurationService = {
     };
   },
 
-  // The confirm page before a glossary term is removed. Throws NotFoundError for
-  // an unknown slug.
-  getGlossaryRemovePage(slug: string): PageViewModel<FreestyleGlossaryTermRemoveContent> {
-    const record = findGlossaryTerm(slug);
-    if (!record) throw new NotFoundError(`No glossary term "${slug}"`);
-    return {
-      seo:  { title: `Remove Glossary Term ${record.term}` },
-      page: {
-        sectionKey: 'admin', pageKey: 'admin_freestyle_glossary_remove', title: `Remove Glossary Term ${record.term}`,
-        instructions: { what: 'Review removing this glossary term before it happens.' },
-      },
-      content: {
-        summary: [
-          { label: 'Term',       value: record.term },
-          { label: 'Slug',       value: record.slug },
-          { label: 'Definition', value: record.definition },
-        ],
-        anchorText: `/freestyle/glossary#term-${record.slug}`,
-        removeHref: `/admin/freestyle/glossary/${record.slug}/remove`,
-        cancelHref: `/admin/freestyle/glossary/${record.slug}/edit`,
-      },
-    };
-  },
-
   // Add one glossary term. The slug is permanent. The row, its save file and its
-  // audit entry land together behind the persona guard. Throws
-  // GlossaryValidationError on bad input.
-  createGlossaryTerm(input: FreestyleGlossaryTermInput, actorMemberId: string): void {
+  // audit entry land together behind the persona guard. Returns the stored slug.
+  // Throws GlossaryValidationError on bad input.
+  createGlossaryTerm(input: FreestyleGlossaryTermInput, actorMemberId: string): string {
     const slug = (input.slug ?? '').trim();
     const errors: string[] = [];
     if (!slug) errors.push('Slug is required.');
@@ -3975,6 +4037,7 @@ export const freestyleCurationService = {
       if (isDuplicateKeyError(err)) throw new GlossaryValidationError([`A glossary term "${slug}" already exists.`]);
       throw err;
     }
+    return slug;
   },
 
   // Edit one glossary term. Every field is validated, and the edited glossary must
@@ -4133,9 +4196,9 @@ export const freestyleCurationService = {
 
   // Add one operator. The slug is permanent; it may equal a modifier's, and then
   // the two describe the same thing. The row, its save file and its audit entry
-  // land together behind the persona guard. Throws OperatorValidationError on
-  // bad input.
-  createOperator(input: FreestyleOperatorInput, actorMemberId: string): void {
+  // land together behind the persona guard. Returns the stored slug. Throws
+  // OperatorValidationError on bad input.
+  createOperator(input: FreestyleOperatorInput, actorMemberId: string): string {
     const slug = (input.slug ?? '').trim();
     const errors: string[] = [];
     if (!slug) errors.push('Slug is required.');
@@ -4177,6 +4240,7 @@ export const freestyleCurationService = {
       if (isDuplicateKeyError(err)) throw new OperatorValidationError([`An operator "${slug}" already exists.`]);
       throw err;
     }
+    return slug;
   },
 
   // Edit one operator. Every field is validated; an unchanged submit writes
@@ -4464,20 +4528,12 @@ export interface FreestyleGlossaryTermFormContent {
   isNew:      boolean;
   formAction: string;
   cancelHref: string;
-  /** The confirm page that removes the term; set on the edit form only. */
+  /** Where the Remove button posts; set on the edit form only. */
   removeHref: string | null;
   submitted:  FreestyleGlossaryTermInput;
   errors:     string[];
   hasErrors:  boolean;
   saved:      boolean;
-}
-
-export interface FreestyleGlossaryTermRemoveContent {
-  summary:    { label: string; value: string }[];
-  /** The public address that stops resolving once the term is removed. */
-  anchorText: string;
-  removeHref: string;
-  cancelHref: string;
 }
 
 export type UpdateGlossaryTermResult = { status: 'saved' } | { status: 'unchanged' };
@@ -5157,9 +5213,10 @@ function browseGroupOptions(selected: string | undefined): FilterOption[] {
   ];
 }
 
-// Computed ADD is the base trick's ADD plus each linked modifier's bonus, the
-// derivation the public trick page uses. A trick is listed when that matches its
-// stored ADD now and would not with the new bonus.
+// Computed ADD is the base trick's ADD plus the bonus of each linked modifier the
+// public trick page adds up, which leaves out one the base's own ADD already
+// counts. A trick is listed when that matches its stored ADD now and would not
+// with the new bonus.
 function modifierConfirmPage(
   current: ModifierDbRow,
   fields: ModifierFields,
@@ -5178,26 +5235,32 @@ function modifierConfirmPage(
   for (const [trickSlug, links] of byTrick) {
     const first = links[0]!;
     if (!first.adds || !/^\d+$/.test(first.adds) || !first.base_adds || !/^\d+$/.test(first.base_adds)) continue;
-    const sum = (bonusOf: (m: string) => number | undefined): number | null => {
-      let total = Number(first.base_adds);
-      for (const l of links) {
-        const b = bonusOf(l.modifier_slug);
-        if (b === undefined) return null;
-        total += b;
-      }
-      return total;
-    };
-    const now = sum((m) => bonus.get(m));
-    const after = sum((m) => (m === current.slug ? fields.addBonus : bonus.get(m)));
-    if (now === null || after === null) continue;
-    if (now === Number(first.adds) && after !== Number(first.adds)) {
-      affected.push({
-        name: first.canonical_name,
-        editHref: `/admin/freestyle/tricks/${trickSlug}/edit`,
-        storedAdd: first.adds,
-        computedAfter: after,
-      });
-    }
+    const stored = Number(first.adds);
+    const baseAdds = Number(first.base_adds);
+    const baseSlug = (freestyleTricks.getForCurationBySlug.get(trickSlug) as CurationEditDbRow).base_trick;
+    const carriedByBase = new Map(baseSlug === null ? [] : [[
+      baseSlug,
+      (freestyleTrickModifiers.listLinksByTrickSlug.all(baseSlug) as ModifierLinkDbRow[])
+        .map((m) => ({ slug: m.modifier_slug })),
+    ]]);
+    // The links the trick page adds up under the given bonuses.
+    const shown = (bonusOf: (m: string) => number) => linksBeyondBase(
+      links.map((l) => ({ modifier_slug: l.modifier_slug, add_bonus: bonusOf(l.modifier_slug) })),
+      trickSlug, baseSlug, carriedByBase, baseAdds, stored,
+    );
+    const total = (shownLinks: readonly { add_bonus: number }[]) =>
+      shownLinks.reduce((sum, l) => sum + l.add_bonus, baseAdds);
+    const before = (m: string) => bonus.get(m) ?? 0;
+    const after = (m: string) => (m === current.slug ? fields.addBonus : before(m));
+
+    const shownNow = shown(before);
+    if (total(shownNow) !== stored || total(shown(after)) === stored) continue;
+    affected.push({
+      name: first.canonical_name,
+      editHref: `/admin/freestyle/tricks/${trickSlug}/edit`,
+      storedAdd: first.adds,
+      computedAfter: total(shownNow.map((l) => ({ add_bonus: after(l.modifier_slug) }))),
+    });
   }
 
   return {

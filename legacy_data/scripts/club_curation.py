@@ -61,11 +61,72 @@ SEED_FIELDNAMES = [
     "region",
     "country",
     "contact_member_id",
+    "other_contact_member_ids",
     "external_url",
     "description",
     "created",
     "last_updated",
 ]
+
+# Host names on event results that do not normalize-equal the club's own name.
+# Keys and values are lowercased with hyphens as spaces. The list is short and
+# explicit so each entry can be checked; every target is one named club. The
+# classifier and the event-host resolver both read it, so a club credited with
+# hosting an event is also the club that event links to.
+HOST_CLUB_ALIASES = {
+    # The club's own name carries a leading "1. ".
+    "rien n'est hacky   rnh footbag":
+        "1. rien n'est hacky   rnh footbag",
+    # The club's own name omits the suffix.
+    "sole purpose footbag club":
+        "sole purpose",
+    # The club's own name appends an acronym.
+    "jyväskylän footbag klubi":
+        "jyväskylän footbag klubi, jfk",
+    # The accents differ.
+    "hradec kralove footbag club":
+        "hradec králové footbag club",
+}
+
+
+def club_contact_ids(club) -> list[str]:
+    """The accounts a club's old page lists as its contacts, in page order.
+
+    ``club`` is any row carrying the seed's two contact columns.
+    """
+    listed = [club.get("contact_member_id", ""),
+              *str(club.get("other_contact_member_ids", "") or "").split("|")]
+    ids: list[str] = []
+    for raw in listed:
+        account = str(raw or "").strip()
+        if account and account not in ids:
+            ids.append(account)
+    return ids
+
+
+def load_persons_by_account(path: Path) -> dict[str, dict]:
+    """Old account number -> the competition record that carries it.
+
+    An account number names one person exactly, where a name can be spelled two
+    ways or shared. Two records claiming one account is damage in the committed
+    file, so it stops the build rather than picking one.
+    """
+    out: dict[str, dict] = {}
+    with path.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            account = (row.get("member_id") or "").strip()
+            if not account:
+                continue
+            if account in out:
+                raise SystemExit(
+                    f"{path.name}: account {account} is on two records, "
+                    f"{out[account]['person_name']!r} and {row['person_name']!r}. "
+                    "Correct member_id in that file."
+                )
+            out[account] = {"person_id": row["person_id"].strip(),
+                            "person_name": row["person_name"].strip()}
+    return out
+
 
 CLUB_DUPLICATES_CSV = LEGACY_DATA_ROOT / "overrides" / "club_duplicates.csv"
 CLUB_TEXT_CORRECTIONS_CSV = LEGACY_DATA_ROOT / "overrides" / "club_text_corrections.csv"
@@ -110,13 +171,18 @@ COUNTRY_TOKENS = {
 }
 
 
-# Words that say "footbag club" in a club's name and so tell no two clubs apart.
+# Words that say only what kind of body a club is, so they are not a name of its
+# own; the last three are the German and Finnish marks of a registered society.
 # Must equal the app's list: a club seeded here and one promoted in the app
 # derive one hashtag.
 GENERIC_CLUB_WORDS = {
     "footbag", "club", "hacky", "sack", "hackysack", "fc",
+    "association", "alliance", "team",
     "the", "a", "of", "de", "du", "la", "le",
+    "e", "v", "ry",
 }
+
+MAX_TAG_LENGTH = 100
 
 
 def country_token(country: str) -> str:
@@ -135,40 +201,46 @@ def extract_primary_city(city: str) -> str:
 def distinctive_club_name(name: str, country: str, city: str) -> str:
     """What a club's name says beyond its place and the words every club shares.
 
-    Empty when the club is named only for its city or country, which is the club
-    that takes its city's plain hashtag.
+    Empty when the club is named only for its city or country, or when no letter
+    is left, because a bare number says nothing about the club.
     """
     folded = fold_token(re.sub(r"\s*\([^)]*\)\s*", " ", name or ""))
     place = set(fold_token(extract_primary_city(city)).split("_"))
     place |= set(fold_token(country).split("_")) | set(country_token(country).split("_"))
-    return "_".join(w for w in folded.split("_") if w not in GENERIC_CLUB_WORDS and w not in place)
+    own = "_".join(w for w in folded.split("_") if w not in GENERIC_CLUB_WORDS and w not in place)
+    return own if re.search("[a-z]", own) else ""
+
+
+def _fitted(prefix: str, body: str) -> str:
+    """Whole words dropped from the end until the hashtag fits its length limit."""
+    while len(prefix) + len(body) > MAX_TAG_LENGTH and "_" in body:
+        body = body.rsplit("_", 1)[0]
+    return body
 
 
 def derive_club_tag(name: str, country: str, city: str, region: str, taken: set[str]) -> str | None:
-    """A club's `#club_{country}_{city}` hashtag, or None when no honest one is free.
+    """A club's `#club_{country}_{city}_{own name}` hashtag, or None when no honest
+    one is free.
 
-    A club whose city's plain hashtag is taken adds what is distinctive in its
-    name, then its state or province where the same city name recurs in another.
-    With no city, its name follows the country. A number is never added: it would
-    say nothing about the club and be its permanent address, so a club this
-    cannot name needs a person to pick its hashtag.
+    The own name is added wherever the club has one, whether or not another club
+    shares its city today, because the hashtag is permanent. Where that hashtag is
+    taken, the state or province goes before the city, which tells two cities of
+    one name apart. With no city, its name follows the country. A number is never
+    added: it would say nothing about the club, so a club this cannot name needs a
+    person to pick its hashtag.
     """
-    country_slug = country_token(country)
+    prefix = f"#club_{country_token(country)}_"
     city_slug = fold_token(extract_primary_city(city))
     region_slug = fold_token(region)
     own = distinctive_club_name(name, country, city)
     if city_slug:
-        bodies = [city_slug]
-        if own:
-            bodies.append(f"{city_slug}_{own}")
+        bodies = [f"{city_slug}_{own}" if own else city_slug]
         if region_slug and region_slug != city_slug:
-            bodies.append(f"{region_slug}_{city_slug}")
-            if own:
-                bodies.append(f"{region_slug}_{city_slug}_{own}")
+            bodies.append(f"{region_slug}_{bodies[0]}")
     else:
         bodies = [own or fold_token(name)]
     for body in bodies:
-        candidate = f"#club_{country_slug}_{body}"
+        candidate = prefix + _fitted(prefix, body)
         if body and candidate not in taken:
             return candidate
     return None
@@ -205,18 +277,14 @@ def assign_club_tags(
 
     `rows` carry legacy_club_key, name, country, city, region and, where known,
     `launch`: the clubs that are live at launch choose first, so a build that also
-    loads the rest gives them the hashtags production gives them. Within each
-    group a club named only for its city chooses before one with a name of its own,
-    which can tell itself apart. The caller decides what an unnamed club means: a
-    person records its hashtag in the hand-picked file, or rules it a duplicate.
+    loads the rest gives them the hashtags production gives them. The caller decides
+    what an unnamed club means: a person records its hashtag in the hand-picked file,
+    or rules it a duplicate.
     """
     used = set(taken) | set(overrides.values())
     out: dict[str, str] = {}
     unnamed: list[str] = []
-    order = sorted(rows, key=lambda r: (
-        not r.get("launch"),
-        distinctive_club_name(r["name"], r["country"], r["city"]) != "",
-    ))
+    order = sorted(rows, key=lambda r: not r.get("launch"))
     for row in order:
         key = row["legacy_club_key"]
         tag = overrides.get(key) or derive_club_tag(

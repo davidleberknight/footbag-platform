@@ -306,6 +306,49 @@ def test_a_host_that_is_not_listed_is_kept_as_its_old_record(
     assert hosts()["1985_federation"] == ("club-beta", None)
 
 
+def test_a_host_written_another_way_links_to_the_club_it_means(
+    fresh_db: Path, tmp_path: Path,
+) -> None:
+    """Two result pages write a club's name differently from the club's own page.
+    Matching only the exact name leaves a World Championships with no host club,
+    and loses the second event from a club not yet listed. A live club that
+    really carries the written name still wins."""
+    _seed_clubs(fresh_db)
+    _seed_events(fresh_db)
+    conn = sqlite3.connect(fresh_db)
+    ts = "2026-01-01T00:00:00Z"
+    conn.execute("UPDATE clubs SET name = 'Sole Purpose' WHERE id = 'club-alpha'")
+    conn.execute(
+        "INSERT INTO legacy_club_candidates (id, created_at, created_by, updated_at, "
+        "updated_by, version, legacy_club_key, display_name, classification) "
+        "VALUES ('lcc-jfk', ?, 'test', ?, 'test', 1, 'k', "
+        "'Jyväskylän Footbag-klubi, JFK', 'onboarding_visible')", (ts, ts))
+    conn.commit()
+    events_csv = tmp_path / "events.csv"
+    events_csv.write_text(
+        "event_key,host_club\n"
+        "2020_alpha_open,Sole Purpose Footbag Club\n"
+        "1985_federation,Jyväskylän Footbag-klubi\n"
+        "2020_no_host,NHSA\n",
+        encoding="utf-8",
+    )
+    query = "SELECT id, host_club_id, host_legacy_club_candidate_id FROM events"
+
+    result = _run(fresh_db, events_csv)
+    assert result.returncode == 0, result.stderr
+    assert {row[0]: row[1:] for row in conn.execute(query)} == {
+        "2020_alpha_open": ("club-alpha", None),
+        "1985_federation": (None, "lcc-jfk"),
+        "2020_no_host": (None, None),
+    }
+
+    conn.execute("UPDATE clubs SET name = 'Sole Purpose Footbag Club' WHERE id = 'club-beta'")
+    conn.commit()
+    assert _run(fresh_db, events_csv).returncode == 0
+    assert {row[0]: row[1] for row in conn.execute(query)}["2020_alpha_open"] == "club-beta"
+    conn.close()
+
+
 def test_idempotent_on_rerun(fresh_db: Path, tmp_path: Path) -> None:
     """Re-running produces the same DB state. No partial writes, no
     UPDATE drift, identical match counts."""

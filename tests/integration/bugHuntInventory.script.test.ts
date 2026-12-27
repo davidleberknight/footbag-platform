@@ -13,9 +13,9 @@
  * the real one, some with a hunt inventory written by hand in the shape the doc sync emits.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -625,11 +625,11 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     after(() => record('walk', 'M_Lend_Thing'), 'New tests');
   });
 
-  it('offers the next topic beside the one being worked on, and says when all are finished', () => {
-    // A topic shown as waiting when it could run beside another leaves a session idle.
+  it('names the next topic in order after the one being worked on, and says when all are finished', () => {
+    // A topic left out of the order is never started.
     const first = status();
     expect(first).toContain('Now: Lending');
-    expect(first).toContain('Can run beside it: Browsing');
+    expect(first).toContain('Next in order: Browsing');
     expect(first).toContain('Topics after those: none');
     hunt('M_Lend_Thing,SYS_Sweep_Things');
     finish('M_Lend_Thing,SYS_Sweep_Things');
@@ -725,6 +725,41 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     write('docs/USER_STORIES.md', storiesDoc('Members lend a thing and see it is lent.'));
     record('answers', 'M_Lend_Thing');
     expect(status('--topic', 'Lending')).toMatch(/New tests: 1 of 1 stories[^\n]*\n {4}Lend Thing/);
+  });
+
+  it('names a story whose text changed, however far down the order its topic is', () => {
+    // Seen only when its topic comes up, a story reworded by other work stays unchecked for weeks.
+    setState({ ...state(), topics: [{ name: 'Audit', risk: 'low', stories: ['A_Audit_Things'] }, BROWSING, LENDING] });
+    record('check', 'M_Lend_Thing');
+    expect(status()).not.toContain('Text changed');
+    write('docs/USER_STORIES.md', storiesDoc('Members lend and return things.'));
+    expect(status()).toContain('Text changed since it was checked: M_Lend_Thing (Lending)');
+  });
+
+  it('waits for a session that is recording, and keeps what it wrote', async () => {
+    // Two sessions recording at once would otherwise each write back what it read, and the
+    // work of one would be done and paid for again.
+    const lock = `${ledger}.lock`;
+    writeFileSync(lock, '');
+    const second = spawn(TSX, [SCRIPT, '--record-step', 'check', ...base('M_Lend_Thing')], { cwd: repo });
+    let said = '';
+    const ended = new Promise<number | null>((done) => { second.on('close', done); });
+    try {
+      await Promise.race([ended, new Promise<void>((seen) => {
+        second.stderr.on('data', (d: Buffer) => { said += d; if (said.includes('waiting for another session')) seen(); });
+      })]);
+      expect(said).toContain('waiting for another session');
+      setState({ ...state(), stories: { V_Browse_Things: { hash: 'h', done: ['check'] } } });
+      rmSync(lock);
+      expect(await ended).toBe(0);
+    } finally {
+      rmSync(lock, { force: true });
+      second.kill('SIGKILL');
+    }
+    expect(Object.keys(state().stories!).sort()).toEqual(['M_Lend_Thing', 'V_Browse_Things']);
+    // A run that ended, refused ones included, leaves nothing for the next to wait for.
+    refused(['--record-step', 'walk', ...base('M_Lend_Thing')], 'the answers step comes first for: M_Lend_Thing');
+    expect(existsSync(lock)).toBe(false);
   });
 
   it('counts the serious findings nobody has settled, and finishes no story while any finding is open', () => {

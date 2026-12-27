@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import {
-  adminWorkQueueService, type WorkQueueListQuery, type WorkQueueOutcomeOptions,
+  adminWorkQueueService, type SubmittedMemberQuestion, type WorkQueueListQuery, type WorkQueueOutcomeOptions,
 } from '../services/adminWorkQueueService';
 import { identityAccessService } from '../services/identityAccessService';
 import { workQueueService } from '../services/workQueueService';
@@ -105,6 +105,18 @@ function filtersOf(req: Request): ListForm {
   return parsed.ok ? parsed.data : {};
 }
 
+/** The question an administrator typed, as far as it arrived as text, for the
+ *  refusal to hand back. */
+function submittedQuestionOf(req: Request): SubmittedMemberQuestion {
+  const parsed = parseFormBody(askForm, req.body);
+  const typed = parsed.ok ? parsed.data : parsed.submitted;
+  return {
+    subject:    typed.subject ?? '',
+    body:       typed.body ?? '',
+    answerKind: typed.expectedAnswerKind ?? '',
+  };
+}
+
 /** The list state a GET names in its query. */
 function queryState(req: Request): WorkQueueListQuery {
   const q = (key: string) => (typeof req.query[key] === 'string' ? req.query[key] as string : null);
@@ -128,11 +140,15 @@ function renderGone(req: Request, res: Response, form: ListForm, message: string
 /**
  * A refused submission at 422: the item's page again with the refusal, or, for
  * an item no longer open, the list carrying the same refusal. Either way the
- * answer is the refusal of what was sent, never a not-found for it.
+ * answer is the refusal of what was sent, never a not-found for it. A refused
+ * question is handed back in its form.
  */
-function renderRefusal(req: Request, res: Response, queueItemId: string, form: ListForm, message: string): void {
+function renderRefusal(
+  req: Request, res: Response, queueItemId: string, form: ListForm, message: string,
+  submittedQuestion?: SubmittedMemberQuestion,
+): void {
   const vm = adminWorkQueueService.getWorkQueueItemPage(queueItemId, req.user!.userId, {
-    state: listState(form), errorMessage: message,
+    state: listState(form), errorMessage: message, submittedQuestion,
   });
   if (vm) {
     res.status(422).render('admin/work-queue/item', vm);
@@ -505,7 +521,7 @@ export const adminWorkQueueController = {
       res.redirect(303, adminWorkQueueService.originReturnPath(form, queueItemId));
     } catch (err) {
       if (err instanceof ValidationError) {
-        renderRefusal(req, res, queueItemId, filtersOf(req), err.message);
+        renderRefusal(req, res, queueItemId, filtersOf(req), err.message, submittedQuestionOf(req));
         return;
       }
       if (err instanceof NotFoundError) {

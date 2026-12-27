@@ -11,7 +11,9 @@ events and clubs are in the DB: scan `event_results/canonical_input/events.csv`
 for the `host_club` text, normalize-match against `clubs.name`, and
 UPDATE `events.host_club_id` accordingly. A host that is an old record no
 club was made from goes on `events.host_legacy_club_candidate_id` instead, so
-the event reaches the club if that record ever becomes one. Federation hosts
+the event reaches the club if that record ever becomes one. A host written
+another way than the club writes itself is found through HOST_CLUB_ALIASES,
+the table the classifier credits hosting by. Federation hosts
 (NHSA, WFA) and any other host remain NULL in both.
 
 Until 2026-05-18 this resolution lived in the dev-convenience
@@ -69,6 +71,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cutover_write_contract import (  # noqa: E402
     CutoverWrite, add_contract_args, report_artifacts, sql_literal,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from club_curation import HOST_CLUB_ALIASES  # noqa: E402
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -246,6 +251,9 @@ def main() -> int:
         if norm:
             waiting_records.setdefault(norm, []).append(record_id)
 
+    # Consulted only when no club or record really carries the written name.
+    aliases = {normalize_name(k): normalize_name(v) for k, v in HOST_CLUB_ALIASES.items()}
+
     # Read canonical events.csv for host_club text.
     with events_csv.open("r", encoding="utf-8", newline="") as f:
         events_rows = list(csv.DictReader(f))
@@ -272,6 +280,8 @@ def main() -> int:
             no_host_text += 1
             continue
         norm_host = normalize_name(host)
+        if norm_host not in name_to_club_id and norm_host not in waiting_records:
+            norm_host = aliases.get(norm_host, norm_host)
         club_id = name_to_club_id.get(norm_host)
         records = [] if club_id else waiting_records.get(norm_host, [])
         record_id = records[0] if len(records) == 1 else None

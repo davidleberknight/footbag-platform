@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
 # scripts/validate-bootstrap-leaders.sh -- pre-cutover gate G8.
 #
-# Counts club_bootstrap_leaders rows. Per pipeline validation gate G8, a sufficient
-# count of high-confidence candidates is required so leadership activation
-# can use path 1 (bootstrap-confirmed) rather than path 2 (first affiliated
-# member accepts). The current minimum threshold is 1 row (any candidate
-# better than none); operators raise it via FOOTBAG_BOOTSTRAP_LEADER_MIN.
-#
-# Per IP, tuning authority for G8 is joint between maintainers; lowering
-# below the IFPA-board-set floor requires sign-off (not enforced here).
+# Counts club_bootstrap_leaders rows: the contacts each public club's old page
+# lists, who are asked at sign-up whether they lead the club. None at all means
+# the club load did not run. The minimum is 1 row; an operator who knows the
+# expected count raises it via FOOTBAG_BOOTSTRAP_LEADER_MIN.
 #
 # Reads FOOTBAG_DB_PATH (default: ./database/footbag.db).
 

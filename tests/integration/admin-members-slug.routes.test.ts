@@ -353,6 +353,8 @@ describe('the hashtag crediting the member as a player', () => {
     const preview = await previewSlug('rob_rival', 'robbie_rival');
     expect(preview.status).toBe(422);
     expect(preview.text).toContain('The hashtag #player_robbie_rival is already in use');
+    // Defect caught: an administrator correcting an address is told to correct a name.
+    expect(preview.text).not.toContain('correct the name');
     const res = await correctSlug('rob_rival', 'robbie_rival');
     expect(res.status).toBe(422);
     expect(slugOf('rob_rival')).toBe('rob_rival');

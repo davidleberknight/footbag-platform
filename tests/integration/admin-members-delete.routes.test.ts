@@ -181,6 +181,29 @@ describe('the deletion', () => {
     expect(mail[0].body_text).toContain(REASON);
   });
 
+  // Defect caught: the deletion saves a director a higher tier than the one the
+  // site shows they return to, because a claim they made was undone while
+  // seated; restoring the account in its grace period then hands it to them.
+  it('ends a director\'s seat at the tier shown before it, where a claim of theirs was undone', async () => {
+    const id = seedMember();
+    const tiering = await import('../../src/services/membershipTieringService');
+    const self = { type: 'member' as const, id };
+    tiering.applyLegacyClaimGrantInTx(self, id, {
+      hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false,
+    }, {});
+    tiering.setGovernanceTier3(ADMIN_ID, id, 'Elected to the board.');
+    tiering.applyAutoLinkRevertGrantInTx(self, id, {});
+    const profile = await request(createApp()).get(`/members/${id.replaceAll('-', '_')}`)
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: id })}`);
+    expect(profile.text).toContain('Reverts to Tier 1');
+
+    expect(outcomeOf(await confirm(id))).toBe('account_deleted');
+    const held = withDb((db) => db.prepare(
+      'SELECT tier_status FROM member_tier_current WHERE member_id = ?',
+    ).get(id));
+    expect(held).toEqual({ tier_status: 'tier1' });
+  });
+
   // Defect caught: deleting the account of a member marked deceased emails
   // their family a notice addressed to the dead member.
   it('deletes a deceased member\'s account without emailing them', async () => {

@@ -63,6 +63,12 @@ describe('a suggested event hashtag slug', () => {
     expect(suggestEventSlug('Zürich Café Cup', '2026')).toBe('zurich_cafe_cup');
   });
 
+  // Defect caught: letters with no a to z form are dropped, so an event's
+  // permanent hashtag is made from part of its title.
+  it('suggests nothing from a title holding letters with no a to z form', () => {
+    expect(suggestEventSlug('Osaka 大阪 Open', '2026')).toBe('');
+  });
+
   it('suggests nothing from a title that is only the year', () => {
     expect(suggestEventSlug('2026', '2026')).toBe('');
   });

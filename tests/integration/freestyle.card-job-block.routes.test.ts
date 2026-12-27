@@ -31,6 +31,7 @@ import {
 import { seedStagedFamilies } from '../fixtures/stagedFamilies';
 import {
   insertFreestyleTrick,
+  insertFreestyleTrickAlias,
   insertFreestyleTrickModifier,
   insertFreestyleTrickModifierLink,
 } from '../fixtures/factories';
@@ -60,9 +61,11 @@ beforeAll(async () => {
     { slug: 'spinning_paradox_mirage', canonical_name: 'spinning paradox mirage', adds: '4', base_trick: 'mirage', trick_family: 'mirage', category: 'compound', notation: 'SPINNING PARADOX MIRAGE', operational_notation: 'CLIP > (back) SPIN [BOD] > OP IN [PDX] [DEX] > OP TOE [DEL]', review_status: 'expert_reviewed', is_active: 1 },
     // mobius has operational notation and displayed nicknames, which must both
     // render on its row.
-    { slug: 'mobius', canonical_name: 'mobius', adds: '5', base_trick: 'mobius', trick_family: 'torque', category: 'compound', notation: 'MOBIUS', operational_notation: 'CLIP >> (back) SPIN [BOD] >> SAME IN [DEX] > (front) SPIN [BOD] > OP CLIP [XBD] [DEL]', aliases_json: '["möbius","moebius","gyro torque","toe mobius"]', review_status: 'expert_reviewed', is_active: 1 },
+    { slug: 'mobius', canonical_name: 'mobius', adds: '5', base_trick: 'mobius', trick_family: 'torque', category: 'compound', notation: 'MOBIUS', operational_notation: 'CLIP >> (back) SPIN [BOD] >> SAME IN [DEX] > (front) SPIN [BOD] > OP CLIP [XBD] [DEL]', review_status: 'expert_reviewed', is_active: 1 },
   ];
   for (const t of tricks) insertFreestyleTrick(db, t);
+  insertFreestyleTrickAlias(db, 'moebius', 'mobius', 'möbius');
+  insertFreestyleTrickAlias(db, 'toe_mobius', 'mobius', 'toe mobius');
 
   // Modifier links so ?view=modifier has data to render
   insertFreestyleTrickModifierLink(db, 'fairy_mirage', 'fairy');

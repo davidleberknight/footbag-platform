@@ -265,11 +265,13 @@ describe('POST /admin/club-cleanup/:clubId/resolve', () => {
   });
 });
 
-describe('stale-provisional predicate surfaces unresolved bootstrap rows', () => {
-  it('a club whose only leadership is a provisional bootstrap row appears in the queue', async () => {
+describe('a club whose only leadership is an old contact', () => {
+  // Defect caught: an old contact who never signed on passes for a leader, so
+  // the club that needs one never reaches an administrator.
+  it('is listed as needing a leader, with no item of its own for the contact', async () => {
     const db = new BetterSqlite3(dbPath);
     const { insertClub: mkClub, insertClubBootstrapLeader: mkBootstrap } = await import('../fixtures/factories');
-    const clubId = mkClub(db, { id: 'cleanup-stale-club', name: 'Stale Provisional Club' });
+    const clubId = mkClub(db, { id: 'cleanup-stale-club', name: 'Old Contact Club' });
     mkBootstrap(db, { club_id: clubId, legacy_member_id: 'lm-stale-1', role: 'leader', status: 'provisional' });
     db.close();
 
@@ -277,8 +279,11 @@ describe('stale-provisional predicate surfaces unresolved bootstrap rows', () =>
       .get('/admin/club-cleanup')
       .set('Cookie', adminCookie());
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Stale Provisional Club');
-    expect(res.text.toLowerCase()).toContain('provisional');
+    expect(res.text).toContain('Old Contact Club');
+    const { clubCleanupService } = await import('../../src/services/clubCleanupService');
+    const items = clubCleanupService.getCleanupQueuePage().content.itemGroups
+      .flatMap((g) => g.items).filter((i) => i.clubId === clubId);
+    expect(items.map((i) => i.predicate)).toEqual(['leaderless_active']);
   });
 });
 
@@ -341,15 +346,15 @@ describe('parking takes a club off the working queue without losing it', () => {
 });
 
 describe('queue filter and sort query params', () => {
-  // By this point in the file the queue holds predicate items for the stale
-  // provisional club and the re-surfaced parked club, and no residue or
+  // By this point in the file the queue holds predicate items for the
+  // old-contact club and the re-surfaced parked club, and no residue or
   // candidates; the filters below pivot on that state.
   it('category filter hides items from other categories', async () => {
     const res = await request(createApp())
-      .get('/admin/club-cleanup?category=stale_provisional')
+      .get('/admin/club-cleanup?category=leaderless_active')
       .set('Cookie', adminCookie());
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Stale Provisional Club');
+    expect(res.text).toContain('Old Contact Club');
     // The parked listing is deliberately unfiltered, so the filter is proved by
     // the absence of the other category's working row, not of the club name.
     expect(res.text).not.toContain('Make inactive, or dismiss the report');
@@ -360,7 +365,7 @@ describe('queue filter and sort query params', () => {
       .get('/admin/club-cleanup?category=residue')
       .set('Cookie', adminCookie());
     expect(res.status).toBe(200);
-    expect(res.text).not.toContain('Stale Provisional Club');
+    expect(res.text).not.toContain('Old Contact Club');
   });
 
   it('region filter matches region or country case-insensitively', async () => {
@@ -371,7 +376,7 @@ describe('queue filter and sort query params', () => {
         .get(`/admin/club-cleanup?region=${encodeURIComponent(spelling)}`)
         .set('Cookie', adminCookie());
       expect(match.status, spelling).toBe(200);
-      expect(match.text, spelling).toContain('Stale Provisional Club');
+      expect(match.text, spelling).toContain('Old Contact Club');
     }
 
     // A country spelling resolves only against the club's country: "CA" names
@@ -380,13 +385,13 @@ describe('queue filter and sort query params', () => {
       .get('/admin/club-cleanup?region=CA')
       .set('Cookie', adminCookie());
     expect(otherCountry.status).toBe(200);
-    expect(otherCountry.text).not.toContain('Stale Provisional Club');
+    expect(otherCountry.text).not.toContain('Old Contact Club');
 
     const noMatch = await request(createApp())
       .get('/admin/club-cleanup?region=nowhere')
       .set('Cookie', adminCookie());
     expect(noMatch.status).toBe(200);
-    expect(noMatch.text).not.toContain('Stale Provisional Club');
+    expect(noMatch.text).not.toContain('Old Contact Club');
   });
 
   it('sort=age renders the queue without error', async () => {
@@ -394,7 +399,7 @@ describe('queue filter and sort query params', () => {
       .get('/admin/club-cleanup?sort=age')
       .set('Cookie', adminCookie());
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Stale Provisional Club');
+    expect(res.text).toContain('Old Contact Club');
   });
 
   it('unknown filter and sort values fall back to the unfiltered queue', async () => {
@@ -402,7 +407,7 @@ describe('queue filter and sort query params', () => {
       .get('/admin/club-cleanup?category=bogus&sort=bogus&region=')
       .set('Cookie', adminCookie());
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Stale Provisional Club');
+    expect(res.text).toContain('Old Contact Club');
     expect(res.text).toContain('Parked Club');
   });
 });

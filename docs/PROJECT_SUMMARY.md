@@ -180,7 +180,7 @@ Members upload photos and share links to videos into named galleries, and then u
 **Standardized hashtags** (social-platform format)
 
 - Event tags: #event_{year}_{event_slug} (e.g., #event_2025_beaver_open)
-- Club hashtags: #club_{country}_{city}, or the club's own name as players use it after the country (e.g., #club_usa_san_francisco).
+- Club hashtags: #club_{country}_{city}_{own_name}, the own name only where the club has one (e.g., #club_usa_portland_flop, #club_usa_dallas).
 - These tags are validated at event/club creation to prevent duplicates and become the canonical identifier used for automatic gallery linking.
 - Standardized hashtags are lowercase; tag matching is case-insensitive.
 
@@ -867,7 +867,7 @@ A custom Python-based crawler was developed to capture the complete Footbag.org 
 - The mirror cannot fetch login credentials. Legacy passwords are never imported or accepted.
 - Legacy data migration uses two sources: (1) historical pipeline: persons from human-curated CSV, clubs from mirror extraction, events, results, and honors; (2) legacy member import: all legacy registered accounts imported as rows in the `legacy_members` table, which cannot log in and do not appear in any member-facing surface.
 - Imported members connect their legacy identity to a modern account in the onboarding wizard's claim step: the platform matches their verified email, any old emails and former surnames they declare, their name and their date of birth against the old accounts and competition records, and the member claims what is theirs. An old account needs email or date-of-birth corroboration, however it is reached, while a competition record with no account behind it is claimable on the name and the surname rule; old addresses are matching keys only and are never mailed. This transfers legacy identity, honors, tier entitlements, and club data to the modern account.
-- Club leadership candidates identified at bootstrap confirm their role in the onboarding wizard when they register, and then manage the club; other clubs show their legacy leaders as provisional until a member claims leadership.
+- Club leadership candidates identified at bootstrap confirm their role in the onboarding wizard when they register, and then manage the club. Nobody from the old records is shown as a leader before that.
 - Migrated data is faithful, complete history from the old footbag.org, with curated human corrections winning over the legacy dump and mirror, and unknown data left unknown, never invented. The data-load pipeline and other pre-go-live tooling serve the migration and retire after it; at cutover the production database becomes the source of truth.
 - Migration is one coordinated go-live: no website, email, DNS, data or application function remains dependent on legacy infrastructure afterward, and every legacy function is migrated, replaced, archived read-only, or retired with notice.
 - The legacy group-mail archive is sealed in private encrypted custody, never imported or published; its disposition is the IFPA secretary's decision.

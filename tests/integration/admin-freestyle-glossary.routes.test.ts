@@ -1,11 +1,11 @@
 /**
  * The admin glossary editor: GET /admin/freestyle/glossary, GET
  * /admin/freestyle/glossary/new, POST /admin/freestyle/glossary, GET and POST
- * /admin/freestyle/glossary/:slug/edit, GET and POST
+ * /admin/freestyle/glossary/:slug/edit, POST
  * /admin/freestyle/glossary/:slug/remove.
  *
  * An admin adds an A to Z glossary term, edits one (its term, definition, aliases
- * and deeper link with its label) and removes one behind a confirm page. The slug
+ * and deeper link with its label) and removes one from its edit page. The slug
  * is never edited. Every change shows on the public glossary on the next read,
  * writes its committed save file first and appends one audit row.
  */
@@ -153,7 +153,7 @@ describe('access', () => {
     const edit = await get('/admin/freestyle/glossary/fill/edit', admin());
     expect(edit.text).toContain('action="/admin/freestyle/glossary/fill/edit"');
     expect(edit.text).not.toContain('name="slug"');
-    expect(edit.text).toContain('href="/admin/freestyle/glossary/fill/remove"');
+    expect(edit.text).toContain('action="/admin/freestyle/glossary/fill/remove"');
   });
 });
 
@@ -190,6 +190,14 @@ describe('adding a term', () => {
     expect(entry).toContain('href="/freestyle/concepts#section-surfaces"');
     // Placed under its letter, after the letter heading for Z.
     expect(at).toBeGreaterThan(page.text.indexOf('id="letter-Z"'));
+  });
+
+  // Defect caught: a slug typed with a trailing space is stored without it, and the
+  // curator is sent to an address that is not the term's.
+  it('lands on the stored term when the slug was typed with a space around it', async () => {
+    const res = await postNew(newForm({ slug: ' zz-spaced ', term: 'Zz Spaced', aliases: '' }));
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/admin/freestyle/glossary/zz-spaced/edit');
   });
 
   // Defect caught: a term with no deeper link stores an empty link the page
@@ -320,15 +328,28 @@ describe('editing a term', () => {
 });
 
 describe('removing a term', () => {
-  // Defect caught: the confirm page posts somewhere other than the removal, or
-  // does not name the anchor that stops working.
-  it('shows a confirm page that names the term and its anchor and posts the removal', async () => {
-    const res = await get('/admin/freestyle/glossary/fill/remove', admin());
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('/freestyle/glossary#term-fill');
-    expect(res.text).toContain('action="/admin/freestyle/glossary/fill/remove"');
-    expect(res.text).toContain('class="notice notice-warn"');
-    // The GET changes nothing.
+  // Defect caught: the edit page's Remove button sits inside the edit form, so
+  // pressing it saves the term instead of removing it; or the page does not say
+  // the removal takes effect at once; or the add form offers a removal.
+  it('removes straight from the edit page, through a form of its own, and says it takes effect at once', async () => {
+    const page = (await get('/admin/freestyle/glossary/fill/edit', admin())).text;
+    const forms = page.match(/<form [\s\S]*?<\/form>/g) ?? [];
+    const removal = forms.filter((f) => f.startsWith('<form method="POST" action="/admin/freestyle/glossary/fill/remove"'));
+    expect(removal).toHaveLength(1);
+    expect(removal.join('')).toMatch(/<button type="submit"[^>]*>Remove Term<\/button>/);
+    const editForm = forms.filter((f) => f.includes('action="/admin/freestyle/glossary/fill/edit"')).join('');
+    expect(editForm).toContain('Save Term');
+    expect(editForm).not.toContain('/remove');
+    expect(page).toContain('Removing the term takes effect at once, and links to it stop working.');
+
+    const add = (await get('/admin/freestyle/glossary/new', admin())).text;
+    expect(add).not.toContain('Remove Term');
+  });
+
+  // Defect caught: a removal page is still served at the address, so a bookmark or
+  // an old tab opens a second way to remove the term.
+  it('serves no page at the removal address', async () => {
+    expect((await get('/admin/freestyle/glossary/fill/remove', admin())).status).toBe(404);
     expect(termRow('fill')).toBeDefined();
   });
 

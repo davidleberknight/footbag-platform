@@ -1,8 +1,8 @@
 {{!--
   Quantity ladder: the same base action at increasing repetition count
   (spin -> double-spin -> triple-spin). A cross-family progression, NOT a family
-  and NOT a difficulty list. A rung whose trick is not in the dictionary renders
-  as "missing".
+  and NOT a difficulty list. A rung whose trick has no page is named without a
+  link.
 --}}
 {{#if content.quantityLadder}}
 <section class="content-section trick-quantity-ladder">
@@ -18,9 +18,9 @@
         {{else}}
           <a href="{{detailHref}}">{{label}}</a>
         {{/if}}
-        <span class="ladder-step-add">{{adds}} ADD</span>
+        {{#if addLabel}}<span class="ladder-step-add">{{addLabel}}</span>{{/if}}
       {{else}}
-        <span class="ladder-step-missing-label">{{label}} (not yet in the dictionary)</span>
+        <span class="ladder-step-missing-label">{{label}}</span>
       {{/if}}
     </li>
     {{/each}}

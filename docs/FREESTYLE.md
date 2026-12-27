@@ -374,7 +374,7 @@ exception below.
 
 - Trick scalar fields and the seven editorial-prose fields: the admin trick edit
   page.
-- Aliases (add and remove): the admin trick edit page.
+- Aliases (add, reclassify, show or hide, and remove): the admin trick edit page.
 - Source links (attach and detach): the admin trick edit page.
 - Modifier links (attach and detach): the admin trick edit page.
 - World records (create and edit): the admin records surface.
@@ -441,7 +441,7 @@ These surfaces are held elsewhere, so an edit does not change them:
   go-live that module is the single source, and each exception's reason is
   recorded beside its entry there.
 - **Emerging Vocabulary.** A ruling is resolved in the app only by publishing its
-  trick through the notation backlog. Any other ruling, and the frozen universe
+  trick, through the notation backlog or, for a held trick, the trick editor. Any other ruling, and the frozen universe
   file, change outside the admin workbench; recording other rulings in the app is
   version 2 scope
   (the Emerging Vocabulary workbench story in `docs/USER_STORIES.md`). Names on the

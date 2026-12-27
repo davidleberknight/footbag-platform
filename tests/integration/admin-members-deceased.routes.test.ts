@@ -6,6 +6,8 @@
  * event that must survive it, the reversal inside the grace period and its
  * refusal outside one, and the contributions the marking is required to leave
  * untouched: honours, uploaded media attribution, and competition history.
+ * Covers a sitting director too, whose board standing ends with the marking and
+ * is not restored by its reversal.
  *
  * Also covers what the marking must NOT collect. No surface asks for free text
  * about the death, and a request carrying some anyway stores none: the audit
@@ -21,7 +23,8 @@ import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/
 import {
   insertMember, insertHistoricalPerson, insertEvent, createTestSessionJwt,
   insertRegistration, insertOutboxEmail, insertRecurringDonationSubscription,
-  insertSystemConfig, insertEventOrganizer, insertErasureLog,
+  insertSystemConfig, insertEventOrganizer, insertErasureLog, createTier3WithUnderlying,
+  createMemberAtTier,
 } from '../fixtures/factories';
 import { isoDaysFromNow } from '../fixtures/clock';
 import { expectLoggedError } from '../setup-env';
@@ -709,5 +712,162 @@ describe('an event organized by a member who is marked deceased', () => {
     expect(await revert('dm_org_reverted')).toBe(303);
     expect(needsOrganizerItems('dm_event_reverted', 'open')).toBe(0);
     expect(needsOrganizerItems('dm_event_reverted', 'resolved')).toBe(1);
+  });
+});
+
+describe('a sitting director who is marked deceased', () => {
+  function seedDirector(id: string, over: { is_admin?: 0 | 1 } = {}): void {
+    db((conn) => createTier3WithUnderlying(conn, {
+      id, slug: id, underlying_tier_status: 'tier1',
+      memberOverrides: {
+        display_name: `Dir ${id}`, real_name: `Dir ${id}`, login_email: `${id}@example.com`,
+        is_board: 1, is_hof: 1, hof_inducted_year: 1999, ...over,
+      },
+    }));
+  }
+  function standing(id: string): { tier: string; is_board: number; is_hof: number } {
+    return db((conn) => conn.prepare(
+      `SELECT t.tier_status AS tier, m.is_board, m.is_hof
+       FROM members m JOIN member_tier_current t ON t.member_id = m.id WHERE m.id = ?`,
+    ).get(id)) as { tier: string; is_board: number; is_hof: number };
+  }
+  function removals(id: string): Array<{ actor_member_id: string }> {
+    return db((conn) => conn.prepare(
+      `SELECT actor_member_id FROM audit_entries WHERE action_type = 'tier.governance_removed' AND entity_id = ?`,
+    ).all(id)) as Array<{ actor_member_id: string }>;
+  }
+  function countWhere(table: string, column: string, id: string): number {
+    return (db((conn) => conn.prepare(
+      `SELECT COUNT(*) AS c FROM ${table} WHERE ${column} = ?`,
+    ).get(id)) as { c: number }).c;
+  }
+  async function review(path: string): Promise<string> {
+    const res = await request(createApp()).post(path).set('Cookie', adminCookie()).type('form').send({});
+    expect(res.status).toBe(200);
+    return res.text;
+  }
+
+  // Defect caught: someone who has died keeps a seat on the board, or the
+  // family is mailed about it, or a second submit writes the ending again, or
+  // undoing the marking silently seats them again.
+  it('leaves the board in the same step, back at the tier underneath, audited once and with no email', async () => {
+    const id = 'dm_director';
+    seedDirector(id);
+    expect(await mark(id)).toBe(303);
+    expect(memberRow(id).is_deceased).toBe(1);
+    expect(standing(id)).toEqual({ tier: 'tier1', is_board: 0, is_hof: 1 });
+    expect(removals(id)).toEqual([{ actor_member_id: ADMIN_ID }]);
+    const marking = JSON.parse(auditRows(id)[0]!.metadata_json ?? '{}') as Record<string, unknown>;
+    expect(marking['board_standing_ended']).toBe(true);
+    expect(countWhere('outbox_emails', 'recipient_member_id', id)).toBe(0);
+
+    const ledgerBefore = countWhere('member_tier_grants', 'member_id', id);
+    expect(await mark(id)).toBe(303);
+    expect(countWhere('member_tier_grants', 'member_id', id)).toBe(ledgerBefore);
+    expect(removals(id)).toHaveLength(1);
+
+    expect(await revert(id)).toBe(303);
+    expect(memberRow(id).is_deceased).toBe(0);
+    expect(standing(id)).toEqual({ tier: 'tier1', is_board: 0, is_hof: 1 });
+  });
+
+  // Defect caught: marking someone who never sat on the board moves the
+  // membership tier they died holding, or the log says a seat ended that they
+  // never had. Another director's seat is no part of it either.
+  it('leaves the tier and the tier ledger of a member who is not a director alone, and records that no seat ended', async () => {
+    seedDirector('dm_other_director');
+    const ledger = (id: string) => db((conn) => conn.prepare(
+      'SELECT id, new_tier_status FROM member_tier_grants WHERE member_id = ? ORDER BY id',
+    ).all(id));
+    for (const tier of ['tier0', 'tier1', 'tier2'] as const) {
+      const id = `dm_plain_${tier}`;
+      db((conn) => createMemberAtTier(conn, {
+        id, slug: id, tier,
+        memberOverrides: { display_name: `Pam ${tier}`, real_name: `Pam ${tier}`, login_email: `${id}@example.com` },
+      }));
+      const before = ledger(id);
+      expect(await mark(id), tier).toBe(303);
+      expect(memberRow(id).is_deceased, tier).toBe(1);
+      expect(standing(id).tier, tier).toBe(tier);
+      expect(ledger(id), tier).toEqual(before);
+      expect(removals(id), tier).toHaveLength(0);
+      const marking = JSON.parse(auditRows(id)[0]!.metadata_json ?? '{}') as Record<string, unknown>;
+      expect(marking['board_standing_ended'], tier).toBe(false);
+    }
+    expect(standing('dm_other_director')).toEqual({ tier: 'tier3', is_board: 1, is_hof: 1 });
+  });
+
+  // Defect caught: the review names a tier other than the one saved, which for
+  // an administrator is the role's Tier 2 and not the recorded Tier 1.
+  it('shows on the review the tier each one really ends at, and no tier line for anyone else', async () => {
+    seedDirector('dm_dir_plain');
+    seedDirector('dm_dir_admin', { is_admin: 1 });
+    db((conn) => insertMember(conn, {
+      id: 'dm_no_seat', slug: 'dm_no_seat', display_name: 'Nell Seat', real_name: 'Nell Seat', login_email: 'dm-no-seat@example.com',
+    }));
+    const tierLine = (html: string) => {
+      const at = html.indexOf('Membership tier');
+      return at === -1 ? null : html.slice(at, at + 300);
+    };
+    const plain = await review('/admin/members/dm_dir_plain/deceased');
+    const admin = await review('/admin/members/dm_dir_admin/deceased');
+    const other = await review('/admin/members/dm_no_seat/deceased');
+    expect(tierLine(plain)).toMatch(/Tier 3[^]*Tier 1/);
+    expect(tierLine(admin)).toMatch(/Tier 3[^]*Tier 2/);
+    expect(tierLine(other)).toBeNull();
+    expect(plain).toContain('Their board standing ends.');
+    expect(other).not.toContain('Their board standing ends.');
+    // Reviewing writes nothing.
+    expect(standing('dm_dir_plain')).toMatchObject({ tier: 'tier3', is_board: 1 });
+
+    expect(await mark('dm_dir_plain')).toBe(303);
+    expect(standing('dm_dir_plain').tier).toBe('tier1');
+    expect(await mark('dm_dir_admin')).toBe(303);
+    expect(standing('dm_dir_admin')).toMatchObject({ tier: 'tier2', is_board: 0 });
+
+    expect(await review('/admin/members/dm_dir_plain/deceased/revert'))
+      .toContain('Board standing the marking ended is not restored');
+  });
+
+  // Defect caught: the review names one tier and the marking saves another,
+  // because a claim the director made was undone while they were seated.
+  it('saves the tier the review names for a director whose claim was undone', async () => {
+    const id = 'dm_dir_undone_claim';
+    db((conn) => insertMember(conn, {
+      id, slug: id, display_name: `Dir ${id}`, real_name: `Dir ${id}`, login_email: `${id}@example.com`,
+    }));
+    const tiering = await import('../../src/services/membershipTieringService');
+    const self = { type: 'member' as const, id };
+    tiering.applyLegacyClaimGrantInTx(self, id, {
+      hasHof: true, hasBap: false, everPaidTier2: false, everPaidTier1Lifetime: false, tier1AnnualActive: false,
+    }, {});
+    tiering.setGovernanceTier3(ADMIN_ID, id, 'Elected to the board.');
+    tiering.applyAutoLinkRevertGrantInTx(self, id, {});
+
+    const html = await review(`/admin/members/${id}/deceased`);
+    const tierLine = html.slice(html.indexOf('Membership tier'), html.indexOf('Membership tier') + 300);
+    expect(tierLine).toMatch(/Tier 3[^]*Tier 1/);
+    expect(await mark(id)).toBe(303);
+    expect(standing(id)).toMatchObject({ tier: 'tier1', is_board: 0 });
+  });
+
+  // Defect caught: the seat ends and the marking then fails, leaving a living
+  // director off the board.
+  it('keeps the seat when the marking itself cannot be saved', async () => {
+    const id = 'dm_dir_atomic';
+    seedDirector(id);
+    db((conn) => conn.exec(
+      `CREATE TRIGGER dm_block_mark BEFORE UPDATE OF is_deceased ON members
+       WHEN NEW.id = '${id}' AND NEW.is_deceased = 1
+       BEGIN SELECT RAISE(ABORT, 'blocked for the test'); END`,
+    ));
+    try {
+      const { deceasedMarkingService } = await import('../../src/services/deceasedMarkingService');
+      await expect(deceasedMarkingService.markDeceased(ADMIN_ID, id)).rejects.toThrow('blocked for the test');
+    } finally {
+      db((conn) => conn.exec('DROP TRIGGER dm_block_mark'));
+    }
+    expect(standing(id)).toMatchObject({ tier: 'tier3', is_board: 1 });
+    expect(removals(id)).toHaveLength(0);
   });
 });

@@ -664,6 +664,14 @@ expect "$H" 'sqlite3 database/footbag.db "INSERT INTO t VALUES (1)"' ask
 expect "$H" "sqlite3 -readonly database/footbag.db \"ATTACH 'other.db' AS o\"" ask
 expect "$H" "sqlite3 -readonly database/footbag.db \"ATTACH DATABASE 'other.db' AS o\"" ask
 expect "$H" 'rm database/footbag.db' ask
+# A scratch copy of the database is left to guard-rm.sh; anything that names, climbs to or
+# chains in the real one still asks.
+expect "$H" 'rm -f /tmp/claude-1000/a/scratchpad/site/footbag.db /tmp/claude-1000/a/scratchpad/site/footbag.db-wal' defer
+expect "$H" 'rm -f /tmp/claude-1000/a/scratchpad/footbag.db database/footbag.db' ask
+expect "$H" 'rm -f /tmp/claude-1000/a/scratchpad/../footbag.db' ask
+expect "$H" 'rm -f /tmp/claude-1000/a/scratchpad/footbag.db; rm database/footbag.db' ask
+expect "$H" $'rm -f /tmp/claude-1000/a/scratchpad/footbag.db\nrm database/footbag.db' ask
+expect "$H" 'rm -f /home/x/footbag-platform/database/footbag.db' ask
 expect "$H" 'sqlite3 -readonly database/footbag.db "SELECT COUNT(*) FROM members"' defer
 expect "$H" 'sqlite3 -readonly database/footbag.db ".tables"' defer
 
@@ -2209,6 +2217,10 @@ expect_gate s4 'RUN_PERSONA_CRAWL=1 npm run test:persona-crawl > /tmp/x/log 2>&1
 expect_gate s4 'RUN_PERSONA_CRAWL=1 npm run test:persona-crawl > /tmp/x/log 2>&1' defer
 expect_gate s5 'npm run test:deployed -- --grep "a|b"' deny
 expect_gate s5 'npm run test:deployed -- --grep "a|b"' defer
+# A line inside quoted text is an argument, not a command; a gated command whose own
+# argument spans lines is still gated.
+expect_gate s5 $'echo "x\nmv a b"' defer
+expect_gate s5 $'mv "a\nb" c' deny
 # The rebuild modes and deploy are gated; a `:*` rule needs a word boundary.
 expect_gate s6 './run_dev.sh --reset' deny
 expect_gate s6 'bash deploy_to_aws.sh --target staging' deny

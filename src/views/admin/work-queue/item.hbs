@@ -15,11 +15,15 @@
     {{/each}}
   </dl>
 
-  {{! A closed item: what it was and whom it concerned, and nothing to act on. }}
+  {{! A closed item: what it was, whom it concerned and any question put to the
+      member, and nothing to act on. }}
   {{#with content.closed}}
   <section>
     {{#if what}}<p>{{what}}</p>{{/if}}
     {{> work-queue-subject}}
+    {{! At the left margin on purpose: spaces before the tag would be added to
+        every line it draws, the later lines of the typed text included. }}
+{{> work-queue-member-questions}}
   </section>
   {{/with}}
 
@@ -148,11 +152,11 @@
         {{#if evidence.linkHelp.isDispute}}<p class="badge">Conflict dispute</p>{{/if}}
         <p>{{evidence.linkHelp.statement}}</p>
       {{/if}}
+      {{#if evidence.claimEvidence.memberBirthDate}}
+        <p class="card-meta claim-evidence-revealed">Date of birth on this account: <strong>{{evidence.claimEvidence.memberBirthDate}}</strong></p>
+      {{/if}}
       {{#if evidence.claimEvidence.attempts.length}}
         <h3>What This Member Has Already Tried</h3>
-        {{#if evidence.claimEvidence.memberBirthDate}}
-          <p class="card-meta claim-evidence-revealed">Date of birth on this account: <strong>{{evidence.claimEvidence.memberBirthDate}}</strong></p>
-        {{/if}}
         <ul class="claim-evidence-list">
           {{#each evidence.claimEvidence.attempts}}
             <li class="claim-evidence-item">
@@ -220,24 +224,9 @@
       {{/if}}
     {{/if}}
 
-    {{#if canAskMember}}
-      {{#each memberQuestions}}
-        <div class="queue-member-question">
-          <p class="card-meta">
-            Asked {{this.sentAtDisplay}}: <strong>{{this.subject}}</strong> ({{this.answerKindLabel}})
-          </p>
-          {{! The question itself. Without it an administrator reads an
-              answer without being able to see what was asked, which is
-              unusable once more than a day has passed or the colleague who
-              asked is not the one reading. }}
-          {{#if this.body}}<p class="queue-question-body">{{this.body}}</p>{{/if}}
-          {{#if this.isAnswered}}
-            <p class="card-meta">Answered {{this.answeredAtDisplay}}: <strong>{{this.outcomeLabel}}</strong></p>
-            {{#if this.note}}<p>{{this.note}}</p>{{/if}}
-          {{/if}}
-        </div>
-      {{/each}}
-    {{/if}}
+    {{! At the left margin on purpose: spaces before the tag would be added to
+        every line it draws, the later lines of the typed text included. }}
+{{> work-queue-member-questions}}
   </section>
 
   <section>

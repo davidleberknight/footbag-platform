@@ -14,6 +14,7 @@ import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   insertFreestyleTrick,
+  insertFreestyleTrickAlias,
   insertFreestyleTrickModifier,
   insertFreestyleTrickModifierLink,
 } from '../fixtures/factories';
@@ -55,8 +56,8 @@ beforeAll(async () => {
   insertFreestyleTrick(db, {
     slug: 'self_based_stall', canonical_name: 'self based stall', adds: '1',
     base_trick: 'self_based_stall', category: 'surface',
-    aliases_json: '["own stall"]',
   });
+  insertFreestyleTrickAlias(db, 'own_stall', 'self_based_stall', 'own stall');
 
   // A trick whose name carries a genuine compound-adjective hyphen, as the built
   // dictionary's cross_body_sole_stall row does.

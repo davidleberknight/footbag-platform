@@ -1,15 +1,17 @@
 /**
- * Admin consecutive-kicks curation: GET /admin/freestyle/consecutive-records and
- * GET/POST /admin/freestyle/consecutive-records/:id/edit.
+ * Admin consecutive-kicks curation: GET /admin/freestyle/consecutive-records,
+ * GET/POST /admin/freestyle/consecutive-records/:id/edit, the add form and its
+ * POST, and POST /admin/freestyle/consecutive-records/:id/delete.
  *
  * An admin-only surface to browse consecutive-kicks records grouped by section and
- * record type, and edit one row keyed on its stable surrogate id. A save updates the
- * row and appends one audit entry in one transaction; validation failures re-render
- * with submitted values; the display position must be a unique positive whole
- * number; the pre-go-live persona guard refuses a seeded-persona admin. There is no
- * add or remove path on this surface. This suite pins the admin gate, the grouped
- * browse, the field display, the persisted save with its one audit row, the
- * validation rules (including the unique display position), and the persona guard.
+ * record type, add one, and edit or delete one keyed on its stable surrogate id. A
+ * save updates the row and appends one audit entry in one transaction; validation
+ * failures re-render with submitted values; the display position must be a unique
+ * positive whole number; the pre-go-live persona guard refuses a seeded-persona
+ * admin. This suite pins the admin gate, the grouped browse, the field display, the
+ * persisted save with its one audit row, the validation rules (including the unique
+ * display position), the add and the direct delete with its audit row, and the
+ * persona guard.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -73,7 +75,7 @@ beforeAll(async () => {
   insertConsecutiveKicksRecord(db, { id: 'ck_other', sort_order: 999, section: 'Highest Official Scores', subsection: 'Singles 20K+', discipline: 'Open Singles', player_1: 'Other Player', score: 20000 });
   // The row the delete test removes.
   insertConsecutiveKicksRecord(db, { id: 'ck_del', sort_order: 888, section: 'Milestone Firsts', subsection: 'Firsts', discipline: 'Open Singles', player_1: 'Delete Player', score: 15000 });
-  // The row the confirm-step tests show; never deleted.
+  // The row the Delete control tests show; never deleted.
   insertConsecutiveKicksRecord(db, { id: 'ck_confirm', sort_order: 777, section: 'Milestone Firsts', subsection: 'Firsts', discipline: 'Women Singles', player_1: 'Confirm Player', score: 12000 });
   // Text-cleaning targets: one save row, and one whose note was stored before
   // cleaning existed (a run of spaces the cleaner collapses).
@@ -384,41 +386,32 @@ describe('consecutive-kicks records — add new', () => {
   });
 });
 
-// A deletion cannot be undone, so the edit page's Delete control opens a confirm
-// page naming the row, and only the confirm page's button posts.
-describe('GET /admin/freestyle/consecutive-records/:id/delete — confirm step', () => {
-  it('links Delete Record on the edit page to the confirm page, not straight to a delete', async () => {
-    const res = await get('/admin/freestyle/consecutive-records/ck_confirm/edit', admin());
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('<a href="/admin/freestyle/consecutive-records/ck_confirm/delete" class="btn btn-outline btn-sm">Delete Record</a>');
-    expect(res.text).not.toMatch(/<form[^>]*action="\/admin\/freestyle\/consecutive-records\/ck_confirm\/delete"/);
+describe('the Delete Record control on the edit page', () => {
+  // Defect caught: the Delete button sits inside the edit form, so pressing it
+  // saves the row instead of deleting it; or the page does not say the deletion
+  // takes effect at once; or the new-record form offers one.
+  it('deletes straight from the edit page, through a form of its own, and says it takes effect at once', async () => {
+    const page = (await get('/admin/freestyle/consecutive-records/ck_confirm/edit', admin())).text;
+    const forms = page.match(/<form [\s\S]*?<\/form>/g) ?? [];
+    const removal = forms.filter((f) =>
+      f.startsWith('<form method="POST" action="/admin/freestyle/consecutive-records/ck_confirm/delete"'));
+    expect(removal).toHaveLength(1);
+    expect(removal.join('')).toMatch(/<button type="submit"[^>]*>Delete Record<\/button>/);
+    const editForm = forms.filter((f) => f.includes('action="/admin/freestyle/consecutive-records/ck_confirm/edit"')).join('');
+    expect(editForm).toContain('name="sortOrder"');
+    expect(editForm).not.toContain('/delete');
+    expect(page).toContain('Deleting the record takes effect at once.');
+
+    const blank = (await get('/admin/freestyle/consecutive-records/new', admin())).text;
+    expect(blank).not.toContain('Delete Record');
+    expect(blank).not.toContain('Deleting the record takes effect at once.');
   });
 
-  it('names the row, warns that deletion is final, and posts only from its own button', async () => {
-    const res = await get('/admin/freestyle/consecutive-records/ck_confirm/delete', admin());
-    expect(res.status).toBe(200);
-    // The admin reads a consequence before the final button, not an empty box.
-    expect(res.text).toMatch(/<p class="notice notice-warn" role="alert">[^<]{20,}<\/p>/);
-    // The row named is the seeded one: its players, record type and score.
-    expect(res.text).toContain('Confirm Player');
-    expect(res.text).toContain('Women Singles');
-    expect(res.text).toContain('<dd>12000</dd>');
-    expect(res.text).toMatch(/<form method="POST" action="\/admin\/freestyle\/consecutive-records\/ck_confirm\/delete"[^>]*>\s*<button type="submit" class="btn btn-outline">Delete Record<\/button>/);
-    expect(res.text).toContain('href="/admin/freestyle/consecutive-records/ck_confirm/edit"');
-    // Opening the confirm page deletes nothing.
+  // Defect caught: a delete page is still served at the address, so a bookmark or
+  // an old tab opens a second way to delete the row.
+  it('serves no page at the delete address', async () => {
+    expect((await get('/admin/freestyle/consecutive-records/ck_confirm/delete', admin())).status).toBe(404);
     expect(ckExists('ck_confirm')).toBe(true);
-  });
-
-  it('returns 404 for an unknown id', async () => {
-    const res = await get('/admin/freestyle/consecutive-records/nope_missing/delete', admin());
-    expect(res.status).toBe(404);
-  });
-
-  it('refuses the confirm page to a non-admin (403) and an unauthenticated visitor (302)', async () => {
-    const member = await get('/admin/freestyle/consecutive-records/ck_confirm/delete', cookieFor(MEMBER_ID, 'member'));
-    expect(member.status).toBe(403);
-    const anon = await get('/admin/freestyle/consecutive-records/ck_confirm/delete');
-    expect(anon.status).toBe(302);
   });
 });
 

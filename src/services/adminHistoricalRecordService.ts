@@ -475,7 +475,7 @@ export const adminHistoricalRecordService = {
         personName: row.person_name,
         summary: marking
           ? 'This records that the person is recognized as deceased, which stops the platform '
-            + 'offering their record for direct claiming. Their competition results, honours and '
+            + 'offering their record for direct claiming. Their competition results, honors and '
             + 'name stay published exactly as they are.'
           : 'This removes the marking, so the record can be claimed directly again. Nothing else '
             + 'about the record changes.',

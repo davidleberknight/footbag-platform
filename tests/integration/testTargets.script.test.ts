@@ -297,10 +297,7 @@ describe('test-targets.sh — non-test checks and limits', () => {
   it('gives a harness change the harness checks and no vitest run', () => {
     const r = run(['.claude/rules/testing.md']);
     expect(r.tests).toEqual([]);
-    expect(r.checks).toEqual([
-      'bash scripts/ci/assert_claude_harness.sh',
-      'bash scripts/ci/test_hooks.sh',
-    ]);
+    expect(r.checks).toEqual(['bash scripts/ci/assert_claude_harness.sh']);
   });
 
   // Defect caught: a broken Terraform change is handed over with no check run,

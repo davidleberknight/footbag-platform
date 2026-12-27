@@ -29,7 +29,7 @@
       <div class="admin-queue-row">
         <span class="admin-queue-row-label">{{taskTypeLabel}}</span>
         <span class="badge badge-muted">{{areaLabel}}</span>
-        <span class="admin-queue-row-meta">{{waitingLabel}} &middot; {{claimLabel}}</span>
+        <span class="admin-queue-row-meta">{{waitingLabel}} &middot; {{claimLabel}}{{#if questionLabel}} &middot; {{questionLabel}}{{/if}}</span>
         {{#if canClaim}}
           <form method="POST" action="{{claimAction}}">
             <input type="hidden" name="kind" value="{{@root.content.state.kind}}" /><input type="hidden" name="topic" value="{{@root.content.state.topic}}" /><input type="hidden" name="unclaimed" value="{{@root.content.state.unclaimed}}" /><input type="hidden" name="page" value="{{@root.content.state.page}}" /><input type="hidden" name="from" value="list" />

@@ -27,6 +27,7 @@ import {
   cleanupTestDb,
   importApp,
 } from '../fixtures/testDb';
+import { insertFreestyleTrickAlias } from '../fixtures/factories';
 import { insertTrickAsRebuilt } from '../fixtures/stagedFormula';
 
 const { dbPath } = setTestEnv('3177');
@@ -49,16 +50,16 @@ beforeAll(async () => {
     adds: '5', base_trick: 'down-double-down', trick_family: 'down-double-down',
     category: 'compound', review_status: 'expert_reviewed', is_active: 1,
     operational_notation: 'CLIP > (back) SPIN [BOD] > OP OUT [DEX] > OP OUT [DEX] > OP CLIP [XBD] [DEL]',
-    aliases_json: '["spinning down double-down"]',
   });
+  insertFreestyleTrickAlias(db, 'spinning_down_double_down', 'scorpions_tail', 'spinning down double-down');
   insertTrickAsRebuilt(db, {
     slug: 'flux',
     canonical_name: 'flux',
     adds: '4', base_trick: 'osis', trick_family: 'osis',
     category: 'compound', review_status: 'expert_reviewed', is_active: 1,
     operational_notation: 'TOE > OP OUT [DEX] > (front) SPIN [BOD] > OP CLIP [XBD] [DEL]',
-    aliases_json: '["atomic osis"]',
   });
+  insertFreestyleTrickAlias(db, 'atomic_osis', 'flux', 'atomic osis');
   db.close();
   createApp = await importApp();
 });

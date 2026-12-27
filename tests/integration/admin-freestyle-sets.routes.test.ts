@@ -190,6 +190,14 @@ describe('creating a set', () => {
     expect((await get('/sitemap.xml')).text).toContain('/freestyle/sets/zz_new_set');
   });
 
+  // Defect caught: a slug typed with a trailing space is stored without it, and the
+  // curator is sent to an address that is not the set's.
+  it('lands on the stored set when the slug was typed with a space around it', async () => {
+    const res = await postNew(newForm({ slug: ' zz_spaced ', displayName: 'Zz Spaced' }));
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/admin/freestyle/sets/zz_spaced/edit');
+  });
+
   // Defect caught: a set slug that a trick already uses is refused, though a name
   // that is both a trick and a set has both pages.
   it('accepts a slug a trick already uses', async () => {

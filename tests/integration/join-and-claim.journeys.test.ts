@@ -253,7 +253,7 @@ async function countListed(country: string, clubId: string): Promise<string | un
   const page = await viewer().visit(`/clubs/${country}`);
   const card = page.html.split('<article ').find((c) => c.includes(`data-club-id="${clubId}"`));
   expect(card, `${clubId} is listed`).toBeDefined();
-  return card!.match(/(\d+) members?\b/)?.[1];
+  return card!.match(/(\d+) registered members?\b/)?.[1];
 }
 
 describe('joining and claiming an old record', () => {

@@ -113,6 +113,7 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
       fieldErrors,
       club,
       countryOptions: clubService.countryOptions(country),
+      hashtagFillerWords: clubService.hashtagFillerWords,
       kick: kickTimesFormView(kickTimes),
       ...extra,
     });
@@ -297,6 +298,7 @@ export const clubController = {
       cancelHref: '/clubs',
       club: { name: '', description: '', city: '', region: '', country: '', slug: '' },
       countryOptions: clubService.countryOptions(''),
+      hashtagFillerWords: clubService.hashtagFillerWords,
       kick: kickTimesFormView(NO_KICK_TIMES),
     });
   },

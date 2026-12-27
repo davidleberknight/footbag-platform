@@ -196,6 +196,41 @@ describe('the member lookup', () => {
     expect(optedOut.text).toContain('Not in member search');
   });
 
+  // Defect caught: an administrator sees a member's tier in the search and not
+  // that they hold an honor, which every other place that shows the tier shows.
+  it('shows the honors a member holds beside their tier, and none for a member without', async () => {
+    db((conn) => {
+      createMemberAtTier(conn, {
+        id: 'am_both_honors', slug: 'am_both_honors', tier: 'tier2',
+        memberOverrides: { display_name: 'Honora Quixote', real_name: 'Honora Quixote', login_email: 'am-both@example.com', is_hof: 1, is_bap: 1 },
+      });
+      // One member per honor, so a badge drawn from the other honor's flag shows.
+      createMemberAtTier(conn, {
+        id: 'am_only_hof', slug: 'am_only_hof', tier: 'tier2',
+        memberOverrides: { display_name: 'Hal Quimby', real_name: 'Hal Quimby', login_email: 'am-only-hof@example.com', is_hof: 1 },
+      });
+      createMemberAtTier(conn, {
+        id: 'am_only_bap', slug: 'am_only_bap', tier: 'tier2',
+        memberOverrides: { display_name: 'Bea Quillon', real_name: 'Bea Quillon', login_email: 'am-only-bap@example.com', is_bap: 1 },
+      });
+      createMemberAtTier(conn, {
+        id: 'am_no_honors', slug: 'am_no_honors', tier: 'tier2',
+        memberOverrides: { display_name: 'Norman Quagmire', real_name: 'Norman Quagmire', login_email: 'am-none@example.com' },
+      });
+    });
+    const badges = async (q: string) => {
+      const res = await request(createApp()).get(`/admin/members?q=${q}`).set('Cookie', adminCookie());
+      return [...res.text.matchAll(/class="badge badge-tier">([^<]*)</g)].map((m) => m[1]);
+    };
+    const honored = await badges('Quixote');
+    expect(honored).toHaveLength(3);
+    expect(honored[0]).toContain('Tier 2');
+    expect(honored.slice(1)).toEqual(['Hall of Fame', 'Big Add Posse']);
+    expect(await badges('Quimby')).toEqual([honored[0], 'Hall of Fame']);
+    expect(await badges('Quillon')).toEqual([honored[0], 'Big Add Posse']);
+    expect(await badges('Quagmire')).toEqual([honored[0]]);
+  });
+
   it('asks for more to go on rather than searching a single character', async () => {
     const res = await request(createApp()).get('/admin/members?q=a').set('Cookie', adminCookie());
     expect(res.status).toBe(200);

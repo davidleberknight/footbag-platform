@@ -12,9 +12,14 @@
  * The member to grant an honor, or to put on the board, is chosen in that
  * form's member picker, which searches the administrator's member lookup
  * (AdminMemberService), so it reaches members who opted out of member search;
- * the board picker leaves out sitting directors. Taking back a grant, or taking
- * a director off the board, starts from the holder's own row in the page's
- * lists. Every form posts the member by id, and only an onboarded member is
+ * the board picker leaves out sitting directors, deceased members, members the
+ * board has suspended or expelled and the platform's own account, and the review
+ * refuses the same people. The review of a grant promises the congratulations
+ * email only to a member the mailer would reach. Taking a director off the board starts from their own row in the
+ * page's lists and is never refused for those states. Taking back a grant starts
+ * from the holder's row too, and only where an administrator's grant stands: a
+ * badge from a claimed competition record has none, and the review says when
+ * such a record keeps the badge. Every form posts the member by id, and only an onboarded member is
  * accepted; a slug or profile address is never accepted in its place.
  */
 import { account, memberTier } from '../db/db';
@@ -23,13 +28,18 @@ import { personLocation } from './countryUtils';
 import { PICKER_LIMIT, buildMemberPicker, type MemberPickerView, type PickIntent } from './memberPicker';
 import {
   applyHonorGrant,
+  boardStandingRefusal,
   getTierStatus,
   hasHonorGrant,
+  honorState,
+  listHonorHolders,
   removeGovernanceTier3,
   removeHonorGrant,
   setGovernanceTier3,
   tierAfterBoardStanding,
   TIER_NAMES,
+  validateInductionYear,
+  type HonorHolderRow,
   type MemberTier,
 } from './membershipTieringService';
 import { isAdministrator } from './adminActGuards';
@@ -66,13 +76,15 @@ const RECENT_LIMIT = 20;
 
 /** A roster row as the page shows it: who they are, and the id the forms take. */
 function readHolders(rows: unknown[]): HolderRow[] {
-  return (rows as Array<{
-    id: string; display_name: string | null; slug: string | null; inducted_year?: number | null;
-  }>).map((r) => ({
+  return (rows as Array<
+    Pick<HonorHolderRow, 'id' | 'display_name' | 'slug'>
+    & Partial<Pick<HonorHolderRow, 'inducted_year' | 'has_standing_grant'>>
+  >).map((r) => ({
     displayName: r.display_name ?? r.id,
     slug:        r.slug ?? r.id,
     memberId:    r.id,
     yearLabel:   r.inducted_year ? `Inducted ${r.inducted_year}` : null,
+    canTakeBack: r.has_standing_grant === 1,
   }));
 }
 
@@ -94,15 +106,17 @@ interface HolderRow {
   memberId: string;
   /** The year, where one is recorded; a legacy induction may carry none. */
   yearLabel: string | null;
+  /** An administrator's grant stands, so the row offers taking it back. */
+  canTakeBack: boolean;
 }
 
 interface HonorGrantsContent {
   errorMessage?: string;
   recent: RecentHonorGrant[];
   /**
-   * Who currently holds each honor, and who currently sits on the board. Each
-   * holder's row carries the form that takes the grant back or takes the
-   * director off the board.
+   * Who currently holds each honor, and who currently sits on the board. A
+   * holder's row carries the form that takes the grant back where one stands,
+   * and a director's row the form that takes them off the board.
    */
   hofHolders: HolderRow[];
   bapHolders: HolderRow[];
@@ -140,10 +154,15 @@ interface HonorGrantConfirmContent {
   displayName: string;
   slug: string;
   tierLabel: string;
+  /** A sitting director keeps Tier 3, and the grant sets what they return to. */
+  isDirector: boolean;
   /** The year as the form carries it, and as the confirmation reads it. */
   inductionYear: string;
   inductionYearLabel: string;
-  alreadyGranted: boolean;
+  /** The member carries the honor, by a grant or from a claimed record. */
+  alreadyHeld: boolean;
+  /** The congratulations reaches them; false for a deceased member or a dead address. */
+  memberIsEmailed: boolean;
   confirmHref: string;
   cancelHref: string;
 }
@@ -229,14 +248,15 @@ function requireReason(raw: string): string {
   return reason;
 }
 
-/** The induction year as the form supplies it: a four-digit year, or nothing. */
+/** The induction year as the form supplies it: a four-digit year the grant
+ *  accepts, or nothing. */
 function readInductionYear(raw: string): number | null {
   const value = raw.trim();
   if (value === '') return null;
   if (!/^\d{4}$/.test(value)) {
     throw new ValidationError('Enter the induction year as a four-digit year, or leave it blank.');
   }
-  return Number(value);
+  return validateInductionYear(Number(value));
 }
 
 const HONOR_CONFIRM_INSTRUCTIONS = { what: 'Review this honor change before it is written.' };
@@ -271,7 +291,8 @@ export const adminHonorGrantService = {
     const boardPicker = honorPicker({
       formId: BOARD_FORM_ID, formAction: BOARD_HREF, key: 'board', ariaVerb: 'for the board',
       form: opts.form, openOnLoad: false,
-      accept: (id) => findMember(id) !== undefined && getTierStatus(id).tier_status !== 'tier3',
+      accept: (id) => findMember(id) !== undefined
+        && getTierStatus(id).tier_status !== 'tier3' && boardStandingRefusal(id) === null,
     });
     const typedHonor = opts.form?.form === 'grant' ? opts.form.honor ?? '' : '';
     const rows = memberTier.listRecentHonorGrants.all(RECENT_LIMIT) as Array<{
@@ -318,8 +339,8 @@ export const adminHonorGrantService = {
       content: {
         errorMessage: opts.errorMessage,
         recent,
-        hofHolders:   readHolders(memberTier.listCurrentHofHolders.all()),
-        bapHolders:   readHolders(memberTier.listCurrentBapHolders.all()),
+        hofHolders:   readHolders(listHonorHolders('hof')),
+        bapHolders:   readHolders(listHonorHolders('bap')),
         boardMembers: readHolders(memberTier.listCurrentBoardMembers.all()),
         grantFormId: GRANT_FORM_ID,
         grantHref: GRANT_HREF,
@@ -338,8 +359,9 @@ export const adminHonorGrantService = {
 
   /**
    * Resolve and validate a grant the way grantHonor would, but write nothing:
-   * render the confirmation. A member who already holds this honor is shown as
-   * already-granted with no working confirm action.
+   * render the confirmation. A member who already holds this honor, by a grant
+   * or from a claimed record, is shown as holding it with no confirm action. An
+   * impossible year is refused here, where the form still holds the choices.
    */
   previewHonorGrant(
     memberId: string,
@@ -348,7 +370,7 @@ export const adminHonorGrantService = {
   ): PageViewModel<HonorGrantConfirmContent> {
     const honor = normalizeHonor(honorRaw);
     const member = resolveMember(memberId);
-    const alreadyGranted = hasHonorGrant(member.id, honor);
+    const alreadyHeld = hasHonorGrant(member.id, honor) || honorState(member.id, honor).carriesBadge;
     const tier = getTierStatus(member.id);
     const inductionYear = readInductionYear(inductionYearRaw);
     return {
@@ -364,9 +386,11 @@ export const adminHonorGrantService = {
         displayName: member.display_name,
         slug: member.slug,
         tierLabel: TIER_LABEL[tier.tier_status],
+        isDirector: tier.tier_status === 'tier3',
         inductionYear: inductionYear === null ? '' : String(inductionYear),
         inductionYearLabel: inductionYear === null ? 'Not recorded' : String(inductionYear),
-        alreadyGranted,
+        alreadyHeld,
+        memberIsEmailed: adminMemberService.memberGetsEmail(member.id),
         confirmHref: '/admin/honor-grants/grant/confirm',
         cancelHref: '/admin/honor-grants',
       },
@@ -397,7 +421,8 @@ export const adminHonorGrantService = {
    *
    * The wording is deliberate throughout: this corrects the platform's record of
    * a grant that should not have been made, and does not revoke an honour, which
-   * is not the platform's to revoke.
+   * is not the platform's to revoke. Where the member's claimed competition
+   * record carries the same honour the badge stays, and the summary says so.
    */
   previewHonorRemoval(
     memberId: string,
@@ -411,17 +436,23 @@ export const adminHonorGrantService = {
       throw new ValidationError(`This member holds no ${HONOR_LABEL[honor]} grant to take back.`);
     }
     const tier = getTierStatus(member.id);
+    const badgeStays = honorState(member.id, honor).backedByRecord;
 
-    return confirmEnvelope('Confirm: Take Back an Honour Grant', {
+    return confirmEnvelope('Confirm: Take Back an Honor Grant', {
       memberId:    member.id,
       displayName: member.display_name,
       slug:        member.slug,
-      summary: `This corrects a ${HONOR_LABEL[honor]} grant made in error. It clears the badge and `
+      summary: badgeStays
+        ? `This corrects a ${HONOR_LABEL[honor]} grant made in error, and records the correction in the `
+        + 'tier ledger and the audit log. The badge and its induction year stay, because this member\'s '
+        + 'claimed competition record carries the same honor. The membership tier is left as it is, '
+        + 'because a member may hold it for reasons unconnected to this honor.'
+        : `This corrects a ${HONOR_LABEL[honor]} grant made in error. It clears the badge and `
         + 'its induction year, and records the correction in the tier ledger and the audit log. It '
-        + 'does not revoke the honour itself, which is not the platform\'s to revoke. The membership '
-        + 'tier is left as it is, because a member may hold it for reasons unconnected to this honour.',
+        + 'does not revoke the honor itself, which is not the platform\'s to revoke. The membership '
+        + 'tier is left as it is, because a member may hold it for reasons unconnected to this honor.',
       facts: [
-        { label: 'Honour', value: HONOR_LABEL[honor] },
+        { label: 'Honor', value: HONOR_LABEL[honor] },
         { label: 'Membership tier, unchanged', value: TIER_LABEL[tier.tier_status] },
       ],
       reason,
@@ -445,7 +476,9 @@ export const adminHonorGrantService = {
 
   /**
    * Preview putting a member on the IFPA board, or taking them off it. Nothing
-   * is written.
+   * is written. Someone who cannot be put on the board is refused here, and
+   * again by the write; taking a director off is never refused for the same
+   * reasons.
    *
    * The underlying tier is shown on the way in, because that is what the member
    * reverts to when they leave the board, and an administrator should see where
@@ -466,10 +499,12 @@ export const adminHonorGrantService = {
     if (!setting && tier.tier_status !== 'tier3') {
       throw new ValidationError(NOT_ON_BOARD_NOTICE);
     }
+    const refusal = setting ? boardStandingRefusal(member.id) : null;
+    if (refusal) throw new ValidationError(refusal);
 
     const isAdmin = isAdministrator(member.id);
     const revertsTo = tierAfterBoardStanding({ ...tier, is_admin: isAdmin ? 1 : 0 });
-    // The recorded tier is not where a sitting administrator lands when it is
+    // The underlying tier is not where a sitting administrator lands when it is
     // below the role's own, so the summary says why the two differ.
     const adminFloorApplies = isAdmin && !setting && tier.underlying_tier_status !== 'tier2';
 
@@ -483,8 +518,8 @@ export const adminHonorGrantService = {
           ? 'This sets Tier 3 director standing and the board badge, and records the tier the member '
             + 'returns to when they leave the board. A Tier 0 Registered Member entering the board also ends any '
             + 'current Active Player standing, because the tier supersedes it.'
-          : 'This removes the board badge and returns the member to the tier recorded when they '
-            + 'joined the board.'
+          : 'This removes the board badge and returns the member to the membership tier under '
+            + 'their board standing.'
             + (adminFloorApplies ? ` An administrator never goes below ${TIER_LABEL.tier2}.` : ''),
         facts: [
           { label: 'Membership tier now', value: TIER_LABEL[tier.tier_status] },

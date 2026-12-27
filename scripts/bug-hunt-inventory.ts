@@ -28,10 +28,11 @@
  *
  * Modes:
  *   --stories --ledger <file> --work <dir> [--topic <name>] [--unreached <file>]
- *       The topic to work on now and the one that can run beside it (or the one
- *       named): for each open step its stories, who the person is and where to start in the
+ *       The topic to work on now and the next in order (or the one named), by the topics'
+ *       order alone, never by which files two sessions would both change: for each open step its stories, who the person is and where to start in the
  *       browser, and for the hunt the lines still to read. A hunt takes the stories in the
- *       topic's order up to what one session holds; every other step takes them all. Lists the serious findings under `--work` that nobody has
+ *       topic's order up to what one session holds; every other step takes them all. Lists every
+ *       story of any topic whose text changed since it was checked, the serious findings under `--work` that nobody has
  *       settled, and a deployed story or general rule in no topic. `--unreached` writes the application code
  *       nobody has read and no story still to be hunted brings, so it is never missed.
  *   --trace --story <ids> --ledger <file> --out <file>
@@ -47,7 +48,7 @@
  *       and `answers` accept a story whose text has changed. `hunt` needs `--from`, names every
  *       story that hunt was made for, and records its units as read. `tests` needs
  *       `--findings` and is refused while one is not settled. The ledger is read again just
- *       before it is written, so another session's step is kept. A ruling given again
+ *       before it is written, and held until then, so another session's step is kept. A ruling given again
  *       replaces the one with its id, and is named.
  *   --set-topics <file> --ledger <file>
  *       Set the maintainer's approved topics, in order. Every story must exist, in one topic
@@ -81,7 +82,7 @@
  * Run: npx tsx scripts/bug-hunt-inventory.ts <mode> [flags]
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -110,6 +111,8 @@ const SEVERITIES = ['catastrophic', 'high', 'medium', 'low'];
 // What one session holds: a hunt of 13,000 to 15,000 lines has left about twenty findings.
 const TOPIC_STORIES = 10;
 const TOPIC_LINES = 12000;
+// A session holds the ledger for seconds; past this, the one that held it was killed.
+const LOCK_WAIT_MS = 60_000;
 // Past this many, the other stories using a shared unit are counted, not named.
 const SHARED_NAMED = 12;
 // Who the person is, from the story's prefix.
@@ -549,6 +552,29 @@ function loadLedger(file: string): Ledger {
   return ledger;
 }
 
+/**
+ * Read the ledger to change it: sessions record at the same time, and each would write back
+ * what it read, so one waits here until the other has written. Held until this run ends.
+ */
+function loadToChange(file: string): Ledger {
+  const lock = `${file}.lock`;
+  const giveUp = Date.now() + LOCK_WAIT_MS;
+  for (let told = false; ; ) {
+    try {
+      closeSync(openSync(lock, 'wx'));
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+    if (Date.now() > giveUp) fail(`another session still holds the ledger; if none is recording, delete ${lock}`);
+    if (!told) process.stderr.write('waiting for another session to finish recording\n');
+    told = true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  process.on('exit', () => rmSync(lock, { force: true }));
+  return loadLedger(file);
+}
+
 function saveLedger(file: string, ledger: Ledger): void {
   writeFileSync(`${file}.tmp`, `${JSON.stringify(ledger, null, 2)}\n`);
   renameSync(`${file}.tmp`, file);
@@ -779,11 +805,13 @@ function showStories(root: string, flags: Record<string, string>): void {
     show('', site.topics.find((t) => t.name === flags.topic)!);
   } else if (open.length) {
     show('Now: ', open[0]);
-    if (open[1]) show('Can run beside it: ', open[1]);
+    if (open[1]) show('Next in order: ', open[1]);
     out.push(`Topics after those: ${open.slice(2).map((t) => t.name).join('; ') || 'none'}`);
   } else {
     out.push('Every topic is finished.');
   }
+  const stale = site.topics.flatMap((t) => site.liveStories(t).filter((id) => site.textChanged(id)).map((id) => `${id} (${t.name})`));
+  if (stale.length) out.push(`Text changed since it was checked: ${stale.join('; ')}`);
   out.push(...waiting(flags.work));
   const placed = new Set(site.topics.flatMap((t) => t.stories));
   const loose = [...site.sections.keys()].filter((id) => !placed.has(id) && site.isDeployed(id));
@@ -860,7 +888,7 @@ function recordStep(root: string, flags: Record<string, string>): void {
   const site = new Site(root, loadLedger(flags.ledger));
   const ids = storyIds(site, flags.story);
   // Read again now that the slow work is done, so a step another session recorded is kept.
-  const ledger = loadLedger(flags.ledger);
+  const ledger = loadToChange(flags.ledger);
   const doneOf = (id: string): Step[] => ledger.stories?.[id]?.done ?? [];
   for (const before of STEPS.slice(0, STEPS.indexOf(step))) {
     const waiting = ids.filter((id) => !doneOf(id).includes(before));
@@ -899,7 +927,7 @@ function recordStep(root: string, flags: Record<string, string>): void {
 }
 
 function setTopics(root: string, flags: Record<string, string>): void {
-  const ledger = loadLedger(flags.ledger);
+  const ledger = loadToChange(flags.ledger);
   const topics: Topic[] = JSON.parse(readFileSync(flags['set-topics'], 'utf8'));
   const site = new Site(root, { ...ledger, topics });
   const seen = new Set<string>();
@@ -922,7 +950,7 @@ function setTopics(root: string, flags: Record<string, string>): void {
 
 /** Put files read without the outcomes that matter back to be read once more, and say why. */
 function reopen(flags: Record<string, string>): void {
-  const ledger = loadLedger(flags.ledger);
+  const ledger = loadToChange(flags.ledger);
   const files = flags.reopen.split(',').map((x) => x.trim()).filter(Boolean);
   const units = { ...(ledger.units ?? {}) };
   for (const f of files) {

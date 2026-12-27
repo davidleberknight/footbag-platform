@@ -8,9 +8,13 @@
  * commit methods, never a preview, a scheduled job, the recovery claim or an
  * act a member performs on their own account.
  *
- * Reads members only; writes nothing.
+ * Also holds the two readings of a member's discipline that more than one
+ * service asks: whether a board suspension still runs, and whether the board
+ * has expelled the member.
+ *
+ * Reads members and the board's decisions only; writes nothing.
  */
-import { account, adminRole } from '../db/db';
+import { account, adminRole, memberDiscipline } from '../db/db';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 
 export function isAdministrator(memberId: string): boolean {
@@ -22,6 +26,23 @@ export function assertAdministrator(
   actorMemberId: string, message = 'Only an administrator can do this.',
 ): void {
   if (!isAdministrator(actorMemberId)) throw new ForbiddenError(message);
+}
+
+/**
+ * A board suspension still running today. It ends on its end date, whether or
+ * not the daily pass has cleared the date from the row yet.
+ */
+export function boardSuspensionRuns(row: { restricted_until: string | null }, now: Date = new Date()): boolean {
+  return row.restricted_until !== null && row.restricted_until > now.toISOString().slice(0, 10);
+}
+
+/**
+ * The board has expelled this member. The decision on file is the evidence,
+ * because the account can outlast it while its deletion is still finishing.
+ */
+export function isExpelled(memberId: string): boolean {
+  return (memberDiscipline.listDecisionsForMember.all(memberId) as Array<{ outcome: string }>)
+    .some((decision) => decision.outcome === 'expelled');
 }
 
 /** A deleted or erased account holds no standing left to correct. */

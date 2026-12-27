@@ -43,6 +43,7 @@ beforeAll(async () => {
     // toe_stall cohort
     t('mirage', '2'), t('illusion', '2'), t('legover', '2'), t('pickup', '2'),
     t('around_the_world', '2'), t('orbit', '2'), t('rake', '2'),
+    // double_leg_over gives no ADD, as a trick whose value is unsettled does
     t('double_leg_over', '3'), t('paradox_mirage', '3'), t('barrage', '3'),
     // the trick swapped OUT of the toe cohort — must not appear in it
     t('eggbeater', '3'),
@@ -64,6 +65,8 @@ beforeAll(async () => {
       terminal_cohort_position: place?.position ?? null,
     });
   }
+  // The factory fills in an ADD it is not given, so the empty one is set here.
+  db.prepare("UPDATE freestyle_tricks SET adds = NULL WHERE slug = 'double_leg_over'").run();
 
   db.close();
   createApp = await importApp();
@@ -81,6 +84,16 @@ describe('GET /freestyle/tricks/:slug — terminal-derived cohort', () => {
     }
     // Eggbeater was swapped out for Barrage; it must not appear in the cohort.
     expect(sec).not.toContain('/freestyle/tricks/eggbeater"');
+  });
+
+  // Defect caught: a trick with no ADD reads "(null ADD)" in the list.
+  it('prints each trick\'s ADD, and nothing for a trick that has none', async () => {
+    const res = await request(createApp()).get('/freestyle/tricks/toe_stall');
+    const items = sectionSlice(res.text, 'terminal-derived').split('<li>');
+    const itemOf = (slug: string) => items.find((li) => li.includes(`/freestyle/tricks/${slug}"`));
+    expect(itemOf('barrage')).toContain('(3 ADD)');
+    expect(itemOf('double_leg_over')).toBeDefined();
+    expect(itemOf('double_leg_over')).not.toContain('ADD');
   });
 
   it('clipper_stall renders its cohort', async () => {

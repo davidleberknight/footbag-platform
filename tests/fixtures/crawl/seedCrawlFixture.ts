@@ -24,6 +24,7 @@ import { seedPersona } from '../../../src/testkit/personaFactory';
 import { CANONICAL_PERSONAS } from '../../../src/testkit/canonicalPersonas';
 import {
   insertMember,
+  insertMemberTierGrant,
   insertClub,
   insertTag,
   insertEvent,
@@ -119,6 +120,11 @@ export function seedCrawlWorld(db: BetterSqlite3.Database): PrivateFieldCanaries
     login_email: 'crawl-hof@example.com', is_hof: 1,
   });
   completeOnboarding(db, 'crawl-hof-001');
+  // An administrator granted this honor, so the honors page offers to take it back.
+  insertMemberTierGrant(db, {
+    member_id: 'crawl-hof-001', actor_member_id: CRAWL_ADMIN_ID,
+    new_tier_status: 'tier2', reason_code: 'honor.hof_tier2_grant',
+  });
 
   const clubTag = insertTag(db, {
     tag_normalized: '#club_crawlville', tag_display: '#club_crawlville', standard_type: 'club',

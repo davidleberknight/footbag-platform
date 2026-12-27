@@ -290,8 +290,9 @@ Structural QC for `inputs/name_variants.csv`. Runs inside `run_qc.py`.
 
 #### `legacy_data/pipeline/qc/check_seed_text_hygiene.py`
 Encoding-damage and leftover-markup check for the committed club seed CSVs
-(`seed/clubs.csv`, `seed/club_members.csv`) only. Runs inside `run_qc.py` as a
-hard gate.
+(`seed/clubs.csv`, `seed/club_members.csv`) and the event and contest files
+(`events.csv`, `event_disciplines.csv` in `event_results/canonical_input/`) only.
+Runs inside `run_qc.py` as a hard gate.
 
 #### `legacy_data/pipeline/qc/check_character_loss_pairs.py`
 Finds two person records whose names differ only by lost or changed characters,
@@ -476,7 +477,8 @@ blindly.
 
 ### Overrides (all files in `overrides/` are curated)
 A build or the member publish still reads these:
-- `person_aliases.csv`, `person_merges.csv`, `provisional_person_duplicates.csv`
+- `person_aliases.csv` (a row whose status is `rejected` records two different people and
+  links nobody), `person_merges.csv`, `provisional_person_duplicates.csv`
 - `club_duplicates.csv`, `club_classification_overrides.csv`, `club_hashtags.csv`
 - `member_name_encodings.csv`
 - `identity_review_queue.csv` (the QC gate, and the redirect from each merged
@@ -549,8 +551,9 @@ Two conclusions from validating the delivered legacy data that nothing else reco
 captured by the mirror, with the curated corrections already written into `seed/clubs.csv`. The dump's `clubs` table supplies none: a club the live site had stopped serving,
 unapproved or with a lapsed re-validation, was deleted in effect, and the dump's club data is too
 unreliable to restore it. The refresh still captures the `clubs` and `clubcontacts` tables as
-private record. Cross-validating `clubcontacts.ContactPriority` against the confidence-scored
-leadership inference in `clubs/scripts/04_build_club_bootstrap_leaders.py` remains a separate future quality pass.
+private record. A public club's leadership candidates, asked at sign-up whether they lead the club,
+are the contacts its own mirror page lists, in page order, held in `seed/clubs.csv` (`contact_member_id`, then `other_contact_member_ids`
+separated by `|`).
 
 **No ban state exists to carry over.** The delivered data carries no ban field: no banned, blocked,
 suspended, or inactive column anywhere in the dump, re-confirmed against the final export at load.

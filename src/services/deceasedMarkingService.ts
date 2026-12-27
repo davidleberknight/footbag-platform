@@ -6,6 +6,8 @@
  *   - The `members.is_deceased` write and its timestamp
  *   - The cascade to a linked `historical_persons` row
  *   - Withdrawal from events that have not yet happened
+ *   - The end of a sitting director's board standing, in the marking's
+ *     transaction, through MembershipTieringService, which owns the tier ledger
  *   - The same flag on an unlinked historical record, set or unset
  *   - Deciding that the member's active recurring donations end (PaymentService
  *     performs each cancellation, after the marking commits, attributed to the
@@ -18,9 +20,11 @@
  * Does not own:
  *   - Clearing the member's contact data afterwards (MemberService owns the
  *     row-level scrub; OperationsPlatformService decides when it runs)
- *   - Membership tier, honours, media attribution or competition results, none
- *     of which this touches: the marking preserves a member's contributions and
- *     changes only what the platform will do on their behalf from now on
+ *   - Honours, media attribution or competition results, none of which this
+ *     touches, nor the membership tier of anyone but a sitting director, who
+ *     returns to the tier under it: the marking preserves a member's
+ *     contributions and changes only what the platform will do on their behalf
+ *     from now on
  *   - Page shaping for the surface it is reached from (AdminMemberService)
  *   - Clearing a flag this service cascaded onto a historical record when the
  *     claim that linked that record is later reverted (IdentityAccessService,
@@ -29,14 +33,15 @@
  *
  * Required patterns:
  *   - Every consumer of the flag already exists and reads it directly, so this
- *     service writes it and propagates nothing beyond the cascade, the
- *     withdrawals, the queued-mail dead-lettering, the needs-organizer items
+ *     service writes it and propagates nothing beyond the cascade, the end of
+ *     board standing, the withdrawals, the queued-mail dead-lettering, the needs-organizer items
  *     and the recurring-donation cancellations listed here. The organizer
  *     reads leave a deceased member out on their own; the work-queue item is
  *     the one thing they cannot produce, because it is a record of the moment
  *     the event lost its last organizer.
- *   - The member write, the cascade, the withdrawals and the work-queue items
- *     land in one transaction, so a record can never be half-marked.
+ *   - The member write, the end of board standing, the cascade, the
+ *     withdrawals and the work-queue items land in one transaction, so a record
+ *     can never be half-marked. Board standing ends before the flag is set.
  *   - Each act re-reads that its actor is an administrator, and a marking is
  *     refused on an erased account and on the platform's own account.
  *   - Both writes are guarded on the flag's current value, which makes a repeat
@@ -55,10 +60,12 @@
  *     restore.
  *
  * Persistence: members, historical_persons, registrations, outbox_emails,
- * work_queue_items, audit_entries; event_organizers is read;
+ * work_queue_items, audit_entries, member_tier_grants (a director only, through
+ * MembershipTieringService); event_organizers is read;
  * recurring_donation_subscriptions is read here and written by PaymentService.
  *
- * Side effects: audit_entries append; work-queue raise on marking and resolve
+ * Side effects: audit_entries append (with `tier.governance_removed` for a
+ * director); work-queue raise on marking and resolve
  * on reversal (`needs_organizer`); mail queued to the member is moved to
  * dead_letter in the marking transaction. No email: the platform sends nothing
  * to a member it has marked deceased, which the outbox enqueue gate enforces
@@ -66,7 +73,8 @@
  * the marking commits, each active recurring donation is cancelled at the
  * payment provider; a refusal leaves the marking in place, is logged
  * at error level, and is counted in the result for the administrator. A
- * reversal does not restore a cancelled donation.
+ * reversal does not restore a cancelled donation or board standing the marking
+ * ended; an administrator sets that standing again.
  *
  * Service shape: singleton object; it reaches the payment provider only through
  * PaymentService, after its own transaction has committed.
@@ -79,11 +87,15 @@ import { logger } from '../config/logger';
 import { assertAdministrator } from './adminActGuards';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { readIntConfig } from './configReader';
+import { endBoardStandingInTx } from './membershipTieringService';
 import { paymentService } from './paymentService';
 import { ConflictError, NotFoundError } from './serviceErrors';
 import { workQueueService } from './workQueueService';
 
 const NEEDS_ORGANIZER_TASK = 'needs_organizer';
+
+// The fixed reason on the ledger and audit rows that end a director's standing.
+const BOARD_STANDING_END_REASON = 'Member marked deceased';
 
 const DECEASED_GRACE_DAYS_DEFAULT = 30;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -182,7 +194,8 @@ export const deceasedMarkingService = {
    * The linked historical record follows, so the member surfaces and the
    * historical ones cannot disagree about it, and the member is withdrawn from
    * events that have not happened yet, which is the one consumer effect no
-   * existing exclusion predicate covers. Each active recurring donation is then
+   * existing exclusion predicate covers. A sitting director leaves the board and
+   * returns to the tier under it, with no email. Each active recurring donation is then
    * cancelled at the end of its current period, or at once where its latest
    * charge failed, so no further charge falls on the member's card and the
    * gift already made is kept. Everything else the
@@ -226,6 +239,10 @@ export const deceasedMarkingService = {
         event_id: string;
         event_title: string;
       }[];
+
+      const boardStandingEnded = endBoardStandingInTx(
+        { type: 'admin', id: actorId }, memberId, BOARD_STANDING_END_REASON,
+      );
 
       deceasedMarking.markMember.run(now, now, actorId, memberId);
 
@@ -280,6 +297,7 @@ export const deceasedMarkingService = {
           registrations_withdrawn:       withdrawn,
           recurring_donations_to_cancel: donations.map((d) => d.id),
           events_needing_organizer:      orphanedEvents.length,
+          board_standing_ended:          boardStandingEnded,
         },
       });
 
@@ -324,7 +342,8 @@ export const deceasedMarkingService = {
    * account carried, so there is nothing left for a reversal to restore and the
    * story leaves full account deletion as the only remaining path. The
    * withdrawn event registrations are not reinstated: an organizer's roster is
-   * theirs, and a member returning to an event registers again.
+   * theirs, and a member returning to an event registers again. Nor is board
+   * standing the marking ended: an administrator sets it again.
    */
   revertDeceased(actorId: string, memberId: string): RevertDeceasedResult {
     assertAdministrator(actorId);

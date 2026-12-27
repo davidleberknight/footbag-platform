@@ -6,7 +6,7 @@
  * the application and never leaves it; the member's surface is owner-only; and
  * an answer can be given once.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import type { Test } from 'supertest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -37,6 +37,11 @@ const DECEASED_ID   = 'q-deceased-001';
 const DECEASED_SLUG = 'q_deceased';
 const RESTRICTED_ID = 'q-restricted-001';
 const LEGACY_ID  = 'q-legacy-001';
+
+// The date the answering member has on file, which the page they answer from
+// shows and sends back with a confirmation.
+const ON_FILE = '1978-03-14';
+const OTHER_ON_FILE = '1969-07-20';
 
 // Typed text carrying every class the write-time cleaner removes or repairs: a
 // tag, a C1 control character, a decomposed accent, and (multi-line) CRLF
@@ -125,7 +130,7 @@ beforeAll(async () => {
   });
   insertMember(conn, {
     id: OTHER_ID, slug: OTHER_SLUG, display_name: 'Q Other',
-    login_email: 'qother@example.com',
+    login_email: 'qother@example.com', birth_date: OTHER_ON_FILE,
   });
   // Part-way through the wizard: a conflict can be raised against them, but
   // they cannot yet reach the page a question would be read on.
@@ -156,9 +161,55 @@ beforeEach(() => {
   conn.prepare('DELETE FROM work_queue_items').run();
   conn.prepare('DELETE FROM outbox_emails').run();
   conn.prepare('DELETE FROM legacy_members').run();
-  conn.prepare('UPDATE members SET birth_date = ? WHERE id = ?').run('1978-03-14', MEMBER_ID);
+  conn.prepare(`
+    UPDATE members
+    SET birth_date = ?, is_deceased = 0, deceased_at = NULL,
+        restricted_at = NULL, restricted_by = NULL, restriction_reason = NULL
+    WHERE id = ?
+  `).run('1978-03-14', MEMBER_ID);
   conn.close();
 });
+
+function updateDb(sql: string, ...params: unknown[]): void {
+  const conn = db();
+  try {
+    conn.prepare(sql).run(...params);
+  } finally {
+    conn.close();
+  }
+}
+
+function answerWith(body: Record<string, string>, messageId = messageRow()!.id as string): Test {
+  return request(createApp())
+    .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
+    .set('Cookie', memberCookie())
+    .type('form')
+    .send(body);
+}
+
+async function adminItemPage(itemId: string): Promise<string> {
+  const res = await request(createApp()).get(`/admin/work-queue/${itemId}`).set('Cookie', adminCookie());
+  expect(res.status).toBe(200);
+  return res.text;
+}
+
+async function memberQuestionsPage(): Promise<string> {
+  const res = await request(createApp()).get(`/members/${MEMBER_SLUG}/questions`).set('Cookie', memberCookie());
+  expect(res.status).toBe(200);
+  return res.text;
+}
+
+/** The ask form as drawn: whether it is open, and what each field holds. */
+function composerOf(html: string): { open: boolean; subject: string; body: string; kind: string | undefined } {
+  const m = html.match(/<details class="queue-ask-member"([^>]*)>([\s\S]*?)<\/details>/);
+  expect(m, 'the page draws the ask form').not.toBeNull();
+  return {
+    open:    /\bopen\b/.test(m![1]),
+    subject: m![2].match(/name="subject"[^>]* value="([^"]*)"/)![1],
+    body:    m![2].match(/<textarea[^>]*>([\s\S]*?)<\/textarea>/)![1],
+    kind:    m![2].match(/<option value="([^"]*)" selected>/)?.[1],
+  };
+}
 
 describe('an administrator asks the member a question', () => {
   it('records the question against the item that raised it', async () => {
@@ -282,7 +333,10 @@ describe('an administrator asks the member a question', () => {
   it('refuses to ask a member who has died', async () => {
     const itemId = seedItemFor(DECEASED_ID);
     const res = await ask(itemId);
-    expect(res.status).not.toBe(303);
+    // Defect caught: an open item is reported closed, so the matter is dropped.
+    expect(res.status).toBe(422);
+    expect(res.text).not.toContain('no longer open');
+    expect(res.text).toContain(`/admin/work-queue/${itemId}/link-help/reject`);
 
     const conn = readDb();
     const count = conn.prepare('SELECT COUNT(*) AS c FROM member_messages').get() as { c: number };
@@ -312,7 +366,10 @@ describe('an administrator asks the member a question', () => {
     expect(card.text).toContain(`/admin/work-queue/${itemId}/link-help/reject`);
     expect(card.text).not.toContain('ask-member');
 
-    expect((await ask(itemId)).status).not.toBe(303);
+    const refused = await ask(itemId);
+    expect(refused.status).toBe(422);
+    expect(refused.text).not.toContain('no longer open');
+    expect(refused.text).toContain(`/admin/work-queue/${itemId}/link-help/reject`);
     const conn = readDb();
     const count = conn.prepare('SELECT COUNT(*) AS c FROM member_messages').get() as { c: number };
     conn.close();
@@ -338,7 +395,10 @@ describe('an administrator asks the member a question', () => {
       task_type: 'payout_failed',
     });
     conn.close();
-    expect((await ask(itemId)).status).toBe(404);
+    const res = await ask(itemId);
+    expect(res.status).toBe(422);
+    // Defect caught: an open item is reported closed.
+    expect(res.text).not.toContain('no longer open');
   });
 
   it('refuses a matter naming a member whose account is gone', async () => {
@@ -348,7 +408,10 @@ describe('an administrator asks the member a question', () => {
       task_type: 'member_link_help_request',
     });
     conn.close();
-    expect((await ask(itemId)).status).toBe(404);
+    const res = await ask(itemId);
+    expect(res.status).toBe(422);
+    // Defect caught: an open item is reported closed.
+    expect(res.text).not.toContain('no longer open');
   });
 
   it('refuses an item that is already closed', async () => {
@@ -356,7 +419,10 @@ describe('an administrator asks the member a question', () => {
     const conn = db();
     conn.prepare(`UPDATE work_queue_items SET status = 'dismissed' WHERE id = ?`).run(itemId);
     conn.close();
-    expect((await ask(itemId)).status).toBe(404);
+    const res = await ask(itemId);
+    expect(res.status).toBe(404);
+    // Defect caught: the administrator is not told the matter was already settled.
+    expect(res.text).toContain('no longer open');
   });
 
   it('requires a subject, a question and an answer kind', async () => {
@@ -394,6 +460,62 @@ describe('an administrator asks the member a question', () => {
     const itemId = seedItem();
     expect((await ask(itemId, { body: 'x'.repeat(2001) })).status).toBe(422);
     expect((await ask(itemId, { subject: 'x'.repeat(201) })).status).toBe(422);
+  });
+
+  // Defect caught: an administrator mistypes one field of a long question, loses
+  // all of it, and is offered a different, ready-made question to send instead.
+  it('hands back a refused question as typed, open, and sends it once corrected', async () => {
+    const itemId = seedItem();
+    const typed = 'Which club did you play for in 1994?';
+    const refused = await ask(itemId, { subject: '', body: typed, expectedAnswerKind: 'acknowledge' });
+    expect(refused.status).toBe(422);
+    const form = composerOf(refused.text);
+    // The blank subject stays blank: the draft for this matter does not return.
+    expect(form).toEqual({ open: true, subject: '', body: typed, kind: 'acknowledge' });
+
+    const sent = await ask(itemId, { subject: 'Your club', body: form.body, expectedAnswerKind: form.kind! });
+    expect(sent.status).toBe(303);
+    expect(messageRow()).toMatchObject({ subject: 'Your club', body_text: typed, expected_answer_kind: 'acknowledge' });
+  });
+
+  it('hands back what arrived as text when the form itself is malformed', async () => {
+    const itemId = seedItem();
+    const refused = await request(createApp())
+      .post(`/admin/work-queue/${itemId}/ask-member`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send('subject=One&subject=Two&body=Kept+typed+question&expectedAnswerKind=acknowledge');
+    expect(refused.status).toBe(422);
+    expect(composerOf(refused.text))
+      .toEqual({ open: true, subject: '', body: 'Kept typed question', kind: 'acknowledge' });
+  });
+
+  // Defect caught: refusing some other action on the item opens the ask form or
+  // empties its draft.
+  it('leaves the ask form closed and drafted when another action on the item is refused', async () => {
+    const itemId = seedItem();
+    const refused = await request(createApp())
+      .post(`/admin/work-queue/${itemId}/park`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ note: '' });
+    expect(refused.status).toBe(422);
+    expect(composerOf(refused.text)).toMatchObject({
+      open: false, subject: 'About your old footbag.org records', kind: 'confirm_birth_date',
+    });
+  });
+
+  // Defect caught: the page tells the administrator the question itself was
+  // emailed, when only a notice to log in was.
+  it('confirms a sent question without saying the question goes by email', async () => {
+    const itemId = seedItem();
+    const sent = await ask(itemId);
+    const flash = (sent.get('Set-Cookie') ?? []).find((c) => c.startsWith('footbag_flash='))!.split(';')[0];
+    const page = await request(createApp())
+      .get(`/admin/work-queue/${itemId}`).set('Cookie', `${adminCookie()}; ${flash}`);
+    const banner = page.text.match(/<div class="form-success-banner" role="status">([^<]*)<\/div>/)![1];
+    expect(banner).toContain('an email telling them to log in and read it');
+    expect(banner).not.toContain('goes to the member by email');
   });
 
   it('is refused to a non-admin and to an unauthenticated caller', async () => {
@@ -485,7 +607,7 @@ describe('the member reads and answers', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', note: 'That date is right.' });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: 'That date is right.' });
     expect(res.status).toBe(303);
 
     const after = readDb();
@@ -523,7 +645,7 @@ describe('the member reads and answers', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', note: 'That date is right.' });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: 'That date is right.' });
     expect(res.status).toBe(303);
 
     const row = messageRow()!;
@@ -543,6 +665,9 @@ describe('the member reads and answers', () => {
     const itemId = seedItem();
     await ask(itemId);
     const messageId = messageRow()!.id as string;
+    const before = readDb();
+    const auditedBefore = new Set((before.prepare('SELECT id FROM audit_entries').all() as Array<{ id: string }>).map((r) => r.id));
+    before.close();
     const res = await request(createApp())
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
@@ -556,6 +681,18 @@ describe('the member reads and answers', () => {
       .get(MEMBER_ID) as { birth_date: string };
     conn.close();
     expect(member.birth_date).toBe('1974-12-09');
+
+    // Defect caught: the date the member gave is kept somewhere besides their
+    // own record, where it outlives an erasure.
+    const trail = readDb();
+    const added = (trail.prepare('SELECT id, reason_text, metadata_json FROM audit_entries').all() as
+      Array<{ id: string; reason_text: string | null; metadata_json: string }>)
+      .filter((r) => !auditedBefore.has(r.id))
+      .map((r) => [r.reason_text, r.metadata_json.replace(messageId, '').replace(itemId, '')]);
+    trail.close();
+    expect(added.length).toBeGreaterThan(0);
+    const question = { ...messageRow(), id: null, work_queue_item_id: null };
+    expect(JSON.stringify([added, question])).not.toContain('1974');
   });
 
   // A rejected date must leave the question outstanding, or the member is shut
@@ -590,7 +727,7 @@ describe('the member reads and answers', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', birthDay: '9', birthMonth: '12', birthYear: '1974' });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, birthDay: '9', birthMonth: '12', birthYear: '1974' });
     expect(res.status).toBe(422);
     expect(messageRow()!.status).toBe('sent');
 
@@ -656,7 +793,7 @@ describe('the member reads and answers', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm' });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE });
     // The confirmation rides a flash cookie across the redirect, so the
     // follow-up request has to carry it the way a browser would.
     const flash = (post.get('Set-Cookie') ?? [])
@@ -749,11 +886,58 @@ describe('the member reads and answers', () => {
     const itemId = seedItem();
     await ask(itemId);
     const messageId = messageRow()!.id as string;
-    const res = await request(createApp())
+    const body = { dateAnswer: 'confirm', shownBirthDate: ON_FILE };
+    const fromAnother = (): Test => request(createApp())
       .post(`/members/${OTHER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', otherCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm' });
+      .send(body);
+    expect((await fromAnother()).status).toBe(404);
+    expect(messageRow()!.status).toBe('sent');
+
+    // Defect caught: once it is answered, another member is told whether they
+    // guessed the answer.
+    expect((await answerWith(body)).status).toBe(303);
+    expect((await fromAnother()).status).toBe(404);
+  });
+
+  // Defect caught: a member opens their own page and reads another member's
+  // private question, or another member's date of birth.
+  it('shows each member only the question and the date that are theirs', async () => {
+    await ask(seedItem(), { subject: 'For the first member', body: 'First private words.' });
+    await ask(seedItemFor(OTHER_ID), { subject: 'For the second member', body: 'Second private words.' });
+
+    const first = await memberQuestionsPage();
+    const res = await request(createApp()).get(`/members/${OTHER_SLUG}/questions`).set('Cookie', otherCookie());
+    expect(res.status).toBe(200);
+    const second = res.text;
+
+    for (const own of ['For the first member', 'First private words.', '14 March 1978', ON_FILE]) {
+      expect(first).toContain(own);
+      expect(second).not.toContain(own);
+    }
+    for (const own of ['For the second member', 'Second private words.', '20 July 1969', OTHER_ON_FILE]) {
+      expect(second).toContain(own);
+      expect(first).not.toContain(own);
+    }
+  });
+
+  // Defect caught: a member sends their answer to another member's address, and
+  // the date they typed is written to that other member's record.
+  it('is not found, and changes nobody, when the address names another member', async () => {
+    await ask(seedItem());
+    const messageId = messageRow()!.id as string;
+    const res = await request(createApp())
+      .post(`/members/${OTHER_SLUG}/questions/${messageId}/answer`)
+      .set('Cookie', memberCookie())
+      .type('form')
+      .send({ dateAnswer: 'correct', birthDay: '9', birthMonth: '12', birthYear: '1974' });
+    const conn = readDb();
+    const dateOf = (id: string): unknown =>
+      (conn.prepare('SELECT birth_date FROM members WHERE id = ?').get(id) as { birth_date: string }).birth_date;
+    const dates = [dateOf(MEMBER_ID), dateOf(OTHER_ID)];
+    conn.close();
+    expect(dates).toEqual([ON_FILE, OTHER_ON_FILE]);
     expect(res.status).toBe(404);
     expect(messageRow()!.status).toBe('sent');
   });
@@ -766,7 +950,7 @@ describe('the member reads and answers', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', note: 'x'.repeat(2001) });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: 'x'.repeat(2001) });
     expect(res.status).toBe(422);
     expect(messageRow()!.status).toBe('sent');
   });
@@ -781,7 +965,7 @@ describe('the member reads and answers', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', note: '<script>alert(1)</script>Thanks' });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: '<script>alert(1)</script>Thanks' });
     expect(res.status).toBe(303);
     expect(messageRow()!.note_text).toBe('alert(1)Thanks');
 
@@ -791,6 +975,33 @@ describe('the member reads and answers', () => {
     expect(page.status).toBe(200);
     expect(page.text).toContain('alert(1)Thanks');
     expect(page.text).not.toContain('<script>alert');
+  });
+
+  // Defect caught: a stored question or note that still holds markup runs in the
+  // browser of the member or the administrator who reads it. The markup is put
+  // straight into the row, because typed text loses its tags before it is stored.
+  it('draws the subject, the question and the note as text on every page that shows them', async () => {
+    const itemId = seedItem();
+    await ask(itemId);
+    const messageId = messageRow()!.id as string;
+    updateDb(`UPDATE member_messages SET subject = '<b>subject</b>', body_text = '<b>question</b>' WHERE id = ?`, messageId);
+    const asked = await memberQuestionsPage();
+    expect((await answerWith({ dateAnswer: 'confirm', shownBirthDate: ON_FILE })).status).toBe(303);
+    updateDb(`UPDATE member_messages SET note_text = '<b>note</b>' WHERE id = ?`, messageId);
+    const open = await adminItemPage(itemId);
+    updateDb(`UPDATE work_queue_items SET status = 'resolved' WHERE id = ?`, itemId);
+    const closed = await adminItemPage(itemId);
+
+    for (const [name, page, parts] of [
+      ['member', asked, ['subject', 'question']],
+      ['open item', open, ['subject', 'question', 'note']],
+      ['closed item', closed, ['subject', 'question', 'note']],
+    ] as const) {
+      for (const part of parts) {
+        expect(page, `${name}: ${part}`).toContain(`&lt;b&gt;${part}&lt;/b&gt;`);
+        expect(page, `${name}: ${part}`).not.toContain(`<b>${part}</b>`);
+      }
+    }
   });
 
   // Defect caught: control characters, stacked blank lines or a decomposed
@@ -804,7 +1015,7 @@ describe('the member reads and answers', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', note: DIRTY_MULTI_LINE });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: DIRTY_MULTI_LINE });
     expect(res.status).toBe(303);
     expect(messageRow()!.note_text).toBe(CLEAN_MULTI_LINE);
   });
@@ -820,7 +1031,7 @@ describe('the member reads and answers', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', note });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note });
     expect((await send(DIRTY_MULTI_LINE)).status).toBe(303);
     const answered = messageRow();
     const again = await send(DIRTY_MULTI_LINE.replace('\r\n\r\n\r\n\r\n\r\n', '\n\n\n'));
@@ -829,7 +1040,264 @@ describe('the member reads and answers', () => {
   });
 });
 
+describe('the member sees the date they are asked to confirm', () => {
+  const NO_DATE = 'There is no date of birth on your account. Enter it below.';
+
+  // Defect caught: a member confirms a date they were never shown, so a wrong
+  // one is confirmed as right.
+  it('prints the date on file in the confirming choice, and nowhere outside that page', async () => {
+    const itemId = seedItem();
+    await ask(itemId);
+    expect(await memberQuestionsPage()).toMatch(
+      /value="confirm"\s*\/>\s*The date on my account, 14 March 1978, is correct\s*<\/label>/,
+    );
+
+    const messageId = messageRow()!.id as string;
+    const { logger } = await import('../../src/config/logger');
+    const spies = (['debug', 'info', 'warn'] as const).map((level) => vi.spyOn(logger, level));
+    const res = await answerWith({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: '' });
+    const logged = spies.flatMap((spy) => spy.mock.calls);
+    spies.forEach((spy) => spy.mockRestore());
+    expect(res.status).toBe(303);
+    const conn = readDb();
+    const audits = conn.prepare(
+      `SELECT * FROM audit_entries WHERE json_extract(metadata_json, '$.member_message_id') = ?`,
+    ).all(messageId) as Array<{ reason_text: string | null; metadata_json: string }>;
+    const mail = conn.prepare('SELECT * FROM outbox_emails').all() as
+      Array<{ subject: string; body_text: string | null }>;
+    conn.close();
+    expect(audits).toHaveLength(2);
+    expect(mail).toHaveLength(1);
+    const elsewhere = JSON.stringify([audits, mail, logged, res.get('Set-Cookie')]);
+    expect(elsewhere).not.toMatch(/1978-03-14|14(\s|%20)March/);
+    // Nor in pieces: the year alone gives it away. Ids are left out, because
+    // their random characters could spell it.
+    const words = [
+      ...audits.map((a) => [a.reason_text, a.metadata_json.replace(messageId, '').replace(itemId, '')]),
+      ...mail.map((m) => [m.subject, m.body_text]),
+    ];
+    expect(JSON.stringify(words)).not.toContain('1978');
+  });
+
+  it('prints no date on a question that only wants a reply', async () => {
+    const itemId = seedItem();
+    await ask(itemId, { expectedAnswerKind: 'acknowledge', subject: 'Hello' });
+    const page = await memberQuestionsPage();
+    expect(page).toContain('Hello');
+    expect(page).not.toMatch(/14 March 1978|dateAnswer/);
+  });
+
+  // Defect caught: a member with no date on file is offered a date to confirm,
+  // and the administrator reads that a date which does not exist is right.
+  it('with no date on file offers only entering one, refuses a forced confirmation, and takes the date', async () => {
+    updateDb('UPDATE members SET birth_date = NULL WHERE id = ?', MEMBER_ID);
+    const itemId = seedItem();
+    await ask(itemId);
+    const page = await memberQuestionsPage();
+    expect(page).toContain('name="dateAnswer" value="correct"');
+    expect(page).not.toContain('value="confirm"');
+    expect(page).not.toContain('if you chose the second option');
+
+    const forced = await answerWith({ dateAnswer: 'confirm', note: 'kept note' });
+    expect(forced.status).toBe(422);
+    expect(forced.text).toContain(NO_DATE);
+    expect(forced.text).toContain('kept note');
+    expect(messageRow()!.status).toBe('sent');
+
+    // The one choice left comes chosen, so sending the page back with a date works.
+    expect(forced.text).toMatch(/value="correct" checked/);
+    const empty = await answerWith({ dateAnswer: 'correct', birthDay: '', birthMonth: '', birthYear: '' });
+    expect(empty.status).toBe(422);
+    expect(empty.text).toContain(NO_DATE);
+    const entered = await answerWith({ dateAnswer: 'correct', birthDay: '9', birthMonth: '12', birthYear: '1974' });
+    expect(entered.status).toBe(303);
+    const conn = readDb();
+    const member = conn.prepare('SELECT birth_date FROM members WHERE id = ?').get(MEMBER_ID);
+    conn.close();
+    expect(member).toEqual({ birth_date: '1974-12-09' });
+  });
+
+  // Defect caught: a confirmation that went through is reported as refused when
+  // sent again, because the date has since gone from the account.
+  it('still recognises a repeated confirmation once the date is no longer on file', async () => {
+    const itemId = seedItem();
+    await ask(itemId);
+    const body = { dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: 'Right.' };
+    expect((await answerWith(body)).status).toBe(303);
+    const answered = messageRow()!;
+    updateDb('UPDATE members SET birth_date = NULL WHERE id = ?', MEMBER_ID);
+    expect((await answerWith(body)).status).toBe(303);
+    expect(messageRow()).toEqual(answered);
+  });
+
+  const CHANGED = 'The date of birth on your account has changed since this page was shown. Check it and answer again.';
+  const shownDateOn = (html: string): string => html.match(/name="shownBirthDate" value="([^"]*)"/)![1];
+  const CONFIRM_CHOSEN = /value="confirm" checked/;
+
+  // Defect caught: a member confirms the date an old page showed, and the
+  // administrator reads that the different date now on file is right.
+  it('refuses a confirmation of a date that has changed since the page was shown, and takes one of the new date', async () => {
+    const itemId = seedItem();
+    await ask(itemId);
+    const shown = shownDateOn(await memberQuestionsPage());
+    updateDb(`UPDATE members SET birth_date = '1979-05-06' WHERE id = ?`, MEMBER_ID);
+
+    const refused = await answerWith({ dateAnswer: 'confirm', shownBirthDate: shown, note: 'kept note' });
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain(CHANGED);
+    expect(refused.text).toContain('6 May 1979');
+    expect(refused.text).not.toContain('14 March 1978');
+    expect(refused.text).toContain('kept note');
+    expect(refused.text).not.toMatch(CONFIRM_CHOSEN);
+    expect(messageRow()!.status).toBe('sent');
+
+    const again = await answerWith({ dateAnswer: 'confirm', shownBirthDate: shownDateOn(refused.text), note: 'kept note' });
+    expect(again.status).toBe(303);
+    expect(messageRow()).toMatchObject({ status: 'answered', outcome: 'confirmed' });
+  });
+
+  it('refuses a confirmation that does not say which date was shown', async () => {
+    const itemId = seedItem();
+    await ask(itemId);
+    const refused = await answerWith({ dateAnswer: 'confirm', note: '' });
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain(CHANGED);
+    expect(messageRow()!.status).toBe('sent');
+  });
+
+  // Defect caught: a refusal for another reason redraws the page with the new
+  // date already confirmed, so the member's next click confirms it unread.
+  it('leaves the confirming choice chosen after a refusal only while the date shown still stands', async () => {
+    const itemId = seedItem();
+    await ask(itemId);
+    const tooLong = { dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: 'x'.repeat(2001) };
+    expect((await answerWith(tooLong)).text).toMatch(CONFIRM_CHOSEN);
+    // The same choice comes back when the form itself arrives malformed.
+    const malformed = await request(createApp())
+      .post(`/members/${MEMBER_SLUG}/questions/${messageRow()!.id as string}/answer`)
+      .set('Cookie', memberCookie())
+      .type('form')
+      .send(`dateAnswer=confirm&shownBirthDate=${ON_FILE}&note=One&note=Two`);
+    expect(malformed.status).toBe(422);
+    expect(malformed.text).toMatch(CONFIRM_CHOSEN);
+    updateDb(`UPDATE members SET birth_date = '1979-05-06' WHERE id = ?`, MEMBER_ID);
+    const refused = await answerWith(tooLong);
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('6 May 1979');
+    expect(refused.text).not.toMatch(CONFIRM_CHOSEN);
+  });
+
+  // Defect caught: a question written in paragraphs reaches the member as one
+  // run-on block.
+  it('keeps the paragraph breaks of the question', async () => {
+    const itemId = seedItem();
+    await ask(itemId, { body: 'First point.\r\n\r\nSecond point.' });
+    // The class is the one whose style keeps line breaks.
+    expect(await memberQuestionsPage())
+      .toContain('<p class="queue-question-body">First point.\n\nSecond point.</p>');
+  });
+});
+
 describe('the administrator sees the answer on the item they asked from', () => {
+  const ANSWERED = {
+    subject: 'Please check your date of birth', body: 'Is the date we hold right?',
+    outcome: 'Confirmed the date on file is right', note: 'Yes that is right.',
+  };
+
+  // Defect caught: the answer an administrator asked for vanishes from the open
+  // item the moment the member is restricted or marked deceased.
+  it.each([
+    ['restricted', `restricted_at = '2026-01-05T00:00:00.000Z', restricted_by = '${ADMIN_ID}', restriction_reason = 'Abusive messages'`],
+    ['marked deceased', `is_deceased = 1, deceased_at = '2026-01-05T00:00:00.000Z'`],
+  ])('keeps the exchange, without the ask form, once the member is %s', async (_state, change) => {
+    const itemId = seedItem();
+    await ask(itemId, { subject: ANSWERED.subject, body: ANSWERED.body });
+    expect((await answerWith({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: ANSWERED.note })).status).toBe(303);
+    expect(await adminItemPage(itemId)).toContain('ask-member');
+
+    updateDb(`UPDATE members SET ${change} WHERE id = ?`, MEMBER_ID);
+    const page = await adminItemPage(itemId);
+    for (const part of Object.values(ANSWERED)) expect(page).toContain(part);
+    expect(page).not.toContain('ask-member');
+  });
+
+  // Defect caught: a question of several lines, or the member's reply, is drawn
+  // with its later lines pushed in or run together.
+  it.each([['open'], ['closed']])('shows the lines of the question and the note as written on the %s item', async (state) => {
+    const itemId = seedItem();
+    await ask(itemId, { body: 'First line.\r\nSecond line.\r\n\r\nLast line.' });
+    expect((await answerWith({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: 'Yes.\r\n\r\nIt is.\r\nThanks.' })).status)
+      .toBe(303);
+    if (state === 'closed') updateDb(`UPDATE work_queue_items SET status = 'resolved' WHERE id = ?`, itemId);
+    const page = await adminItemPage(itemId);
+    expect([...page.matchAll(/<p class="queue-question-body">([^<]*)<\/p>/g)].map((m) => m[1]))
+      .toEqual(['First line.\nSecond line.\n\nLast line.', 'Yes.\n\nIt is.\nThanks.']);
+  });
+
+  // Defect caught: one row says the item has waited a day and its question two.
+  it('never says a question is older than the item it was asked from', async () => {
+    const itemId = seedItem();
+    await ask(itemId);
+    const { adminWorkQueueService } = await import('../../src/services/adminWorkQueueService');
+    const nowMs = Date.parse('2026-03-10T12:00:00.000Z');
+    for (let hours = 0; hours <= 100; hours += 1) {
+      const at = new Date(nowMs - hours * 3_600_000).toISOString();
+      updateDb('UPDATE work_queue_items SET opened_at = ? WHERE id = ?', at, itemId);
+      updateDb('UPDATE member_messages SET sent_at = ?', at);
+      const row = adminWorkQueueService
+        .getAdminWorkQueuePage({ adminMemberId: ADMIN_ID, nowMs, kind: 'waiting' })
+        .content.rows.find((r) => r.id === itemId)!;
+      const waited = Number(row.waitingLabel.match(/^waiting (\d+) days?$/)![1]);
+      const asked = Number(row.questionLabel!.match(/^asked the member (?:less than a day|(\d+) days?) ago,/)![1] ?? 0);
+      expect(asked, `${hours} hours: ${row.waitingLabel}, ${row.questionLabel}`).toBeLessThanOrEqual(waited);
+    }
+  });
+
+  // Defect caught: the queue list hides that an item is blocked on the member,
+  // or that the answer the administrator waits for has come.
+  it('says on the queue list whether the latest question is waiting or answered', async () => {
+    const itemId = seedItem();
+    const plain = seedItem();
+    await ask(itemId);
+    const first = messageRow()!.id as string;
+    const { adminWorkQueueService } = await import('../../src/services/adminWorkQueueService');
+    const nowMs = Date.parse('2026-03-10T12:00:00.000Z');
+    const labelOf = (id: string): string | null => adminWorkQueueService
+      .getAdminWorkQueuePage({ adminMemberId: ADMIN_ID, nowMs, kind: 'waiting' })
+      .content.rows.find((r) => r.id === id)!.questionLabel;
+    const sentAt = (iso: string, id: string): void =>
+      updateDb('UPDATE member_messages SET sent_at = ? WHERE id = ?', iso, id);
+
+    sentAt('2026-03-10T09:00:00.000Z', first);
+    expect(labelOf(itemId)).toBe('asked the member less than a day ago, no answer yet');
+    // A day counts once 24 hours have passed, whatever the date says.
+    sentAt('2026-03-09T12:00:00.001Z', first);
+    expect(labelOf(itemId)).toBe('asked the member less than a day ago, no answer yet');
+    sentAt('2026-03-09T12:00:00.000Z', first);
+    expect(labelOf(itemId)).toBe('asked the member 1 day ago, no answer yet');
+    sentAt('2026-03-07T09:00:00.000Z', first);
+    expect(labelOf(itemId)).toBe('asked the member 3 days ago, no answer yet');
+    expect(labelOf(plain)).toBeNull();
+
+    expect((await answerWith({ dateAnswer: 'confirm', shownBirthDate: ON_FILE }, first)).status).toBe(303);
+    expect(labelOf(itemId)).toBe('the member has answered');
+
+    // The question sent last is the one that counts, and the higher id on a tie.
+    updateDb(`UPDATE member_messages SET id = 'mmsg_a' WHERE id = ?`, first);
+    expect((await ask(itemId, { subject: 'One more thing' })).status).toBe(303);
+    updateDb(`UPDATE member_messages SET id = 'mmsg_b', sent_at = '2026-03-08T09:00:00.000Z' WHERE status = 'sent'`);
+    expect(labelOf(itemId)).toBe('asked the member 2 days ago, no answer yet');
+    sentAt('2026-03-08T09:00:00.000Z', 'mmsg_a');
+    expect(labelOf(itemId)).toBe('asked the member 2 days ago, no answer yet');
+    sentAt('2026-03-09T09:00:00.000Z', 'mmsg_a');
+    expect(labelOf(itemId)).toBe('the member has answered');
+
+    const list = await request(createApp()).get('/admin/work-queue?kind=waiting').set('Cookie', adminCookie());
+    const row = list.text.split('<div class="admin-queue-row">').find((r) => r.includes(itemId))!;
+    expect(row).toContain('the member has answered');
+    expect(row).not.toContain('Q Member');
+  });
+
   it('shows the question as waiting, then the answer when it comes back', async () => {
     const itemId = seedItem();
     await ask(itemId);
@@ -843,7 +1311,7 @@ describe('the administrator sees the answer on the item they asked from', () => 
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', note: 'Yes that is right.' });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: 'Yes that is right.' });
 
     const answered = await request(createApp())
       .get(`/admin/work-queue/${itemId}`).set('Cookie', adminCookie());
@@ -975,6 +1443,36 @@ describe('closing the item ends the question', () => {
     // Their own answer sent again is still their first answer, not a refusal.
     expect((await answer(answered.id as string)).status).toBe(303);
   });
+
+  // Defect caught: closing the item hides from every administrator what the
+  // member was asked and what they said, or starts showing their own request.
+  it('shows the question and the answer on the closed item, with nothing to act on', async () => {
+    const itemId = seedItem('website_problem_report');
+    await ask(itemId, { subject: 'Which browser?', body: 'What were you using?' });
+    await answer(messageRow()!.id as string);
+    await close(itemId);
+
+    const page = await adminItemPage(itemId);
+    for (const part of ['Which browser?', 'What were you using?', 'Corrected the date', 'too late']) {
+      expect(page).toContain(part);
+    }
+    expect(page.match(/(Asked|Answered) \d{4}-\d\d-\d\d/g)).toHaveLength(2);
+    expect(page).not.toContain('Closed before the member answered.');
+    expect(page).not.toContain('ask-member');
+    expect(page).not.toContain('Original request text.');
+  });
+
+  // Defect caught: a closed item leaves its unanswered question looking as if
+  // the member might still reply.
+  it('says on the closed item that the member had not answered', async () => {
+    const itemId = seedItem('website_problem_report');
+    await ask(itemId, { subject: 'Which browser?' });
+    expect(await adminItemPage(itemId)).not.toContain('Closed before the member answered.');
+    await close(itemId);
+    const page = await adminItemPage(itemId);
+    expect(page).toContain('Which browser?');
+    expect(page).toContain('Closed before the member answered.');
+  });
 });
 
 describe('erasure clears the words and keeps the rows', () => {
@@ -993,7 +1491,7 @@ describe('erasure clears the words and keeps the rows', () => {
       .post(`/members/${MEMBER_SLUG}/questions/${messageId}/answer`)
       .set('Cookie', memberCookie())
       .type('form')
-      .send({ dateAnswer: 'confirm', note: 'my private words' });
+      .send({ dateAnswer: 'confirm', shownBirthDate: ON_FILE, note: 'my private words' });
 
     const svc = (await import('../../src/services/memberService')).memberService;
     const conn = db();
@@ -1009,5 +1507,12 @@ describe('erasure clears the words and keeps the rows', () => {
     // The row itself survives, so the queue item's trail keeps its shape.
     expect(row.id).toBe(messageId);
     expect(row.status).toBe('answered');
+
+    // Defect caught: the item draws an empty subject, or the cleared words.
+    const page = await adminItemPage(itemId);
+    expect(page).toContain('Confirmed the date on file is right');
+    expect(page).not.toContain('my private words');
+    expect(page.slice(page.indexOf('queue-member-question')).split('</section>')[0])
+      .not.toMatch(/<strong>\s*<\/strong>|<p[^>]*>\s*<\/p>|null/);
   });
 });

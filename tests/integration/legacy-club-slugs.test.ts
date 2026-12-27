@@ -115,7 +115,7 @@ describe('curator duplicate adjudication', () => {
     }
   });
 
-  it('a retired key never yields a club tag, so the kept row keeps the city slug', () => {
+  it('a retired key never yields a club tag, so the kept row keeps its own', () => {
     const seen = new Set<string>();
     const clubs = [
       { key: '1042652245', name: 'Les Pieds a Gilles', country: 'Switzerland', city: 'Lausanne' },
@@ -132,6 +132,6 @@ describe('curator duplicate adjudication', () => {
       generatedTags.push(tag);
     }
 
-    expect(generatedTags).toEqual(['#club_switzerland_lausanne', '#club_france_paris']);
+    expect(generatedTags).toEqual(['#club_switzerland_lausanne_les_pieds_gilles', '#club_france_paris_1_rien_nest']);
   });
 });

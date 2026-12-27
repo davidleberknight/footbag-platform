@@ -21,6 +21,7 @@ import {
   cleanupTestDb,
   importApp,
 } from '../fixtures/testDb';
+import { insertFreestyleTrickAlias } from '../fixtures/factories';
 import { insertTrickAsRebuilt } from '../fixtures/stagedFormula';
 
 const { dbPath } = setTestEnv('3178');
@@ -35,16 +36,16 @@ beforeAll(async () => {
     canonical_name: 'avalanche',
     adds: '5', base_trick: 'paradox-illusion', trick_family: 'paradox-illusion',
     category: 'compound', review_status: 'expert_reviewed', is_active: 1,
-    aliases_json: '["stepping ducking paradox illusion"]',
   });
+  insertFreestyleTrickAlias(db, 'stepping_ducking_paradox_illusion', 'avalanche', 'stepping ducking paradox illusion');
   insertTrickAsRebuilt(db, {
     slug: 'spike_hammer',
     operational_notation: 'CLIP > OP IN [DEX] > DUCK [BOD] > OP IN [PDX] [DEX] > OP TOE [DEL]',
     canonical_name: 'spike hammer',
     adds: '5', base_trick: 'paradox-mirage', trick_family: 'paradox-mirage',
     category: 'compound', review_status: 'expert_reviewed', is_active: 1,
-    aliases_json: '["stepping ducking paradox mirage"]',
   });
+  insertFreestyleTrickAlias(db, 'stepping_ducking_paradox_mirage', 'spike_hammer', 'stepping ducking paradox mirage');
   db.close();
   createApp = await importApp();
 });

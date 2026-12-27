@@ -241,6 +241,23 @@ describe('POST /admin/curator/upload', () => {
     d.close();
   });
 
+  // Defect caught: a clip that ends before it starts is a server error, after the
+  // gallery it names has already been made.
+  it('refuses a clip that does not end after it starts, on the end field, writing nothing', async () => {
+    const url = 'https://www.youtube.com/watch?v=CLIPBAD0002';
+    for (const [start, end] of [['40', '12'], ['12', '12']]) {
+      const res = await request(createApp()).post('/admin/curator/upload').set('Cookie', adminCookie())
+        .field('mediaType', 'url_reference').field('videoUrl', url)
+        .field('startSeconds', start!).field('endSeconds', end!).field('tags', '#clip_backwards');
+      expect(res.status, `${start} to ${end}`).toBe(422);
+      expect(res.text).toContain('The clip must end after it starts.');
+      expect(res.text).toContain(`value="${end}"`);
+    }
+    const d = db();
+    expect(d.prepare('SELECT id FROM media_items WHERE video_url = ?').get(url)).toBeUndefined();
+    d.close();
+  });
+
   // Defect caught: photos shared with a named gallery do not carry its
   // hashtags, so they never show in the gallery made for them.
   it('makes the named gallery and gives the photos its hashtags in one submit', async () => {

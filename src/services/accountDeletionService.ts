@@ -84,7 +84,7 @@ import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
 import { paymentService } from './paymentService';
 import { assertAdministrator } from './adminActGuards';
-import { endBoardStandingOnDeletionInTx } from './membershipTieringService';
+import { endBoardStandingInTx } from './membershipTieringService';
 import { workQueueService } from './workQueueService';
 import { hashtagDiscoveryService } from './hashtagDiscoveryService';
 import { getMediaStorageAdapter, MediaStorageAdapter } from '../adapters/mediaStorageAdapter';
@@ -290,7 +290,7 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
         // While the row is still live, because a director's standing is read
         // and written through the views of current members. No tier notice goes
         // out: the member is being told the account is gone.
-        endBoardStandingOnDeletionInTx(
+        endBoardStandingInTx(
           byAdmin ? { type: 'admin', id: actorId } : { type: 'member', id: actorId },
           input.memberId, byAdmin ? byAdmin.reason : null,
         );

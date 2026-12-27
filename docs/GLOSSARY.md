@@ -288,7 +288,7 @@
 
 **Stall (freestyle)**: Holding the bag still on a contact surface, such as a toe stall or a clipper stall. Older sources, and the `[DEL]` scoring bracket, call it a delay. Public definition: `/freestyle/glossary#term-stall`.
 
-**Standardized Hashtag**: Enforced-format hashtag with uniqueness validation for events (for example `#event_2025_beaver_open`) and clubs (for example `#club_new_zealand_wellington`). Members uploading media can tag with these hashtags for automatic gallery linking; the system validates uniqueness at event or club creation.
+**Standardized Hashtag**: Enforced-format hashtag with uniqueness validation for events (for example `#event_2025_beaver_open`) and clubs (for example `#club_new_zealand_wellington_hack_crew`). Members uploading media can tag with these hashtags for automatic gallery linking; the system validates uniqueness at event or club creation.
 
 **Stateless JWT**: Authentication approach using self-contained tokens that carry claims (member ID, roles, passwordVersion) without requiring server-side session storage. Note that Footbag.org's implementation is not purely stateless: every authenticated request verifies the JWT signature cryptographically and then reads the member record from the database to confirm passwordVersion matches, enabling immediate cross-device invalidation on password change. JWT claims serve as routing hints; the database read is authoritative for access control.
 

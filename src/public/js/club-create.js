@@ -23,18 +23,40 @@
 
   // The site's one folding rule (fold-token.js), so "Zürich" suggests "zurich",
   // exactly what the server stores. Until its letter table is in, nothing is
-  // suggested and the server folds on submit instead.
+  // suggested and the server folds on submit instead. A city holding letters
+  // with no a to z form suggests nothing, so the member types a hashtag.
   var fold = window.footbagFold;
   function slugPreview(text) {
-    return fold && fold.isLoaded() ? fold.slugify(text) : '';
+    return fold && fold.isLoaded() && !fold.hasUnconvertible(text) ? fold.slugify(text) : '';
+  }
+
+  // The server's default (defaultClubSlug in src/services/clubTag.ts): the first
+  // city named, then the club's own name, which is its name without its place and
+  // without the words every club shares. The server lists those words on the field.
+  var LONGEST_HASHTAG = 100;
+  function suggestion() {
+    var city = cityInput.value.replace(/\s*\([^)]*\)\s*/g, ' ').trim()
+      .split(/\s*\/\s*|\s+-\s+|\s+&\s+|\s+and\s+/i)[0].trim();
+    // Judged on the whole field, as the server does.
+    var citySlug = slugPreview(cityInput.value) ? slugPreview(city) : '';
+    if (!citySlug) return '';
+    var country = window.footbagHashtagField ? window.footbagHashtagField.countryFor(slugInput) : '';
+    var leftOut = (slugInput.getAttribute('data-club-filler-words') || '').split(' ')
+      .concat(citySlug.split('_'), country.split('_'), fold.slugify(countryInput ? countryInput.value : '').split('_'));
+    var own = fold.slugify((nameInput ? nameInput.value : '').replace(/\s*\([^)]*\)\s*/g, ' ')).split('_')
+      .filter(function (word) { return word !== '' && leftOut.indexOf(word) === -1; }).join('_');
+    var body = /[a-z]/.test(own) ? citySlug + '_' + own : citySlug;
+    var room = LONGEST_HASHTAG - ('#club_' + country + '_').length;
+    while (body.length > room && body.indexOf('_') !== -1) body = body.slice(0, body.lastIndexOf('_'));
+    return body;
   }
   // The line sits directly under the hashtag field, after its fixed-prefix group.
   var note = fold ? fold.attachNote(slugInput, slugInput.parentNode) : null;
 
-  function suggestFromCity() {
-    // The hashtag is suggested from the club's location, or may be its own
-    // name, so the field opens only once the name, city and country are
-    // entered, already holding the city's default. A locked field is read only
+  function suggest() {
+    // The hashtag is suggested from the club's city and name, so the field opens
+    // only once the name, city and country are entered, already holding the
+    // default. A locked field is read only
     // rather than disabled, so a keyboard or screen reader still reaches it and
     // hears why; sent empty, the server makes the same default itself. A field
     // already holding a value (a form shown back after an error) is never
@@ -47,26 +69,26 @@
     if (!ready) return;
     if (!fold || !fold.isLoaded()) return;
     // A form shown back after an error holds the hashtag the server kept. When
-    // that is the default made from the city as it stands, it is still the
-    // default, so changing the city replaces it; anything else was the
-    // creator's own and is kept.
+    // that is the default for the form as it stands, it is still the default, so
+    // changing the city or name replaces it; anything else was the creator's own
+    // and is kept.
     if (!shownBackChecked) {
       shownBackChecked = true;
-      if (slugInput.value !== '' && slugInput.value === slugPreview(cityInput.value)) lastAutoSlug = slugInput.value;
+      if (slugInput.value !== '' && slugInput.value === suggestion()) lastAutoSlug = slugInput.value;
     }
     var current = slugInput.value;
     if (current !== '' && current !== lastAutoSlug) return;
-    var generated = slugPreview(cityInput.value);
+    var generated = suggestion();
     slugInput.value = generated;
     lastAutoSlug = generated;
     if (note) note.clear();
     // The line under the field names the hashtag the suggestion makes.
     if (window.footbagHashtagField) window.footbagHashtagField.refresh(slugInput);
   }
-  cityInput.addEventListener('blur', suggestFromCity);
-  cityInput.addEventListener('input', suggestFromCity);
-  if (nameInput) nameInput.addEventListener('input', suggestFromCity);
-  if (countryInput) countryInput.addEventListener('change', suggestFromCity);
+  cityInput.addEventListener('blur', suggest);
+  cityInput.addEventListener('input', suggest);
+  if (nameInput) nameInput.addEventListener('input', suggest);
+  if (countryInput) countryInput.addEventListener('change', suggest);
 
   // A typed hashtag is folded the way the server will store it, and the line
   // under the field says what changed and why. Capitals alone change silently,
@@ -115,6 +137,6 @@
     });
   }
 
-  suggestFromCity();
-  if (fold) fold.ready.then(function (ok) { if (ok) suggestFromCity(); });
+  suggest();
+  if (fold) fold.ready.then(function (ok) { if (ok) suggest(); });
 })();

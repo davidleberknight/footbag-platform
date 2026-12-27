@@ -834,7 +834,7 @@ export const CANONICAL_PERSONAS: PersonaSpec[] = [
     tier: 'tier1',
     dimension: 'Club roles (authorization)',
     purpose: 'A co-leader of Downtown Footbag, which also has a second co-leader (club_coleader) and a plain member (club_plain_member): the club where every leader-versus-member check happens.',
-    testingUsage: 'Open the Downtown Footbag page from /clubs: you can edit its details and see the step-down control. Edit the description and save: the page shows the change. Step down: club_coleader still leads the club.',
+    testingUsage: 'Open the Downtown Footbag page: you can edit its details and see the step-down control. Edit the description and save: the page shows the change. Step down: club_coleader still leads the club.',
     club: { clubName: 'Downtown Footbag', leader: true, role: 'co-leader' },
     stories: ['CL_Edit_Club', 'CL_Manage_CoLeaders', 'M_View_Club'],
     coverageNotes: ['co-leader of a club with two co-leaders and a plain member'],

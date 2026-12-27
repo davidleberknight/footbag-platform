@@ -560,6 +560,22 @@ describe('POST /clubs/create', () => {
     expect(res.text).toContain('sets your club apart');
   });
 
+  // Defect caught: with the field left empty, the club's permanent address drops
+  // its own name and claims the whole city.
+  it('derives the hashtag from the city and the club\'s own name when the field is empty', async () => {
+    const id = 'cc-own-name';
+    const seedDb = new BetterSqlite3(dbPath);
+    createMemberAtTier(seedDb, { id, slug: 'cc_own_name', tier: 'tier1' });
+    seedDb.close();
+    const res = await request(createApp())
+      .post('/clubs/create')
+      .set('Cookie', authCookie(id))
+      .type('form')
+      .send(formData({ name: 'Tacoma Fury Footbag Club', city: 'Tacoma', region: 'Washington', slug: '', confirm_near_matches: '1' }));
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/clubs/club_usa_tacoma_fury');
+  });
+
   it('derives slug from city when slug field is empty, and capitalizes an all-lowercase city', async () => {
     const app = createApp();
     const res = await request(app)
@@ -574,6 +590,32 @@ describe('POST /clubs/create', () => {
     const club = db.prepare(`SELECT city FROM clubs WHERE name = 'Portland FC'`).get() as { city: string };
     db.close();
     expect(club.city).toBe('Portland');
+  });
+
+  // Defect caught: a blank hashtag is made from a city name with some of its
+  // letters dropped, fixing a permanent hashtag that is not the city's name.
+  it('asks for a hashtag when the city holds letters with no a to z form', async () => {
+    const send = (slug: string) => request(createApp())
+      .post('/clubs/create')
+      .set('Cookie', authCookie(SLUG_DERIVE_ID))
+      .set('Content-Type', 'application/x-www-form-urlencoded')
+      .send(formData({ name: 'Osaka Kickers', city: 'Osaka 大阪', region: '', slug, country: 'Japan' }));
+    const count = (): number => {
+      const db = new BetterSqlite3(dbPath, { readonly: true });
+      try {
+        return (db.prepare(`SELECT COUNT(*) AS n FROM clubs WHERE name = 'Osaka Kickers'`).get() as { n: number }).n;
+      } finally {
+        db.close();
+      }
+    };
+
+    expect((await send('')).status).toBe(422);
+    expect(count()).toBe(0);
+
+    const typed = await send('osaka');
+    expect(typed.status).toBe(303);
+    expect(typed.headers.location).toBe('/clubs/club_japan_osaka');
+    expect(count()).toBe(1);
   });
 
   it('preserves form values on validation error', async () => {

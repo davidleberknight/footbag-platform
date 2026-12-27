@@ -809,13 +809,14 @@ interface TrickRefMediaRow {
 // items that have no notation column), a stable anchor id, and an optional
 // `trickHref` resolved against the active trick dictionary. The match rule
 // is strict: slugify(label) must equal a public freestyle_tricks.slug. No
-// representative-link guesses, no modifier-page links, no compound-label
-// editorial mapping.
+// representative-link guesses and no compound-label editorial mapping. The href
+// is the page that slug's trick address settles on, so a row that stands for a
+// modifier or a set links straight to its modifier or set page.
 export interface FreestyleMoveLabel {
   label:     string;
   notation:  string | null;
   matchSlug: string | null;     // slugified label when it matches a public trick slug; else null
-  trickHref: string | null;     // /freestyle/tricks/<matchSlug> when matchSlug; else null
+  trickHref: string | null;     // where matchSlug's trick address settles; null without a match
   anchorId:  string;            // move-<slugified-label>; stable for every row
 }
 
@@ -948,16 +949,12 @@ function operatorDescriptor(slug: string): string | null {
     ?? null;
 }
 
-// What is still missing for an operator with no guide of its own: a
-// curator-pending decomposition reads as doctrine-pending; everything else
-// tracked in the modifier vocabulary as having no guide yet. An operator with a
-// guide needs no pill, since its links already lead there.
+// The pill on an operator whose decomposition awaits a curator's confirmation and
+// that has no guide of its own. No other operator carries one: a page never
+// announces content the site has not written.
 function operatorStatus(slug: string): { key: string; label: string } | null {
-  if (hasModifierFamilyPage(slug)) return null;
-  if (findOperator(slug)?.confirmationPending) {
-    return { key: 'doctrine-pending', label: 'Doctrine-pending' };
-  }
-  return { key: 'platform-tracked', label: 'Listed, no guide yet' };
+  if (hasModifierFamilyPage(slug) || !findOperator(slug)?.confirmationPending) return null;
+  return { key: 'doctrine-pending', label: 'Doctrine-pending' };
 }
 
 // Short type label for modifiers outside the curated index (fallback for the
@@ -1104,17 +1101,17 @@ export interface FreestyleQuantityLadderView {
   steps: {
     label:      string;
     slug:       string | null;
-    detailHref: string | null;  // null for a missing rung
-    adds:       string;
+    detailHref: string | null;  // null when the rung's trick has no page
+    addLabel:   string | null;  // null when the rung's trick has no numeric ADD
     isCurrent:  boolean;
-    present:    boolean;        // false = ladder member not active in the dictionary
+    present:    boolean;        // false = the rung's trick has no page, so it is named without a link
   }[];
 }
 
 // Terminal-derived relationship view-model: the curated "what lands here"
 // cohort on a terminal atom's page.
 export interface TerminalDerivedView {
-  tricks: { canonicalName: string; detailHref: string; addLabel: string }[];
+  tricks: { canonicalName: string; detailHref: string; addLabel: string | null }[];   // null when the trick has no ADD
 }
 
 /** Who is reading a trick-detail page.
@@ -2735,7 +2732,7 @@ export interface OperatorIndexRow {
   addLabel:    string | null;                // '+1 ADD' | null when untracked
   notation:    string | null;                // canonical-set formula; set modifiers only
   descriptor:  string | null;                // one short movement line
-  status:      { key: string; label: string } | null;  // null when the operator has a guide
+  status:      { key: string; label: string } | null;  // set only while its definition awaits confirmation
   // Where "Browse tricks" goes: the operator's section in the set or modifier
   // view when it has one, else the dictionary search, so the action is never a
   // dead anchor. Rendered with a trusted triple-stache so the query string's
@@ -2765,7 +2762,7 @@ export interface FreestyleOperatorsContent {
 // Data-driven detail page for a known modifier that has no hand-authored
 // teaching essay yet: what it is, its type + ADD + set-only notation, the tricks
 // that commonly use it, and its sibling modifiers. Keeps every modifier slug
-// from dead-ending while honestly signalling that the rich page is pending.
+// from dead-ending.
 export interface ModifierStubContent {
   slug:        string;
   displayName: string;
@@ -3890,10 +3887,6 @@ function extractModifierSlugs(canonicalName: string, baseTrick: string): string[
 // stable across the index, family, and ADD views.
 interface TrickIndexShapingContext {
   aliasesByTrickSlug: Map<string, string[]>;
-  /** Trick slugs the alias table holds any row for, display-gated or not, so
-   *  the deprecated aliases_json fallback fires only for tricks the table does
-   *  not cover and never undoes a curator's display decision. */
-  slugsWithAnyAlias?: Set<string>;
   // Media coverage by content type. Map<slug, 'tutorial' | 'demo'>; absence
   // from the map means 'none'. shapeTrickIndexRow derives the row's
   // hasMedia boolean and mediaCoverage value from this lookup.
@@ -4066,19 +4059,9 @@ function shapeTrickIndexRow(
   row: FreestyleTrickRow,
   ctx: TrickIndexShapingContext,
 ): FreestyleTrickIndexRow {
-  // Aliases: prefer the freestyle_trick_aliases table (canonical) when ctx
-  // carries them; fall back to deprecated aliases_json only on rows the table
-  // does not cover at all. A trick whose aliases are all curated out of
-  // display has an empty list by intent, and falling back there would put
-  // every name a curator just hid straight back on the page.
-  const aliasesFromTable = ctx.aliasesByTrickSlug.get(row.slug) ?? [];
-  const tableCoversTrick = ctx.slugsWithAnyAlias?.has(row.slug) ?? false;
-  let aliases: string[] = [...aliasesFromTable];
-  if (aliases.length === 0 && !tableCoversTrick && row.aliases_json) {
-    try {
-      aliases = JSON.parse(row.aliases_json) as string[];
-    } catch { /* ignore malformed JSON */ }
-  }
+  // The alias table is the only source: an empty list is a curator's decision,
+  // whether each name was hidden or removed, so nothing stands in for it.
+  const aliases: string[] = [...(ctx.aliasesByTrickSlug.get(row.slug) ?? [])];
 
   const status = ctx.statusBySlug?.get(row.slug);
   const isActive = status?.isActive ?? 1;
@@ -4148,11 +4131,6 @@ function buildTrickIndexShapingContext(
     if (list) list.push(ar.alias_text);
     else aliasesByTrickSlug.set(ar.trick_slug, [ar.alias_text]);
   }
-  const slugsWithAnyAlias = new Set(
-    runSqliteRead('freestyleTrickAliases.listTrickSlugsWithAnyAlias', () =>
-      freestyleTrickAliases.listTrickSlugsWithAnyAlias.all() as { trick_slug: string }[],
-    ).map(r => r.trick_slug),
-  );
 
   // Tier-aware media coverage. For each trick slug, classify by the
   // strongest source linked to it: tutorial > demo (records collapse
@@ -4223,7 +4201,6 @@ function buildTrickIndexShapingContext(
   return {
     ctx: {
       aliasesByTrickSlug,
-      slugsWithAnyAlias,
       mediaCoverageBySlug,
       statusBySlug,
       modifierLinksByTrickSlug,
@@ -4428,22 +4405,13 @@ function shapeDictEntry(
   allTricks: FreestyleTrickRow[],
   allModifiers: FreestyleTrickModifierRow[],
   aliasesFromTable: string[],
-  tableCoversTrick = false,
 ): FreestyleTrickDictEntry {
-  // Prefer the canonical freestyle_trick_aliases table (the same source the
-  // browse listing reads) so every surface resolves aliases identically; fall
-  // back to the deprecated aliases_json column only for rows the table does not
-  // cover at all. A trick whose aliases are all curated out of display has an
-  // empty list by intent, and falling back there would put every name a
-  // curator just hid straight back on the page. A name the site does not present
-  // as an exact alias (e.g. Infinity on Butterfly) is held out by its row's
-  // display gate, the same gate the browse "Also called" line reads.
-  let aliases: string[] = [...aliasesFromTable];
-  if (aliases.length === 0 && !tableCoversTrick && row.aliases_json) {
-    try {
-      aliases = JSON.parse(row.aliases_json) as string[];
-    } catch { /* ignore malformed JSON */ }
-  }
+  // The freestyle_trick_aliases table is the only source, the same one the browse
+  // listing reads, so every surface resolves aliases identically and an empty
+  // list is a curator's decision. A name the site does not present as an exact
+  // alias (e.g. Infinity on Butterfly) is held out by its row's display gate, the
+  // same gate the browse "Also called" line reads.
+  const aliases: string[] = [...aliasesFromTable];
 
   const isModifier = row.category === 'modifier';
   // base_trick holds a slug; a trick whose base is itself (toe_stall) is a base
@@ -4792,6 +4760,7 @@ function buildStructuralFacts(
   isBase: boolean,
   modifierLinks: ModifierLinkInfo[],
   canonicalNameOf: (slug: string) => string | null,
+  registryNameOf: (modifierSlug: string) => string | null,
   beginnerNoteOf: (modifierSlug: string) => string | null,
 ): TrickStructuralFacts {
   // Family base — the family root; suppressed on the base's own page so it
@@ -4817,7 +4786,7 @@ function buildStructuralFacts(
     if (seenMod.has(link.slug)) continue;
     seenMod.add(link.slug);
     (link.type === 'set' ? sets : modifiers).push({
-      name: operatorTitleCase(link.slug),
+      name: toTitleCase(registryNameOf(link.slug) ?? operatorTitleCase(link.slug)),
       slug: link.slug,
       href: modifierPageHref(link.slug),
       note: beginnerNoteOf(link.slug),
@@ -4966,18 +4935,18 @@ function buildSubstitutions(
 // occurrence on the base, and that list is used only if it then sums to the
 // stored ADD. Anything else is left as stored. The test is stored links and
 // ADD, never a name; a trick that is its own base removes nothing.
-function linksBeyondBase(
-  modifierLinks: FreestyleTrickModifierLinkDetailRow[],
+export function linksBeyondBase<L extends { modifier_slug: string; add_bonus: number }>(
+  modifierLinks: L[],
   slug: string,
   baseTrick: string | null,
-  modifierLinkMap: Map<string, ModifierLinkInfo[]>,
+  modifierLinkMap: ReadonlyMap<string, readonly { slug: string }[]>,
   baseAdds: number | null,
   trickAdds: number | null,
-): FreestyleTrickModifierLinkDetailRow[] {
+): L[] {
   if (!baseTrick || baseTrick === slug || baseAdds === null || trickAdds === null) {
     return modifierLinks;
   }
-  const sumOf = (links: FreestyleTrickModifierLinkDetailRow[]) =>
+  const sumOf = (links: L[]) =>
     links.reduce((total, link) => total + Number(link.add_bonus), baseAdds);
   if (sumOf(modifierLinks) === trickAdds) return modifierLinks;
   const carried = new Map<string, number>();
@@ -5417,16 +5386,8 @@ export const freestyleService = {
             .map(a => a.alias_text),
         )
       : [];
-    // Whether the alias table holds any row for this trick, display-gated or
-    // not: an empty display set on a covered trick is a curator's decision,
-    // not a gap for the deprecated aliases_json column to fill.
-    const trickCoveredByAliasTable = dictRow
-      ? runSqliteRead('freestyleTrickAliases.getAliasSlugsForTrick', () =>
-          (freestyleTrickAliases.getAliasSlugsForTrick.all(dictRow.slug) as { alias_slug: string }[]).length > 0,
-        )
-      : false;
     const dictEntry = dictRow
-      ? shapeDictEntry(dictRow, allDictRows, allModifierRows, aliasTextsFromTable, trickCoveredByAliasTable)
+      ? shapeDictEntry(dictRow, allDictRows, allModifierRows, aliasTextsFromTable)
       : null;
 
     // Family-context resolution. The family chip and family links must agree
@@ -5615,8 +5576,9 @@ export const freestyleService = {
               : null;
 
         // Quantity ladder (same base, increasing repetition count). Cross-family;
-        // never re-homes trick_family. A member absent from the dictionary renders
-        // as a missing rung.
+        // never re-homes trick_family. A member with no page keeps its rung, since
+        // the ladder counts repetitions, named without a link; a rung states an ADD
+        // only where the trick has a number.
         const quantityLadder: FreestyleQuantityLadderView | null = (() => {
           const lad = quantityLadderFor(slug);
           if (!lad) return null;
@@ -5629,7 +5591,7 @@ export const freestyleService = {
                 label:      trickDisplayName(row ? row.canonical_name : m),
                 slug:       row ? m : null,
                 detailHref: row ? `/freestyle/tricks/${m}` : null,
-                adds:       row ? (row.adds ?? '') : '',
+                addLabel:   row && parseAddNumeric(row.adds) !== null ? `${row.adds} ADD` : null,
                 isCurrent:  m === slug,
                 present:    !!row,
               };
@@ -5745,7 +5707,7 @@ export const freestyleService = {
             const tricks = allDictRows
               .filter(r => r.terminal_cohort === slug)
               .sort((a, b) => (a.terminal_cohort_position ?? 0) - (b.terminal_cohort_position ?? 0))
-              .map(r => ({ canonicalName: trickDisplayName(r.canonical_name), detailHref: `/freestyle/tricks/${r.slug}`, addLabel: `${r.adds} ADD` }));
+              .map(r => ({ canonicalName: trickDisplayName(r.canonical_name), detailHref: `/freestyle/tricks/${r.slug}`, addLabel: parseAddNumeric(r.adds) === null ? null : `${r.adds} ADD` }));
             return tricks.length ? { tricks } : null;
           })(),
           intuitionDelta: derivedDelta,
@@ -5777,6 +5739,7 @@ export const freestyleService = {
               dictEntry?.isBase ?? false,
               modsForFacts,
               s => allDictRows.find(r => r.slug === s)?.canonical_name ?? null,
+              ms => allModifierRows.find(r => r.slug === ms)?.modifier_name ?? null,
               ms => allModifierRows.find(r => r.slug === ms)?.beginner_note ?? null,
             );
             return facts.hasAny ? facts : null;
@@ -6238,8 +6201,8 @@ export const freestyleService = {
     // Canonical browse excludes external / unadjudicated placeholders (is_active=0
     // + review_status='pending', the "External source, not yet adjudicated" rows);
     // those belong to Emerging Vocabulary, not the dictionary. Canonical-but-
-    // incomplete tricks (adjudicated, JOB not yet authored) stay visible and the
-    // row partial badges them INCOMPLETE. Modifiers are excluded. Empty /
+    // incomplete tricks (adjudicated, JOB not yet authored) stay visible, with
+    // nothing marking them. Modifiers are excluded. Empty /
     // non-numeric ADD lands in 'Unrated / unresolved'.
     //
     // Builds the dictionary-trick-card view-model alongside
@@ -7920,8 +7883,8 @@ export const freestyleService = {
    * Chris Holden's community compilation of set names and notation (circa
    * 2003), reproduced verbatim as an archive on /freestyle/sets. Its names,
    * groupings and formulas are the compilation's own and may differ from the
-   * platform's; a name links to a trick page only where it is exactly a live
-   * trick slug.
+   * platform's; a name links only where it is exactly a live trick slug, to the
+   * page that slug's trick address settles on.
    */
   getHoldenCompilation(): HoldenCompilationView {
     // Every row keeps its move-<slug> anchor so links into a single
@@ -7938,7 +7901,7 @@ export const freestyleService = {
         label,
         notation,
         matchSlug: isTrick ? slug : null,
-        trickHref: isTrick ? `/freestyle/tricks/${slug}` : null,
+        trickHref: isTrick ? this.trickRouteRedirectTarget(slug) ?? `/freestyle/tricks/${slug}` : null,
         anchorId:  `move-${slug}`,
       };
     };

@@ -20,6 +20,7 @@ import {
   importApp,
 } from '../fixtures/testDb';
 import { seedStagedSets } from '../fixtures/stagedSets';
+import { insertFreestyleTrick, insertFreestyleTrickModifier } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3159');
 
@@ -44,6 +45,11 @@ beforeAll(async () => {
   // holding only the seeded sets renders the whole page.
   const db = createTestDb(dbPath);
   seedStagedSets(db);
+  // Two names in the archived compilation: one a real trick, one a dictionary
+  // row that stands for a modifier.
+  insertFreestyleTrick(db, { slug: 'zoid', canonical_name: 'zoid', adds: '3', category: 'compound' });
+  insertFreestyleTrick(db, { slug: 'gyro', canonical_name: 'gyro', adds: '1', category: 'modifier' });
+  insertFreestyleTrickModifier(db, { slug: 'gyro', modifier_name: 'gyro' });
   db.close();
   createApp = await importApp();
 });
@@ -171,6 +177,16 @@ describe('GET /freestyle/sets — the sections below the list', () => {
     for (const [, id, cells] of rows) {
       expect(cells, id).toMatch(/<td><code>[^<]+<\/code><\/td>/);
     }
+  });
+
+  // Defect caught: a name in the compilation links a trick address that only
+  // forwards to the modifier's page, so the link never names where it goes.
+  it('links each compilation name straight to the page it settles on', async () => {
+    const res = await page('/freestyle/sets');
+    const archive = res.text.slice(res.text.indexOf('id="historical-move-set-reference"'));
+    expect(archive).toContain('<a href="/freestyle/tricks/zoid">Zoid</a>');
+    expect(archive).toContain('<a href="/freestyle/modifier/gyro">Gyro</a>');
+    expect(archive).not.toContain('href="/freestyle/tricks/gyro"');
   });
 
   it('keeps the curator audit off the public page', async () => {

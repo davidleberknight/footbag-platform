@@ -60,7 +60,7 @@ export interface PersonRename {
 function refuseTagInUse(newTag: string): never {
   throw new ValidationError(
     `The hashtag ${newTag} is already in use, so this correction would merge two hashtags. `
-    + 'Resolve the hashtags first, then correct the name.',
+    + 'Resolve the hashtags first, then make this correction.',
   );
 }
 

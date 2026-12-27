@@ -138,8 +138,8 @@ scoring brackets to count.
 
 The trick-detail relationship slots (aliases; SE-chain compressions; compressed-from;
 equivalence topology) each own a reading exactly once. The governing criterion is the
-trick-detail story's rule that same-family progression, conceptual relatives and
-structural neighbours are distinct sections that do not duplicate one another.
+trick-detail story's rule that conceptual relatives and structural neighbours share one
+related-tricks section, and same-family progression is the family page's, linked, not repeated.
 
 - Signal: the same reading rendered in two slots; a non-`common` alias shown in the
   "Also called" slot without its display flag and a `display_reason`; an equivalence
@@ -417,8 +417,8 @@ error body is a finding.
   404), including a redirect chain or loop. A name the stories make both a trick and a set
   (pixie, fairy) is not a collision.
 - Every freestyle `<loc>` in `/sitemap.xml` returns 200, with no inactive trick and no
-  below-threshold family; every media-hub folder links to a gallery that exists, and a
-  planned folder with no gallery renders as unavailable.
+  minor-lineage family; every media-hub folder links to a gallery that exists, and a
+  folder with nothing to watch is left off. No page announces our own unfinished work.
 - Slug lists stored as free text (the `symbolic_*` member and example columns) name
   active slugs.
 - Method: extract every internal `href` from the rendered crawl and the content modules'
@@ -446,8 +446,8 @@ display follows `docs/DATA_GOVERNANCE.md`.
 ### §F24 Trick-reference media contract
 
 The trick-reference-videos story's criteria: the browser-tab title is
-`Footbag Trick #{slug}`; the Media section is omitted when the trick has no tagged videos;
-a trick with no media shows its hashtag as a plain, non-clickable token; a gallery link
+`Footbag Trick #{slug}`; videos are watched in the gallery, never embedded on the trick page;
+the media line of a trick with no media shows its hashtag as a plain, non-clickable token; a gallery link
 reached through an alias tag redirects (301) to the canonical slug's gallery, so one trick
 never has two galleries.
 

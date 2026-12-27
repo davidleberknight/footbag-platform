@@ -29,7 +29,12 @@ fi
 # prefix, so a grep or git log that only names them is not judged as running them.
 AT_CMD='(^|[;&|`({]|&&|\|\|)[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*((sudo|env|command|nohup)[[:space:]]+)*([^[:space:];&|]*/)?'
 
-if printf '%s' "$COMMAND" | grep -Eq "${AT_CMD}rm[[:space:]].*(footbag\.db|\.db-wal|\.db-shm)"; then
+# A lone rm whose every path is in the session scratchpad deletes only a
+# scratch copy; guard-rm.sh decides it. Spaces only, so a newline cannot
+# carry a second command.
+SCRATCH_RM='^ *rm( +-[A-Za-z]+)*( +/tmp/claude-[A-Za-z0-9._/-]*/scratchpad/[A-Za-z0-9._/-]+)+ *$'
+if ! { [[ "$COMMAND" =~ $SCRATCH_RM ]] && [[ "$COMMAND" != *..* ]]; } \
+  && printf '%s' "$COMMAND" | grep -Eq "${AT_CMD}rm[[:space:]].*(footbag\.db|\.db-wal|\.db-shm)"; then
   jq -n --arg cmd "$COMMAND" '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",

@@ -396,10 +396,49 @@ describe("recording the board's decision", () => {
     await decision(m.id, { decision_date: daysAgo(10) });
     const mailed = mailTemplates(m.id).length;
     expect(decisionCount(m.id)).toBe(2);
-    expect(outcomeOf(await decision(m.id, { decision_date: daysAgo(10) }))).toBe('discipline_recorded');
+    expect(outcomeOf(await decision(m.id, { decision_date: daysAgo(10) }))).toBe('discipline_already_recorded');
     expect(decisionCount(m.id)).toBe(2);
     expect(mailTemplates(m.id)).toHaveLength(mailed);
     expect(audits(m.id, 'member.discipline_recorded')).toHaveLength(2);
+  });
+
+  // Defect caught: an administrator entering a decision already on file is told
+  // the member is emailed, on the review page or after, when nothing is sent.
+  it('says a decision already on file is on file, for every outcome but an expulsion, and sends nothing', async () => {
+    const until = isoDaysFromNow(30).slice(0, 10);
+    for (const o of [
+      { outcome: 'no_action' },
+      { outcome: 'other_sanction' },
+      { outcome: 'suspended', suspended_until: until },
+    ]) {
+      const m = seedMember();
+      const body = {
+        decided_by: 'IFPA board', notice_date: daysAgo(30), hearing_date: daysAgo(20), decision_date: daysAgo(10),
+        suspended_until: '', reason: 'Harassment at the 2026 worlds',
+        notice_reasons: 'Abusive messages to three members after the 2026 worlds.', member_response: '', ...o,
+      };
+      const review = () => post(`/admin/members/${m.id}/discipline`, body);
+      const confirmForm = `action="/admin/members/${m.id}/discipline/confirm"`;
+
+      const first = await review();
+      expect(first.text, o.outcome).toContain(confirmForm);
+      expect(first.text, o.outcome).toContain('emailed');
+      expect(outcomeOf(await decision(m.id, o)), o.outcome).toBe('discipline_recorded');
+      const left = { row: memberRow(m.id), mail: mailTemplates(m.id) };
+      expect(left.mail, o.outcome).toHaveLength(1);
+
+      const again = await review();
+      expect(again.status, o.outcome).toBe(200);
+      expect(again.text, o.outcome).not.toContain(confirmForm);
+      expect(again.text, o.outcome).not.toContain('is emailed');
+      const repeat = await decision(m.id, o);
+      expect(repeat.status, o.outcome).toBe(303);
+      expect(outcomeOf(repeat), o.outcome).toBe('discipline_already_recorded');
+
+      expect({ row: memberRow(m.id), mail: mailTemplates(m.id) }, o.outcome).toEqual(left);
+      expect(decisionCount(m.id), o.outcome).toBe(1);
+      expect(audits(m.id, 'member.discipline_recorded'), o.outcome).toHaveLength(1);
+    }
   });
 
   // Defect caught: an older decision entered late lifts the suspension a newer

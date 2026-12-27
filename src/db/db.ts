@@ -128,6 +128,25 @@ function notPendingSql(alias: string): string {
   return `(${alias}.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM members_onboarded mo WHERE mo.id = ${alias}.id))`;
 }
 
+// An administrator's grant of an honor stands for this member: a grant row that
+// no later removal row withdraws. The ledger is append-only, so a grant made in
+// error stays visible as history; what decides the current answer is whether
+// the newest of the two rows is the grant or the withdrawal.
+// Params: (grantReasonCode, removalReasonCode), after any in `memberExpr`.
+function standingHonorGrantSql(memberExpr: string): string {
+  return `EXISTS (
+      SELECT 1 FROM member_tier_grants AS g
+      WHERE g.member_id = ${memberExpr} AND g.reason_code = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM member_tier_grants AS r
+          WHERE r.member_id = g.member_id
+            AND r.reason_code = ?
+            AND (r.created_at > g.created_at
+                 OR (r.created_at = g.created_at AND r.id > g.id))
+        )
+    )`;
+}
+
 // The member aliased `alias` has not been through a full erasure. A deceased
 // member's contact cleanup stamps personal_data_purged_at too, so only the
 // erasure ledger says which of the two ran.
@@ -169,18 +188,6 @@ function rosterHolderPresentSql(alias: string): string {
       WHERE rd.historical_person_id = ${alias}.historical_person_id),
     (SELECT MIN(rd.is_deceased = 1 OR rd.deleted_at IS NOT NULL) FROM members AS rd
       WHERE rd.legacy_member_id = ${alias}.legacy_member_id),
-    0) = 0`;
-}
-
-// The same for the imported leader row aliased `alias`: the member who claimed
-// the leadership decides, else the one who holds the old account it names. Each
-// link reaches at most one member.
-function bootstrapLeaderPresentSql(alias: string): string {
-  return `COALESCE(
-    (SELECT ld.is_deceased = 1 OR ld.deleted_at IS NOT NULL FROM members AS ld
-      WHERE ld.id = ${alias}.claimed_member_id),
-    (SELECT ld.is_deceased = 1 OR ld.deleted_at IS NOT NULL FROM members AS ld
-      WHERE ld.legacy_member_id = ${alias}.legacy_member_id),
     0) = 0`;
 }
 
@@ -972,55 +979,33 @@ export const clubs = {
       c.name    COLLATE NOCASE ASC
   `); },
 
-  // Per-country member count for the clubs index tiles. Two populations, in
-  // one shape a person can only appear in once per country.
+  // Per-country member count for the clubs world map: living members who hold a
+  // current membership of a club in that country, each counted once however many
+  // of its clubs they joined. Imported roster names are never counted, because
+  // the old site's lists are unreliable and most are unconfirmed. A restriction
+  // or suspension does not end a membership, so it changes nothing here. The
+  // number stands beside the country's club total, so it covers the same clubs:
+  // the active, non-fixture ones listActive above returns.
   //
-  // The imported roster aggregates by legacy_club_candidates.country (not
-  // clubs.country) because the candidate row owns the country attribution and
-  // the candidate→club link (mapped_club_id) is only stamped for
-  // bootstrap-eligible candidates in production. Counting via candidate country
-  // reflects the full mirror participation surface regardless of which clubs
-  // have been promoted. It counts the same statuses every other membership read
-  // counts, so a row a member declined, an admin de-listed, or a later answer
-  // superseded stops being counted the moment it is resolved; without that
-  // filter the tile could only ever rise, however much cleanup happened. A
-  // member who has died or deleted their account is counted in neither half.
-  //
-  // Members who joined on the platform aggregate by their club's own country,
-  // which is the only country attribution such a club has.
-  //
-  // Zero-count countries are excluded — callers merge by country name.
+  // A country with none is absent; callers merge by country name.
   get listAffiliationCountsByCountry() { return db.prepare(`
-    SELECT country, COUNT(*) AS member_count
-    FROM (
-      SELECT
-        lcc.country AS country,
-        COALESCE(${rosterMemberIdSql('lpca')}, 'legacy_row:' || lpca.id) AS person_key
-      FROM legacy_club_candidates AS lcc
-      INNER JOIN legacy_person_club_affiliations AS lpca
-        ON lpca.legacy_club_candidate_id = lcc.id
-      WHERE
-        lcc.country IS NOT NULL AND lcc.country != ''
-        AND lpca.resolution_status IN ('confirmed_current', 'promoted', 'pending')
-        AND ${rosterHolderPresentSql('lpca')}
-
-      UNION
-
-      SELECT
-        c.country AS country,
-        m2.id     AS person_key
-      FROM member_club_affiliations AS mca
-      INNER JOIN clubs AS c
-        ON c.id = mca.club_id
-      INNER JOIN members_onboarded AS m2
-        ON m2.id = mca.member_id
-      WHERE
-        mca.is_current = 1
-        AND m2.is_deceased = 0
-        AND c.country IS NOT NULL AND c.country != ''
-    )
-    GROUP BY country
-    HAVING COUNT(*) > 0
+    SELECT c.country AS country, COUNT(DISTINCT m.id) AS member_count
+    FROM member_club_affiliations AS mca
+    INNER JOIN clubs_active AS c
+      ON c.id = mca.club_id
+    INNER JOIN tags AS t
+      ON t.id = c.hashtag_tag_id
+    INNER JOIN members_onboarded AS m
+      ON m.id = mca.member_id
+    WHERE
+      mca.is_current = 1
+      AND m.is_deceased = 0
+      AND c.country IS NOT NULL AND c.country != ''
+      AND t.is_standard = 1
+      AND t.standard_type = 'club'
+      AND c.id NOT LIKE 'club-test-%'
+      AND t.tag_normalized NOT LIKE '#club\\_test\\_%' ESCAPE '\\'
+    GROUP BY c.country
   `); },
 
   get getByTagNormalized() { return db.prepare(`
@@ -1050,12 +1035,10 @@ export const clubs = {
       AND t.standard_type = 'club'
   `); },
 
-  // Historical affiliations for a club's roster. Returns resolution_status so
-  // the service can label 'pending' rows as unconfirmed-but-possible, never
-  // laundered into current membership. A 'pending' row leaves the roster when
+  // Every old name on a club's roster, whatever role the old records give it;
+  // the service marks each unconfirmed. A 'pending' row leaves the roster when
   // its member confirms or declines it in onboarding, or when an admin
-  // de-lists club residue (which transitions it to 'former_only').
-  // inferred_role lets the service also split out leaders and contacts. A row
+  // de-lists club residue (which transitions it to 'former_only'). A row
   // held by a member who has died or deleted their account is left out; one
   // nobody holds stays, with member_slug and the other member columns NULL. A
   // member who turned off member search is shown like any other: that choice
@@ -1065,7 +1048,6 @@ export const clubs = {
       lpca.historical_person_id AS person_id,
       CASE WHEN hp.person_id IS NOT NULL AND ${historyPageSql('hp')} THEN 1 ELSE 0 END AS person_has_page,
       COALESCE(hp.person_name, lpca.display_name) AS person_name,
-      lpca.inferred_role AS inferred_role,
       lpca.resolution_status AS resolution_status,
       -- Lets the service drop this row beside the member's live one.
       ${rosterMemberIdSql('lpca')} AS member_id,
@@ -1145,104 +1127,33 @@ export const clubs = {
     ORDER BY person_name ASC
   `); },
 
-  // Bootstrap leaders for a club. LEFT JOINs historical_persons + legacy_members
-  // so leaders without an HP row still surface (HP-less leaders fall back to
-  // legacy_members.real_name; service-side COALESCE picks the displayName and
-  // only sets personId when an HP row exists). Filters out 'superseded' and
-  // 'rejected' leaders since they should not surface publicly, and a leader who
-  // has died or deleted their account. Sort: 'leader' role before 'co-leader',
-  // alphabetical within role using the same COALESCE.
-  get listBootstrapLeadersByClubId() { return db.prepare(`
-    SELECT
-      hp.person_id            AS person_id,
-      CASE WHEN hp.person_id IS NOT NULL AND ${historyPageSql('hp')} THEN 1 ELSE 0 END AS person_has_page,
-      hp.person_name          AS hp_person_name,
-      lm.real_name            AS lm_real_name,
-      lm.display_name         AS lm_display_name,
-      cbl.role                AS role,
-      cbl.status              AS status,
-      cbl.imported_member_id  AS imported_member_id,
-      cbl.claimed_member_id   AS claimed_member_id
-    FROM club_bootstrap_leaders AS cbl
-    LEFT JOIN historical_persons AS hp
-      ON hp.legacy_member_id = cbl.legacy_member_id
-    LEFT JOIN legacy_members AS lm
-      ON lm.legacy_member_id = cbl.legacy_member_id
-    WHERE
-      cbl.club_id = ?
-      AND cbl.status IN ('provisional', 'claimed')
-      AND ${bootstrapLeaderPresentSql('cbl')}
-    ORDER BY
-      CASE cbl.role WHEN 'leader' THEN 0 ELSE 1 END,
-      COALESCE(hp.person_name, NULLIF(lm.real_name, ''), NULLIF(lm.display_name, '')) COLLATE NOCASE
-  `); },
-
-  // Bulk variant for the country page leader summary. Returns one row per
-  // (club, leader) pair, with club_id included for caller-side grouping.
-  // Same LEFT JOIN + COALESCE shape as the per-club query.
-  // Bounded set: total bootstrap leaders are O(80) today; if the table ever
-  // exceeds ~1k rows this should grow a country-scoped join filter.
   // Bulk member-count query for the country page vitality signals + the
   // detail page club snapshot. Returns one row per (club_id, member_count).
-  // Counted scope mirrors the roster the club page shows, which is the
-  // imported roster and the members who joined here, so the count and the
-  // auth-gated list agree. A person counts once even when they hold both an
-  // imported row and a live affiliation to the same club: the UNION dedupes on
-  // their member id, and an imported row nobody holds falls back to its own row
-  // id, which can never collide with one. A member who has died or deleted
-  // their account is counted in neither half. Clubs with no members are simply
-  // absent; the service treats absence as count = 0.
+  // Counts living members who hold a current membership of the club, by the same
+  // rule as the per-country count above. The auth-gated roster also lists
+  // imported names, so it can be longer than this count.
+  // Clubs with no such member are simply absent; the service treats absence as
+  // count = 0.
   get listMemberCountsForAllClubs() { return db.prepare(`
-    SELECT club_id, COUNT(*) AS member_count
-    FROM (
-      SELECT
-        lcc.mapped_club_id AS club_id,
-        COALESCE(${rosterMemberIdSql('lpca')}, 'legacy_row:' || lpca.id) AS person_key
-      FROM legacy_person_club_affiliations AS lpca
-      INNER JOIN legacy_club_candidates AS lcc
-        ON lcc.id = lpca.legacy_club_candidate_id
-      WHERE
-        lpca.resolution_status IN ('confirmed_current', 'promoted', 'pending')
-        AND lcc.mapped_club_id IS NOT NULL
-        AND ${rosterHolderPresentSql('lpca')}
-
-      UNION
-
-      SELECT
-        mca.club_id AS club_id,
-        m2.id       AS person_key
-      FROM member_club_affiliations AS mca
-      INNER JOIN members_onboarded AS m2
-        ON m2.id = mca.member_id
-      WHERE mca.is_current = 1
-        AND m2.is_deceased = 0
-    )
-    GROUP BY club_id
+    SELECT mca.club_id AS club_id, COUNT(DISTINCT m.id) AS member_count
+    FROM member_club_affiliations AS mca
+    INNER JOIN members_onboarded AS m
+      ON m.id = mca.member_id
+    WHERE
+      mca.is_current = 1
+      AND m.is_deceased = 0
+    GROUP BY mca.club_id
   `); },
 
-  get listAllBootstrapLeaders() { return db.prepare(`
-    SELECT
-      cbl.club_id             AS club_id,
-      hp.person_id            AS person_id,
-      hp.person_name          AS hp_person_name,
-      lm.real_name            AS lm_real_name,
-      lm.display_name         AS lm_display_name,
-      cbl.role                AS role,
-      cbl.status              AS status,
-      cbl.imported_member_id  AS imported_member_id,
-      cbl.claimed_member_id   AS claimed_member_id
-    FROM club_bootstrap_leaders AS cbl
-    LEFT JOIN historical_persons AS hp
-      ON hp.legacy_member_id = cbl.legacy_member_id
-    LEFT JOIN legacy_members AS lm
-      ON lm.legacy_member_id = cbl.legacy_member_id
-    WHERE
-      cbl.status IN ('provisional', 'claimed')
-      AND ${bootstrapLeaderPresentSql('cbl')}
-    ORDER BY
-      cbl.club_id,
-      CASE cbl.role WHEN 'leader' THEN 0 ELSE 1 END,
-      COALESCE(hp.person_name, NULLIF(lm.real_name, ''), NULLIF(lm.display_name, '')) COLLATE NOCASE
+  // The clubs carried over from the old site that nobody has ever joined here,
+  // each still only a candidate. A past membership counts, so the club does not
+  // go back to being unjoined when its first member leaves. A co-leader is
+  // always a member. Two old records can map to one club.
+  get listCarriedOverNeverJoined() { return db.prepare(`
+    SELECT c.id AS club_id
+    FROM clubs_active AS c
+    WHERE EXISTS (SELECT 1 FROM legacy_club_candidates AS lcc WHERE lcc.mapped_club_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM member_club_affiliations AS mca WHERE mca.club_id = c.id)
   `); },
 
 };
@@ -2024,10 +1935,8 @@ export const clubLeaders = {
     ORDER BY m.display_name COLLATE NOCASE
   `); },
 
-  // Bulk variant of the per-club leader read, for the country page's club
-  // cards. Without it that page counts bootstrap leaders alone, so every club
-  // created on the platform reads "No known leaders yet" while its own detail
-  // page names the co-leader who created it.
+  // Bulk variant of the per-club leader read, so the country page's club cards
+  // name and count the same co-leaders as each club's own page.
   get listCurrentLeadersForAllClubs() { return db.prepare(`
     SELECT l.club_id, l.member_id, l.role, m.display_name
     FROM club_leaders_current l
@@ -2782,7 +2691,7 @@ export const freestyleRecords = {
     WHERE fr.confidence IN (${PUBLIC_FREESTYLE_RECORD_CONFIDENCE_SQL})
       AND fr.superseded_by IS NULL
       AND (fr.person_id IS NOT NULL OR fr.display_name IS NOT NULL)
-    GROUP BY fr.person_id, fr.display_name
+    GROUP BY fr.person_id, CASE WHEN fr.person_id IS NULL THEN fr.display_name END
     ORDER BY record_count DESC, holder_name ASC
   `); },
 
@@ -3604,15 +3513,6 @@ export const freestyleTrickAliases = {
     ORDER BY trick_slug, alias_text COLLATE NOCASE
   `); },
 
-  // Every trick slug the alias table holds a row for, whatever the display
-  // gate says. Read alongside listAll so a caller can tell "this trick has no
-  // aliases recorded" from "this trick's aliases are all curated out of
-  // display": the first may fall back to the deprecated aliases_json column,
-  // the second must not, or curation would be undone by the fallback.
-  get listTrickSlugsWithAnyAlias() { return db.prepare(`
-    SELECT DISTINCT trick_slug FROM freestyle_trick_aliases
-  `); },
-
   // The alias slugs for one canonical trick. Used to fold records whose
   // trick_name is spelled as an alias onto the canonical trick page.
   get getAliasSlugsForTrick() { return db.prepare(`
@@ -3744,7 +3644,8 @@ export const freestyleTrickSourceLinks = {
   // One link by its composite key, for the existence check before a detach and to
   // capture the link's fields for the deletion audit entry.
   get getLink() { return db.prepare(`
-    SELECT trick_slug, source_id, external_url, asserted_adds
+    SELECT trick_slug, source_id, external_url, external_ref, asserted_adds,
+           asserted_notation, asserted_category, notes
     FROM freestyle_trick_source_links
     WHERE trick_slug = ? AND source_id = ?
   `); },
@@ -10043,22 +9944,10 @@ export const memberTier = {
   // Honor-grant duplicate guard: one row per (member, honor reason_code) is the
   // block condition for the admin honor-grant surface. HoF and BAP use distinct
   // reason codes, so a member may hold one of each.
-  // Does the member hold this honor right now? A grant counts unless a later
-  // removal row withdraws it. The ledger is append-only, so a grant made in
-  // error stays visible as history; what decides the current answer is whether
-  // the newest of the two rows is the grant or the withdrawal.
-  // Params: (memberId, grantReasonCode, memberId, removalReasonCode).
+  // Returns a row when the grant stands, none otherwise.
+  // Params: (memberId, grantReasonCode, removalReasonCode).
   get hasHonorGrant() { return db.prepare(`
-    SELECT 1 FROM member_tier_grants AS g
-    WHERE g.member_id = ? AND g.reason_code = ?
-      AND NOT EXISTS (
-        SELECT 1 FROM member_tier_grants AS r
-        WHERE r.member_id = ?
-          AND r.reason_code = ?
-          AND (r.created_at > g.created_at
-               OR (r.created_at = g.created_at AND r.id > g.id))
-      )
-    LIMIT 1
+    SELECT 1 WHERE ${standingHonorGrantSql('?')}
   `); },
 
   // Recent honor grants for the admin surface's accountability list, sourced
@@ -10081,16 +9970,21 @@ export const memberTier = {
   // board, each keyed on a member id typed in by hand, and its only listing was
   // a recency feed of grants made: a page that removes a director could not
   // answer who the directors are. Live members only, since a soft-deleted or
-  // erased account is not a current holder of anything.
+  // erased account is not a current holder of anything. An honor holder's row
+  // also says whether a grant stands, because only a grant can be taken back and
+  // a badge from a claimed record has none.
+  // Honor holders' params: (grantReasonCode, removalReasonCode).
   get listCurrentHofHolders() { return db.prepare(`
-    SELECT id, display_name, slug, hof_inducted_year AS inducted_year
+    SELECT id, display_name, slug, hof_inducted_year AS inducted_year,
+           ${standingHonorGrantSql('members_onboarded.id')} AS has_standing_grant
     FROM members_onboarded
     WHERE is_hof = 1
     ORDER BY display_name COLLATE NOCASE
   `); },
 
   get listCurrentBapHolders() { return db.prepare(`
-    SELECT id, display_name, slug, bap_inducted_year AS inducted_year
+    SELECT id, display_name, slug, bap_inducted_year AS inducted_year,
+           ${standingHonorGrantSql('members_onboarded.id')} AS has_standing_grant
     FROM members_onboarded
     WHERE is_bap = 1
     ORDER BY display_name COLLATE NOCASE
@@ -10103,8 +9997,8 @@ export const memberTier = {
     ORDER BY display_name COLLATE NOCASE
   `); },
 
-  // Most recent governance_set row for this member, used by removeGovernanceTier3
-  // to read old_underlying_tier_status when writing the paired governance_removed row.
+  // Most recent governance_set row for this member: where a board removal reads
+  // the underlying tier only when the member's current row carries none.
   get getLatestGovernanceSet() { return db.prepare(`
     SELECT id, change_type,
            old_tier_status, new_tier_status,
@@ -11290,14 +11184,22 @@ export const workQueue = {
     LIMIT 1
   `); },
 
-  // Admin-side listing of open items, oldest first. The LEFT JOIN resolves the
-  // claiming admin's display name for the queue view.
+  // Admin-side listing of open items, oldest first. The LEFT JOINs resolve the
+  // claiming admin's display name and the latest question put to the member on
+  // the item: its state and when it was sent, and none of its text.
   get listOpenForAdmin() { return db.prepare(`
     SELECT wq.id, wq.created_at, wq.opened_at, wq.task_type,
            wq.entity_type, wq.entity_id, wq.reason_text, wq.detail_text,
-           wq.claimed_by_member_id, wq.claimed_at, cm.display_name AS claimed_by_name
+           wq.claimed_by_member_id, wq.claimed_at, cm.display_name AS claimed_by_name,
+           mq.status AS question_status, mq.sent_at AS question_sent_at
     FROM work_queue_items AS wq
     LEFT JOIN members AS cm ON cm.id = wq.claimed_by_member_id
+    LEFT JOIN member_messages AS mq ON mq.id = (
+      SELECT latest.id FROM member_messages AS latest
+      WHERE latest.work_queue_item_id = wq.id
+      ORDER BY latest.sent_at DESC, latest.id DESC
+      LIMIT 1
+    )
     WHERE wq.status = 'open' AND wq.parked_at IS NULL
     ORDER BY wq.opened_at, wq.id
   `); },
@@ -11331,8 +11233,8 @@ export const workQueue = {
   `); },
 
   // One closed item for its read-only admin page, with the name of whoever
-  // closed it; no resolver means the platform closed it. The member's own
-  // message is left out here, so nothing downstream can show it.
+  // closed it; no resolver means the platform closed it. The message a request
+  // was opened with is left out here, so nothing downstream can show it.
   get findClosedForAdminById() { return db.prepare(`
     SELECT wq.id, wq.opened_at, wq.task_type,
            wq.entity_type, wq.entity_id, wq.reason_text,
@@ -13038,20 +12940,6 @@ export const clubCleanupPredicates = {
       AND NOT EXISTS (
         SELECT 1 FROM club_leaders_current AS cl WHERE cl.club_id = c.id
       )
-  `); },
-
-  // Joins clubs_open so an archived club never enters this queue group: archiving
-  // is a terminal decision, and demoting a lingering provisional row on an
-  // archived club would move it back to inactive and undo that decision.
-  get staleProvisionalLeaders() { return db.prepare(`
-    SELECT cbl.id AS bootstrap_leader_id,
-           cbl.club_id, c.name AS club_name,
-           c.city, c.region, c.country, c.status AS club_status,
-           cbl.role, cbl.created_at AS provisional_since
-    FROM club_bootstrap_leaders AS cbl
-    INNER JOIN clubs_open AS c ON c.id = cbl.club_id
-    WHERE cbl.status = 'provisional'
-    ORDER BY cbl.created_at ASC
   `); },
 
   // Every active club with a co-leader able to act, with the latest moment the

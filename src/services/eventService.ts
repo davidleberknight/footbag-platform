@@ -96,7 +96,8 @@
  *     leading `#event_{year}_` is dropped, never repeated, and shown back the
  *     same way. An event the creator ticks as the World Footbag Championships
  *     is suggested `worlds_{host_country}`, and a typed slug for one must start
- *     `worlds_`; the tick is used only to make the hashtag and is not stored.
+ *     `worlds_`; the tick is used only to make the hashtag and is not stored. A
+ *     title holding letters with no a to z form suggests none, so the creator types one.
  *     It never changes after, even when the dates move to another year.
  *   - A division's name is generated from its parts (class, gender, entry size,
  *     game), offering only what its game admits in `discipline_games`. A division
@@ -372,7 +373,7 @@ import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct } from './audi
 import { auditChangesBetween } from '../lib/auditChanges';
 import { hasTier1Benefits, isTier2Plus } from './tierPredicates';
 import { checkTypedSlug, stripStandardPrefix } from './typedTokenRules';
-import { slugifyForTag } from './slugify';
+import { hasUnconvertibleLetters, slugifyForTag } from './slugify';
 import { CLOCK_TIME_MESSAGE, dateInZone, eventTimePhrases, isClockTime, isTimeZone, timeZoneOptions } from '../lib/placeTime';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import { canonicalCountryName, personLocation } from './countryUtils';
@@ -1700,12 +1701,15 @@ export function divisionName(divisionClass: string, gender: string, teamType: st
  * a standalone year equal to the event's own dropped, since the hashtag already
  * carries it. An event the creator marks as the World Footbag Championships
  * takes the standard short form instead, worlds and the host country folded by
- * the same rule (worlds_japan), or plain worlds until a country is chosen.
+ * the same rule (worlds_japan), or plain worlds until a country is chosen. A
+ * title holding letters with no a to z form suggests nothing, so the creator
+ * types a hashtag instead of getting one made from part of the title.
  * Exported for unit testing; the event creation script applies the same rule in
  * the browser.
  */
 export function suggestEventSlug(title: string, year: string, country = '', isWorlds = false): string {
   if (isWorlds) return ['worlds', slugifyForTag(country)].filter((p) => p !== '').join('_');
+  if (hasUnconvertibleLetters(title)) return '';
   return slugifyForTag(title).split('_').filter((part) => part !== '' && part !== year).join('_');
 }
 

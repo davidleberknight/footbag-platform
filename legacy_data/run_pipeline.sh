@@ -412,13 +412,16 @@ run_phase_d() {
     python clubs/scripts/03_build_legacy_person_club_affiliations.py
     # The candidate builder and the affiliations builder are a fixed-point pair:
     # the candidate builder classifies clubs using affiliation-recency signals,
-    # while the affiliations builder reads only the club roster (club_key, name),
-    # which is invariant to classification. Re-run the candidate builder so the
+    # while the affiliations builder matches people from the club roster, which is
+    # invariant to classification. Re-run the candidate builder so the
     # final categories reflect this run's affiliations. On a clean tree the first
     # pass bootstrapped with empty affiliations; on a populated tree this refresh
     # replaces the previous run's affiliations with the current run's. The
-    # affiliations builder needs no second pass.
+    # affiliations builder then runs again, because the role it gives a club's
+    # listed contacts depends on whether the club ended up public. Only that role
+    # can change, and the candidate builder does not read it, so the pair is settled.
     python clubs/scripts/02_build_legacy_club_candidates.py
+    python clubs/scripts/03_build_legacy_person_club_affiliations.py
     python clubs/scripts/04_build_club_bootstrap_leaders.py
     if [[ -n "$member_tiers_csv" ]]; then
         python clubs/scripts/04a_compute_bootstrap_leader_signals.py --member-tiers-csv "$member_tiers_csv"

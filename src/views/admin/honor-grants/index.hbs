@@ -18,15 +18,19 @@
       <div class="card">
         <div class="card-title">{{displayName}} <span class="text-muted fs-sm">{{memberId}}</span></div>
         <p class="text-muted fs-sm">{{#if yearLabel}}{{yearLabel}} &middot; {{/if}}{{slug}}</p>
-        <form method="POST" action="/admin/honor-grants/remove" class="form-block">
-          <input type="hidden" name="member_id" value="{{memberId}}" />
-          <input type="hidden" name="honor" value="hof" />
-          <div class="form-field">
-            <label for="take_back_hof_{{memberId}}">Reason (required)</label>
-            <input type="text" id="take_back_hof_{{memberId}}" name="reason" required maxlength="500" />
-          </div>
-          <button type="submit" class="btn btn-outline btn-sm">Review Taking Back the Grant</button>
-        </form>
+        {{#if canTakeBack}}
+          <form method="POST" action="/admin/honor-grants/remove" class="form-block">
+            <input type="hidden" name="member_id" value="{{memberId}}" />
+            <input type="hidden" name="honor" value="hof" />
+            <div class="form-field">
+              <label for="take_back_hof_{{memberId}}">Reason (required)</label>
+              <input type="text" id="take_back_hof_{{memberId}}" name="reason" required maxlength="500" />
+            </div>
+            <button type="submit" class="btn btn-outline btn-sm">Review Taking Back the Grant</button>
+          </form>
+        {{else}}
+          <p class="fs-sm">No administrator granted this honor here, so there is nothing to take back.</p>
+        {{/if}}
       </div>
     {{/each}}
   </section>
@@ -40,18 +44,22 @@
       <div class="card">
         <div class="card-title">{{displayName}} <span class="text-muted fs-sm">{{memberId}}</span></div>
         <p class="text-muted fs-sm">{{#if yearLabel}}{{yearLabel}} &middot; {{/if}}{{slug}}</p>
-        <form method="POST" action="/admin/honor-grants/remove" class="form-block">
-          <input type="hidden" name="member_id" value="{{memberId}}" />
-          <input type="hidden" name="honor" value="bap" />
-          <div class="form-field">
-            <label for="take_back_bap_{{memberId}}">Reason (required)</label>
-            <input type="text" id="take_back_bap_{{memberId}}" name="reason" required maxlength="500" />
-          </div>
-          <button type="submit" class="btn btn-outline btn-sm">Review Taking Back the Grant</button>
-        </form>
+        {{#if canTakeBack}}
+          <form method="POST" action="/admin/honor-grants/remove" class="form-block">
+            <input type="hidden" name="member_id" value="{{memberId}}" />
+            <input type="hidden" name="honor" value="bap" />
+            <div class="form-field">
+              <label for="take_back_bap_{{memberId}}">Reason (required)</label>
+              <input type="text" id="take_back_bap_{{memberId}}" name="reason" required maxlength="500" />
+            </div>
+            <button type="submit" class="btn btn-outline btn-sm">Review Taking Back the Grant</button>
+          </form>
+        {{else}}
+          <p class="fs-sm">No administrator granted this honor here, so there is nothing to take back.</p>
+        {{/if}}
       </div>
     {{/each}}
-    <p class="mt-4 fs-sm">This corrects the platform's record of a grant that should not have been made. It clears the badge and its induction year and leaves the membership tier alone. It does not revoke the honour itself, which is not the platform's to revoke.</p>
+    <p class="mt-4 fs-sm">This corrects the platform's record of a grant that should not have been made. It clears the badge and its induction year, unless the member's claimed competition record carries the same honor, and leaves the membership tier alone. It does not revoke the honor itself, which is not the platform's to revoke.</p>
   </section>
 
   <section>
@@ -94,12 +102,12 @@
         </form>
       </div>
     {{/each}}
-    <p class="mt-4 fs-sm">The board badge goes and the member returns to the tier recorded when they joined the board.</p>
+    <p class="mt-4 fs-sm">The board badge goes and the member returns to the membership tier under their board standing.</p>
   </section>
 
   <section>
     <div class="section-heading"><h2>Put a Director on the Board</h2></div>
-    <p class="fs-sm">Board standing is Tier 3 IFPA Director and is set one director at a time, as each sitting director claims their account. It is temporary: on leaving the board the member returns to the tier recorded when they joined it.</p>
+    <p class="fs-sm">Board standing is Tier 3 IFPA Director and is set one director at a time, as each sitting director claims their account. It is temporary: on leaving the board the member returns to the membership tier under it.</p>
     <form method="POST" action="{{content.boardHref}}" id="{{content.boardFormId}}" class="form-block">
       {{> member-picker content.boardPicker}}
       <div class="form-field">

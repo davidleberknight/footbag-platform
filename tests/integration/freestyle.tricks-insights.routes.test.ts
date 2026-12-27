@@ -48,10 +48,10 @@ beforeAll(async () => {
     trick_family:  'whirl',
     category:      'compound',
     description:   'rotational dex trick; most connected trick in the network',
-    aliases_json:  '["spinning whirl (with modifier)"]',
     notation:      'WHIRL',
     sort_order:    0,
   });
+  insertFreestyleTrickAlias(db, 'spinning_whirl_with_modifier', 'whirl', 'spinning whirl (with modifier)');
 
   // Trick in the dictionary with no passback record
   insertFreestyleTrick(db, {

@@ -17,7 +17,6 @@ import {
   insertClubLeader,
   insertEvent,
   insertClubInsightNote,
-  insertClubBootstrapLeader,
   insertClubCleanupResolution,
 } from '../fixtures/factories';
 
@@ -42,8 +41,8 @@ const CLUB_PARKED_SETTLED  = 'rule-club-parked-settled';
 const CLUB_PARKED_RETURNED = 'rule-club-parked-returned';
 const CLUB_DEMOTED_REVIVED = 'rule-club-demoted-revived';
 const CLUB_DISMISSED_ACTIVE = 'rule-club-dismissed-active';
-const CLUB_ARCHIVED_PROVISIONAL = 'rule-club-archived-provisional';
-const CLUB_INACTIVE_PROVISIONAL = 'rule-club-inactive-provisional';
+const CLUB_ARCHIVED = 'rule-club-archived';
+
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 
@@ -233,21 +232,8 @@ beforeAll(async () => {
     resolution: 'dismissed', reason_text: 'Reports not credible',
   });
 
-  // Archiving is terminal, and archiving does not clear a club's provisional
-  // bootstrap rows. Without excluding archived clubs the stale-provisional
-  // group offers Demote on one, which would move it back to inactive.
-  insertClub(db, { id: CLUB_ARCHIVED_PROVISIONAL, name: 'Archived Provisional Club', status: 'archived' });
-  insertClubBootstrapLeader(db, {
-    club_id: CLUB_ARCHIVED_PROVISIONAL,
-    legacy_member_id: 'rule-legacy-provisional',
-    status: 'provisional',
-  });
-  insertClub(db, { id: CLUB_INACTIVE_PROVISIONAL, name: 'Inactive Provisional Club', status: 'inactive' });
-  insertClubBootstrapLeader(db, {
-    club_id: CLUB_INACTIVE_PROVISIONAL,
-    legacy_member_id: 'rule-legacy-provisional',
-    status: 'provisional',
-  });
+  // The rules must never archive, so one club archived beforehand is the only one.
+  insertClub(db, { id: CLUB_ARCHIVED, name: 'Archived Club', status: 'archived' });
 
   db.close();
   createApp = await importApp();
@@ -447,31 +433,6 @@ describe('the cleanup rules demote the clubs they settle', () => {
     expect(autoDemoteAuditCount(CLUB_DISMISSED_ACTIVE)).toBe(0);
   });
 
-  // Archiving is terminal. An archived club carrying leftover provisional rows
-  // must not reach a group whose actions would move it back to inactive.
-  it('keeps an archived club out of the stale-provisional group', async () => {
-    const { clubCleanupService } = await import('../../src/services/clubCleanupService');
-    const vm = clubCleanupService.getCleanupQueuePage();
-
-    const staleIds = vm.content.itemGroups
-      .flatMap((g) => g.items)
-      .filter((i) => i.predicate === 'stale_provisional')
-      .map((i) => i.clubId);
-    expect(staleIds).not.toContain(CLUB_ARCHIVED_PROVISIONAL);
-    expect(staleIds).toContain(CLUB_INACTIVE_PROVISIONAL);
-    expect(statusOf(CLUB_ARCHIVED_PROVISIONAL)).toBe('archived');
-  });
-
-  it('shows a stale-provisional row the club\'s real status rather than a fixed one', async () => {
-    const { clubCleanupService } = await import('../../src/services/clubCleanupService');
-    const vm = clubCleanupService.getCleanupQueuePage();
-
-    const row = vm.content.itemGroups
-      .flatMap((g) => g.items)
-      .find((i) => i.predicate === 'stale_provisional' && i.clubId === CLUB_INACTIVE_PROVISIONAL);
-    expect(row?.clubStatus).toBe('inactive');
-  });
-
   it('drops a parked club from the listing once the working queue has it back', async () => {
     const { clubCleanupService } = await import('../../src/services/clubCleanupService');
     const vm = clubCleanupService.getCleanupQueuePage();
@@ -539,6 +500,6 @@ describe('the cleanup rules demote the clubs they settle', () => {
     ).all() as Array<{ id: string }>;
     db.close();
     // The only archived club is the one seeded that way; the rules archived none.
-    expect(archived.map((r) => r.id)).toEqual([CLUB_ARCHIVED_PROVISIONAL]);
+    expect(archived.map((r) => r.id)).toEqual([CLUB_ARCHIVED]);
   });
 });

@@ -7,7 +7,8 @@
  *   - The admin edit surface for one row: rendering its editable fields and saving
  *     edits, keyed on the row's stable surrogate id (not its mutable display
  *     position).
- *   - Adding a row and removing one, the removal a hard delete by that same id.
+ *   - Adding a row and removing one straight from its edit page, the removal a hard
+ *     delete by that same id.
  *
  * Does not own:
  *   - The public Consecutives page that shows these records (ConsecutivesService, public and
@@ -133,14 +134,6 @@ export interface ConsecutiveEditContent {
   fieldErrors: Record<string, string>;
   errorList: string[];
   hasErrors: boolean;
-}
-
-/** The confirm step before a row is deleted: what will go, and the two ways out. */
-export interface ConsecutiveDeleteConfirmContent {
-  id: string;
-  summary: { label: string; value: string }[];
-  deleteHref: string;
-  cancelHref: string;
 }
 
 /** The editable fields submitted by the edit form. */
@@ -277,7 +270,13 @@ export const consecutiveKicksCurationService = {
 
     return {
       seo:  { title: 'Consecutive Kicks Records' },
-      page: { sectionKey: 'admin', pageKey: 'admin_consecutive_record_edit', title: 'Edit Consecutive-Kicks Record', instructions: CONSECUTIVE_FORM_INSTRUCTIONS },
+      page: {
+        sectionKey: 'admin', pageKey: 'admin_consecutive_record_edit', title: 'Edit Consecutive-Kicks Record',
+        instructions: {
+          ...CONSECUTIVE_FORM_INSTRUCTIONS,
+          headsUp: ['Deleting the record takes effect at once.'],
+        },
+      },
       content: {
         id: row.id,
         isNew: false,
@@ -289,36 +288,6 @@ export const consecutiveKicksCurationService = {
         fieldErrors,
         errorList,
         hasErrors: errorList.length > 0,
-      },
-    };
-  },
-
-  // The confirm page shown before a row is deleted. A deletion cannot be undone, so
-  // the admin sees which row it is before the final button. Returns null when the
-  // id has no row (the controller maps null to 404).
-  getDeleteConfirmPage(id: string): PageViewModel<ConsecutiveDeleteConfirmContent> | null {
-    const row = consecutiveKicksRecords.getForCurationById.get(id) as ConsecutiveCurationDbRow | undefined;
-    if (!row) return null;
-
-    const players = [row.player_1, row.player_2].filter((p): p is string => !!p).join(' and ');
-    const summary = [
-      { label: 'Record type', value: row.discipline },
-      { label: 'Year',     value: row.year ?? '' },
-      { label: 'Players',  value: players },
-      { label: 'Score',    value: numOrEmpty(row.score) },
-    ].filter(f => f.value !== '');
-
-    return {
-      seo:  { title: 'Consecutive Kicks Records' },
-      page: {
-        sectionKey: 'admin', pageKey: 'admin_consecutive_record_delete', title: 'Delete Consecutive-Kicks Record',
-        instructions: { what: 'Review deleting this record before it happens.' },
-      },
-      content: {
-        id: row.id,
-        summary,
-        deleteHref: `/admin/freestyle/consecutive-records/${row.id}/delete`,
-        cancelHref: `/admin/freestyle/consecutive-records/${row.id}/edit`,
       },
     };
   },

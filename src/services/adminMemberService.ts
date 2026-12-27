@@ -51,7 +51,7 @@
  */
 import { account, auditEntries, clubLeaders, media } from '../db/db';
 import {
-  adminOverride, getTierStatus, tierBadgeShort, TIER_NAMES, type MemberTier,
+  adminOverride, getTierStatus, tierAfterBoardStanding, tierBadgeShort, TIER_NAMES, type MemberTier,
 } from './membershipTieringService';
 import {
   correctExpiry as correctActivePlayerExpiry,
@@ -125,6 +125,7 @@ export type CorrectionOutcome =
   | 'restriction_lifted'
   | 'account_not_restricted'
   | 'discipline_recorded'
+  | 'discipline_already_recorded'
   | 'member_expelled'
   | 'member_expelled_storage_failed'
   | 'login_email_replaced'
@@ -149,7 +150,7 @@ const OUTCOME_NOTICE: Record<CorrectionOutcome, [OutcomeTone, string]> = {
   active_player_not_applicable:
     ['no', 'Active Player is a Tier 0 standing and this member holds a paid or governance tier, so the expiry was not changed.'],
   deceased_marked:
-    ['ok', 'The member is marked deceased. Their honours, media and competition results are untouched, and the platform will send them nothing.'],
+    ['ok', 'The member is marked deceased. Their honors, media and competition results are untouched, and the platform will send them nothing.'],
   deceased_marked_donation_cancel_failed:
     ['no', 'The member is marked deceased, but their recurring donation could not be cancelled. Cancel it in the Stripe dashboard.'],
   deceased_already_marked: ['info', 'This member is already marked deceased, so nothing was changed.'],
@@ -180,6 +181,8 @@ const OUTCOME_NOTICE: Record<CorrectionOutcome, [OutcomeTone, string]> = {
   account_not_restricted: ['info', 'This account was not restricted, so nothing changed.'],
   discipline_recorded:
     ['ok', "The board's decision is recorded, and the member has been emailed it."],
+  discipline_already_recorded:
+    ['info', 'This decision was already on file, so nothing changed and no further email was sent.'],
   member_expelled:
     ['ok', 'The expulsion is recorded. The account is deleted, its email address cannot register again, and the member has been emailed the decision.'],
   member_expelled_storage_failed:
@@ -1207,9 +1210,14 @@ export const adminMemberService = {
           facts:       [row.slug, location].filter((f): f is string => Boolean(f)),
           // The short chip form, which is the one home for a tier on a row
           // surface. Tier 0 carries none, so an ordinary member's row stays
-          // quiet and the chips that appear all mean something.
-          badges:      [tierBadgeShort(tier.tier_status), ...stateLabelsFor(row)]
-            .filter((b): b is string => Boolean(b)),
+          // quiet and the chips that appear all mean something. The two honors
+          // show wherever the tier does; board standing is the Tier 3 chip.
+          badges:      [
+            tierBadgeShort(tier.tier_status),
+            row.is_hof ? 'Hall of Fame' : null,
+            row.is_bap ? 'Big Add Posse' : null,
+            ...stateLabelsFor(row),
+          ].filter((b): b is string => Boolean(b)),
         };
       });
 
@@ -1861,17 +1869,27 @@ export const adminMemberService = {
       before: alreadyMarked ? dateOrDash(row.deceased_at) : 'No',
       after:  reverting ? 'No' : 'Yes',
     }];
+    const tier = getTierStatus(row.id);
+    const leavesBoard = !reverting && tier.tier_status === 'tier3';
+    if (leavesBoard) {
+      changes.push({
+        label:  'Membership tier',
+        before: TIER_LABEL[tier.tier_status],
+        after:  TIER_LABEL[tierAfterBoardStanding({ ...tier, is_admin: row.is_admin })],
+      });
+    }
 
     const summary = reverting
       ? 'The marking is removed and a linked historical record follows. Event registrations '
         + 'withdrawn by the marking are not reinstated, so a member returning to an event registers again. '
+        + 'Board standing the marking ended is not restored; an administrator sets it again. '
         + `${deceasedGraceNote()}`
-      : "The member's honours, uploaded media, competition results and club history all stay exactly as "
+      : "The member's honors, uploaded media, competition results and club history all stay exactly as "
         + 'they are. A linked historical record is marked to match, the member is withdrawn from events '
         + 'that have not happened yet, sign-in stops, and the platform sends them nothing. Their contact '
         + `details are cleared after ${deceasedGraceDays()} days. Any recurring donation is cancelled, `
         + 'and removing the marking does not restart it. The member no longer appears on club rosters '
-        + 'or in member search.';
+        + `or in member search.${leavesBoard ? ' Their board standing ends.' : ''}`;
 
     return confirmEnvelope(
       reverting ? 'Confirm: Remove the Deceased Marking' : 'Confirm: Mark the Member Deceased',
@@ -2071,9 +2089,12 @@ export const adminMemberService = {
     input: DecisionInput,
   ): PageViewModel<AdminMemberConfirmContent> {
     const row = readMember(memberId);
-    const { decision: d, effect } = memberDisciplineService.previewDecision(
+    const { decision: d, effect, repeat } = memberDisciplineService.previewDecision(
       actorId, row.id, cleanDecisionInput(input),
     );
+    // Entering an expulsion again is how a deletion storage refused is finished,
+    // so it still confirms; any other repeat would change nothing.
+    const alreadyOnFile = repeat && d.outcome !== 'expelled';
     return confirmEnvelope("Confirm: Record the Board's Decision", {
       memberId:    row.id,
       displayName: row.display_name,
@@ -2088,8 +2109,10 @@ export const adminMemberService = {
         { label: 'Reasons given in the notice', before: '—', after: d.noticeReasons },
         { label: "The member's response", before: '—', after: d.memberResponse ?? 'None received' },
       ],
-      hasChanges:      true,
-      noChangeMessage: null,
+      hasChanges:      !alreadyOnFile,
+      noChangeMessage: alreadyOnFile
+        ? 'This decision is already on file. Nothing would change, and no further email would be sent.'
+        : null,
       ...(d.outcome === 'expelled' ? {
         caution: 'This cannot be undone. The account and its media are deleted, and the email address '
           + 'can never register again.',
@@ -2117,6 +2140,7 @@ export const adminMemberService = {
     const result = await memberDisciplineService.recordDecision(actorId, memberId, cleanDecisionInput(input));
     switch (result.status) {
       case 'recorded':                return 'discipline_recorded';
+      case 'already_recorded':        return 'discipline_already_recorded';
       case 'expelled':                return 'member_expelled';
       case 'expelled_storage_failed': return 'member_expelled_storage_failed';
     }

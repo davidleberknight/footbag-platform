@@ -28,17 +28,20 @@
             {{/if}}
           </div>
 
-          <p>{{this.body}}</p>
+          <p class="queue-question-body">{{this.body}}</p>
 
           <form method="POST" action="{{this.answerAction}}" class="form-block">
             {{#if this.asksBirthDate}}
               <fieldset class="form-fieldset">
                 <legend>Your date of birth</legend>
                 <div class="form-field">
-                  <label>
-                    <input type="radio" name="dateAnswer" value="confirm" {{#if this.confirmChecked}}checked{{/if}} />
-                    The date on my account is correct
-                  </label>
+                  {{#if this.birthDateOnFile}}
+                    <input type="hidden" name="shownBirthDate" value="{{this.shownBirthDate}}" />
+                    <label>
+                      <input type="radio" name="dateAnswer" value="confirm" {{#if this.confirmChecked}}checked{{/if}} />
+                      The date on my account, {{this.birthDateOnFile}}, is correct
+                    </label>
+                  {{/if}}
                   <label>
                     <input type="radio" name="dateAnswer" value="correct" {{#if this.correctChecked}}checked{{/if}} />
                     My date of birth is
@@ -67,7 +70,9 @@
                            value="{{this.year}}" />
                   </div>
                 </div>
-                <small class="form-hint">Only fill these in if you chose the second option.</small>
+                {{#if this.birthDateOnFile}}
+                  <small class="form-hint">Only fill these in if you chose the second option.</small>
+                {{/if}}
               </fieldset>
             {{/if}}
 

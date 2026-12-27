@@ -22,7 +22,7 @@ Columns: club_key, mirror_member_id, role, signal_type, is_present,
 Signal taxonomy (matches the schema CHECK constraint):
 
   Structural (gate-bearing in the schema's intent):
-    - listed_contact   leader's mirror_member_id == club's contact_member_id
+    - listed_contact   leader's mirror_member_id is one of the club's contacts
     - affiliation      leader appears in the affiliations CSV for this club
     - hosting          club has hosted at least one event (club-level scope)
     - roster           club has >= 5 linkable members
@@ -54,6 +54,10 @@ from collections import Counter
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+sys.path.insert(0, str(REPO_ROOT / "legacy_data" / "scripts"))
+from club_curation import club_contact_ids  # noqa: E402
+
 DEFAULT_OUT_DIR = REPO_ROOT / "legacy_data" / "clubs" / "out"
 
 DEFAULT_LEADERS_CSV       = DEFAULT_OUT_DIR / "club_bootstrap_leaders.csv"
@@ -88,8 +92,7 @@ SOURCE_LABEL = "pipeline_04a"
 # person counts as "recently active" iff any anchor year reaches this floor.
 ANCHOR_YEAR = 2020
 
-# Roster floor: matches the 5-member co-leader depth gate at
-# clubs/scripts/04_build_club_bootstrap_leaders.py:156.
+# Roster floor: the size at which an old roster counts as a real one.
 ROSTER_THRESHOLD = 5
 
 OUTPUT_COLUMNS = [
@@ -250,7 +253,7 @@ def load_member_tiers(path: Path | None) -> tuple[dict[str, dict[str, bool]], bo
 def compute_listed_contact(leader: dict, club: dict) -> tuple[int, dict]:
     club_contact = norm_text(club.get("contact_member_id", ""))
     leader_mid = norm_text(leader.get("mirror_member_id", ""))
-    matched = bool(club_contact) and bool(leader_mid) and club_contact == leader_mid
+    matched = leader_mid in club_contact_ids(club)
     return (
         int(matched),
         {

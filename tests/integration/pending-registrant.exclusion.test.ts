@@ -246,7 +246,7 @@ describe('admin surfaces never find or name a prospective member', () => {
     insertClubLeader(db, { club_id: otherClub, member_id: PENDING.id });
     expect((dbMod.clubLeaders.listLeadersWithNames.all(leaderClub) as unknown[]).length).toBe(1);
     expect((dbMod.clubLeaders.listLeadersWithNames.all(otherClub) as unknown[]).length).toBe(0);
-    const hof = (dbMod.memberTier.listCurrentHofHolders.all() as { id: string }[]).map((r) => r.id);
+    const hof = (dbMod.memberTier.listCurrentHofHolders.all('honor.hof_tier2_grant', 'honor.hof_grant_removed') as { id: string }[]).map((r) => r.id);
     expect(hof).toContain(MEMBER.id);
     expect(hof).not.toContain(PENDING.id);
   });

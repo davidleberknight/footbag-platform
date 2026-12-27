@@ -32,6 +32,10 @@ beforeAll(async () => {
     t('spin', 'spin', '1', 'body'),
     t('double_spin', 'double_spin', '2', 'body'),
     t('triple_spin', 'spin', '3'),
+    // Orbit ladder: one rung gives no ADD, and the third has no active row.
+    t('orbit', 'orbit', '2', 'dex'),
+    t('double_orbit', 'orbit', '3'),
+    { ...t('triple_orbit', 'orbit', '4'), is_active: 0 as const, review_status: 'pending' },
     // Swing-element pair.
     t('pendulum', 'pendulum', '2'),
     t('rake', 'rake', '2'),
@@ -45,6 +49,8 @@ beforeAll(async () => {
     t('flying_clipper', 'clipper', '2'),
     t('mirage', 'mirage', '2', 'dex'),
   ]) insertFreestyleTrick(db, r);
+  // The factory fills in an ADD it is not given, so the empty one is set here.
+  db.prepare("UPDATE freestyle_tricks SET adds = NULL WHERE slug = 'double_orbit'").run();
   db.close();
   createApp = await importApp();
 });
@@ -73,6 +79,20 @@ describe('Quantity ladder (cross-family, not a family)', () => {
     // double_spin links the other two rungs (cross-family), not re-homed.
     expect(html).toContain('/freestyle/tricks/spin');
     expect(html).toContain('/freestyle/tricks/triple_spin');
+  });
+
+  // The ladder counts repetitions, so a rung keeps its place; it is named plainly.
+  // Defect caught: a public page announces which tricks the dictionary has not
+  // filled in, or a rung that gives no ADD prints the bare word "ADD".
+  it('names a rung with no page plainly, and prints an ADD only where there is a number', async () => {
+    const html = await page('orbit');
+    const ladder = html.slice(html.indexOf('trick-quantity-ladder'), html.indexOf('</ol>', html.indexOf('trick-quantity-ladder')));
+    expect(ladder).toMatch(/double orbit/i);
+    expect(ladder).toMatch(/triple orbit/i);
+    expect(html).not.toMatch(/not yet in the dictionary/i);
+    expect(ladder).not.toContain('href="/freestyle/tricks/triple_orbit"');
+    expect(ladder).toContain('<span class="ladder-step-add">2 ADD</span>');
+    expect(ladder.match(/class="ladder-step-add"/g)).toHaveLength(1);
   });
 });
 

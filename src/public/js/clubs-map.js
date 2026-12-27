@@ -32,7 +32,7 @@
 
         path.classList.add('has-clubs');
         // memberBin is a small integer 0-6 driven by the per-country
-        // count of club members, imported and joined here alike.
+        // count of members who joined a club here.
         // CSS classes clubs-map-tier-1..tier-6 carry the sequential
         // green palette. tier-0 falls through to the default has-clubs
         // styling (lit but at the lightest fill).
@@ -42,10 +42,10 @@
 
         path.addEventListener('mouseenter', function (e) {
           var members = typeof entry.memberCount === 'number' ? entry.memberCount : 0;
-          var parts = [
-            entry.total + (entry.total === 1 ? ' club' : ' clubs'),
-            members + (members === 1 ? ' member' : ' members'),
-          ];
+          var parts = [entry.total + (entry.total === 1 ? ' club' : ' clubs')];
+          if (members > 0) {
+            parts.push(members + (members === 1 ? ' registered member' : ' registered members'));
+          }
           tooltip.textContent = entry.name + ' — ' + parts.join(' · ');
           tooltip.style.display = 'block';
           positionTooltip(e);

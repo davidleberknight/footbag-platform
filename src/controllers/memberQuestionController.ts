@@ -12,6 +12,7 @@ const answerForm = z.object({
   birthMonth: formText('Month of birth'),
   birthYear: formText('Year of birth'),
   dateAnswer: formText('Your answer about the date'),
+  shownBirthDate: formText('The date of birth shown'),
   note: formText('Your note'),
 });
 
@@ -60,6 +61,7 @@ export const memberQuestionController = {
             submitted: {
               messageId,
               dateAnswer: s.dateAnswer ?? '',
+              shownBirthDate: s.shownBirthDate ?? '',
               birth: { day: s.birthDay ?? '', month: s.birthMonth ?? '', year: s.birthYear ?? '' },
               note: s.note ?? '',
             },
@@ -71,7 +73,7 @@ export const memberQuestionController = {
       return;
     }
     const birth = { day: parsed.data.birthDay, month: parsed.data.birthMonth, year: parsed.data.birthYear };
-    const { dateAnswer, note } = parsed.data;
+    const { dateAnswer, shownBirthDate, note } = parsed.data;
     try {
       memberMessageService.answerQuestion({
         messageId,
@@ -80,6 +82,7 @@ export const memberQuestionController = {
         // The service decides what the answer means, including refusing a
         // submission that chose nothing; this is shape coercion only.
         dateAnswer,
+        shownBirthDate,
         birth,
         note,
       });
@@ -93,7 +96,7 @@ export const memberQuestionController = {
           'members/questions',
           memberMessageService.getQuestionsPage(memberKey, {
             error: err.message,
-            submitted: { messageId, dateAnswer, birth, note },
+            submitted: { messageId, dateAnswer, shownBirthDate, birth, note },
           }),
         );
         return;

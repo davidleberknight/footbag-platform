@@ -107,18 +107,19 @@ GATED=(
   'Bash(docker compose pull*)'
 )
 
-# A permission rule as an anchored ERE, with Claude Code's matching: `*` is any text,
-# and a trailing `:*` is the prefix alone or followed by a space and anything.
-rule_re() {
-  local body="${1#Bash(}" tail='' core
+# Whether a permission rule matches a command, as Claude Code matches it: `*` is any
+# text, and a trailing `:*` is the prefix alone or followed by a space and anything.
+# Bash's own pattern test, because this runs for every rule on every command and a
+# process each would cost seconds. $body stays unquoted so its `*` is a wildcard.
+rule_match() {
+  local body="${1#Bash(}"
   body="${body%)}"
   if [ "${body%':*'}" != "$body" ]; then
-    core="${body%':*'}"; tail='([[:space:]].*)?'
+    body="${body%':*'}"
+    [[ "$2" == $body || "$2" == $body[[:space:]]* ]]
   else
-    core="$body"
+    [[ "$2" == $body ]]
   fi
-  core="$(printf '%s' "$core" | sed -e 's#[]\\.^$+?(){}|/[]#\\&#g' -e 's/\*/.*/g')"
-  printf '^%s%s$' "$core" "$tail"
 }
 
 # Split at the shell separators Claude Code splits at (; & | and newlines), outside
@@ -154,7 +155,7 @@ for seg in "${SEGMENTS[@]}"; do
   parts=$((parts + 1))
   if [ -z "$hit" ]; then
     for rule in "${GATED[@]}"; do
-      if printf '%s' "$seg" | grep -Eq "$(rule_re "$rule")"; then hit="$rule"; hit_seg="$seg"; break; fi
+      if rule_match "$rule" "$seg"; then hit="$rule"; hit_seg="$seg"; break; fi
     done
   fi
 done

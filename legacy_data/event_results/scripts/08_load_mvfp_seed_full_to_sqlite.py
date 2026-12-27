@@ -276,6 +276,18 @@ def fabricated_event_dates(seed_events: list[dict[str, str]],
     return bad
 
 
+def unconverted_event_slugs(seed_events: list[dict[str, str]]) -> list[str]:
+    """Events whose slug is empty or not in the form the one folding rule gives.
+    The slug becomes the event's permanent address and hashtag, so one with a
+    letter left unconverted cannot be corrected once it is public."""
+    return sorted(
+        f"  {(row.get('event_key') or '').strip()}: {slug!r}"
+        for row in seed_events
+        for slug in [(row.get("event_slug") or "").strip()]
+        if not slug or slug != fold_token(slug)
+    )
+
+
 def base_event_hashtag(row: dict[str, str]) -> str:
     """#event_{year}_{slug}, the slug taken from the seed with any leading or
     trailing year removed, since many slugs were generated from event names that
@@ -641,6 +653,16 @@ def main() -> None:
             "Nothing was changed. Add each to that file (a game, a custom game name, or "
             "the reason it stays unmapped), then rerun run_pipeline.sh:\n"
             + "\n".join(f"  {n!r}" for n in new_net_names)
+        )
+
+    bad_slugs = unconverted_event_slugs(seed_events)
+    if bad_slugs:
+        raise SystemExit(
+            f"08 aborted: {len(bad_slugs)} event(s) have no event_slug, or one that is not "
+            "lowercase a to z letters, digits and single underscores. It becomes the event's "
+            "permanent web address and hashtag. Nothing was changed. Correct each by hand in "
+            "event_results/canonical_input/events.csv, then rebuild with "
+            "./run_pipeline.sh csv_only:\n" + "\n".join(bad_slugs)
         )
 
     listed_twice = people_listed_twice_in_one_result(seed_participants)

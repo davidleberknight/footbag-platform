@@ -335,7 +335,6 @@ adminRouter.get('/freestyle/glossary/new',             adminFreestyleController.
 adminRouter.post('/freestyle/glossary',                adminFreestyleController.createGlossaryTerm);
 adminRouter.get('/freestyle/glossary/:slug/edit',      adminFreestyleController.editGlossaryTerm);
 adminRouter.post('/freestyle/glossary/:slug/edit',     adminFreestyleController.updateGlossaryTerm);
-adminRouter.get('/freestyle/glossary/:slug/remove',    adminFreestyleController.removeGlossaryTermConfirm);
 adminRouter.post('/freestyle/glossary/:slug/remove',   adminFreestyleController.removeGlossaryTerm);
 adminRouter.get('/freestyle/records',              adminFreestyleController.recordsIndex);
 adminRouter.get('/freestyle/records/new',          adminFreestyleController.recordNew);
@@ -347,7 +346,6 @@ adminRouter.get('/freestyle/consecutive-records/new',         adminFreestyleCont
 adminRouter.post('/freestyle/consecutive-records',            adminFreestyleController.consecutiveCreate);
 adminRouter.get('/freestyle/consecutive-records/:id/edit',    adminFreestyleController.consecutiveEdit);
 adminRouter.post('/freestyle/consecutive-records/:id/edit',   adminFreestyleController.consecutiveUpdate);
-adminRouter.get('/freestyle/consecutive-records/:id/delete',  adminFreestyleController.consecutiveDeleteConfirm);
 adminRouter.post('/freestyle/consecutive-records/:id/delete', adminFreestyleController.consecutiveDelete);
 // The news desk: every item listed; News items written and edited; any item
 // hidden, restored or deleted. The literal /news/new precedes /news/:newsId.

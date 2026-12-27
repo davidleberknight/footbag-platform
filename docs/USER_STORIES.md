@@ -292,7 +292,7 @@ The website will provide organizational structure through explicit linking for u
 
 Hashtags: Hashtags are short labels that follow the defined hashtag pattern: (with a leading “#”) that apply consistently across events, clubs, tutorials, news items, and media. Hashtag matching is case-insensitive (for example, Footbag and footbag are the same), and all hashtag-based views behave the same. Common patterns include event hashtags, club hashtags, skill or discipline hashtags, and tutorial. When a member uses a hashtag anywhere, it automatically contributes to the shared hashtag index.
 
-*Standardized hashtags* create unambiguous, collision-free categories for media content. Event hashtags follow the pattern `#event_{year}_{event_slug}` (example: #event_2025_beaver_open). A World Footbag Championships takes the short form `#event_{year}_worlds_{host_country}`, the country folded by the one rule (example: #event_2026_worlds_japan). In a year with more than one Worlds in the same country, the host city replaces the country (#event_1982_worlds_portland); where two share a city too, the sanctioning body follows it (#event_1983_worlds_boulder_wfa). An online Worlds uses `online` for the place (#event_2021_worlds_online). Club hashtags follow the pattern `#club_{country}_{city}`, the country in its short form where it has one (example: #club_usa_san_francisco); the part after the country may instead be the club's own name as players use it. Where several clubs share a city, the one named only for the city takes this form and each other adds its distinctive name (#club_bulgaria_sofia_urban_komba); where two states hold a city of one name, the state goes before it; and a club with no city uses its name. Two clubs are never told apart by a number alone. These patterns enforce globally unique identifiers. The system validates standardized hashtags during event and club creation, scanning existing entities to prevent duplicates. Once created, the standardized hashtag becomes the canonical identifier for that event or club. Members uploading photos or videos can apply this hashtag to content, and the system automatically links that media to the corresponding event or club gallery. This explicit linking solves the discovery problem: organizers create an event (or club) and its standardized hashtag, members apply it to their uploads, and galleries populate automatically. The connection is direct, predictable, and immediate. Once created, a standardized hashtag is reserved permanently and cannot be reused.
+*Standardized hashtags* create unambiguous, collision-free categories for media content. Event hashtags follow the pattern `#event_{year}_{event_slug}` (example: #event_2025_beaver_open). A World Footbag Championships takes the short form `#event_{year}_worlds_{host_country}`, the country folded by the one rule (example: #event_2026_worlds_japan). In a year with more than one Worlds in the same country, the host city replaces the country (#event_1982_worlds_portland); where two share a city too, the sanctioning body follows it (#event_1983_worlds_boulder_wfa). An online Worlds uses `online` for the place (#event_2021_worlds_online). Club hashtags follow the pattern `#club_{country}_{city}_{own_name}`, the country in its short form where it has one (example: #club_usa_portland_flop). The own name is what the club's name says beyond its place and words every club shares, such as footbag, club or association, and is added whether or not another club shares the city; a club named only for its city has none (#club_usa_dallas). A club in a suburb goes under the city it calls itself by. Where the hashtag is taken by a club in another state's city of the same name, the state goes before the city; and a club with no city uses its name. Two clubs are never told apart by a number alone. These patterns enforce globally unique identifiers. The system validates standardized hashtags during event and club creation, scanning existing entities to prevent duplicates. Once created, the standardized hashtag becomes the canonical identifier for that event or club. Members uploading photos or videos can apply this hashtag to content, and the system automatically links that media to the corresponding event or club gallery. This explicit linking solves the discovery problem: organizers create an event (or club) and its standardized hashtag, members apply it to their uploads, and galleries populate automatically. The connection is direct, predictable, and immediate. Once created, a standardized hashtag is reserved permanently and cannot be reused.
 
 Standardized hashtags are stored and shown in lowercase; matching is case-insensitive for usability (#Event_2025_Portland and #event_2025_portland both match). A member's free-text hashtag is shown as typed. Teaching moments appear on the upload page when the member has no uploaded content, showing recent events, the member's club if applicable, and popular community hashtags to facilitate discovery. When creating an event or club, the UI pre-fills the hashtag field with a suggested value generated from name and location. Users can edit the suggested hashtag before saving. The system validates: format matches pattern, uniqueness via case-insensitive scan, length max 100 characters. Validation happens on save. If hashtag collides, user receives clear error with suggestion to append differentiator.
 
@@ -310,7 +310,7 @@ The distinction between standardized and freeform hashtags is semantic, not tech
 - A hashtag or slug holding a letter or digit with no a to z form (in Han, Cyrillic or Arabic script, for example) is refused, never shortened. A display name may still be written in any script.
 - Every field that takes a hashtag or a profile URL shows the finished value, prefix and year included, once the person presses Enter or leaves the field, or the reason the rule refuses it, before anything is saved. A value a person typed that the rule changes is shown to them before anything permanent is saved, and a hashtag they typed is named in the saved message when the rule changed it. One explanation of the rule sits, closed, under every field that takes a hashtag or a profile URL.
 - A hashtag is at most 100 characters including its prefix, and an item or a gallery's hashtag set carries at most 30. A profile URL is 2 to 70 characters, and a club slug at least 2.
-- Every standard hashtag is its prefix plus a slug by this rule: `#event_{year}_{event_slug}`, `#club_{country}_{city_or_name}`, `#by_{member_slug}`, `#player_{person_slug}`. A member's slug is also their profile URL, a club's slug the address of its page, and a gallery's address is made from its name the same way.
+- Every standard hashtag is its prefix plus a slug by this rule: `#event_{year}_{event_slug}`, `#club_{country}_{city}_{own_name}`, `#by_{member_slug}`, `#player_{person_slug}`. A member's slug is also their profile URL, a club's slug the address of its page, and a gallery's address is made from its name the same way.
 
 Rules that belong to one kind of slug stay in its story: a profile URL contains the family name and no reserved role word, every slug is unique, and an event key never changes once made.
 
@@ -348,7 +348,7 @@ Videos (External Links): Members submit video links rather than uploading video 
 
 Both photos and video links support:
 
-- Hashtagging for discovery using standardized patterns: events use `#event_{year}_{event_slug}` clubs use `#club_{country}_{city_or_name}`. This standardized hashtag uniqueness is enforced via database UNIQUE constraints.
+- Hashtagging for discovery using standardized patterns: events use `#event_{year}_{event_slug}` clubs use `#club_{country}_{city}_{own_name}`. This standardized hashtag uniqueness is enforced via database UNIQUE constraints.
 - Captions (plain text, max 500 characters after Unicode normalization; HTML tags stripped, special characters encoded, control characters removed).
 - Personal galleries with optional naming.
 - Event galleries via hashtag matching with automatic linking.
@@ -472,7 +472,8 @@ Story: As a visitor, I want to browse the clubs directory by country, then by st
 
 Success Criteria:
 
-- The system provides a clubs landing view with geographic drill-down navigation from country to a country page, which groups clubs by state or province wherever those are recorded, with club names, city labels, and member counts. City is a label on the club card, not a navigation level.
+- The system provides a clubs landing view with geographic drill-down navigation from country to a country page, which groups clubs by state or province wherever those are recorded, with club names, city labels, and member counts. A member count covers only members who have joined the club on this site, never names imported from the old site, and a club with none shows no number. City is a label on the club card, not a navigation level.
+- A club carried over from the old site that no member has yet joined says so, on its page and in the country listing, until its first member joins.
 - Only members can view club member rosters and contact details.
 
 ### V_Browse_Upcoming_Events
@@ -604,7 +605,7 @@ Success Criteria:
 
 Access: Any visitor can view freestyle trick reference videos. No authentication required.
 
-Story: As a visitor browsing a freestyle trick page, I see a gallery of reference videos for that trick, both curator-published and member-uploaded, with an editable hashtag filter (shown only when the set is large enough to be worth filtering) so that I can narrow to what I want, for example curator clips only, and watch demonstrations, tutorials, and competition record clips relevant to the trick.
+Story: As a visitor browsing a freestyle trick page, I can open a gallery of reference videos for that trick, both curator-published and member-uploaded, with an editable hashtag filter so that I can narrow to what I want, for example curator clips only, and watch demonstrations, tutorials, and competition record clips relevant to the trick.
 
 Success Criteria:
 
@@ -614,7 +615,7 @@ Success Criteria:
 - The trick's gallery link opens its full video gallery at `/media/browse?context=<slug>`, with the trick slug as its starting hashtag, which the visitor can remove to broaden the set; member-uploaded videos carrying the trick's hashtag appear there by default alongside curator-published clips, and all narrowing happens in that gallery.
 - A trick alias tag is stored under the canonical trick slug on every save path, so one trick never has two galleries.
 - Navigation from a trick hashtag and from the Detail link are distinct and unambiguous. On a trick page, a trick's media hashtag (`#ripwalk`, the same token as the slug `ripwalk` and the `/freestyle/tricks/ripwalk` segment, differing only by the leading `#`) opens that trick's media gallery at `/media/browse?context=<slug>` when the trick has media, and renders as a plain non-clickable token otherwise; it does not open the trick detail page. The plain-English trick name links to the trick detail page at `/freestyle/tricks/{slug}`, and a separate "Detail" link beside it resolves to the same page; a "Media" link beside it opens the same gallery as the hashtag, appearing only when the trick has media. The gallery path and the detail path never have to be guessed from one control, and media presence is signalled twice rather than once.
-- Only a trick has a hashtag, `#{slug}`. A set, an operator or modifier, and a trick family have no hashtag of their own, and their pages show none; each one's page links to a curated gallery where one exists. Because a modifier or operator is not a trick, `/freestyle/tricks/{slug}` redirects it to its modifier detail page at `/freestyle/modifier/{slug}`, and trick search lists tricks and sets, not operators.
+- Only a trick has a hashtag, `#{slug}`. A set, an operator or modifier, and a trick family have no hashtag of their own, and their pages show none; each one's page links to a curated gallery where one exists. Because a modifier or operator is not a trick, `/freestyle/tricks/{slug}` redirects it to its modifier detail page at `/freestyle/modifier/{slug}`, and trick search lists tricks and family pages, not sets or operators.
 - On the trick dictionary at `/freestyle/tricks`, the family filter and the by-family, by-ADD, by-set, and by-modifier views open the filtered dictionary, and the search box opens search results. Each hashtag, filter, Detail control, and Media control is a real link the visitor can follow directly or deep-link to.
 
 ### V_Browse_Hashtags
@@ -707,13 +708,13 @@ The freestyle encyclopedia is the public, read-only projection of the curated fr
 
 Access: Any visitor can browse the trick dictionary without logging in.
 
-Story: As a visitor, I can browse the canonical trick dictionary through multiple structural views so that I can explore the vocabulary along the axis that suits me: difficulty, family, set, movement, or components.
+Story: As a visitor, I can browse the canonical trick dictionary through multiple structural views so that I can explore the vocabulary along the axis that suits me: difficulty, family, set, or modifier.
 
 Success Criteria:
 
 - The dictionary index at `/freestyle/tricks` lists every active canonical trick. Every browse view renders the same shared trick row, so a trick reads identically whichever axis the visitor arrived by. The row carries what a visitor needs to recognise a trick and act on it: its plain-English name, its difficulty value, its hashtag, a Detail control, and a Media control. Movement notation sits beside that identity as reference material and never displaces it. Statements about our own authoring progress, such as notation not yet written or a decomposition under review, do not appear on a browse row.
 - Browse views are selected with a `?view=` query parameter, so every view is a shareable deep link that works without JavaScript. Supported views: by ADD (the default), family, set, and modifier. An unrecognized view value renders the default view rather than erroring.
-- Canonical browse excludes tracked external vocabulary that has not been adjudicated into the canon (see V_View_Emerging_Vocabulary). A canonical trick whose authoring is incomplete stays visible with an incomplete marker rather than being hidden.
+- Canonical browse excludes tracked external vocabulary that has not been adjudicated into the canon (see V_View_Emerging_Vocabulary). A canonical trick whose authoring is incomplete stays visible rather than being hidden.
 - Each view groups tricks by data derived from the canonical corpus itself (stored notation, family, modifier links); views are projections of one corpus, never separately maintained lists.
 
 ### V_View_Trick_Detail
@@ -730,10 +731,10 @@ Success Criteria:
 - The page opens by orienting the reader: what the trick is, in plain words a beginner can read, before any notation or taxonomy. It then presents the trick's identity (canonical name, hashtag, ADD), its notation, its ADD derivation (the scoring-component breakdown), and its structural facts (family base, modifiers, and dex count). That structural material is always present and never gated; its placement is below the plain-words opening, not above it.
 - A trick whose definition has one open question shows a notice first under the hero, headed "Definition under review", with one line naming the open aspect: ADD accounting, canonical identity, positional interpretation, or exact notation. Every settled fact on the page renders unchanged, and no browse row carries the notice.
 - Known aliases in community use are listed on the page. Search resolves every alias; display surfaces the helpful ones.
-- Relationship blocks have strict ownership: the same-family progression and the related tricks (conceptual and structural neighbours together) are two sections that do not duplicate one another, and each entry links to a canonical trick page that renders (never an alias URL, never a dead link).
+- Relationship blocks have strict ownership: the trick page lists the related tricks (conceptual and structural neighbours together) and links to the family page for the same-family progression rather than repeating it, and each related trick links to a canonical trick page that renders (never an alias URL, never a dead link).
 - Freestyle world records set on the trick render on the page.
 - Technique Notes, the trick's curated coaching (cues, common mistakes and drills, written in the site's own voice), are the page's single teaching surface and render in their own section.
-- The Media section and the browser-tab title follow V_View_Trick_Reference_Videos.
+- The media line and the browser-tab title follow V_View_Trick_Reference_Videos.
 
 ### V_Search_Tricks
 
@@ -776,8 +777,8 @@ Success Criteria:
 - `/freestyle/concepts` (Freestyle Concepts) is the short conceptual reference: it explains the movement vocabulary (tricks, sets and modifiers, surfaces, dexterities, timing, notation and ADD, runs) as pedagogy layered over the canonical data, linking to the page that holds each topic's detail; it never contradicts or redefines canonical facts.
 - "Reading the Dictionary" (the trick-row contract, the browse views, and the kinds of object the platform keeps separate) lives on `/freestyle/tricks` as a collapsed disclosure above the browse controls, not on the Concepts page.
 - Deep links into Freestyle Concepts (term and section anchors) land on content the reader can see; a link into a collapsed region opens it.
-- `/freestyle/operators` presents the operator and modifier reference derived from the canonical operator registry, the single authority for operator difficulty contribution and structure.
-- `/freestyle/modifier/{slug}` renders a modifier's detail page: a visitor can open it to read its definition, scoring and structural role, related examples, and any clearly labeled stub state when fuller teaching content is not yet available.
+- `/freestyle/operators` presents the operator and modifier reference: what each operator is, from the operator registry, and each ADD value, from the modifier registry.
+- `/freestyle/modifier/{slug}` renders a modifier's detail page: a visitor can open it to read its definition, scoring and structural role, and related examples.
 - `/freestyle/notation-article` presents Ben Job's notation in the site's standard page format and credits his original message once, at the end.
 - `/freestyle/add-analysis` walks worked examples of difficulty scoring against the live dictionary. Every trick reference links to an active canonical page, resolves through an alias to the canonical page when the referenced name is superseded, or renders as plain text; it never links to a page that would 404.
 - `/freestyle/combo-analysis` (Combos and Strings) defines terms for strings, runs and run quality and presents illustrative combos with their ADD totals, clearly distinguishing them from recorded runs; `/freestyle/by-the-numbers` presents corpus statistics computed from the live dictionary, so counts reflect the loaded data rather than hand-maintained numbers.
@@ -805,7 +806,7 @@ Success Criteria:
 
 - `/freestyle` is the landing page: it previews and links into the encyclopedia's surfaces (dictionary, search, records, learning, media, reference) without embedding any of them wholesale, and links the freestyle rules.
 - `/freestyle/start` is the novice entry page targeted by the landing page's "Start here" call to action, and ends with six short lessons, in order, as its next steps.
-- `/freestyle/families/{slug}` renders a family detail page for each official family. A lineage below the family-page threshold has no page (404), and no other surface links to it.
+- `/freestyle/families/{slug}` renders a family detail page for each official family. A family in the minor-lineage tier has no page (404), and no other surface links to it.
 - Family pages own same-family progression: ladders and next-step guidance within a family live on the family page, and trick pages link into them rather than duplicating them.
 - `/freestyle/history`, `/freestyle/competition`, and `/freestyle/partnerships` present editorial orientation content. `/freestyle/competition` is the one home for the competition formats, each named as the IFPA rules name it; the retired `/freestyle/about` answers with a permanent redirect to its formats section.
 
@@ -834,9 +835,9 @@ Story: As a visitor, I can browse the freestyle media hub so that I find the cur
 Success Criteria:
 
 - `/freestyle/media` presents the curated freestyle collections as a structured set of sections and folders, each folder linking to its named gallery.
-- A planned folder whose gallery does not exist yet stays visible as an unavailable entry, so the published structure does not silently shrink.
+- A folder whose gallery does not exist yet or holds nothing is left off until it has something to watch.
 - `/media/freestyle-tutorials` permanently redirects to `/freestyle/media` (the former tutorials index folded into the hub).
-- Per-trick media semantics (bare-slug hashtag galleries, the Media section on trick pages) are owned by V_View_Trick_Reference_Videos; this hub is the collection-level entrance.
+- Per-trick media semantics (bare-slug hashtag galleries, the media line on trick pages) are owned by V_View_Trick_Reference_Videos; this hub is the collection-level entrance.
 
 # 3. Member Stories
 
@@ -1239,7 +1240,7 @@ Success Criteria:
 - A member can hold at most 3 open requests at a time, counted across every request the member raised themselves, whichever queue answers it, and freed as each one is answered. Work the platform raised about a member never counts toward it: those items are not theirs to clear, so counting them would let a run of system-raised tasks silence someone who has asked for nothing. A 4th submission returns HTTP 429 with a clear error message that points to the member's open requests. The one submission the cap does not refuse is a second identity-link request from a member who already has one open, because it replaces the payload on that row rather than opening another; refusing it would strand a member at the cap who came back to correct the very request an administrator most needs to understand.
 - Anonymous visitors do not see this form. The visitor-facing contact path remains the `admin@footbag.org` address surfaced on `/legal`.
 - The form is not exposed on any other member's profile: slug mismatch returns 404 (anti-enumeration), matching the owner-only-slug pattern used elsewhere.
-- HTML, unicode, and other adversarial input in the message body is stored verbatim in the purgeable `work_queue_items.detail_text` operational copy and escaped when rendered on the admin queue view. The templated resolution email does not echo the member's message back.
+- HTML, unicode, and other adversarial input in the message body is cleaned like every other member request, held in the purgeable `work_queue_items.detail_text` operational copy, and escaped when rendered on the admin queue view. The templated resolution email does not echo the member's message back.
 
 ### M_Report_Website_Problem
 
@@ -1369,14 +1370,15 @@ Success Criteria:
 
 - Club page displays: club name, description, city, country, external URL (if provided), standardized hashtag, and its cover photo when it has one. To authenticated members it also shows each co-leader's contact email (and that co-leader's WhatsApp where they opted in).
 - The club page shows the kicking days, time and place when given, as the Times rule says; the UTC time shown is that of the next session.
+- A club carried over from the old site that no member has yet joined says so, on its page and in the country listing, until its first member joins.
 - Member roster shows all members where clubId matches the club.
-- The roster also lists unconfirmed affiliations imported from the legacy site in the same member-visible list; each carries a per-entry "unconfirmed" label and is never presented as current membership.
+- The roster also lists unconfirmed affiliations imported from the legacy site in the same member-visible list; each carries a per-entry "unconfirmed" label and is never presented as current membership. This holds for every imported name, contacts and leaders included, until that person holds a membership of the club on this site.
 - Roster displays: member display name, membership tier badge, current Active Player badge where applicable, city, country, and gender when the member has opted in to gender visibility.
 - Email addresses shown only if member has opted in to email visibility.
 - Roster sorted alphabetically by display name.
 - Club detail page includes a link to the club media gallery (for example, "View Club Gallery") when at least one media item exists, without showing image or video counts in the link text.
 - Co-leaders array displayed on club detail page showing all current co-leaders.
-- For a club with no bootstrap leader rows (outside the pre-populated cohort), the page also surfaces its mirror-inferred historical leader / co-leader / contact affiliations as provisional leaders: names only, labeled as imported from historical records, never with contact information, deduplicated against any bootstrap entry, and dropped once a real member claims leadership.
+- Only a member who co-leads the club on this site is shown or counted as its leader. Nobody from the old records is, whatever role those records give them.
 
 ### M_Report_Inactive_Club
 
@@ -2045,7 +2047,7 @@ Story: As a group member, I can leave a group so that I am removed from its rost
 Success Criteria:
 
 - Leaving sets the member's `group_member_affiliations.is_current=0` and stamps `term_end` with the leave date for the member-group pair. The row is retained with its `office`, `seat_basis`, `seat_reference`, and `term_start` intact, so the group's past composition stays recoverable.
-- Leaving a `type='board'` group is not a member's own action, because the roster reflects standing rather than conferring it. A director leaves the board when an administrator clears their board standing through `A_Grant_HoF_BAP_Board_Status`, which ends their roster row in the same transaction.
+- Leaving a `type='board'` group is not a member's own action, because the roster reflects standing rather than conferring it. A director leaves the board when their board standing ends, ordinarily when an administrator clears it through `A_Grant_HoF_BAP_Board_Status`, and their roster row ends in the same transaction.
 - A member who is the sole owner of the group cannot leave directly; the UI surfaces the constraint and routes the member to `GO_Manage_CoOwners` to promote a successor first.
 - Leaving a group where the member also held an owner or co-owner role removes that role row in the same transaction.
 - If the group has an enabled `MailingList`, the member stops being a recipient of that list on the same transaction that ends their affiliation, because the list resolves its recipients from the current roster.
@@ -2776,7 +2778,7 @@ Success Criteria:
 - Two clubs never share a name within one country, ignoring capitals, accents and punctuation. A club whose name is taken by a listed club is refused, with a link to that club.
 - No refusal leaves the creator without a next step.
 
-- The standardised hashtag is `#club_`, the club's country, then a slug the creating member supplies, defaulting to a slug of the club's city and overridable by the member. The country part follows the country chosen on the form and cannot be changed. Where the default is already taken and the club's name does not tell the two apart, the creator is asked for a distinctive name; the platform never adds a number. The slug, typed or made from the city, follows the slug rule in 1.1 and is shown to the creator before the club is created when the rule changes what they typed; the whole hashtag is globally unique and at most 100 characters.
+- The standardised hashtag is `#club_`, the club's country, then a slug the creating member supplies, defaulting to the club's city and its own name where it has one, by the rule in 1.1, and overridable by the member. The country part follows the country chosen on the form and cannot be changed. Where the default is already taken, the creator is asked for another; the platform never adds a number. The slug, typed or made by default, follows the slug rule in 1.1 and is shown to the creator before the club is created when the rule changes what they typed; the whole hashtag is globally unique and at most 100 characters.
 - Creating a club requires Tier 1 benefits and grants no Active Player period. A Tier 0 member without current Active Player status cannot create a club and is shown that creating requires Tier 1 benefits, with a pointer to the ways to earn Active Player (join an existing club that has a co-leader, attend a qualifying event, or be vouched for) or to upgrade their membership tier.
 - Leader sees a clear success message when club is created.
 - Leader sees clear error messages for validation failures.
@@ -2828,7 +2830,7 @@ Success Criteria:
 - A co-leader can step down at any time via the member dashboard. Stepping down removes only the co-leader role, not club membership; if they were the last co-leader, the club becomes leaderless (a tolerated state per the Club Lifecycle section).
 - A co-leader cannot remove or modify another co-leader; that is an admin action (A_Reassign_Club_Leader).
 - All co-leader actions (step down, admin removal) are audit-logged, and the acting co-leader sees a clear success message.
-- All co-leaders are displayed on the club detail page (names only on the public page). Each co-leader's contact email is visible to authenticated members; holding the co-leader role is the consent and the email cannot be hidden while the role is held. A co-leader's WhatsApp shows to authenticated members only if that co-leader opts in. Provisional (unclaimed) bootstrap entries, and the mirror-inferred affiliation entries shown as provisional leaders for clubs with no bootstrap rows, never show contact information.
+- All co-leaders are displayed on the club detail page (names only on the public page). Each co-leader's contact email is visible to authenticated members; holding the co-leader role is the consent and the email cannot be hidden while the role is held. A co-leader's WhatsApp shows to authenticated members only if that co-leader opts in.
 - After any co-leader change, a club with at least one co-leader is reachable through that co-leader's contact; a club with zero co-leaders is leaderless (tolerated per the Club Lifecycle section) and surfaces on the single low-priority "could use a leader" admin list under the "Needs Leader" label.
 
 ### V_Volunteer_To_CoLead
@@ -3081,10 +3083,10 @@ Success Criteria:
 - An unanswered message appears as a needs-attention-now item on the member's own profile, which is their dashboard and where signing in lands them, carrying the cross-page banner that urgency level brings with it (`M_View_Dashboard`). The item names that an IFPA administrator has a question and carries no part of it; the private body is read and answered on an owner-only page of its own.
 - The read and answer surface is owner-only and slug-scoped; a slug mismatch returns 404 (anti-enumeration), matching the owner-only-slug pattern used elsewhere.
 - The member answers with the structured control the message specifies (Acknowledge, or Confirm/Correct date of birth, a correction writing the new value back to the member's record through the owning service), plus an optional free-text note up to 2000 characters.
-- Answering sets the `member_messages` row to `status='answered'` and records the structured outcome (acknowledged, confirmed, or corrected-to-value), the optional note (purgeable), and the answered timestamp; it clears the login prompt and the banner. Closing the item ends an unanswered question: it leaves the member's dashboard and banner and can no longer be answered.
+- Answering sets the `member_messages` row to `status='answered'` and records the structured outcome (acknowledged, confirmed, or corrected; the corrected date itself is written only to the member's record), the optional note (purgeable), and the answered timestamp; it clears the login prompt and the banner. Closing the item ends an unanswered question: it leaves the member's dashboard and banner and can no longer be answered.
 - The member's answer returns to the admin as a work-queue item, routed per the Global Behaviors work-queue rules (any notification names the task type and links to the item; no member data). A message that originated from a work-queue item reactivates that original item with the answer attached rather than creating a duplicate.
 - The admin sees in one place the question they asked, the structured outcome, the member's optional note (escaped on render), and the timestamps. A date-of-birth correction needs nothing from the administrator: the member owns that field, so their answer writes it through the service that owns it, in the same transaction that records the answer, and the card reports whether they confirmed the date or corrected it.
-- HTML, unicode, and other adversarial input in the member's free-text note is stored verbatim in the purgeable column and escaped when rendered on the admin surface, matching the `M_Contact_IFPA_Admin` handling.
+- HTML, unicode, and other adversarial input in the member's free-text note is cleaned like every other member request, held in the purgeable column, and escaped when rendered on the admin surface, matching the `M_Contact_IFPA_Admin` handling.
 - The message body and the member's note are owner-and-admin-private content held in purgeable columns; both are cleared on account erasure and on the deceased contact-scrub, each appending an `erasure_log` row, consistent with `birth_date` and other Sensitivity-4 handling.
 
 ### A_Grant_HoF_BAP_Board_Status
@@ -3099,11 +3101,12 @@ Success Criteria:
 - The IFPA Board flag (Tier 3 governance status) is temporary and applies only while the member is an active board member. When the IFPA Board flag is set active, the system sets the member's membership tier to Tier 3 (IFPA director) and records the underlying membership tier for later reversion. If a Tier 0 member becomes Tier 3, the underlying membership tier is set to Tier 1 and any current Active Player status ends. When the IFPA Board flag is removed (member no longer on board), membership tier reverts to the underlying tier: Tier 1 if the member entered Tier 3 from Tier 0 or Tier 1, or Tier 2 if the member entered from Tier 2, Hall of Fame, or BAP. An administrator never reverts below Tier 2 by this removal: where the underlying tier is Tier 1, the role's Tier 2 is granted in the same transaction. All Board flag changes and resulting tier changes are audit-logged.
 - Badges are visible on member profile and anywhere member tier is displayed.
 - The IFPA Board flag is temporary, as long as the member is an active board member only.
-- This story is the one place board standing is conferred or cleared. The member record's tier control sets the three membership tiers and not this one, because director standing carries a badge and a record of the tier the member returns to that a plain tier correction would not write.
+- A member marked deceased, a member the board has suspended or expelled and the platform's own account cannot be put on the board: the search leaves them out and the form refuses them with a plain message. An administrator's own restriction does not prevent it, and taking a director off the board is never refused for these reasons.
+- This story is the one control that confers or clears board standing; marking a member deceased also ends it (`A_Mark_Member_Deceased`). The member record's tier control sets the three membership tiers and not this one, because director standing carries a badge and a record of the tier the member returns to that a plain tier correction would not write.
 - << V2 SCOPE >> Where a `type='board'` group exists, setting a member's standing adds their roster row and clearing it ends that row, in the same transaction, so the published roster and the standing can never disagree; the roster reflects standing and never confers it (see `A_Manage_Group_Roster`).
-- Admin can take back a Hall of Fame or BAP grant made in error, with a mandatory reason. It clears the badge and its year, leaves the membership tier alone, and is audit-logged with the reason.
+- Admin can take back a Hall of Fame or BAP grant made in error, with a mandatory reason. It clears the badge and its year, unless the member's claimed competition record carries the same honor, when both stay and the confirmation says so; it leaves the membership tier alone, and is audit-logged with the reason.
 - All status grants audit-logged with admin ID, member ID, any reason given, timestamp.
-- Setting or clearing the IFPA Board flag emails the member, naming their new membership tier and any reason the admin gave.
+- Setting or clearing the IFPA Board flag here emails the member, naming their new membership tier and any reason the admin gave.
 
 ### A_View_Member_History
 
@@ -3229,13 +3232,14 @@ Success Criteria:
 - Deceased member accounts are immediately removed from active member search results, removed from club rosters, and unregistered from any upcoming events.
 - If the member was the last living organizer of an event, the event is added to the admin work queue with the "Needs Organizer" label for reassignment; reversing the marking withdraws that queue item.
 - Any active recurring donation is cancelled at the end of its current period, and one whose latest charge failed (past_due) ends at once, so the failed charge is not retried.
+- If the member is a sitting director, the marking ends their board standing in the same step: the board badge goes and they return to their underlying membership tier. Removing the marking does not restore the standing; an administrator sets it again (`A_Grant_HoF_BAP_Board_Status`).
 - If member has HoF or BAP status, these honors remain visible with the member's name and brief bio to preserve community history.
 - Member's uploaded media (photos/videos) remains published with attribution preserved to honor their contributions.
 - Member's historical event results, club affiliations, and other community contributions remain visible in archives and historical records.
 - Login is disabled for deceased member accounts (cannot authenticate).
 - Email address and other private contact information are permanently removed after a admin-configurable grace period (in case of error).
 - Admin action requires a confirmation step: a dedicated page naming the member, showing the flag's before-and-after, and stating the consequences and the grace window before the action commits. No free-text reason is collected. The action has one motive, and a required note about a named person's death would be stored where no erasure path can reach it and read back nowhere.
-- All marking actions audit-logged with admin ID, member ID, timestamp, and the structured consequences (cascade to a historical record, registrations withdrawn, recurring donations set to cancel).
+- All marking actions audit-logged with admin ID, member ID, timestamp, and the structured consequences (cascade to a historical record, registrations withdrawn, recurring donations set to cancel, a director's board standing ended).
 - Admin sees a clear success message when action completes.
 - If marking was done in error, admin can remove the deceased flag within a configurable grace period with audit logging; after grace period, only full account deletion is available.
 - A parallel admin affordance can set or unset `historical_persons.is_deceased` on an unlinked historical record (a historical person with no member account), audit-logged and reversible, behind the same confirmation step. The `historical_persons.is_deceased` flag is affirmative-only (its presence marks a person recognized as deceased; its absence asserts nothing) and is consumed only to keep the record out of every claim offer (no suggestion, card, follow-up offer or claim control names it) and to refuse its claim on every self-serve path, including a legacy-account claim that would transitively link it (see M_Claim_Legacy_Account). No public memorial display is driven by this flag; an "In Memoriam" presentation on historical and HoF/BAP surfaces is deferred to its own future story.
@@ -3280,13 +3284,12 @@ Success Criteria:
 
 Access: Admins only (admin cleanup queue). There is no unattended background process; the queue shows what its predicates would settle, and the rules act only when an admin presses "Apply the rules".
 
-Story: As an admin, I work a single on-demand cleanup queue. When I open it, the platform evaluates club-viability and leadership-staleness signals and shows the demotions the rules would make and the clubs that need a human decision, each resolved in one click; I apply the rules' demotions with one button. Unconfirmed legacy affiliations that no member ever confirms are retired by an explicit per-club de-list, on my judgment rather than on a timer. I work the queue at my own cadence; a backlog badge on the admin home page surfaces the count and age of the oldest open item.
+Story: As an admin, I work a single on-demand cleanup queue. When I open it, the platform evaluates club-viability and leadership signals and shows the demotions the rules would make and the clubs that need a human decision, each resolved in one click; I apply the rules' demotions with one button. Unconfirmed legacy affiliations that no member ever confirms are retired by an explicit per-club de-list, on my judgment rather than on a timer. I work the queue at my own cadence; a backlog badge on the admin home page surfaces the count and age of the oldest open item.
 
 Success Criteria; On-demand evaluation:
 
 - The queue runs no unattended background process. When an admin opens it, the platform evaluates the following predicates fresh against current data, lists the clubs whose own record leaves nothing to decide, and surfaces the clubs that need a human decision; when the admin presses "Apply the rules", the rules make the listed clubs inactive, writing one `audit_entries` row with `actor_type='admin'` for each; every remaining item carries a recommended one-click action that only an admin applies. The rules never archive a club, because making it inactive keeps it revivable while archival is final. Each admin action writes one `audit_entries` row with `actor_type='admin'`.
   - `leaderless_active_club`: a live `clubs` row with `status='active'` that has no co-leader able to act surfaces as a low-priority "could use a leader" opportunity item. A leadership row whose member has deleted their account or died does not count, because the club has nobody who can lead it; the row itself is kept so historical leadership stays attributable. Leaderless is a tolerated state (§5.1), so the recommended action is to add a co-leader (via `A_Reassign_Club_Leader`), not to make it inactive; making a club inactive is driven only by the `crowdsource_club_viability` inactivity signals below. The item offers two further one-click choices: **contact members** (sends the volunteer-to-co-lead invitation, see `V_Volunteer_To_CoLead`, to the club's current members, audit-logged) or **park** (take no action now; the item leaves the working queue and waits in the parked listing). As soon as anyone becomes a co-leader (self-volunteer, invite-accept, or admin add), the club is no longer leaderless and the item drops from the queue automatically on the next evaluation (the predicate is computed fresh on each open). A member stepping up to co-lead is also a strong positive viability signal, equivalent to a member-reported "active" signal: it resets the club's inactivity staleness, so the `crowdsource_club_viability` gates do not recommend making it inactive. Any future co-leader claim or current-affiliation insert is recorded normally and the club stays `'active'`.
-  - `stale_provisional_leader`: `club_bootstrap_leaders` rows still `status='provisional'`, grouped by club, surface as a review-or-dismiss item.
   - `quiet_club`: a live `clubs` row with `status='active'` and at least one co-leader able to act, with no sign of life for 730 days (the IFPA Active Player period), surfaces as a review item. A sign of life is any of: an event on the site hosted by the club, counted at its creation and at its start date once passed; a member joining the club; a member's own action on the club record, such as a co-leader's edit, a volunteer to co-lead, a reactivation or a revival (an admin correction is not one); an "active" activity signal; or a co-leader signing in. The quiet period runs from the club's latest sign of life, or from its creation when it has none. The recommended action is **ask the co-leaders**: one click emails each current co-leader asking them to sign in and make any small edit to the club, naming only pages the site already has, and is audit-logged; the item then shows when they were asked. Any sign of life clears the item on the next evaluation. The rules never apply this item: there is no deadline, and the admin makes the club inactive, parks the item or dismisses it at their judgment.
   - `member_report`: an active club that members reported from its page as no longer active (`M_Report_Inactive_Club`) surfaces as a review item when the club's record leaves room for doubt. A sign of life from anyone other than the reporter after the report clears it. A sign of life within the last year holds it, and it surfaces once that activity is more than a year old. Otherwise a reporter tied to the club, as a current or former member or through the old footbag.org club records, surfaces it; a reporter with no tie surfaces it only once the club lists no current members. The row names every reporter with their tie, the date and their note, the members whose latest onboarding answer was "not active", each labelled by where they said it, and the club's co-leaders. It offers ask the co-leaders and a one-click dismiss, which closes the club's standing reports at once; a park or dismissal holds until a report filed after it. The rules never apply this item and never read these reports.
   - `crowdsource_club_viability`: one verdict per club, from facts that are true or false rather than from weighted signals. Activity signals are counted one per member, a member's latest signal superseding their earlier ones. The queue item names the members whose latest signal was negative, because negative signals are rare and the admin judges them by who sent them; authorship renders only on this admin surface. The first matching rule wins:
@@ -3526,8 +3529,8 @@ Success Criteria:
 - Decisions with no remaining names are omitted, so the packet shows only what is still open.
 - Alongside the packet, the full observed vocabulary lists as a table, filterable by one dimension at a time: object type, evidence state, blocking decision, owner, publication state, public section, and source. An unrecognized dimension shows the unfiltered table.
 - Curation diagnostics appear only here: parser confidence, failure class, and the provenance of a prior ruling. The public observational page shows none of them.
-- A name already published to the public observational page is excluded from the packet, so the workbench shows only what still needs a decision.
-- This surface is read-only. It performs no writes and records no audit entry. A ruling is resolved by publishing its trick (A_Publish_Freestyle_Trick_From_Draft), not here.
+- A name already in the dictionary, as a trick or an alias, is excluded from the packet, so the workbench shows only what still needs a decision.
+- This surface is read-only. It performs no writes and records no audit entry. A ruling is resolved by publishing its trick, from its draft (A_Publish_Freestyle_Trick_From_Draft) or from the trick editor when the trick is held (A_Edit_Freestyle_Trick), not here.
 - << V2 SCOPE >> An admin records any other Emerging Vocabulary ruling in the app, with an audit entry.
 
 ### A_Author_Freestyle_Notation_Draft
@@ -3573,7 +3576,7 @@ Success Criteria, Row fields:
 
 Success Criteria, Validation (enforced at the write; a save that fails any check is rejected with a clear message and the submitted values preserved):
 
-- The notation's scoring-bracket count equals the stored ADD value.
+- When the ADD is a whole number and the execution notation carries scoring brackets, their count equals the ADD; a notation without them is not checked.
 - The editor never changes a modifier's or operator's own ADD: that changes only through the modifier editor (A_Edit_Freestyle_Modifier).
 - A non-empty base trick names a trick in the dictionary.
 - The display-name-to-slug naming rule holds: the normalized canonical name reproduces the slug, honoring the curator-maintained genuine-hyphen exception list. This check applies to a name the admin changes; an existing row whose stored name predates the one-time name normalization stays editable in its other fields without the naming check blocking the save.
@@ -3581,7 +3584,7 @@ Success Criteria, Validation (enforced at the write; a save that fails any check
 
 Success Criteria, Aliases:
 
-- Admin can add and remove alias rows for the trick. Alias slugs use the lowercase-underscore form. An alias slug that collides with an existing canonical trick slug is rejected with an inline error.
+- Admin can add and remove alias rows for the trick, and change an alias's class and whether it shows on the trick page or only serves search. Alias slugs use the lowercase-underscore form. An alias slug that collides with an existing canonical trick slug is rejected with an inline error.
 
 Success Criteria, Sources and modifier links:
 
@@ -3599,7 +3602,7 @@ Success Criteria, Atomicity:
 
 Audit:
 
-- Every create, edit, and delete of a trick row or an attached alias, source, or modifier-link row appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (for example `freestyle.trick.updated`), and the affected trick slug or row id, parallel to A_Upload_Curated_Media, A_Override_Member_Data, and the other admin content actions.
+- Every edit of a trick row, and every create, edit, and delete of an attached alias, source, or modifier-link row, appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (for example `freestyle.trick.updated`), and the affected trick slug or row id, parallel to A_Upload_Curated_Media, A_Override_Member_Data, and the other admin content actions.
 
 ### A_Edit_Freestyle_Modifier
 
@@ -3665,7 +3668,7 @@ Story: As an admin, I can edit a freestyle family, with validation and an audit 
 
 Success Criteria, Fields:
 
-- Editable fields are the display name, the parent family (empty for a root family), the display tier (family parent or minor lineage), the display order, the hook shown under the family page's title, the plain-language description of what the family is, an optional plain-language reading, why it matters, how to recognize one, the related families, the shared-structure line shown on the By-family browse and on its anchor trick's page, the family note on its anchor trick's page, and the other family labels that fold into it. The slug is never edited.
+- Editable fields are the display name, the parent family (empty for a root family), the display tier (family parent or minor lineage), the display order, the hook shown under the family page's title, the plain-language description of what the family is, an optional plain-language reading, why it matters, how to recognize one, the related families, the shared-structure line, a curator reference not shown on public pages, the family note on its anchor trick's page, and the other family labels that fold into it. The slug is never edited.
 - Which tricks belong to a family is set on each trick (A_Edit_Freestyle_Trick); member lists, member counts and example tricks are computed when read.
 
 Success Criteria, Validation (a save that fails any check is rejected with a clear message and the submitted values preserved):
@@ -3735,7 +3738,7 @@ Success Criteria, Validation (a save that fails any check is rejected with a cle
 
 Success Criteria, Removal:
 
-- Removing a term goes through a confirmation page stating that the entry and any links to its anchor stop working.
+- Removing a term takes effect at once, with no confirmation page. The edit page says that the entry and any links to its anchor stop working.
 
 Success Criteria, Durability:
 
@@ -3790,7 +3793,7 @@ Success Criteria, Superseding and status (no ordinary delete):
 
 - A record that another outscores is retired by pointing its superseded-by at that record, whether it was set earlier or later, never by deletion.
 - A record whose accuracy is in question is marked disputed or provisional through its confidence rating rather than removed.
-- This story provides add, edit, correction, confidence change, and superseding. It does not provide an ordinary hard delete; removing a duplicate or bad row is an exceptional maintainer correction or a future soft-delete design, not default story behavior.
+- This story provides add, edit, correction, confidence change, and superseding. It does not provide a hard delete: a duplicate or mistakenly entered row is marked disputed, which takes it off every public page while the row and its history are kept.
 
 Audit:
 
@@ -4237,7 +4240,7 @@ Success Criteria:
 - An administrator can park an item they cannot advance yet, with an optional reason. A parked item leaves the working queue, every digest and the escalation sweep, and is listed separately with who parked it and any reason given. Parking carries no deadline and no expiry: the item returns when the member answers a question on it, or when any administrator takes it back. Its status stays open throughout, so the duplicate probe that stops a second item being raised for the same matter, and both close paths, still see it.
 - Parking is offered only on the task types whose declaration allows it. Except for a link-help request (`A_Review_Member_Link_Help_Requests`), a matter where the member is waiting for an answer is answered, not set aside.
 - Every task type declares its topic, or none for a matter every administrator shares, such as losing an administrator or an event with no organizer. Each topic has one accountable owner, an administrator whom any other administrator may change, with a mandatory audit row. Every item names its topic and owner, or says it is shared. Ownership is orientation, never a lock: every administrator can claim, park and resolve every item.
-- The queue lists one kind at a time, Team Alert first, then Someone Is Waiting, then Housekeeping, one compact line per item naming its task, its topic and how long it has waited, oldest first and paged. Plain links narrow it to the signed-in administrator's own topics, to one topic, to the shared items or to unclaimed items, and lead back to everything. Parked items are listed on a page of their own.
+- The queue lists one kind at a time, Team Alert first, then Someone Is Waiting, then Housekeeping, one compact line per item naming its task, its topic, how long it has waited and, where the member has been asked a question, whether it is still unanswered, oldest first and paged. Plain links narrow it to the signed-in administrator's own topics, to one topic, to the shared items or to unclaimed items, and lead back to everything. Parked items are listed on a page of their own.
 - Each topic has a fixed queue address, whose recipients are managed outside the platform and all hold the admin role, because the digest links into the queue. Each topic also has a switch that is off by default. While a topic is on, its address receives a daily digest of that topic's open, unparked items that no one holds a live claim on, and all of that topic's items leave the administrators' own digests. Team Alerts and the stale escalation still reach every administrator. A bounce or complaint from a topic address switches that topic off and alerts every administrator. A topic address receives only the daily digest; a task type that needs same-day action is declared a Team Alert instead, which emails every administrator when it is raised.
 - Non-admin authenticated users receive 403 from the queue and from every action on it; unauthenticated traffic is redirected to login.
 

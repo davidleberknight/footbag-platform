@@ -101,7 +101,7 @@ beforeAll(async () => {
   insertLegacyClubCandidate(db, { mapped_club_id: CV_CLUB_WEAK, classification: 'pre_populate' });
   insertClubViabilitySignal(db, { member_id: VOTER_ONE, club_id: CV_CLUB_WEAK, activity_signal: 'not_active' });
 
-  // Stale-provisional group: one club with a provisional bootstrap leader.
+  // A club whose only leadership is an old contact, so it needs a leader.
   insertClub(db, { id: STALE_CLUB, name: 'Bulk Stale Club' });
   insertClubBootstrapLeader(db, { club_id: STALE_CLUB, legacy_member_id: 'lm-bulk-stale', role: 'leader', status: 'provisional' });
 
@@ -283,31 +283,17 @@ describe('bulk park per group', () => {
 
   // Also catches the shared bulk reason being stored with live markup and
   // control characters on every parked row.
-  it('stale_provisional: the grouped club parks under its own predicate, with the reason cleaned', async () => {
+  it('leaderless_active: every leaderless club parks in one action, with the reason cleaned', async () => {
     const res = await request(createApp())
       .post('/admin/club-cleanup/bulk-resolve')
       .set('Cookie', adminCookie())
-      .send({ group: 'stale_provisional', action: 'park', reasonText: 'Stale <b>leader</b>\u0085 sweep' });
-    expect(res.status).toBe(303);
-    expect(readClubResolution(STALE_CLUB, 'stale_provisional')?.resolution).toBe('parked');
-    expect(readClubResolution(STALE_CLUB, 'stale_provisional')?.reason_text).toBe('Stale leader sweep');
-
-    const queue = await request(createApp())
-      .get('/admin/club-cleanup')
-      .set('Cookie', adminCookie());
-    expect(queue.text).not.toContain('Stale provisional leader (');
-  });
-
-  it('leaderless_active: every leaderless club parks in one action', async () => {
-    const res = await request(createApp())
-      .post('/admin/club-cleanup/bulk-resolve')
-      .set('Cookie', adminCookie())
-      .send({ group: 'leaderless_active', action: 'park', reasonText: 'Leader drive planned' });
+      .send({ group: 'leaderless_active', action: 'park', reasonText: 'Leader <b>drive</b>\u0085 planned' });
     expect(res.status).toBe(303);
 
     // Every active fixture club is leaderless, so each carries a resolution.
     for (const club of [CV_CLUB_CONCORDANT, CV_CLUB_WEAK, STALE_CLUB, RES_CLUB_A, RES_CLUB_B]) {
       expect(readClubResolution(club, 'leaderless_active')?.resolution).toBe('parked');
+      expect(readClubResolution(club, 'leaderless_active')?.reason_text).toBe('Leader drive planned');
     }
 
     const queue = await request(createApp())

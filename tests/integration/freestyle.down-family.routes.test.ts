@@ -24,7 +24,7 @@ import {
   importApp,
 } from '../fixtures/testDb';
 import { seedStagedFamilies } from '../fixtures/stagedFamilies';
-import { insertFreestyleTrick } from '../fixtures/factories';
+import { insertFreestyleTrick, insertFreestyleTrickAlias } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3169');
 
@@ -54,8 +54,8 @@ beforeAll(async () => {
     adds: '5', base_trick: 'double-over-down', trick_family: 'double-over-down',
     category: 'compound', review_status: 'expert_reviewed', is_active: 1,
     operational_notation: 'TOE > DIVE [BOD] > SAME OUT [DEX] > SAME OUT [DEX] > OP CLIP [XBD] [DEL]',
-    aliases_json: '["diving down double-down"]',
   });
+  insertFreestyleTrickAlias(db, 'diving_down_double_down', 'down_diver', 'diving down double-down');
   // Down umbrella fixture: two members per variant label (a family section
   // renders only above one row), covering a variant branch (barfly), the
   // double-over-down branch, and paradon.
@@ -150,7 +150,7 @@ describe('Down-family detail pages — first-class JOB + ADD', () => {
   it('down-diver detail page surfaces the "Diving Down Double-Down" alias', async () => {
     const res = await page('/freestyle/tricks/down_diver');
     expect(res.status).toBe(200);
-    // alias should render in the "Also known as" row via aliases_json
+    // alias should render in the "Also known as" row from its alias row
     expect(res.text).toMatch(/diving down double-down/i);
   });
 });

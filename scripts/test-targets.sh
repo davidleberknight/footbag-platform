@@ -921,8 +921,8 @@ map_path() {
   # still a document, not code the whole suite depends on.
   case "$p" in
     .claude/*|CLAUDE.md|*/CLAUDE.md)
+      # Runs the hook fixture suite too.
       add_check "bash scripts/ci/assert_claude_harness.sh"
-      add_check "bash scripts/ci/test_hooks.sh"
       return ;;
     docs/*|*.md)
       note "$p: verify by re-reading"

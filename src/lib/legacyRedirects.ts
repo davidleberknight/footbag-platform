@@ -71,7 +71,7 @@ const LEGACY_REDIRECTS: Readonly<Record<string, string>> = Object.freeze({
   // A club's listing, linked from the club's own site.
   '/clubs/show/nyfa': '/clubs/club_usa_new_york',
   // A club's listing, linked from a footbag maker's posts about the club.
-  '/clubs/show/1230848919': '/clubs/club_canada_montreal',
+  '/clubs/show/1230848919': '/clubs/club_canada_montreal_aki_quebec',
   // The club directory, cited as where to find a club.
   '/clubs/index': '/clubs',
   // The footbags section, cited for buying and choosing a footbag.

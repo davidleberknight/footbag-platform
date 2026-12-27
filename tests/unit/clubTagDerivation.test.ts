@@ -1,6 +1,6 @@
 /**
- * The hashtag a promoted club receives: its country, its place, and its own name
- * where it shares the place, never a number.
+ * The hashtag a club receives: its country, its city, and its own name where it has
+ * one, never a number.
  *
  * The expected hashtags are hand-written in tests/fixtures/clubHashtagCases.json,
  * which the club data pipeline's own test also reads, so a club loaded at launch

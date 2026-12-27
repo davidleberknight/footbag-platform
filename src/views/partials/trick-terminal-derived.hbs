@@ -14,7 +14,7 @@
     {{#each content.terminalDerived.tricks}}
     <li>
       <a href="{{detailHref}}">{{canonicalName}}</a>
-      <span class="text-muted fs-sm">({{addLabel}})</span>
+      {{#if addLabel}}<span class="text-muted fs-sm">({{addLabel}})</span>{{/if}}
     </li>
     {{/each}}
   </ul>
