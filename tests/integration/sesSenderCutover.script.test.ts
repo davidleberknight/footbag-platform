@@ -902,6 +902,8 @@ describe('ses-sender-cutover.sh: the host count of mail by sender, run through t
       "  ('pending', 'NoReply@FootbagHallOfFame.net'), ('pending', 'x@footbag.org.invalid'),",
       "  ('pending', 'x@notfootbag.org'),",
       "  ('pending', 'noreply@footbag.org'), ('pending', 'Announce@Footbag.org'), ('pending', NULL),",
+      "  ('pending', 'A Member via IFPA Announcements <announce@footbag.org>'),",
+      "  ('pending', 'x@footbag.org <noreply@footbaghalloffame.net>'),",
       "  ('sent', 'noreply@footbaghalloffame.net'), ('failed', 'noreply@footbaghalloffame.net');",
       "INSERT INTO mailing_lists VALUES ('active', 'noreply@footbaghalloffame.net'),",
       "  ('active', 'announce@footbag.org'), ('active', NULL), ('archived', 'old@example.net');",
@@ -912,10 +914,12 @@ describe('ses-sender-cutover.sh: the host count of mail by sender, run through t
       ...SPAWN_GUARD,
     });
     expect(r.status, r.stderr).toBe(0);
-    // Four pending rows send as something other than footbag.org: the interim
+    // Five pending rows send as something other than footbag.org: the interim
     // address, the same in another case, a look-alike domain that begins with
-    // footbag.org but is not it, and one that ends in footbag.org but is not it.
-    expect(r.stdout).toContain('OFF_DOMAIN_ROWS=4\n');
+    // footbag.org but is not it, one that ends in footbag.org but is not it, and
+    // the interim address behind a name that reads like one on the domain. A
+    // name before an address on the domain does not make it another sender.
+    expect(r.stdout).toContain('OFF_DOMAIN_ROWS=5\n');
     expect(r.stdout).toContain('OFF_DOMAIN_LISTS=1\n');
   });
 });

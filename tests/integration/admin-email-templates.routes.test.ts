@@ -312,6 +312,38 @@ describe('POST /admin/email-templates/:key/edit', () => {
     expect(templateRow('admin_loss_recruitment').is_enabled).toBe(0);
   });
 
+  // Defect caught: an admin who switches an email off, or edits one already off,
+  // is promised a next send that will never happen; or one who switches it back
+  // on is still told it is off.
+  it('confirms a save by whether the email is now sent', async () => {
+    const key = 'address_recovery';
+    const stored = templateRow(key);
+    expect(stored.is_enabled).toBe(1);
+    const saveAndFollow = async (subjectTemplate: string, enabled: boolean): Promise<string> => {
+      const res = await request(createApp())
+        .post(`/admin/email-templates/${key}/edit`)
+        .set('Cookie', admin())
+        .type('form')
+        .send({
+          subjectTemplate,
+          bodyTemplate: stored.body_template,
+          piiClassification: stored.pii_classification,
+          ...(enabled ? { isEnabled: '1' } : {}),
+        });
+      expect(res.status).toBe(303);
+      expect(templateRow(key).is_enabled).toBe(enabled ? 1 : 0);
+      const page = await request(createApp())
+        .get(res.headers.location).set('Cookie', `${admin()}; ${flashCookieOf(res)}`);
+      return /class="form-success-banner" role="status">([^<]*)</.exec(page.text)?.[1] ?? '';
+    };
+    const on = 'Saved. The next send of this email uses the new wording.';
+    const off = 'Saved. This email is switched off, so it will not be sent until you enable it again.';
+
+    expect(await saveAndFollow(stored.subject_template, false)).toBe(off);
+    expect(await saveAndFollow(`${stored.subject_template} (edited)`, false)).toBe(off);
+    expect(await saveAndFollow(`${stored.subject_template} (edited)`, true)).toBe(on);
+  });
+
   // Defect caught: markup, a control character, stacked blank lines or a
   // decomposed accent the administrator typed are stored and sent to every
   // recipient of this email, or the cleaner eats the {token} merge fields.

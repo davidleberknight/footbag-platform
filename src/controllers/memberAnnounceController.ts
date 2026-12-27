@@ -9,11 +9,12 @@
  * used to discover which member slugs exist. The submit follows
  * post-redirect-get; a refusal (a missing agreement tick, a field error, or an
  * announcement already waiting for review) re-renders the form at 422 with the
- * text, the tick and the send token intact.
+ * text, the tick and the send token intact. The form's preview button posts to
+ * the same path and re-renders the form, unsaved, with each chosen place shown.
  */
 import type { NextFunction, Request, Response } from 'express';
 
-import { broadcastService } from '../services/broadcastService';
+import { broadcastService, type AnnouncementPreviewCard } from '../services/broadcastService';
 import { ConflictError, NotFoundError, ValidationError } from '../services/serviceErrors';
 import { renderNotFound } from '../lib/controllerErrors';
 import { isOwnMemberRoute } from '../lib/routeOwnership';
@@ -31,6 +32,7 @@ const announceForm = z.object({
   publishFeed: formCheckbox('In the news feed, as a Community post', '0'),
   publishBlog: formCheckbox('On the blog, as your own post under your name', '0'),
   summaryEventId: formOptionalText('After-event summary for'),
+  step: formText('The button'),
 });
 
 export const memberAnnounceController = {
@@ -54,7 +56,7 @@ export const memberAnnounceController = {
     }
   },
 
-  /** POST /members/:memberKey/announce */
+  /** POST /members/:memberKey/announce: preview, or submit. */
   postSend(req: Request, res: Response, next: NextFunction): void {
     if (!isOwnMemberRoute(req)) {
       renderNotFound(res);
@@ -69,9 +71,10 @@ export const memberAnnounceController = {
       },
       agreeChecked: boolean,
       fieldErrors: Record<string, string>,
+      previewCards?: AnnouncementPreviewCard[],
     ): void => {
       const vm = broadcastService.getAnnouncePage(memberKey, memberId, {
-        submitted, agreeChecked, fieldErrors, summaryEventId: submitted.summaryEventId,
+        submitted, agreeChecked, fieldErrors, previewCards, summaryEventId: submitted.summaryEventId,
         publishList: submitted.publishList === '1', publishFeed: submitted.publishFeed === '1',
         publishBlog: submitted.publishBlog === '1',
       });
@@ -79,7 +82,7 @@ export const memberAnnounceController = {
         renderNotFound(res);
         return;
       }
-      res.status(422).render('members/announce', vm);
+      res.status(previewCards ? 200 : 422).render('members/announce', vm);
     };
 
     const parsed = parseFormBody(announceForm, req.body);
@@ -104,6 +107,10 @@ export const memberAnnounceController = {
     const input = parsed.data;
 
     try {
+      if (input.step === 'preview') {
+        rerender(input, input.agree === '1', {}, broadcastService.previewAnnouncement(input, memberId));
+        return;
+      }
       // A repeat of this member's own submit reports the first submit's outcome.
       const result = broadcastService.submitAnnouncement(input, memberId);
       const outcome = result.status === 'own_repeat' ? result.outcome

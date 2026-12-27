@@ -8,9 +8,7 @@
 <div class="wrapper">
   {{> admin-instructions}}
   <section>
-    {{#if content.saved}}
-    {{> outcome-notice text="Saved. The next send of this email uses the new wording." tone='ok'}}
-    {{/if}}
+    {{> outcome-notice text=content.savedNotice tone='ok'}}
     {{#if content.unchanged}}
     {{> outcome-notice text="Nothing changed, so nothing was saved."}}
     {{/if}}

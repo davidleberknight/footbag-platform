@@ -48,7 +48,7 @@ function cookieFor(memberId: string): string {
   return `__Host-footbag_session=${createTestSessionJwt({ memberId })}`;
 }
 
-function makeMember(id: string, o: { emailVisible?: boolean; deceased?: boolean; name?: string } = {}): string {
+function makeMember(id: string, o: { emailVisible?: boolean; deceased?: boolean; bounced?: boolean; name?: string } = {}): string {
   return withDb((db) => {
     createMemberAtTier(db, {
       id, slug: id.replace(/-/g, '_'), tier: 'tier1',
@@ -57,6 +57,7 @@ function makeMember(id: string, o: { emailVisible?: boolean; deceased?: boolean;
         login_email: `${id}@example.com`,
         email_visibility: o.emailVisible ? 'members' : 'private',
         ...(o.deceased ? { is_deceased: 1 } : {}),
+        ...(o.bounced ? { email_status: 'bounced' } : {}),
       },
     });
     completeOnboarding(db, id);
@@ -535,6 +536,123 @@ describe('emailing participants', () => {
     expect(second.status).toBe(422);
     expect(count("SELECT COUNT(*) c FROM email_archives WHERE event_id = ?", ev.id)).toBe(1);
     expect((await get(eve, `${ev.base}/email`)).status).toBe(404);
+  });
+
+  // Defect caught: words typed in angle brackets are dropped from the message,
+  // or the preview shows something other than what participants receive.
+  it('keeps text in angle brackets, and previews exactly what is sent', async () => {
+    const ev = seedEvent();
+    register(ev, ada);
+    const form = { subject: 'What to <b>bring</b>', body_text: 'Bring a <mat>.\u009b\r\n\r\n\r\n\r\nSee you <b>north</b>.', send_token: 'tok-om-4' };
+    const kept = 'Bring a <mat>.\n\nSee you <b>north</b>.';
+
+    const preview = await post(olive, `${ev.base}/email`, { ...form, step: 'preview' });
+    expect(preview.status).toBe(200);
+    const shown = /<h3 class="card-title">([^<]*)<\/h3>\s*<pre class="broadcast-body">([^<]*)<\/pre>/.exec(preview.text);
+    expect(shown?.[1]).toBe('What to bring');
+    expect(shown?.[2]).toContain('Bring a &lt;mat&gt;.\n\nSee you &lt;b&gt;north&lt;/b&gt;.');
+
+    expect((await post(olive, `${ev.base}/email`, { ...form, step: 'send' })).status).toBe(303);
+    const mail = withDb((db) => db.prepare('SELECT subject, body_text FROM outbox_emails WHERE idempotency_key LIKE ?')
+      .all(`event-email:${ev.id}:%`) as Array<{ subject: string; body_text: string }>);
+    expect(mail).toHaveLength(1);
+    expect(mail[0].subject).toBe('What to bring');
+    expect(mail[0].body_text.startsWith(`${kept}\n\n--\n`)).toBe(true);
+    expect(count("SELECT COUNT(*) c FROM email_archives WHERE event_id = ? AND body_text = ?", ev.id, mail[0].body_text)).toBe(1);
+  });
+
+  // Defect caught: a participant who no longer wants the mail, which has no
+  // unsubscribe control, is not told where to manage the registration behind it.
+  it('closes the preview, the email and its archive with where to manage the registration', async () => {
+    const ev = seedEvent();
+    register(ev, ada);
+    const form = { subject: 'Parking', body_text: 'Park behind the hall.', send_token: 'tok-om-5' };
+    const pointer = /\n--\n[^<]*\bregistration\b[^<]*\bevent(?:'|&#x27;|&#39;)s page\b/;
+
+    const preview = await post(olive, `${ev.base}/email`, { ...form, step: 'preview' });
+    expect(preview.text).toMatch(pointer);
+
+    expect((await post(olive, `${ev.base}/email`, { ...form, step: 'send' })).status).toBe(303);
+    const stored = withDb((db) => db.prepare(`
+      SELECT body_text FROM outbox_emails WHERE idempotency_key LIKE ?
+      UNION ALL SELECT body_text FROM email_archives WHERE event_id = ?`)
+      .all(`event-email:${ev.id}:%`, ev.id) as Array<{ body_text: string }>);
+    expect(stored).toHaveLength(2);
+    for (const row of stored) expect(row.body_text).toMatch(pointer);
+  });
+
+  // Defect caught: an organizer who goes back and presses Preview Email on a
+  // message already sent is told it was sent, as though it went out again.
+  it('refuses to preview a message already sent, while sending it again reports the first send', async () => {
+    const ev = seedEvent();
+    register(ev, ada);
+    const form = { subject: 'Hall change', body_text: 'We moved to the north hall.', send_token: 'tok-om-6' };
+    const first = await post(olive, `${ev.base}/email`, { ...form, step: 'send' });
+    expect(first.status).toBe(303);
+
+    const preview = await post(olive, `${ev.base}/email`, { ...form, step: 'preview' });
+    expect(preview.status).toBe(422);
+    expect(preview.text).toContain('already sent');
+    expect(preview.text).not.toContain('name="step" value="send"');
+
+    const again = await post(olive, `${ev.base}/email`, { ...form, step: 'send' });
+    expect(again.status).toBe(303);
+    expect(again.headers.location).toBe(first.headers.location);
+    expect(count('SELECT COUNT(*) c FROM outbox_emails WHERE idempotency_key LIKE ?', `event-email:${ev.id}:%`)).toBe(1);
+  });
+
+  // Defect caught: an organizer whose confirmed participants all have dead
+  // addresses is told nobody is confirmed, so never contacts them another way;
+  // or a send that reached nobody uses up the day's one email.
+  it('tells an event with nobody confirmed from one whose confirmed participants cannot get email', async () => {
+    const bounced = makeMember('om-bounced', { bounced: true });
+    const empty = seedEvent();
+    register(empty, ada, { status: 'pending' });
+    const unreachable = seedEvent();
+    register(unreachable, bounced);
+    const form = { subject: 'Parking', body_text: 'Park behind the hall.', step: 'send' };
+
+    const noOne = await landedOn(olive, await post(olive, `${empty.base}/email`, { ...form, send_token: 'tok-om-7' }));
+    expect(noOne.text).toContain('Nobody is confirmed');
+    expect(noOne.text).not.toContain('can receive email');
+
+    const noMail = await landedOn(olive, await post(olive, `${unreachable.base}/email`, { ...form, send_token: 'tok-om-8' }));
+    expect(noMail.text).toContain('can receive email');
+    expect(noMail.text).not.toContain('Nobody is confirmed');
+    expect(count('SELECT COUNT(*) c FROM email_archives WHERE event_id = ?', unreachable.id)).toBe(0);
+    expect(auditCount(unreachable.id, 'event.participants_emailed')).toBe(0);
+
+    // The same form goes out the same day once someone can receive it.
+    register(unreachable, ada);
+    expect((await post(olive, `${unreachable.base}/email`, { ...form, send_token: 'tok-om-8' })).status).toBe(303);
+    const mailed = withDb((db) => db.prepare('SELECT recipient_member_id FROM outbox_emails WHERE idempotency_key LIKE ?')
+      .all(`event-email:${unreachable.id}:%`) as Array<{ recipient_member_id: string }>);
+    expect(mailed).toEqual([{ recipient_member_id: ada }]);
+  });
+
+  // Defect caught: the organizer of a canceled event is promised email later,
+  // though it never reopens, or can still email people after the cancellation.
+  it('closes email for good once the event is canceled, and only for now before it opens', async () => {
+    const ev = seedEvent();
+    register(ev, ada);
+    expect((await post(olive, `${ev.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' })).status).toBe(303);
+    const draft = seedEvent({ status: 'draft' });
+
+    const canceledPage = await get(olive, `${ev.base}/email`);
+    expect(canceledPage.status).toBe(200);
+    expect(canceledPage.text).toContain('event was canceled');
+    expect(canceledPage.text).not.toContain('once the event is open');
+    expect(canceledPage.text).not.toContain('name="step"');
+
+    const draftPage = await get(olive, `${draft.base}/email`);
+    expect(draftPage.text).toContain('once the event is open');
+    expect(draftPage.text).not.toContain('event was canceled');
+
+    const sent = await post(olive, `${ev.base}/email`, { subject: 'Refunds', body_text: 'Ask the Treasurer.', send_token: 'tok-om-9', step: 'send' });
+    expect(sent.status).toBe(422);
+    expect(sent.text).toContain('event was canceled');
+    expect(count('SELECT COUNT(*) c FROM outbox_emails WHERE idempotency_key LIKE ?', `event-email:${ev.id}:%`)).toBe(0);
+    expect(count('SELECT COUNT(*) c FROM email_archives WHERE event_id = ?', ev.id)).toBe(0);
   });
 
   // Defect caught: the daily limit is counted across every event rather than

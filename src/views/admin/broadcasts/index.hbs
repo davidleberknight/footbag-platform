@@ -9,26 +9,30 @@
   {{#if content.hasRows}}
   <p class="text-muted">{{content.resultSummary}}</p>
 
-  <table class="data-table">
-    <thead>
-      <tr>
-        <th>Subject</th>
-        <th>Audience</th>
-        <th>Copies queued</th>
-        <th>Sent</th>
-      </tr>
-    </thead>
-    <tbody>
-      {{#each content.rows}}
-      <tr>
-        <td><a href="{{detailHref}}">{{subject}}</a></td>
-        <td class="fs-sm">{{audienceLabel}}</td>
-        <td>{{recipientCount}}</td>
-        <td class="fs-sm">{{sentAtDisplay}}</td>
-      </tr>
-      {{/each}}
-    </tbody>
-  </table>
+  <div class="records-table-wrap" tabindex="0" role="region" aria-label="{{page.title}}">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Subject</th>
+          <th>Sender</th>
+          <th>Audience</th>
+          <th>Copies queued</th>
+          <th>Sent</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{#each content.rows}}
+        <tr>
+          <td><a href="{{detailHref}}">{{subject}}</a></td>
+          <td class="fs-sm">{{senderLabel}}</td>
+          <td class="fs-sm">{{audienceLabel}}</td>
+          <td>{{recipientCount}}</td>
+          <td class="fs-sm">{{sentAtDisplay}}</td>
+        </tr>
+        {{/each}}
+      </tbody>
+    </table>
+  </div>
   <p>
     {{#if content.prevPageHref}}<a href="{{content.prevPageHref}}" class="btn btn-outline">Previous</a>{{/if}}
     {{#if content.nextPageHref}}<a href="{{content.nextPageHref}}" class="btn btn-outline">Next</a>{{/if}}

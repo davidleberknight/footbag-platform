@@ -23,7 +23,9 @@
  *   multi_line, except that each line keeps its leading spaces and tabs, which
  *   are Markdown syntax (a nested list, an indented code block), and there is
  *   no HTML step: the news renderer shows raw HTML as the text typed, so
- *   stripping it here would only delete what the writer wrote.
+ *   stripping it here would only delete what the writer wrote. The body of a
+ *   plain-text email to a mailing list or an event's participants uses it for
+ *   the same reason: it is never read as HTML.
  *
  * HTML removal is shape-based, not a parser: only a sequence that looks like a
  * tag (a `<` directly followed by a letter, `/`, `!` or `?`, through the next

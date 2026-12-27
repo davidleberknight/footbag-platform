@@ -21,15 +21,16 @@ import { awsRequestHandler } from './awsHttpTimeouts';
  * unsubscribe pair goes out as raw MIME instead. Kept to a single plain-text
  * part, matching the plain-text-only rule the rest of the send path follows:
  * an interpolated member-supplied value cannot inject a header when the body is
- * one text part and every header here is built from values the platform owns.
+ * one text part and every header here is either built from values the platform
+ * owns or escaped, as the sender's name and the subject are.
  *
  * The body goes out as base64 in short lines. SES takes no raw message with a
  * line over 1,000 characters, and a newsletter paragraph with no line break in
  * it is one line however long it is.
  */
-function buildRawMessage(msg: SesMessage, from: string): string {
+function buildRawMessage(msg: SesMessage, sender: Sender): string {
   const headerLines = [
-    `From: ${from}`,
+    `From: ${fromHeaderValue(sender)}`,
     // Guarded like the subject rather than trusted. Upstream validation should
     // already exclude a CRLF in an address, but this is the one place where a
     // stray one stops being bad data and becomes an injected header.
@@ -49,10 +50,11 @@ function buildRawMessage(msg: SesMessage, from: string): string {
 const ENCODED_WORD_MAX_BYTES = 45;
 
 /**
- * A subject is member-visible text and may hold non-ASCII or a newline. Encoded
- * words make a newline in the value impossible to read as the start of another
- * header. A long value becomes several words on folded lines, split only
- * between characters, because a mail reader decodes each word on its own.
+ * A subject or a sender's name is member-visible text and may hold non-ASCII or
+ * a newline. Encoded words make a newline in the value impossible to read as
+ * the start of another header. A long value becomes several words on folded
+ * lines, split only between characters, because a mail reader decodes each word
+ * on its own.
  */
 function encodeHeaderValue(value: string): string {
   if (/^[\x20-\x7E]*$/.test(value)) return value;
@@ -69,10 +71,43 @@ function encodeHeaderValue(value: string): string {
   return chunks.map((text) => `=?UTF-8?B?${Buffer.from(text, 'utf8').toString('base64')}?=`).join('\r\n ');
 }
 
+interface Sender {
+  /** Null when the sender is a bare address. */
+  name: string | null;
+  address: string;
+}
+
+/**
+ * Splits `Name <address>`. The address is whatever the last angle brackets
+ * hold, so a name with brackets or an address of its own cannot become the
+ * address the message is sent from. A control character in the name, a line
+ * break above all, becomes a space.
+ */
+function parseSender(from: string): Sender {
+  const named = /^(.*) <([^<>\s]+)>$/s.exec(from);
+  if (!named) return { name: null, address: from };
+  const name = named[1]!.replace(/[\x00-\x1F\x7F-\x9F\u2028\u2029]+/g, ' ').trim();
+  return { name: name || null, address: named[2]! };
+}
+
+/**
+ * The sender as the From header carries it. Quoting is what keeps punctuation
+ * in a name from being read as an address or a second sender; a name outside
+ * printable ASCII is encoded words instead, which are never quoted.
+ */
+function fromHeaderValue({ name, address }: Sender): string {
+  if (name === null) return address;
+  return /^[\x20-\x7E]*$/.test(name)
+    ? `"${name.replace(/["\\]/g, '\\$&')}" <${address}>`
+    : `${encodeHeaderValue(name)}\r\n <${address}>`;
+}
+
 export interface SesMessage {
   to: string;
   subject: string;
   bodyText: string;
+  // A bare address, or `Name <address>` with the name as plain text: the live
+  // adapter does the quoting and encoding, so a caller escapes nothing.
   from?: string;
   // The SES configuration set the send is attributed to. Transactional and
   // bulk mail run as separate streams so a complaint spike on one cannot
@@ -144,19 +179,23 @@ export function createLiveSesAdapter(opts: {
       }
     },
     async sendEmail(msg) {
-      const source = msg.from ?? defaultFrom;
+      const sender = parseSender(msg.from ?? defaultFrom);
       // A message carrying custom headers goes out as raw MIME, because the
       // simple send call has nowhere to put them. Everything else keeps the
-      // simple call, which needs no message assembly of ours.
+      // simple call, which needs no message assembly of ours. The raw envelope
+      // sender is the bare address, because the sending permission is limited
+      // by address and the name is already in the message's own From header.
+      // The simple call has no header of its own, so its sender carries the
+      // name, on one line because it is a value and not a header to fold.
       const res = msg.headers && Object.keys(msg.headers).length > 0
         ? await client.send(new SendRawEmailCommand({
-          Source: source,
+          Source: sender.address,
           Destinations: [msg.to],
-          RawMessage: { Data: Buffer.from(buildRawMessage(msg, source), 'utf8') },
+          RawMessage: { Data: Buffer.from(buildRawMessage(msg, sender), 'utf8') },
           ConfigurationSetName: msg.configurationSet,
         }))
         : await client.send(new SendEmailCommand({
-          Source: source,
+          Source: fromHeaderValue(sender).replace(/\r\n /g, ' '),
           Destination: { ToAddresses: [msg.to] },
           Message: {
             Subject: { Data: msg.subject, Charset: 'UTF-8' },

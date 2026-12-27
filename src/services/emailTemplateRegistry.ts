@@ -240,6 +240,39 @@ function recurringDonationMerge(p: RecurringDonationParams): Record<string, stri
   };
 }
 
+// The nil report is the whole point of sending on a clean period, so it says
+// plainly that the check ran and found nothing, never just an empty section a
+// reader has to interpret. It says so only while the nightly run is current.
+// With that run missed, neither a clean result nor a count can be trusted, so
+// the warning comes first whatever is outstanding.
+function reconciliationHeadline(p: {
+  outstandingCount: number;
+  oldestOutstandingAgeDays: number | null;
+  lastRunDate: string | null;
+  isRunOverdue: boolean;
+}): string {
+  const sentences: string[] = [];
+  if (p.lastRunDate === null) {
+    sentences.push('The nightly comparison has not completed yet, so nothing has been checked. Tell an administrator.');
+  } else if (p.isRunOverdue) {
+    sentences.push(
+      `The nightly comparison last completed on ${p.lastRunDate}, so these figures may be out of date. `
+      + 'Tell an administrator.',
+    );
+  }
+  if (p.outstandingCount > 0) {
+    sentences.push(p.outstandingCount === 1
+      ? '1 item needs a decision.'
+      : `${p.outstandingCount} items need a decision.`);
+    if (p.oldestOutstandingAgeDays) {
+      sentences.push(`The oldest has been waiting ${dayPhrase(p.oldestOutstandingAgeDays)}.`);
+    }
+  } else if (sentences.length === 0) {
+    sentences.push('Everything matched. Nothing needs a decision.');
+  }
+  return sentences.join(' ');
+}
+
 const SHAPERS = {
   account_verify: (p: { verifyUrl: string; ttlHours: number }): ShapedEmail => ({
     variant: 'account_verify',
@@ -476,23 +509,7 @@ const SHAPERS = {
         : `${p.outstandingCount} outstanding discrepanc${p.outstandingCount === 1 ? 'y' : 'ies'}`)
         + (p.lastRunDate === null ? '' : `, run of ${p.lastRunDate}`),
       periodPhrase: p.periodDays === 1 ? 'day' : `${p.periodDays} days`,
-      // The nil report is the whole point of sending on a clean period, so it
-      // says plainly that the check ran and found nothing, never just an empty
-      // section a reader has to interpret. It says so only while the nightly run
-      // is current: with that run missed, nothing outstanding is not evidence
-      // that anything matched.
-      headlinePhrase: p.outstandingCount === 0
-        ? p.lastRunDate === null
-          ? 'The nightly comparison has not completed yet, so nothing has been checked. Tell an administrator.'
-          : p.isRunOverdue
-            ? `The nightly comparison last completed on ${p.lastRunDate}, so these figures may be out of date. `
-              + 'Tell an administrator.'
-            : 'Everything matched. Nothing needs a decision.'
-        : p.oldestOutstandingAgeDays === null || p.oldestOutstandingAgeDays === 0
-          ? `${p.outstandingCount} item${p.outstandingCount === 1 ? '' : 's'} need a decision.`
-          : `${p.outstandingCount} item${p.outstandingCount === 1 ? '' : 's'} need a decision. `
-            + `The oldest has been waiting ${p.oldestOutstandingAgeDays} day`
-            + `${p.oldestOutstandingAgeDays === 1 ? '' : 's'}.`,
+      headlinePhrase: reconciliationHeadline(p),
       needsAttentionBlock: p.needsAttentionLines || 'Nothing outstanding.',
       forTheRecordBlock: p.resolvedCount === 0
         ? 'Nothing was resolved during this period.'

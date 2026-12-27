@@ -497,6 +497,115 @@ describe('adapter-parity: SesAdapter (Stub vs. Live interface)', () => {
     expect(fakeSes.captured[0].input.Source).toBe('override@footbag.org');
   });
 
+  /** One message sent as raw MIME and as a simple send, from one sender. */
+  async function sendBothWays(from: string) {
+    const fakeSes = makeFakeSesClient();
+    const live = createLiveSesAdapter({ fromIdentity: 'default@footbag.org', sesClient: fakeSes.client });
+    const msg = { to: 'u@example.com', subject: 'Hi', bodyText: 'B', from };
+    await live.sendEmail({ ...msg, headers: { 'List-Unsubscribe': '<https://example.test/u>' } });
+    await live.sendEmail(msg);
+    const headerBlock = rawMessageOf(fakeSes.capturedRaw[0]!).split('\r\n\r\n')[0]!;
+    const foldedFrom = /^From: (.*(?:\r\n .*)*)/.exec(headerBlock)![1]!;
+    return {
+      rawSource: fakeSes.capturedRaw[0]!.input.Source,
+      headerNames: headerBlock.replace(/\r\n /g, ' ').split(/\r\n|\n/).map((line) => line.split(':')[0]),
+      foldedFrom,
+      headerFrom: foldedFrom.replace(/\r\n /g, ' '),
+      simpleSource: fakeSes.captured[0]!.input.Source!,
+    };
+  }
+
+  /** The words of an encoded sender name, each decoded on its own as a mail
+   *  reader does, and the address that follows them. */
+  function readEncodedSender(value: string): { name: string; address: string } {
+    const parts = value.split(' ');
+    const address = parts.pop()!;
+    const name = parts.map((word) => {
+      expect(word.length, word).toBeLessThanOrEqual(75);
+      const encoded = /^=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=$/.exec(word);
+      expect(encoded, `not an encoded word: ${word}`).not.toBeNull();
+      return Buffer.from(encoded![1]!, 'base64').toString('utf8');
+    }).join('');
+    return { name, address };
+  }
+
+  const HEADER_NAMES = [
+    'From', 'To', 'Subject', 'MIME-Version', 'Content-Type', 'Content-Transfer-Encoding', 'List-Unsubscribe',
+  ];
+
+  // Defect caught: a member's announcement reaches a subscriber with no name
+  // beside the address, or the provider refuses the send because the envelope
+  // sender, which the sending permission is limited by, is not a bare address.
+  it('a sender name goes beside the address, and the raw envelope stays the bare address', async () => {
+    const sent = await sendBothWays('Annie Author via IFPA Announcements <announce@footbag.org>');
+    expect(sent.rawSource).toBe('announce@footbag.org');
+    expect(sent.headerFrom).toBe('"Annie Author via IFPA Announcements" <announce@footbag.org>');
+    expect(sent.simpleSource).toBe('"Annie Author via IFPA Announcements" <announce@footbag.org>');
+  });
+
+  // Defect caught: mail with no sender name, which is nearly all of it, starts
+  // going out with its sender rewritten.
+  it('a sender with no name is sent exactly as given, both ways', async () => {
+    const sent = await sendBothWays('announce@footbag.org');
+    expect(sent.rawSource).toBe('announce@footbag.org');
+    expect(sent.foldedFrom).toBe('announce@footbag.org');
+    expect(sent.simpleSource).toBe('announce@footbag.org');
+  });
+
+  // Defect caught: a member whose name is not plain English arrives garbled,
+  // or a long one is cut inside a character or put on a line too long to send.
+  it('a sender name that is not ASCII travels as encoded words that read back whole', async () => {
+    for (const name of ['Zoë Müller via IFPA Announcements', `${'山田太郎🏆'.repeat(20)} via IFPA Announcements`]) {
+      const sent = await sendBothWays(`${name} <announce@footbag.org>`);
+      expect(sent.rawSource).toBe('announce@footbag.org');
+      expect(readEncodedSender(sent.headerFrom)).toEqual({ name, address: '<announce@footbag.org>' });
+      expect(Math.max(...sent.foldedFrom.split('\r\n').map((line) => line.length))).toBeLessThanOrEqual(76);
+      expect(readEncodedSender(sent.simpleSource)).toEqual({ name, address: '<announce@footbag.org>' });
+    }
+  });
+
+  // Defect caught: a member picks a name that closes its own quotes or names an
+  // address, so the message claims to come from, or is sent as, another sender.
+  it('punctuation in a sender name stays inside the name and never alters the address', async () => {
+    const cases = [
+      ['Al "Ace" O\\Neil', '"Al \\"Ace\\" O\\\\Neil" <announce@footbag.org>'],
+      ['Eve <eve@example.test>, Bob', '"Eve <eve@example.test>, Bob" <announce@footbag.org>'],
+      ['Eve" <eve@example.test>', '"Eve\\" <eve@example.test>" <announce@footbag.org>'],
+    ] as const;
+    for (const [name, expected] of cases) {
+      const sent = await sendBothWays(`${name} <announce@footbag.org>`);
+      expect(sent.rawSource, name).toBe('announce@footbag.org');
+      expect(sent.headerFrom, name).toBe(expected);
+      expect(sent.simpleSource, name).toBe(expected);
+    }
+  });
+
+  // Defect caught: a line break in a member's name opens a header of its own,
+  // so the message is copied to an address of the member's choosing.
+  it('a line break in a sender name cannot open a header', async () => {
+    for (const lineBreak of ['\r\n', '\n', '\r']) {
+      const plain = await sendBothWays(`Eve${lineBreak}Bcc: victim@example.test <announce@footbag.org>`);
+      expect(plain.rawSource).toBe('announce@footbag.org');
+      expect(plain.headerNames).toEqual(HEADER_NAMES);
+      expect(plain.foldedFrom).toBe('"Eve Bcc: victim@example.test" <announce@footbag.org>');
+      expect(plain.simpleSource).toBe('"Eve Bcc: victim@example.test" <announce@footbag.org>');
+
+      const accented = await sendBothWays(`Zoë${lineBreak}Bcc: victim@example.test <announce@footbag.org>`);
+      expect(accented.headerNames).toEqual(HEADER_NAMES);
+      expect(readEncodedSender(accented.headerFrom).name).toBe('Zoë Bcc: victim@example.test');
+      expect(readEncodedSender(accented.simpleSource).name).toBe('Zoë Bcc: victim@example.test');
+    }
+  });
+
+  // Defect caught: the captured message a developer reads names another sender
+  // than the one the live provider would have been given.
+  it('the stub records the sender with its name, as the message gave it', async () => {
+    const stub = createStubSesAdapter();
+    const from = 'Zoë Müller via IFPA Announcements <announce@footbag.org>';
+    await stub.sendEmail({ to: 'u@example.com', subject: 'S', bodyText: 'B', from });
+    expect(stub.sentMessages.map((m) => m.from)).toEqual([from]);
+  });
+
   it('both apply the default sender when the message omits from', async () => {
     const stub = createStubSesAdapter();
     const fakeSes = makeFakeSesClient();

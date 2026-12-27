@@ -958,6 +958,11 @@ CREATE TABLE email_archives (
   sent_at          TEXT NOT NULL,
   recipient_count  INTEGER NOT NULL DEFAULT 0,
 
+  -- The idempotency-key prefix every outbox row of this send shares, which is
+  -- how the admin record counts the copies sent, bounced and held back while
+  -- those rows are kept. Null where none was recorded, and then no figures show.
+  send_key         TEXT,
+
   CHECK (archive_type <> 'mailing_list'       OR mailing_list_id IS NOT NULL),
   CHECK (archive_type <> 'event_participants' OR event_id IS NOT NULL)
 );

@@ -60,6 +60,7 @@ freestyle,European Freestyle,,,,,"quarantined: re-ranks players of the event's o
 freestyle,European Rankings For Open Freestyle,,,,,"quarantined: re-ranks players of the event's open contest, not a contest of its own",0,
 freestyle,Final Circle,game_circle,,open,open,,0,
 freestyle,Footbag Freestyle,game_routines,,open,open,,0,
+freestyle,Footbag Freestyle Estonia,game_routines,,open,open,,0,
 freestyle,Footbag Freestyle Overall,,,,,"an overall standing across the event, not one contest",0,
 freestyle,Footbag Freestyle.,game_routines,,open,open,,0,
 freestyle,Footbag Shred,,Shred,open,open,,0,

@@ -49,13 +49,16 @@ describe('a yearly gift whose card fails', () => {
     expect([cancelled.status, cancelled.path]).toEqual([200, `/members/${giver.slug}/payments`]);
     expect(cancelled.html).toContain('form-success-banner');
     expect(site.stripe.endRequests).toEqual([{ subscriptionId, when: 'now' }]);
-    expect(templatesOf(news().mail)).toEqual(['donation_subscription_cancel_requested']);
+    expect(templatesOf(news().mail)).toEqual(['donation_subscription_canceled']);
+    // Nothing is left for the giver to do while the provider's own event is awaited.
+    expect(site.giftOf(giver).status).toBe('past_due');
+    expect(waitingItems(await site.profile(browser, giver))).toEqual([]);
 
     await site.stripe.ends(gift, 'cancellation_requested');
     expect(site.giftOf(giver).status).toBe('canceled');
     const ended = news();
     expect(ended.payments).toEqual([]);
-    expect(templatesOf(ended.mail)).toEqual(['donation_subscription_canceled']);
+    expect(templatesOf(ended.mail), 'the giver was already told it ended').toEqual([]);
     const [ending, ...others] = auditOf(ended, 'payment.recurring_donation_canceled');
     expect(others).toEqual([]);
     expect(JSON.parse(ending.metadata_json)).toMatchObject({ stripe_subscription_id: subscriptionId });

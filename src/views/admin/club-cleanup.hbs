@@ -57,8 +57,9 @@
               <form method="POST" action="/admin/club-cleanup/duplicates/resolve" class="cleanup-action-form mt-1">
                 <input type="hidden" name="pair" value="{{this.pairKey}}" />
                 <label>Reason <input type="text" name="reasonText" class="cleanup-reason-input" /></label>
-                <button type="submit" name="action" value="different" class="btn btn-outline btn-sm">Different Clubs</button>
+                {{! Enter in the reason box presses the first button, so the one that decides nothing comes first. }}
                 <button type="submit" name="action" value="park" class="btn btn-outline btn-sm">Park</button>
+                <button type="submit" name="action" value="different" class="btn btn-outline btn-sm">Different Clubs</button>
               </form>
               {{#if this.claimLabel}}<span class="text-muted fs-sm">{{this.claimLabel}}</span>{{else}}
               <form method="POST" action="/admin/club-cleanup/claim" class="cleanup-action-form mt-1">

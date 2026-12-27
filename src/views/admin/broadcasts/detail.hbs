@@ -11,10 +11,14 @@
     <div class="section-heading"><h2>The Send</h2></div>
     <table class="data-table">
       <tbody>
+        <tr><th>Sender</th><td>{{content.senderLabel}}</td></tr>
         <tr><th>From address</th><td>{{content.fromIdentityDisplay}}</td></tr>
         <tr><th>Audience</th><td>{{content.audienceLabel}}</td></tr>
         <tr><th>Copies queued</th><td>{{content.recipientCount}}</td></tr>
         <tr><th>Sent</th><td>{{content.sentAtDisplay}}</td></tr>
+        <tr><th>Copies sent</th><td>{{content.copiesSentDisplay}}</td></tr>
+        <tr><th>Copies bounced</th><td>{{content.copiesBouncedDisplay}}</td></tr>
+        <tr><th>Copies held back</th><td>{{content.copiesHeldBackDisplay}}</td></tr>
       </tbody>
     </table>
   </section>

@@ -145,7 +145,7 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
   email_archives: {
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'archive_type',
       'mailing_list_id', 'event_id', 'sender_member_id', 'from_identity', 'subject', 'body_text',
-      'sent_at', 'recipient_count'],
+      'sent_at', 'recipient_count', 'send_key'],
   },
   email_templates: {
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'template_key',

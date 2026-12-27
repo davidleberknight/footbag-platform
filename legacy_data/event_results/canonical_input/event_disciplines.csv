@@ -659,6 +659,15 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 1997_ultimate_chaos_outdoor,open_freestyle,Open Freestyle,freestyle,singles,4,complete,,0
 1997_ultimate_chaos_outdoor,open_singles_net,Open Singles Net,net,singles,5,complete,,0
 1997_ultimate_chaos_outdoor,womens_freestyle,Women's Freestyle,freestyle,singles,6,complete,,0
+1997_usopen_portland,beginners_doubles_net,Beginners Doubles Net,net,doubles,1,complete,,0
+1997_usopen_portland,beginners_singles_net,Beginners Singles Net,net,singles,2,complete,,0
+1997_usopen_portland,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,3,complete,,0
+1997_usopen_portland,intermediate_singles_net,Intermediate Singles Net,net,singles,4,complete,,0
+1997_usopen_portland,mixed_doubles_net,Mixed Doubles Net,net,doubles,5,complete,,0
+1997_usopen_portland,open_doubles_net,Open Doubles Net,net,doubles,6,complete,,0
+1997_usopen_portland,open_singles_net,Open Singles Net,net,singles,7,complete,,0
+1997_usopen_portland,womens_doubles_net,Women's Doubles Net,net,doubles,8,complete,,0
+1997_usopen_portland,womens_singles_net,Women's Singles Net,net,singles,9,complete,,0
 1997_university_oregon,doubles_golf,Doubles Golf,golf,doubles,1,complete,,0
 1997_university_oregon,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,2,complete,,0
 1997_university_oregon,intermediate_singles_net,Intermediate Singles Net,net,singles,3,complete,,0
@@ -673,15 +682,17 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 1997_westregion,intermediate_singles_net,Intermediate Singles Net,net,singles,3,complete,,0
 1997_westregion,mixed_doubles_freestyle,Mixed Doubles Freestyle,freestyle,doubles,4,complete,,0
 1997_westregion,mixed_doubles_net,Mixed Doubles Net,net,doubles,5,complete,,0
-1997_westregion,novice_doubles_net,Novice Doubles Net,net,doubles,6,complete,,0
-1997_westregion,open_doubles_freestyle,Open Doubles Freestyle,freestyle,doubles,7,complete,,0
-1997_westregion,open_doubles_net,Open Doubles Net,net,doubles,8,complete,,0
-1997_westregion,open_golf,Open Golf,golf,singles,9,complete,,0
-1997_westregion,open_singles_freestyle,Open Singles Freestyle,freestyle,singles,10,complete,,0
-1997_westregion,open_singles_net,Open Singles Net,net,singles,11,complete,,0
-1997_westregion,womens_doubles_net,Women's Doubles Net,net,doubles,13,complete,,0
-1997_westregion,womens_singles_freestyle,Women's Singles Freestyle,freestyle,singles,14,complete,,0
-1997_westregion,womens_singles_net,Women's Singles Net,net,singles,15,complete,,0
+1997_westregion,novice_doubles_net_saturday,Novice Doubles Net (Saturday),net,doubles,6,complete,,0
+1997_westregion,novice_doubles_net_sunday,Novice Doubles Net (Sunday),net,doubles,7,complete,,0
+1997_westregion,novice_doubles_net_monday,Novice Doubles Net (Monday),net,doubles,8,complete,,0
+1997_westregion,open_doubles_freestyle,Open Doubles Freestyle,freestyle,doubles,9,complete,,0
+1997_westregion,open_doubles_net,Open Doubles Net,net,doubles,10,complete,,0
+1997_westregion,open_golf,Open Golf,golf,singles,11,complete,,0
+1997_westregion,open_singles_freestyle,Open Singles Freestyle,freestyle,singles,12,complete,,0
+1997_westregion,open_singles_net,Open Singles Net,net,singles,13,complete,,0
+1997_westregion,womens_doubles_net,Women's Doubles Net,net,doubles,14,complete,,0
+1997_westregion,womens_singles_freestyle,Women's Singles Freestyle,freestyle,singles,15,complete,,0
+1997_westregion,womens_singles_net,Women's Singles Net,net,singles,16,complete,,0
 1998_vancouver,advanced_doubles_net,Advanced Doubles Net,net,doubles,1,partial,,0
 1998_vancouver,advanced_singles_net,Advanced Singles Net,net,singles,2,complete,,0
 1998_vancouver,intermediate_singles_golf,Intermediate Singles Golf,golf,singles,3,complete,,0
@@ -1028,6 +1039,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2000_footbagjam,novice_freestyle,Novice Freestyle,freestyle,singles,6,complete,,0
 2000_footbagjam,novice_singles_5_min_timed_consecutives,Novice Singles 5 Min. Timed Consecutives,sideline,singles,7,complete,,0
 2000_footbagjam,singles_footbag_net,Singles Footbag Net,net,singles,8,complete,,0
+2000_footbagjam,5_minute_timed_consecutives,5 Minute Timed Consecutives,sideline,singles,9,complete,,0
 2000_southern_california,intermediate_singles_freestyle,Intermediate Singles Freestyle,freestyle,singles,1,complete,,0
 2000_southern_california,open_freestyle_shred,Open Freestyle Shred,freestyle,singles,2,complete,,0
 2000_southern_california,open_singles_freestyle,Open Singles Freestyle,freestyle,singles,3,complete,,0
@@ -1199,10 +1211,11 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2001_bootf_gers_shred,freestyle_2_min,Freestyle 2-Min,freestyle,singles,1,complete,,0
 2001_bootf_gers_shred,sick_3_contest,Sick-3 Contest,freestyle,singles,2,complete,,0
 2001_colorado_shred_symposium,intermediate_shred,Intermediate Shred,freestyle,singles,1,complete,,0
-2001_chicago_inner_circle,30_second_shred,30 Second Shred,freestyle,doubles,1,complete,,0
+2001_chicago_inner_circle,intermediate_shred_30,Intermediate Shred 30,freestyle,singles,1,complete,,0
 2001_chicago_inner_circle,novice_circle_shred_contest,Novice Circle Shred Contest,freestyle,singles,2,complete,,0
-2001_chicago_inner_circle,sick_2_big_combo,Sick 2 Big Combo,freestyle,singles,3,complete,,0
-2001_chicago_inner_circle,sick_4,Sick 4,freestyle,singles,4,complete,,0
+2001_chicago_inner_circle,open_shred_30,Open Shred 30,freestyle,singles,3,complete,,0
+2001_chicago_inner_circle,sick_2_big_combo,Sick 2 Big Combo,freestyle,singles,4,complete,,0
+2001_chicago_inner_circle,sick_4,Sick 4,freestyle,singles,5,complete,,0
 2001_eastregion,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,1,complete,,0
 2001_eastregion,intermediate_freestyle,Intermediate Freestyle,freestyle,singles,2,complete,,0
 2001_eastregion,intermediate_golf,Intermediate Golf,golf,singles,3,complete,,0
@@ -1218,6 +1231,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2001_estonian,footbag_freestyle_overall,Freestyle Overall,freestyle,singles,1,complete,,0
 2001_estonian,footbag_net_estonia,Footbag Net Estonia,net,doubles,2,complete,,0
 2001_estonian,footbag_net_overall,Net Overall,net,doubles,3,complete,,0
+2001_estonian,footbag_freestyle_estonia,Footbag Freestyle Estonia,freestyle,singles,4,complete,,0
 2001_eurochamp_prague,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,5,complete,,0
 2001_eurochamp_prague,intermediate_freestyle,Intermediate Freestyle,freestyle,singles,6,complete,,0
 2001_eurochamp_prague,intermediate_singles_net,Intermediate Singles Net,net,singles,7,complete,,0
@@ -2313,6 +2327,8 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2007_german,footbag_net_single,Footbag Net Single,net,singles,2,complete,,0
 2007_german,intermediate_freestyle_routine,Intermediate Freestyle Routine,freestyle,singles,3,partial,,0
 2007_german,open_freestyle_routine,Open Freestyle Routine,freestyle,singles,4,complete,,0
+2007_german,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,5,complete,,0
+2007_german,intermediate_singles_net,Intermediate Singles Net,net,singles,6,complete,,0
 2007_lhivernal_windchill,intermediate_doubles,Intermediate Doubles,net,doubles,1,complete,,0
 2007_lhivernal_windchill,intermediate_singles,Intermediate Singles,net,singles,2,mostly_complete,,0
 2007_lhivernal_windchill,king_of_the_hill,King Of The Hill,net,singles,3,complete,,0
@@ -2331,6 +2347,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2007_shredmonton_assembly,intermediate_shred30,Intermediate Shred30,freestyle,singles,2,complete,,0
 2007_shredmonton_assembly,open_shred30,Open Shred30,freestyle,singles,3,mostly_complete,,0
 2007_shredmonton_assembly,open_sick1,Open Sick1,freestyle,singles,4,partial,,0
+2007_shredmonton_assembly,open_sick3,Open Sick3,freestyle,singles,5,complete,,0
 2007_texas_statewide,open_doubles_footbag_net,Open Doubles Footbag Net,net,doubles,1,complete,,0
 2007_texas_statewide,open_golf,Open Golf,golf,singles,2,complete,,0
 2007_hackrifice,intermediate_shred_30,Intermediate Shred 30,freestyle,singles,1,complete,,0
@@ -2541,6 +2558,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2008_usopen_portland,womens_routines,Women's Routines,freestyle,singles,15,complete,,0
 2008_usopen_portland,womens_shred_30,Women's Shred 30,freestyle,singles,16,complete,,0
 2008_usopen_portland,womens_sick_3,Women's Sick 3,freestyle,singles,17,complete,,0
+2008_usopen_portland,rippin_run,Rippin Run,freestyle,singles,18,complete,,0
 2008_zocha,2_square,2 Square,sideline,singles,1,complete,,0
 2008_zocha,circle_contest,Circle Contest,freestyle,singles,2,complete,,0
 2008_zocha,doubles_freestyle,Doubles Freestyle,freestyle,doubles,3,complete,,0
@@ -2552,6 +2570,8 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2008_zocha,sick3,Sick3,freestyle,singles,9,complete,,0
 2008_zocha,singles_net,Singles Net,net,singles,10,complete,,0
 2008_zocha,women_freestyle,Women Freestyle,freestyle,singles,11,complete,,0
+2008_zocha,doubles_net,Doubles Net,net,doubles,12,complete,,0
+2008_zocha,most_rippin_run,Most Rippin Run,freestyle,singles,13,complete,,0
 2009_mud_island_belt,open_doubles_rankings,Open Doubles Rankings,net,doubles,1,complete,,0
 2009_mud_island_belt,open_singles_rankings,Open Singles Rankings,net,singles,2,complete,,0
 2009_eurochamp_strzelin,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,1,complete,,0
@@ -2577,6 +2597,11 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2009_east_coast,open_golf,Open Golf,golf,singles,4,complete,,0
 2009_east_coast,routines,Routines,freestyle,singles,5,complete,,0
 2009_east_coast,singles_net,Singles Net,net,singles,6,complete,,0
+2009_east_coast,intermediate_circle,Intermediate Circle,freestyle,singles,7,complete,,0
+2009_east_coast,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,8,complete,,0
+2009_east_coast,intermediate_golf,Intermediate Golf,golf,singles,9,complete,,0
+2009_east_coast,intermediate_routines,Intermediate Routines,freestyle,singles,10,complete,,0
+2009_east_coast,intermediate_singles_net,Intermediate Singles Net,net,singles,11,complete,,0
 2009_french,mixed_doubles_net,Mixed Doubles Net,net,doubles,1,complete,,0
 2009_french,open_doubles_net,Open Doubles Net,net,doubles,2,complete,,0
 2009_french,open_singles_net,Open Singles Net,net,singles,3,complete,,0
@@ -3956,6 +3981,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2019_worlds_warsaw,women_freestyle_routines,Women Freestyle Routines,freestyle,singles,22,complete,,0
 2019_worlds_warsaw,womens_doubles_net,Women's Doubles Net,net,doubles,23,complete,,0
 2019_worlds_warsaw,womens_singles_net,Women's Singles Net,net,singles,24,partial,,0
+2019_worlds_warsaw,rippin_run,Rippin Run,freestyle,singles,25,complete,,0
 2019_copa_bobston_de,open_doubles_net,Open Doubles Net,net,doubles,1,partial,,0
 2019_copa_bobston_de,open_singles_net,Open Singles Net,net,singles,2,complete,,0
 2019_copa_bobston_de,sick_3,Sick 3,freestyle,singles,3,complete,,0
@@ -4415,7 +4441,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2026_footbagjam_berlin,open_singles_net,Open Singles Net,net,singles,2,partial,,0
 2026_footbagjam_berlin,mixed_doubles_net,Mixed Doubles Net,net,doubles,3,partial,,0
 2026_footbagjam_berlin,2_square,2-Square,sideline,singles,4,partial,,0
-2026_footbagjam_berlin,freestyle_overall,Freestyle Overall,freestyle,singles,5,partial,,0
+2026_footbagjam_berlin,freestyle_overall,Freestyle Overall,freestyle,singles,5,partial,,1
 2026_bizkaia_individual,open_singles_net,Open Singles Net,net,singles,1,partial,,0
 2026_bilbao_individual,open_singles_net,Open Singles Net,net,singles,1,partial,,0
 2026_de_france_de,singles_net,Singles Net,net,singles,1,partial,,0

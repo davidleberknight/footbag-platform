@@ -768,7 +768,9 @@ echo "-- step 6: resume the outbox --"
 # a mailing list carries its own. After the retirement only the domain identity
 # exists, so a queued row or an active list naming any sender outside the domain
 # fails at send. Read from the host's database before the resume; a failed read
-# is not "none", so it stops the run with the outbox still paused.
+# is not "none", so it stops the run with the outbox still paused. A sender may
+# be stored as "Name <address>": the address is always last, so dropping the
+# closing bracket leaves its domain at the end, whatever the name contains.
 off_domain_count() {
   {
     printf '%s\n' "$SUDO_PASS"
@@ -781,7 +783,7 @@ suffix="@${DOMAIN,,}"
 count() {
   sqlite3 "file:${DB_FILE}?mode=ro" "SELECT COUNT(*) FROM $1 WHERE status = '$2'
     AND from_identity IS NOT NULL
-    AND substr(lower(from_identity), -length('${suffix}')) <> '${suffix}';"
+    AND substr(rtrim(lower(from_identity), '>'), -length('${suffix}')) <> '${suffix}';"
 }
 printf 'OFF_DOMAIN_ROWS=%s\n' "$(count outbox_emails pending)"
 printf 'OFF_DOMAIN_LISTS=%s\n' "$(count mailing_lists active)"

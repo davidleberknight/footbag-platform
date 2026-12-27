@@ -466,6 +466,44 @@ describe('email catalog', () => {
       .toBe(letter('Your Hall of Fame and Big Add Posse honors came from those records and were removed too.\n\n'));
   });
 
+  // Defect caught: the Treasurer reads a count of open items as current when the
+  // nightly comparison has stopped or never ran, is told everything matched when
+  // nothing was checked, or reads "1 item need".
+  it('opens the reconciliation summary with the state of the nightly check, then what is outstanding', () => {
+    const headline = (
+      outstandingCount: number, oldestOutstandingAgeDays: number | null,
+      run: { lastRunDate: string | null; isRunOverdue: boolean },
+    ) => shapeEmail('reconciliation_digest', {
+      outstandingCount, oldestOutstandingAgeDays, ...run,
+      resolvedCount: 0, periodDays: 30, needsAttentionLines: '', forTheRecordLines: '',
+      comparisonLine: null, donationCommentLines: '', totalsLines: null, carriedForwardLines: '',
+      reviewUrl: 'u', reportsUrl: 'u',
+    }).merge.headlinePhrase;
+
+    const current = { lastRunDate: '2026-07-23', isRunOverdue: false };
+    expect(headline(0, null, current)).toBe('Everything matched. Nothing needs a decision.');
+    expect(headline(1, 0, current)).toBe('1 item needs a decision.');
+    expect(headline(1, 1, current)).toBe('1 item needs a decision. The oldest has been waiting 1 day.');
+    expect(headline(3, 0, current)).toBe('3 items need a decision.');
+    expect(headline(3, 22, current)).toBe('3 items need a decision. The oldest has been waiting 22 days.');
+
+    const overdue = { lastRunDate: '2026-07-23', isRunOverdue: true };
+    const stale = 'The nightly comparison last completed on 2026-07-23, so these figures may be out of date. '
+      + 'Tell an administrator.';
+    expect(headline(0, null, overdue)).toBe(stale);
+    expect(headline(1, 0, overdue)).toBe(`${stale} 1 item needs a decision.`);
+    expect(headline(3, 22, overdue))
+      .toBe(`${stale} 3 items need a decision. The oldest has been waiting 22 days.`);
+
+    const neverRun = { lastRunDate: null, isRunOverdue: false };
+    const unchecked = 'The nightly comparison has not completed yet, so nothing has been checked. '
+      + 'Tell an administrator.';
+    expect(headline(0, null, neverRun)).toBe(unchecked);
+    expect(headline(1, 0, neverRun)).toBe(`${unchecked} 1 item needs a decision.`);
+    expect(headline(3, 22, neverRun))
+      .toBe(`${unchecked} 3 items need a decision. The oldest has been waiting 22 days.`);
+  });
+
   it('no donation mail carries the donor note, even when a caller hands it one', () => {
     // The note is for administrators and the donor's own payment history; a
     // merge value holding it could reach a mail body or, worse, a subject.

@@ -1963,6 +1963,12 @@ describe('cancelRecurringDonation', () => {
     };
   }
 
+  /** How many times the member was told their gift has ended. */
+  const endedEmails = (memberId: string) => countRows(
+    "SELECT COUNT(*) AS c FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'donation_subscription_canceled'",
+    memberId,
+  );
+
   /** Makes the latest yearly charge fail, so the gift is overdue. */
   async function failLatestCharge(sessionId: string): Promise<void> {
     const paymentService = await svc();
@@ -2055,7 +2061,10 @@ describe('cancelRecurringDonation', () => {
       `now:${overdue.stripeSubscriptionId}`,
       `period_end:${paidUp.stripeSubscriptionId}`,
     ]);
-    expect(cancellationTrail(M_OVERDUE_END, overdue.subscriptionId)).toEqual({ emails: 1, audits: 1, ledger: 1 });
+    expect(cancellationTrail(M_OVERDUE_END, overdue.subscriptionId)).toEqual({ emails: 0, audits: 1, ledger: 1 });
+    expect(endedEmails(M_OVERDUE_END)).toBe(1);
+    expect(cancellationTrail(M_PAID_UP_END, paidUp.subscriptionId)).toEqual({ emails: 1, audits: 1, ledger: 1 });
+    expect(endedEmails(M_PAID_UP_END)).toBe(0);
     // The status still waits for the provider's own deletion event.
     expect(readSubscription(overdue.subscriptionId)).toMatchObject({ status: 'past_due' });
     // The overdue gift has no paid period left to run, so its row must not read
@@ -2064,6 +2073,21 @@ describe('cancelRecurringDonation', () => {
     expect(rowOf(M_OVERDUE_END)).toMatchObject([{ statusLabel: 'Payment overdue', isCancelPending: true, showCancel: false }]);
     expect(rowOf(M_PAID_UP_END)).toMatchObject([{ statusLabel: 'Ending after this period', isCancelPending: true, showCancel: false }]);
     mod.resetPaymentAdapterForTests();
+
+    // The provider then reports each end, twice over: both donors have been told
+    // exactly once that the gift ended, and only the paid-up one that it would
+    // not renew.
+    for (const [memberId, gift, notRenewing] of [
+      [M_OVERDUE_END, overdue, 0],
+      [M_PAID_UP_END, paidUp, 1],
+    ] as const) {
+      const deleted = stub.buildSignedStubSubscriptionEvent(gift.sessionId, 'deleted', { cancellationReason: 'cancellation_requested' });
+      expect(paymentService.handleWebhook(deleted.rawBody, deleted.signature), memberId).toEqual({ outcome: 'processed' });
+      expect(paymentService.handleWebhook(deleted.rawBody, deleted.signature), memberId).toEqual({ outcome: 'duplicate' });
+      expect(readSubscription(gift.subscriptionId), memberId).toMatchObject({ status: 'canceled' });
+      expect(endedEmails(memberId), memberId).toBe(1);
+      expect(cancellationTrail(memberId, gift.subscriptionId), memberId).toEqual({ emails: notRenewing, audits: 1, ledger: 1 });
+    }
   });
 
   // Defect caught: a gift the member cancelled is kept going at the provider and
@@ -2134,7 +2158,8 @@ describe('cancelRecurringDonation', () => {
     await expect(paymentService.cancelRecurringDonation(M_OVERDUE_RACE, gift.stripeSubscriptionId))
       .resolves.toEqual({ status: 'cancel_requested' });
     mod.resetPaymentAdapterForTests();
-    expect(cancellationTrail(M_OVERDUE_RACE, gift.subscriptionId)).toEqual({ emails: 1, audits: 1, ledger: 1 });
+    expect(cancellationTrail(M_OVERDUE_RACE, gift.subscriptionId)).toEqual({ emails: 0, audits: 1, ledger: 1 });
+    expect(endedEmails(M_OVERDUE_RACE), 'told once that it ended').toBe(1);
     expect(readSubscription(gift.subscriptionId)).toMatchObject({ status: 'canceled' });
     const db = openDb();
     try {

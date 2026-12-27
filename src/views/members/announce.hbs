@@ -23,6 +23,23 @@
     <p class="notice-card notice-card--warn">Nobody is subscribed to community announcements at the moment, so an email sent now would reach no one. A post in the news feed or on the blog can still be published.</p>
     {{/if}}
 
+    {{#if content.hasPreview}}
+    <div class="section-heading"><h2>Preview</h2></div>
+    {{#each content.previewCards}}
+    <div class="card" data-announce-preview="{{this.place}}">
+      <h3 class="card-title">{{this.title}}</h3>
+      <p><strong>{{this.subject}}</strong></p>
+      {{#if this.isEmail}}
+      <pre class="broadcast-body">{{this.bodyText}}</pre>
+      {{else}}
+      <div class="markdown-body">
+      {{{this.bodyHtml}}}
+      </div>
+      {{/if}}
+    </div>
+    {{/each}}
+    {{/if}}
+
     <form method="POST" action="{{content.formAction}}" class="form-block">
       <input type="hidden" name="sendToken" value="{{content.sendToken}}" />
       <div class="form-field">
@@ -67,7 +84,10 @@
         <label><input type="checkbox" id="agree" name="agree" value="1" {{#if content.agreeChecked}}checked{{/if}} /> I have read and agree to the <a href="/community-standards">Community Standards</a>.</label>
       </div>
       {{> volunteer-admin-notice}}
-      <button type="submit" class="btn btn-primary">{{content.submitLabel}}</button>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{{content.submitLabel}}</button>
+        <button type="submit" name="step" value="preview" class="btn btn-outline">Preview</button>
+      </div>
     </form>
     {{#if content.withdrawAction}}
     <form method="POST" action="{{content.withdrawAction}}" class="form-block" data-announce-withdraw>

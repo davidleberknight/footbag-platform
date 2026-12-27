@@ -493,6 +493,8 @@ export interface EmailArchiveOverrides {
   body_text?: string;
   sent_at?: string;
   recipient_count?: number;
+  /** The key prefix the send's outbox rows share; null where none was recorded. */
+  send_key?: string | null;
 }
 
 export function insertEmailArchive(
@@ -504,8 +506,8 @@ export function insertEmailArchive(
     INSERT INTO email_archives (
       id, created_at, created_by, updated_at, updated_by, version,
       archive_type, mailing_list_id, event_id,
-      sender_member_id, from_identity, subject, body_text, sent_at, recipient_count
-    ) VALUES (?, ?, 'test', ?, 'test', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      sender_member_id, from_identity, subject, body_text, sent_at, recipient_count, send_key
+    ) VALUES (?, ?, 'test', ?, 'test', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, nowIso(), nowIso(),
     o.archive_type ?? 'announce',
@@ -517,6 +519,7 @@ export function insertEmailArchive(
     o.body_text ?? 'The body of the message as it went out.',
     o.sent_at ?? nowIso(),
     o.recipient_count ?? 0,
+    o.send_key ?? null,
   );
   return id;
 }

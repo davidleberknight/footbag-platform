@@ -8,6 +8,9 @@
  *     from-address, and the composer enumerates nobody itself
  *   - the list's subject prefix is applied once, in front, and the archive
  *     records the subject that actually went out
+ *   - a message to a list its members manage ends with the standing text on
+ *     changing which emails they receive, one to any other list does not, and
+ *     an administrator's message carries no sender name
  *   - the send, its archive row and its audit row land together
  *   - resubmitting the same rendered form sends once: the send token is the
  *     idempotency key, so the second submission collapses onto the first and
@@ -16,6 +19,9 @@
  *     is enqueued, with a message rather than a failure from the resolver
  *   - a list with no deliverable subscriber sends nothing and records nothing
  *   - the archive names no recipient
+ *   - each send names its sender, and an event's participant email its event
+ *   - an entry counts its own copies sent, bounced and held back, while the
+ *     per-recipient copies are kept, and says so once they are not
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
@@ -28,8 +34,18 @@ import {
   insertMailingList,
   insertMailingListSubscription,
   insertEmailArchive,
+  insertOutboxEmail,
+  insertSesEvent,
+  insertMemberAnnouncement,
+  insertWorkQueueItem,
+  insertEvent,
+  insertEventOrganizer,
+  insertRegistration,
+  createMemberAtTier,
+  completeOnboarding,
   createTestSessionJwt,
 } from '../fixtures/factories';
+import { isoDaysAgo, isoDaysFromNow } from '../fixtures/clock';
 
 const { dbPath } = setTestEnv('3094');
 
@@ -49,7 +65,7 @@ const SEEDED_LISTS = [
 const DIRTY_SINGLE_LINE = 'Spring <b>news</b>\u009b Café\r\nopen';
 const CLEAN_SINGLE_LINE = 'Spring news Café open';
 const DIRTY_MULTI_LINE = 'First <i>para</i>\u009b Café\r\n\r\n\r\n\r\n\r\nSecond para';
-const CLEAN_MULTI_LINE = 'First para Café\n\nSecond para';
+const CLEAN_MULTI_LINE = 'First <i>para</i> Café\n\nSecond para';
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 
@@ -115,6 +131,11 @@ function sendAuditCount(slug: string): number {
   ).get(slug) as { c: number }).c);
 }
 
+/** The text a message to a list its members manage ends with. */
+function footerOf(listName: string): string {
+  return `\n\n--\nYou received this because you subscribe to ${listName}. To change which emails you receive, log in to footbag.org and open Email Preferences from your profile.`;
+}
+
 /** The send token the rendered compose form carries. */
 function tokenFrom(html: string): string {
   const m = html.match(/name="sendToken" value="([^"]+)"/);
@@ -147,6 +168,7 @@ afterAll(() => cleanupTestDb(dbPath));
 beforeEach(() => {
   withDb((db) => {
     db.prepare('DELETE FROM outbox_emails').run();
+    db.prepare('DELETE FROM member_announcements').run();
     db.prepare('DELETE FROM email_archives').run();
     db.prepare('DELETE FROM mailing_list_subscriptions').run();
     db.prepare(
@@ -239,16 +261,52 @@ describe('sending to a list', () => {
     expect(rows.map((r) => r.recipient_member_id).sort()).toEqual([SUB_ONE, SUB_TWO]);
     expect(rows[0]!.mailing_list_id).toBe('send-list');
     expect(rows[0]!.from_identity).toBe('news@footbag.org');
-    expect(rows[0]!.body_text).toBe('The season opens.');
+    expect(rows[0]!.body_text).toBe(`The season opens.${footerOf('Send List')}`);
 
     const archives = archiveRows();
     expect(archives).toHaveLength(1);
+    expect(archives[0]!.body_text).toBe(`The season opens.${footerOf('Send List')}`);
     expect(archives[0]!.archive_type).toBe('mailing_list');
     expect(archives[0]!.mailing_list_id).toBe('send-list');
     expect(archives[0]!.sender_member_id).toBe(ADMIN_ID);
     expect(archives[0]!.subject).toBe('Spring news');
     expect(archives[0]!.recipient_count).toBe(2);
     expect(sendAuditCount('send-list')).toBe(1);
+  });
+
+  // Defect caught: an alert to administrators tells them to change it in Email
+  // Preferences, where a list members cannot manage is not offered.
+  it('adds nothing to a message to a list members cannot manage', async () => {
+    seedListWithSubscribers('alert-list', { name: 'Alert List', is_member_manageable: 0 });
+    const form = await request(createApp())
+      .get('/admin/mailing-lists/alert-list/compose').set('Cookie', adminCookie());
+
+    await request(createApp())
+      .post('/admin/mailing-lists/alert-list/compose')
+      .set('Cookie', adminCookie()).type('form')
+      .send({ subject: 'Alert', bodyText: 'Look at the queue.', sendToken: tokenFrom(form.text) });
+
+    expect(outboxRows().map((r) => r.body_text)).toEqual(['Look at the queue.', 'Look at the queue.']);
+    expect(archiveRows().map((r) => r.body_text)).toEqual(['Look at the queue.']);
+  });
+
+  // Defect caught: an administrator's own message to the announcements list is
+  // shown to subscribers as one member's, rather than as IFPA's.
+  it('names nobody in the sender of an administrator\'s message to the announcements list', async () => {
+    withDb((db) => {
+      insertMailingList(db, { slug: 'announce', name: 'Announcements', from_identity: 'announce@footbag.org' });
+      insertMailingListSubscription(db, { member_id: SUB_ONE, list_slug: 'announce', status: 'subscribed' });
+    });
+    const form = await request(createApp())
+      .get('/admin/mailing-lists/announce/compose').set('Cookie', adminCookie());
+
+    const res = await request(createApp())
+      .post('/admin/mailing-lists/announce/compose')
+      .set('Cookie', adminCookie()).type('form')
+      .send({ subject: 'From IFPA', bodyText: 'Body', sendToken: tokenFrom(form.text) });
+
+    expect(res.status).toBe(303);
+    expect(outboxRows().map((r) => r.from_identity)).toEqual(['announce@footbag.org']);
   });
 
   it('charges the send to the bulk stream on a list members may leave', async () => {
@@ -345,9 +403,9 @@ describe('sending to a list', () => {
     expect(sendAuditCount('edited-list')).toBe(1);
   });
 
-  // Defect caught: markup, a control character, stacked blank lines or a
-  // decomposed accent the administrator typed go out to every subscriber and
-  // into the archive as typed.
+  // Defect caught: a control character, stacked blank lines or a decomposed
+  // accent go out to every subscriber and into the archive as typed, or words
+  // the administrator typed in angle brackets are dropped from the message.
   it('queues and archives the subject and message cleaned', async () => {
     seedListWithSubscribers('clean-list', { name: 'Clean List' });
     const form = await request(createApp())
@@ -364,17 +422,18 @@ describe('sending to a list', () => {
     expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row.subject, row.recipient_email).toBe(CLEAN_SINGLE_LINE);
-      expect(row.body_text, row.recipient_email).toBe(CLEAN_MULTI_LINE);
+      expect(row.body_text, row.recipient_email).toBe(`${CLEAN_MULTI_LINE}${footerOf('Clean List')}`);
     }
     const archives = archiveRows();
     expect(archives).toHaveLength(1);
     expect(archives[0]!.subject).toBe(CLEAN_SINGLE_LINE);
-    expect(archives[0]!.body_text).toBe(CLEAN_MULTI_LINE);
+    expect(archives[0]!.body_text).toBe(`${CLEAN_MULTI_LINE}${footerOf('Clean List')}`);
   });
 
-  // Defect caught: a subject or message of markup alone passes the required
-  // check on its raw length and mails the list an empty subject or body.
-  it('refuses a subject or message that is only markup, and queues nothing', async () => {
+  // Defect caught: a subject of markup alone, or a message of blank lines alone,
+  // passes the required check on its raw length and mails the list an empty
+  // subject or body.
+  it('refuses a subject that is only markup or a message that is only blank lines, and queues nothing', async () => {
     seedListWithSubscribers('markup-list', { name: 'Markup List' });
     const form = await request(createApp())
       .get('/admin/mailing-lists/markup-list/compose').set('Cookie', adminCookie());
@@ -387,7 +446,7 @@ describe('sending to a list', () => {
     const noSubject = await post('<b> </b>', 'Body');
     expect(noSubject.status).toBe(422);
     expect(noSubject.text).toMatch(/Subject: required/);
-    const noBody = await post('Subject', '<p></p>\r\n<br>');
+    const noBody = await post('Subject', ' \t\r\n\r\n \u009b');
     expect(noBody.status).toBe(422);
     expect(noBody.text).toMatch(/Message: required/);
     expect(outboxRows()).toHaveLength(0);
@@ -629,5 +688,202 @@ describe('the broadcast archive', () => {
   it('404s an unknown send', async () => {
     const res = await request(createApp()).get('/admin/broadcasts/no-such-id').set('Cookie', adminCookie());
     expect(res.status).toBe(404);
+  });
+});
+
+describe('who sent a message, for which event, and how delivery went', () => {
+  const AUTHOR    = 'bc_author_001';
+  const ORGANIZER = 'bc_organizer_001';
+  const READER    = 'bc_reader_001';
+  const KEEN      = 'bc_keen_001';
+  const GONE      = 'bc_gone_001';
+  const GONE_TOO  = 'bc_gone_002';
+
+  beforeAll(() => {
+    withDb((db) => {
+      for (const [id, name] of [[AUTHOR, 'Annie Author'], [ORGANIZER, 'Olive Organizer']] as const) {
+        createMemberAtTier(db, {
+          id, slug: id, tier: 'tier2',
+          memberOverrides: { display_name: name, real_name: name, login_email: `${id}@example.com` },
+        });
+        completeOnboarding(db, id);
+      }
+      for (const id of [READER, KEEN, GONE, GONE_TOO]) {
+        insertMember(db, { id, slug: id, login_email: `${id}@example.com` });
+      }
+    });
+  });
+
+  /** The entry's label and value pairs, in the order the page shows them. */
+  async function detailRows(id: string): Promise<string[][]> {
+    const res = await request(createApp()).get(`/admin/broadcasts/${id}`).set('Cookie', adminCookie());
+    expect(res.status).toBe(200);
+    return [...res.text.matchAll(/<tr><th>([^<]*)<\/th><td[^>]*>([^<]*)<\/td><\/tr>/g)].map((m) => [m[1]!, m[2]!]);
+  }
+
+  async function detailValue(id: string, label: string): Promise<string | undefined> {
+    return (await detailRows(id)).find(([l]) => l === label)?.[1];
+  }
+
+  /** The cells of one send's row on the list, the subject's link text first. */
+  async function listCells(subject: string): Promise<string[]> {
+    const res = await request(createApp()).get('/admin/broadcasts').set('Cookie', adminCookie());
+    const row = [...res.text.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((m) => m[1]!).find((r) => r.includes(`>${subject}</a>`));
+    if (!row) throw new Error(`no row for ${subject}`);
+    return [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1]!.replace(/<[^>]*>/g, '').trim());
+  }
+
+  function archiveOf(subject: string): { id: string; send_key: string | null } {
+    return withDb((db) => {
+      const rows = db.prepare('SELECT id, send_key FROM email_archives WHERE subject = ?')
+        .all(subject) as Array<{ id: string; send_key: string | null }>;
+      expect(rows).toHaveLength(1);
+      return rows[0]!;
+    });
+  }
+
+  function keysOf(subject: string): string[] {
+    return withDb((db) => (db.prepare(
+      'SELECT idempotency_key FROM outbox_emails WHERE subject = ?',
+    ).all(subject) as Array<{ idempotency_key: string }>).map((r) => r.idempotency_key));
+  }
+
+  function outboxIdOf(subject: string, memberId: string): string {
+    return withDb((db) => (db.prepare(
+      'SELECT id FROM outbox_emails WHERE subject = ? AND recipient_member_id = ?',
+    ).get(subject, memberId) as { id: string }).id);
+  }
+
+  async function sendToNewList(subject: string, subscribers: string[]): Promise<void> {
+    withDb((db) => {
+      insertMailingList(db, { slug: 'outcome-list', name: 'Outcome List', from_identity: 'news@footbag.org' });
+      for (const id of subscribers) insertMailingListSubscription(db, { member_id: id, list_slug: 'outcome-list', status: 'subscribed' });
+    });
+    const form = await request(createApp())
+      .get('/admin/mailing-lists/outcome-list/compose').set('Cookie', adminCookie());
+    const res = await request(createApp())
+      .post('/admin/mailing-lists/outcome-list/compose').set('Cookie', adminCookie()).type('form')
+      .send({ subject, bodyText: 'Body', sendToken: tokenFrom(form.text) });
+    expect(res.status).toBe(303);
+  }
+
+  async function approveAnnouncement(subject: string, subscribers: string[]): Promise<void> {
+    const itemId = withDb((db) => {
+      insertMailingList(db, { slug: 'announce', name: 'Announcements', from_identity: 'announce@footbag.org' });
+      for (const id of subscribers) insertMailingListSubscription(db, { member_id: id, list_slug: 'announce', status: 'subscribed' });
+      const annId = insertMemberAnnouncement(db, { member_id: AUTHOR, subject, publish_to: 'list' });
+      return insertWorkQueueItem(db, {
+        task_type: 'announcement_review', entity_type: 'member_announcement', entity_id: annId, created_by: AUTHOR,
+      });
+    });
+    const page = await request(createApp()).get(`/admin/work-queue/${itemId}`).set('Cookie', adminCookie());
+    const seen = page.text.match(/name="seen_version" value="(\d+)"/);
+    const res = await request(createApp())
+      .post(`/admin/work-queue/${itemId}/announcement/approve`).set('Cookie', adminCookie()).type('form')
+      .send({ allow_extra: '0', seen_version: seen![1]! });
+    expect(res.status).toBe(303);
+  }
+
+  async function emailParticipants(subject: string, title: string, participants: string[]): Promise<void> {
+    const base = withDb((db) => {
+      const start = isoDaysFromNow(30).slice(0, 10);
+      const id = insertEvent(db, { title, status: 'reg_open', start_date: start, end_date: start });
+      insertEventOrganizer(db, id, ORGANIZER);
+      for (const m of participants) insertRegistration(db, id, m, { status: 'confirmed' });
+      const { tag } = db.prepare(
+        'SELECT t.tag_normalized AS tag FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?',
+      ).get(id) as { tag: string };
+      return `/events/${tag.slice(1)}`;
+    });
+    const res = await request(createApp()).post(`${base}/email`)
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: ORGANIZER })}`).type('form')
+      .send({ subject, body_text: 'Body', send_token: 'tok-outcome-event', step: 'send' });
+    expect(res.status).toBe(303);
+  }
+
+  // Defect caught: the record leaves an administrator unable to say who wrote
+  // to the community or which event a message was for; or its figures miss
+  // copies, count another send's, count one bounced copy twice, or count a
+  // copy that failed for another reason as held back.
+  it('names the sender and the event, and counts each send\'s own copies only', async () => {
+    await sendToNewList('List outcome', [READER, KEEN, GONE]);
+    await approveAnnouncement('Announce outcome', [READER, GONE]);
+    await emailParticipants('Event outcome', 'Outcome Open', [READER, KEEN, AUTHOR, GONE, GONE_TOO]);
+
+    // Two mailboxes stop accepting mail between the queueing and the sending.
+    withDb((db) => db.prepare("UPDATE members SET email_status = 'bounced' WHERE id IN (?, ?)").run(GONE, GONE_TOO));
+    const { getCommunicationService } = await import('../../src/services/communicationService');
+    await getCommunicationService().processSendQueue({ limit: 50, bulkLimit: 50 });
+
+    const list = archiveOf('List outcome');
+    const announce = archiveOf('Announce outcome');
+    const event = archiveOf('Event outcome');
+    withDb((db) => {
+      const listCopy = outboxIdOf('List outcome', READER);
+      insertSesEvent(db, { event_type: 'bounce', outbox_email_id: listCopy });
+      insertSesEvent(db, { event_type: 'bounce', outbox_email_id: listCopy });
+      insertSesEvent(db, { event_type: 'complaint', outbox_email_id: outboxIdOf('List outcome', KEEN) });
+      insertSesEvent(db, { event_type: 'bounce', outbox_email_id: outboxIdOf('Event outcome', READER) });
+      insertSesEvent(db, { event_type: 'bounce', outbox_email_id: outboxIdOf('Event outcome', KEEN) });
+      // A copy of the list send that failed at the provider, and a stranger's
+      // copy whose key only begins with the same characters.
+      insertOutboxEmail(db, { status: 'dead_letter', last_error: 'provider refused', idempotency_key: `${list.send_key}:failed` });
+      insertOutboxEmail(db, { status: 'sent', idempotency_key: `${list.send_key}0:other` });
+    });
+
+    const rows = await detailRows(list.id);
+    expect(rows.map(([label]) => label)).toEqual([
+      'Sender', 'From address', 'Audience', 'Copies queued', 'Sent', 'Copies sent', 'Copies bounced', 'Copies held back',
+    ]);
+    const shown = async (id: string) => {
+      const r = Object.fromEntries(await detailRows(id)) as Record<string, string>;
+      return [r.Sender, r.Audience, r['Copies queued'], r['Copies sent'], r['Copies bounced'], r['Copies held back']];
+    };
+    const adminName = withDb((db) => (db.prepare('SELECT display_name AS n FROM members WHERE id = ?').get(ADMIN_ID) as { n: string }).n);
+    expect(await shown(list.id)).toEqual([adminName, 'Outcome List', '3', '2', '1', '1']);
+    expect(await shown(announce.id)).toEqual(['Annie Author', 'Community announcements', '2', '1', '0', '1']);
+    expect(await shown(event.id)).toEqual(['Olive Organizer', 'Participants of Outcome Open', '5', '3', '2', '2']);
+
+    expect((await listCells('List outcome')).slice(0, 4)).toEqual(['List outcome', adminName, 'Outcome List', '3']);
+    expect((await listCells('Announce outcome')).slice(0, 4)).toEqual(['Announce outcome', 'Annie Author', 'Community announcements', '2']);
+    expect((await listCells('Event outcome')).slice(0, 4)).toEqual(['Event outcome', 'Olive Organizer', 'Participants of Outcome Open', '5']);
+  });
+
+  // Defect caught: a send path records no key, or one its copies do not carry,
+  // so its entry can never show how delivery went.
+  it('records the key the copies carry on every kind of send', async () => {
+    await sendToNewList('List key', [READER, KEEN]);
+    await approveAnnouncement('Announce key', [READER]);
+    await emailParticipants('Event key', 'Key Open', [READER, KEEN]);
+    for (const [subject, members] of [
+      ['List key', [READER, KEEN]], ['Announce key', [READER]], ['Event key', [READER, KEEN]],
+    ] as const) {
+      const { send_key } = archiveOf(subject);
+      expect(keysOf(subject).sort(), subject).toEqual(members.map((m) => `${send_key}:${m}`).sort());
+    }
+  });
+
+  // Defect caught: a send whose copies have been deleted, or that recorded no
+  // key, reads as though nothing was delivered.
+  it('says the figures are no longer kept past the retention window or without a key', async () => {
+    const seed = (send_key: string | null, sent_at: string) => withDb((db) => {
+      if (send_key) insertOutboxEmail(db, { status: 'sent', idempotency_key: `${send_key}:one` });
+      return insertEmailArchive(db, { send_key, sent_at });
+    });
+    const labels = ['Copies sent', 'Copies bounced', 'Copies held back'];
+    for (const id of [seed(null, isoDaysAgo(1)), seed('broadcast:old:key', isoDaysAgo(91))]) {
+      const rows = await detailRows(id);
+      expect(rows.filter(([l]) => labels.includes(l!))).toEqual(labels.map((l) => [l, 'No longer kept']));
+    }
+    const kept = await detailRows(seed('broadcast:kept:key', isoDaysAgo(89)));
+    expect(kept.filter(([l]) => labels.includes(l!)).map(([, v]) => v)).toEqual(['1', '0', '0']);
+  });
+
+  // Defect caught: a message whose sender's account was erased shows a blank
+  // where the name was, as though the record were broken.
+  it('says an erased sender is no longer on record', async () => {
+    const id = withDb((db) => insertEmailArchive(db, { subject: 'From an erased member', sender_member_id: null }));
+    expect(await detailValue(id, 'Sender')).toBe('No longer on record');
+    expect((await listCells('From an erased member'))[1]).toBe('No longer on record');
   });
 });

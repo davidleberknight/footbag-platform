@@ -209,7 +209,8 @@
  *     The export, the sheet and the email reach confirmed registrations only. A
  *     participant's email shows only where they made it visible to members.
  *     Participant email goes to the event audience through the outbox, plain
- *     text with a sender line, archived, one per event in any 24 hours.
+ *     text with a sender line, archived, one per event in any 24 hours and none
+ *     once the event is canceled.
  *   - Administrator corrections reach any field of any event, its sanction once
  *     it has opened, divisions with confirmed entries, and a registration's
  *     attendance. Each takes a reason, previews before it writes, writes nothing
@@ -1531,7 +1532,8 @@ export interface EmailParticipantsContent {
 
 export type EmailParticipantsResult =
   | { branch: 'sent' | 'own_repeat'; recipients: number }
-  | { branch: 'no_recipients' };
+  /** Nothing was sent: nobody is confirmed, or none of those confirmed can receive email. */
+  | { branch: 'no_recipients'; confirmed: number };
 
 interface EventRow {
   id: string;
@@ -3230,7 +3232,8 @@ function readParticipantEmail(input: { subject: string; bodyText: string; sendTo
   subject: string; bodyText: string; sendToken: string;
 } {
   const subject = sanitizeUserText(input.subject ?? '', 'single_line');
-  const body = sanitizeUserText(input.bodyText ?? '', 'multi_line');
+  // Sent as plain text, so a word in angle brackets is the organizer's own and stays.
+  const body = sanitizeUserText(input.bodyText ?? '', 'markdown');
   const fieldErrors: Record<string, string> = {};
   if (subject.status !== 'ok') fieldErrors.subject = INVALID_TEXT_ENCODING_MESSAGE;
   else if (subject.text === '') fieldErrors.subject = 'Enter a subject.';
@@ -3264,7 +3267,7 @@ function participantEmailKey(eventId: string, senderId: string, compose: { subje
 /** The message as participants receive it: the organizer's words, then who sent it and why. */
 function participantEmailBody(body: string, eventTitle: string, senderName?: string): string {
   const sender = senderName ? `${senderName}, an organizer of ${eventTitle},` : `An organizer of ${eventTitle}`;
-  return `${body}\n\n--\n${sender} sent this to the event's confirmed participants through footbag.org. You received it because you registered for the event.`;
+  return `${body}\n\n--\n${sender} sent this to the event's confirmed participants through footbag.org. You received it because you registered for the event. To manage your registration, log in to footbag.org and open the event's page.`;
 }
 
 export class EventService {
@@ -6866,34 +6869,39 @@ export class EventService {
 
   /**
    * Check the participant email and, unless only previewing, send it to every
-   * confirmed participant through the outbox, archived and audited. One send
-   * per event in any 24 hours. The same form submitted again reports its
-   * first send.
+   * confirmed participant through the outbox, archived and audited. A preview
+   * returns the text a send would carry. One send per event in any 24 hours.
+   * The same form submitted again reports its first send; a preview of a
+   * message already sent is refused.
    */
   emailParticipants(
     memberId: string, eventKey: string,
     input: { subject: string; bodyText: string; sendToken: string }, previewOnly: boolean,
-  ): { branch: 'preview' } | EmailParticipantsResult {
+  ): { branch: 'preview'; values: { subject: string; bodyText: string; sendToken: string } } | EmailParticipantsResult {
     const event = this.requireOrganizedEvent(eventKey, memberId);
     const compose = readParticipantEmail(input);
     const key = participantEmailKey(event.id, memberId, compose);
-    if (outbox.findAnyInKeyRange.get(`${key}:`, `${key};`)) {
+    if (!previewOnly && outbox.findAnyInKeyRange.get(`${key}:`, `${key};`)) {
       // The first submit's send is the event's newest archived email.
       const latest = emailArchives.listForEvent.get(event.id) as { recipient_count: number } | undefined;
       return { branch: 'own_repeat', recipients: latest?.recipient_count ?? 0 };
     }
     const tokenKey = `event-email:${event.id}:${compose.sendToken}`;
+    // Also reached by a preview of the very message already sent.
     if (outbox.findAnyInKeyRange.get(`${tokenKey}:`, `${tokenKey};`)) {
       throw new ValidationError('This message was already sent. Open the email page again to write a new one.');
     }
     const now = new Date().toISOString();
     const blocked = this.participantEmailBlockedText(event, now);
     if (blocked) throw new ValidationError(blocked);
-    if (previewOnly) return { branch: 'preview' };
+    if (previewOnly) return { branch: 'preview', values: compose };
 
     const sender = eventRegistrations.findMemberById.get(memberId) as MemberRow | undefined;
     const bodyText = participantEmailBody(compose.bodyText, event.title, sender?.display_name);
-    let result: EmailParticipantsResult = { branch: 'no_recipients' };
+    let result: EmailParticipantsResult = {
+      branch: 'no_recipients',
+      confirmed: this.participantRows(event).filter((r) => r.status === 'confirmed').length,
+    };
     transaction(() => {
       // Counted again inside the transaction, so two overlapping sends cannot
       // both pass the daily limit.
@@ -6909,7 +6917,7 @@ export class EventService {
       emailArchives.insertArchive.run(
         archiveId, now, memberId, now, memberId,
         'event_participants', null, event.id,
-        memberId, null, compose.subject, bodyText, now, enqueued.enqueued,
+        memberId, null, compose.subject, bodyText, now, enqueued.enqueued, key,
       );
       appendAuditEntry({
         actionType: 'event.participants_emailed',
@@ -6931,7 +6939,12 @@ export class EventService {
   }
 
   private participantEmailBlockedText(event: EventRow, nowIso: string): string | null {
-    if (event.status === 'canceled' || event.status === 'draft' || event.status === 'pending_approval') {
+    // A canceled event never reopens, and its cancellation email is the last
+    // one its registrants get.
+    if (event.status === 'canceled') {
+      return 'This event was canceled, so participants can no longer be emailed from here. The cancellation email went to everyone registered who could receive email.';
+    }
+    if (event.status === 'draft' || event.status === 'pending_approval') {
       return 'Participant email is available once the event is open for registration.';
     }
     const since = new Date(Date.parse(nowIso) - 24 * 60 * 60 * 1000).toISOString();

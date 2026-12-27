@@ -1268,11 +1268,13 @@ export const eventController = {
         throw err;
       }
       if (result.branch === 'preview') {
-        res.render('events/email', eventService.getEmailParticipantsPage(eventKey, userId, { values, preview: true }));
+        res.render('events/email', eventService.getEmailParticipantsPage(eventKey, userId, { values: result.values, preview: true }));
         return;
       }
       if (result.branch === 'no_recipients') {
-        flashTo(req, res, `${eventHref(eventKey)}/email`, 'already_held', 'Nobody is confirmed for this event yet, so the email was not sent.');
+        flashTo(req, res, `${eventHref(eventKey)}/email`, 'already_held', result.confirmed > 0
+          ? "None of this event's confirmed participants can receive email from footbag.org at the moment, so the email was not sent. Please contact them another way."
+          : 'Nobody is confirmed for this event yet, so the email was not sent.');
         return;
       }
       flashTo(req, res, participantsHref(eventKey), result.branch === 'sent' ? 'advance' : 'own_repeat',

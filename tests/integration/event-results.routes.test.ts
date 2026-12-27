@@ -42,6 +42,7 @@ const { dbPath } = setTestEnv('4983');
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 let eventServiceModule: typeof import('../../src/services/eventService');
+let resultsFileModule: typeof import('../../src/services/eventResultsFile');
 
 function withDb<T>(fn: (db: BetterSqlite3.Database) => T): T {
   const db = new BetterSqlite3(dbPath);
@@ -95,9 +96,9 @@ function register(ev: SeededEvent, memberId: string, o: { status?: 'confirmed' |
 
 const HEADER = 'division,category,place,player,partner,score\n';
 
-function upload(memberId: string, ev: SeededEvent, csv: string) {
+function upload(memberId: string, ev: SeededEvent, csv: string | Buffer) {
   return request(createApp()).post(`${ev.base}/results/preview`).set('Cookie', cookieFor(memberId))
-    .attach('results_file', Buffer.from(csv), 'results.csv');
+    .attach('results_file', typeof csv === 'string' ? Buffer.from(csv) : csv, 'results.csv');
 }
 
 function commitStep(memberId: string, ev: SeededEvent, csv: string, step: 'commit' | 'check', extra: Record<string, string> = {}) {
@@ -158,6 +159,7 @@ beforeAll(async () => {
   hpMember = makeMember('er-hp', 'Hal Past', 'tier1', 'hp-er-hal');
   createApp = await importApp();
   eventServiceModule = await import('../../src/services/eventService');
+  resultsFileModule = await import('../../src/services/eventResultsFile');
 });
 
 afterAll(() => cleanupTestDb(dbPath));
@@ -215,6 +217,34 @@ describe('preview, then commit', () => {
     const sanctioned = seedEvent({ sanctioned: true });
     expect((await upload(olive, sanctioned, csv)).text).toContain('A sanctioned event owes');
     expect(one<{ status: string }>('SELECT status FROM events WHERE id = ?', ev.id).status).toBe('reg_open');
+  });
+
+  // Defect caught: a file saved in a spreadsheet's plain CSV format has its
+  // accented names damaged, and the organizer is offered the damaged name to
+  // accept and publish.
+  it('refuses a file whose accented letters could not be read, at preview and at commit, and takes it in UTF-8', async () => {
+    const ev = seedEvent({ singlesOnly: true });
+    register(ev, makeMember('er-zoe', 'Zoé Ångström'));
+    const csv = `${HEADER}Open Singles Footbag Net,,1,Zoé Ångström,,\n`;
+    const latin1 = Buffer.from(csv, 'latin1');
+
+    const preview = await upload(olive, ev, latin1);
+    expect(preview.status).toBe(422);
+    expect(preview.text).toContain(resultsFileModule.RESULTS_FILE_DAMAGED_TEXT);
+    expect(preview.text).toContain('name="results_file"');
+    expect(preview.text).not.toContain('name="accept:');
+    expect(preview.text).not.toContain('name="step" value="commit"');
+
+    const damagedName = Buffer.from('Zoé Ångström', 'latin1').toString('utf8');
+    const refused = await commitStep(olive, ev, latin1.toString('utf8'), 'commit', {
+      'accept:0': `2|${resultsFileModule.foldName(damagedName)}`,
+    });
+    expect(refused.status).toBe(422);
+    expect(count('SELECT COUNT(*) c FROM event_result_entries WHERE event_id = ?', ev.id)).toBe(0);
+
+    const good = await upload(olive, ev, csv);
+    expect(good.status).toBe(200);
+    expect(good.text).toContain('name="step" value="commit"');
   });
 
   // Defect caught: a commit that writes results but leaves the event open, does

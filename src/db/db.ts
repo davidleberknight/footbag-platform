@@ -6259,6 +6259,23 @@ export const outbox = {
     SELECT id FROM outbox_emails WHERE idempotency_key >= ? AND idempotency_key < ? LIMIT 1
   `); },
 
+  // How delivery went for the copies whose keys fall in one send's range. A copy
+  // the provider reported on more than once counts as one bounce. A copy held
+  // back is a dead letter whose reason starts with the text the caller gives,
+  // which tells it from one that failed.
+  // Params: (withheld reason prefix, range start, range end).
+  get countDeliveryInKeyRange() { return db.prepare(`
+    SELECT
+      COUNT(CASE WHEN o.status = 'sent' THEN 1 END) AS sent,
+      COUNT(CASE WHEN EXISTS (
+        SELECT 1 FROM ses_events AS e
+        WHERE e.outbox_email_id = o.id AND e.event_type = 'bounce'
+      ) THEN 1 END) AS bounced,
+      COUNT(CASE WHEN o.status = 'dead_letter' AND o.last_error LIKE ? || '%' THEN 1 END) AS held_back
+    FROM outbox_emails AS o
+    WHERE o.idempotency_key >= ? AND o.idempotency_key < ?
+  `); },
+
   // Send-path smoke poll: one enqueued row watched to its terminal status,
   // with the columns that say where it stopped if it never gets there.
   get selectStatusById() { return db.prepare(`
@@ -11011,6 +11028,7 @@ export interface EmailArchiveRow {
   body_text: string;
   sent_at: string;
   recipient_count: number;
+  send_key: string | null;
 }
 
 // The record of what the platform said in IFPA's name: one row per broadcast,
@@ -11021,10 +11039,10 @@ export const emailArchives = {
     INSERT INTO email_archives (
       id, created_at, created_by, updated_at, updated_by, version,
       archive_type, mailing_list_id, event_id,
-      sender_member_id, from_identity, subject, body_text, sent_at, recipient_count
+      sender_member_id, from_identity, subject, body_text, sent_at, recipient_count, send_key
     ) VALUES (?, ?, ?, ?, ?, 1,
               ?, ?, ?,
-              ?, ?, ?, ?, ?, ?)
+              ?, ?, ?, ?, ?, ?, ?)
   `); },
 
   // An event's participant emails since a cutoff: one a day is the limit.
@@ -11060,15 +11078,20 @@ export const emailArchives = {
   `); },
 
   // Newest first, which is the order an administrator reads a send history in.
-  // The list name is joined in so the index reads as words rather than slugs.
+  // The list, sender and event names are joined in so the index reads as words
+  // rather than ids.
   get listRecent() { return db.prepare(`
     SELECT
       a.id, a.created_at, a.archive_type, a.mailing_list_id, a.event_id,
       a.sender_member_id, a.from_identity, a.subject, a.body_text,
-      a.sent_at, a.recipient_count,
-      ml.name AS mailing_list_name
+      a.sent_at, a.recipient_count, a.send_key,
+      ml.name AS mailing_list_name,
+      m.display_name AS sender_name,
+      e.title AS event_title
     FROM email_archives AS a
     LEFT JOIN mailing_lists AS ml ON ml.slug = a.mailing_list_id
+    LEFT JOIN members AS m ON m.id = a.sender_member_id
+    LEFT JOIN events AS e ON e.id = a.event_id
     ORDER BY a.sent_at DESC, a.id DESC
     LIMIT ? OFFSET ?
   `); },
@@ -11081,10 +11104,14 @@ export const emailArchives = {
     SELECT
       a.id, a.created_at, a.archive_type, a.mailing_list_id, a.event_id,
       a.sender_member_id, a.from_identity, a.subject, a.body_text,
-      a.sent_at, a.recipient_count,
-      ml.name AS mailing_list_name
+      a.sent_at, a.recipient_count, a.send_key,
+      ml.name AS mailing_list_name,
+      m.display_name AS sender_name,
+      e.title AS event_title
     FROM email_archives AS a
     LEFT JOIN mailing_lists AS ml ON ml.slug = a.mailing_list_id
+    LEFT JOIN members AS m ON m.id = a.sender_member_id
+    LEFT JOIN events AS e ON e.id = a.event_id
     WHERE a.id = ?
   `); },
 };
@@ -11825,7 +11852,7 @@ export const memberAnnouncements = {
   // The member's newest announcement, which decides what the form shows: a
   // pending one, or a sent-back one to change and resubmit.
   get findLatestForMember() { return db.prepare(`
-    SELECT id, subject, body_text, status, admin_comment, publish_to
+    SELECT id, subject, body_text, status, admin_comment, publish_to, summary_event_id
     FROM member_announcements
     WHERE member_id = ?
     ORDER BY created_at DESC, id DESC
@@ -15491,10 +15518,12 @@ export const memberPaymentObligations = {
   // than canceled: the provider is still retrying on its own dunning schedule,
   // so this clears itself when it collects or gives up. A member whose card
   // expired or changed updates it through the link in the provider's own mail.
+  // One the member has already cancelled asks nothing more of them, though it
+  // stays past due until the provider's own event records its end.
   get pastDueRecurringDonation() { return db.prepare(`
     SELECT id, amount_cents, currency, failure_count
     FROM recurring_donation_subscriptions
-    WHERE member_id = ? AND status = 'past_due'
+    WHERE member_id = ? AND status = 'past_due' AND cancel_requested_at IS NULL
     ORDER BY status_updated_at DESC, id DESC
     LIMIT 1
   `); },

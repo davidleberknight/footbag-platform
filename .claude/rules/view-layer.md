@@ -134,10 +134,14 @@ button inside a list item, table row or filter bar. A container holding a row of
 (`flex-wrap: wrap`) and centres them on one line (`align-items: center`).
 
 A person moves a form forward with a button they can see, the same on a phone and a computer, and
-Tab reaches every field and control in order. Enter keeps what the browser gives it. Never add a
-hidden control, or a script that changes what a key does, unless a story or the maintainer asks for
-it. Two such scripts are in place: Enter finishes a hashtag, tag or profile-address field, and
-presses Search in a member picker's search box.
+Tab reaches every field and control in order. Enter does only what the person can see is about to
+happen. Normally that is the browser's own behaviour: it presses the form's first button, so that
+button must be visible and safe. The one exception is a box with a step of its own to finish before
+the form is sent. There, Enter does that step and shows the result, and never sends the form. Three
+boxes have one: a hashtag or profile address shows its finished value, a tag box makes the tag, and
+a member picker's search box runs the search. Another joins only when a story or the maintainer asks
+for it. Never add a hidden submit button, or a script that sends a form.
+`tests/unit/enter-key-conformance.test.ts` holds the lists.
 
 An action that permanently loses data or stops money (cancelling a recurring donation, removing a
 record row) goes through a server-rendered confirm page that states the consequence in body colour

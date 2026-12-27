@@ -125,6 +125,20 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('an organizer asking for an exception', () => {
+  // Defect caught: the organizer is not told that volunteers answer the
+  // request, so an answer days later looks like a lost request.
+  it('shows the volunteer notice inside the form, above its submit button', async () => {
+    const ev = seedEvent();
+    const res = await get(olive, `${ev.base}/results/exception`);
+    expect(res.status).toBe(200);
+    const open = res.text.indexOf(`action="${ev.base}/results/exception"`);
+    expect(open).toBeGreaterThan(-1);
+    const form = res.text.slice(open, res.text.indexOf('</form>', open));
+    const notice = form.indexOf('data-volunteer-notice');
+    expect(notice).toBeGreaterThan(-1);
+    expect(notice).toBeLessThan(form.indexOf('type="submit"'));
+  });
+
   // Defect caught: an organizer is never told which divisions still owe
   // results, the form offers a division that has results, a refused submit
   // loses the way forward, or a request writes no queue item for the

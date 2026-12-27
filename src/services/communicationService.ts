@@ -32,6 +32,9 @@
  *     alert withheld during the incident that stopped it. Each stream names its
  *     own SES configuration set, so one stream's complaint rate never lands on
  *     the other's sending reputation.
+ *   - The sender stored on each row: the address the caller gives or the
+ *     configured default, as `Name <address>` when the caller also names whose
+ *     message it is
  *   - The send-queue drain batch: stale-sending reap, claim, SES send,
  *     retry/backoff/dead-letter/manual-review bookkeeping
  *   - Drain priority between the two streams. One pass fills with pending
@@ -138,6 +141,10 @@ import { mintUnsubscribeToken } from '../lib/unsubscribeToken';
 /** Where the one-click unsubscribe headers point. */
 export const UNSUBSCRIBE_PATH = '/email/unsubscribe';
 
+/** How the recorded reason starts on a copy held back at send because its
+ *  mailbox stopped accepting mail: what tells it from a copy that failed. */
+export const WITHHELD_AT_SEND_PREFIX = 'withheld at send: ';
+
 /**
  * Who a message goes to. Every send names one, single or bulk, and the enqueue
  * path resolves it to recipients. Making the audience a value rather than a
@@ -186,6 +193,11 @@ export interface EnqueueInput {
   idempotencyKey?: string;
   scheduledFor?: string;
   fromIdentity?: string;
+  /**
+   * Whose message this is, shown beside the sending address, where it is not
+   * IFPA's own. Plain text: the mail adapter does the escaping.
+   */
+  senderName?: string;
   /**
    * Strict send: skips the mailbox suppression gate and surfaces a transport
    * failure as a 503 rather than swallowing it. Reserved for member-initiated
@@ -744,7 +756,7 @@ export function createCommunicationService(
           input.recipientMemberId,
           input.mailingListId ?? null,
           null, // sender_member_id
-          input.fromIdentity ?? defaultFrom ?? null,
+          input.fromIdentity ?? null,
           input.stream,
           input.subject,
           input.bodyText,
@@ -834,6 +846,11 @@ export function createCommunicationService(
         return perRecipientKey ? `${input.idempotencyKey}:${memberId ?? 'address'}` : input.idempotencyKey;
       };
 
+      // With no address of its own to stand beside, a name is left out and the
+      // adapter applies its default sender.
+      const address = input.fromIdentity ?? defaultFrom;
+      const fromIdentity = input.senderName && address ? `${input.senderName} <${address}>` : address;
+
       for (const recipient of recipients) {
         const result = insertOne({
           recipientEmail: recipient.email,
@@ -844,7 +861,7 @@ export function createCommunicationService(
           templateKey: input.templateKey,
           idempotencyKey: keyFor(recipient.memberId),
           scheduledFor: input.scheduledFor,
-          fromIdentity: input.fromIdentity,
+          fromIdentity,
           bypassSuppression: input.strict,
           stream,
         }, input.strict === true);
@@ -986,7 +1003,7 @@ export function createCommunicationService(
           ) as { id: string; email_status: string } | undefined;
           if (mailbox && mailbox.email_status !== 'ok') {
             outbox.markSuppressedAtSend.run(
-              `withheld at send: recipient mailbox is ${mailbox.email_status}`,
+              `${WITHHELD_AT_SEND_PREFIX}recipient mailbox is ${mailbox.email_status}`,
               new Date().toISOString(),
               row.id,
             );

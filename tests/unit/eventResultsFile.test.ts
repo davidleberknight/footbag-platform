@@ -8,7 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  foldName, readResultsFile, resultsFileTemplate, RESULTS_FILE_MAX_BYTES, RESULTS_FILE_MAX_ROWS,
+  foldName, readResultsFile, resultsFileTemplate, RESULTS_FILE_DAMAGED_TEXT, RESULTS_FILE_MAX_BYTES, RESULTS_FILE_MAX_ROWS,
   type ResultsCandidate, type ResultsDecisions, type ResultsEventDivision,
 } from '../../src/services/eventResultsFile';
 
@@ -205,6 +205,18 @@ describe('readResultsFile', () => {
     expect(fromTemplate.problems).toEqual([]);
     expect(fromTemplate.groups.map((g) => [g.divisionId, g.category])).toEqual([['d-singles', null], [null, 'net']]);
     expect(fromTemplate).toEqual(fromOldHeader);
+  });
+
+  it('refuses a file saved in an encoding other than UTF-8, offering no damaged name to accept', () => {
+    // Defect caught: a spreadsheet's plain CSV turns each accented letter into
+    // the replacement character, and the damaged name can be accepted and published.
+    const body = 'Open Singles Footbag Net,,1,Anna Ångström,,\n';
+    const asRead = (text: string) => Buffer.from(text, 'latin1').toString('utf8');
+    const out = read(asRead(body), { accepted: new Set([`2|${foldName(asRead('Anna Ångström'))}`]) });
+    expect(out.fileErrors).toEqual([RESULTS_FILE_DAMAGED_TEXT]);
+    expect(out.unmatched).toEqual([]);
+    expect(out.committable).toBe(false);
+    expect(read(body).committable).toBe(true);
   });
 
   it('refuses a file missing a required column, or with no result rows', () => {

@@ -223,6 +223,23 @@ describe('the posts list', () => {
     expect(postRow(postId).title).toBe('Lapsed post');
   });
 
+  // Defect caught: a member who lost their tier while an announcement waited is
+  // offered an Edit that the form refuses, or loses the way to withdraw it.
+  it('offers a lapsed member no Edit on the announcement waiting, and still lets them withdraw it', async () => {
+    withDb((db) => insertMemberAnnouncement(db, { member_id: LAPSED, subject: 'Lapsed while waiting', publish_to: 'list' }));
+
+    const list = await request(createApp()).get(`/members/${LAPSED_SLUG}/posts`).set('Cookie', cookieFor(LAPSED));
+    expect(list.text).toContain('Lapsed while waiting');
+    expect(list.text).toContain('data-posts-tier-notice');
+    expect(list.text).not.toContain(`href="/members/${LAPSED_SLUG}/announce"`);
+    expect(list.text).toContain(`action="/members/${LAPSED_SLUG}/announce/withdraw"`);
+
+    const res = await request(createApp()).post(`/members/${LAPSED_SLUG}/announce/withdraw`)
+      .set('Cookie', cookieFor(LAPSED)).type('form').send('');
+    expect(res.status).toBe(303);
+    expect(flashValueOf(res)).toBe('member_post_result:withdrawn');
+  });
+
   // Defect caught: a member with nothing written gets an empty table, or a
   // tier notice they have no posts to need.
   it('shows the empty state to a member with nothing written', async () => {

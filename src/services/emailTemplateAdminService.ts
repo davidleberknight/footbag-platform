@@ -91,7 +91,7 @@ export interface EmailTemplateEditContent {
   classificationOptions: Array<{ value: string; label: string; selected: boolean }>;
   carriesCredentialLink: boolean;
   backHref: string;
-  saved: boolean;
+  savedNotice: string | null;
   unchanged: boolean;
   fieldErrors: Record<string, string>;
   errorList: string[];
@@ -167,6 +167,13 @@ function validateTemplateText(
 function cleanedStored(stored: string, shape: TextShape): string {
   const result = sanitizeUserText(stored, shape);
   return result.status === 'ok' ? result.text : stored;
+}
+
+// Read from the stored template, so a switched-off email never promises a send.
+function savedNoticeFor(row: EmailTemplateRow): string {
+  return row.is_enabled === 1
+    ? 'Saved. The next send of this email uses the new wording.'
+    : 'Saved. This email is switched off, so it will not be sent until you enable it again.';
 }
 
 function shapeRow(row: EmailTemplateRow): EmailTemplateListRowViewModel {
@@ -252,7 +259,7 @@ export const emailTemplateAdminService = {
         })),
         carriesCredentialLink: TOKEN_LINK_TEMPLATE_KEYS.includes(row.template_key),
         backHref: '/admin/email-templates',
-        saved: opts.saved === true,
+        savedNotice: opts.saved === true ? savedNoticeFor(row) : null,
         unchanged: opts.unchanged === true,
         fieldErrors,
         errorList,

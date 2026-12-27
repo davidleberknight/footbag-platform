@@ -84,6 +84,7 @@ event_key,legacy_event_id,year,event_name,event_slug,start_date,end_date,city,re
 1997_eastregion,857879540,1997,The 15th Annual EAST COAST FOOTBAG CHAMPIONSHIPS,the_15th_annual_east_coast_footbag_championships,1997-04-26,1997-04-27,College Park,Maryland,United States,,mixed,completed,,mirror
 1997_worlds_portland,857876517,1997,18th Annual World Footbag Championships,the_18th_annual_world_footbag_championships,1997-08-11,1997-08-17,Portland,Oregon,United States,Sole Purpose Footbag Club,worlds,completed,MERGE_ADJUDICATED:from=1997_worlds,mirror
 1997_ultimate_chaos_outdoor,865043841,1997,The Ultimate Chaos Outdoor Footbag Flying Disc Festival,the_ultimate_chaos_outdoor_footbag_flying_disc_festival,1997-09-27,1997-09-28,Carbondale,Illinois,United States,,mixed,completed,,mirror
+1997_usopen_portland,857875468,1997,U.S. OPEN FOOTBAG NET CHAMPIONSHIPS,u_s_open_footbag_net_championships,1997-06-21,1997-06-22,Portland,Oregon,United States,,net,completed,,mirror
 1997_university_oregon,857874500,1997,University of Oregon Footbag Tournament,university_of_oregon_footbag_tournament,1997-04-19,1997-04-20,Eugene,Oregon,United States,,mixed,completed,,mirror
 1997_westregion,857875120,1997,Western Regional Footbag Championships,western_regional_footbag_championships,1997-05-24,1997-05-26,Palo Alto,California,United States,,mixed,completed,,mirror
 1998_vancouver,886044392,1998,12th Annual Vancouver Open Footbag Net Tournament,12th_annual_vancouver_open_footbag_net_tournament,1998-08-22,1998-08-23,Vancouver,British Columbia,Canada,,net,completed,,mirror

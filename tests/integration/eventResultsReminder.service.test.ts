@@ -211,6 +211,15 @@ describe('the reminder pass', () => {
     expect(ledgerFor(s.eventId, a)).toEqual(['due']);
   });
 
+  it('names the control that reports an unsanctioned event as not held, and where it is', () => {
+    // An organizer sent to a page without the control cannot say the event did not happen.
+    const y = nextYear();
+    const a = organizer();
+    seed({ endDate: y.end, organizers: [a] });
+    reminders.runDailyPass({ now: y.at('06-18') });
+    expect(outboxFor(a).map((r) => r.body_text)).toEqual([expect.stringMatching(/Event Not Held under Waiting on You/)]);
+  });
+
   it('asks the organizers of an unsanctioned event once, and sends no overdue reminder', () => {
     const y = nextYear();
     const a = organizer();

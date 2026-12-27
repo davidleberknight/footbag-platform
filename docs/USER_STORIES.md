@@ -2360,6 +2360,7 @@ Success Criteria:
 - Email sent to all confirmed participants (not pending or canceled).
 - Sent through the outbox to the event's confirmed participants, honoring the bounce and complaint suppression every send honors. The send carries no unsubscribe control: a participant is a recipient by having entered this event, so the thing to withdraw from is the registration, not a mailing preference, and an unsubscribe header here would offer something it cannot do.
 - Send rate limited to prevent abuse: maximum 1 email per event per day.
+- Participant email closes once the event is canceled: the cancellation email (`EO_Cancel_Event`) is the only one sent about a canceled event.
 - All bulk emails audit-logged with organizer ID, event ID, archive row, recipient count, timestamp.
 - Organizer sees confirmation: "Email sent to X participants."
 - Recipients are event registrants (competitors and spectators).

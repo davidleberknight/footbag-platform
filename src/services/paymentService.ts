@@ -143,7 +143,12 @@
  *     latest charge failed, or whose account is being deleted, ends it at
  *     Stripe at once, so no later retry charges the card. Either records the
  *     intent locally, and the local status becomes canceled only when
- *     customer.subscription.deleted arrives. No platform-side schedule exists.
+ *     customer.subscription.deleted arrives. A paid-up gift's donor is told at
+ *     the request that it will not renew and at its end that it has ended; one
+ *     whose gift ends at once is told only that it has ended, once, by whichever
+ *     of the request and the provider's event is recorded first. A gift nobody
+ *     asked to end sends that notice from the event. No platform-side schedule
+ *     exists.
  *     Mirroring runs both ways: the cancel-at-period-end flag and a paused
  *     collection are read off the provider's own update event, because the
  *     Dashboard sets both as readily as this platform does and neither moves the
@@ -3636,7 +3641,7 @@ function handleSubscriptionDeleted(event: StripeWebhookEvent): WebhookOutcome {
   if (!claimed) return { outcome: 'duplicate' };
 
   const canceled = subsDb.findById.get(sub.id) as RecurringSubscriptionRow;
-  enqueueSubscriptionEmail(canceled, 'donation_subscription_canceled');
+  enqueueSubscriptionEmail(canceled, 'donation_subscription_canceled', GIFT_ENDED_OCCURRENCE);
   // Best-effort like every other notice after the commit: the cancellation is
   // already recorded, so a failed alert is logged, never answered as an error.
   try {
@@ -3904,6 +3909,11 @@ type SubscriptionEmailTemplate =
   | 'donation_subscription_cancel_requested'
   | 'donation_subscription_charge_failed'
   | 'donation_subscription_canceled';
+
+/** A gift ends once, so its notice is keyed on the gift alone: the at-once
+ *  cancellation and the provider's own event both send it, in either order, and
+ *  the donor gets one. */
+const GIFT_ENDED_OCCURRENCE = 'ended';
 
 /** Best-effort notification about a subscription lifecycle step. Delivery never
  *  blocks or reverses the state change it reports: the member can always see the
@@ -4900,7 +4910,10 @@ async function cancelRecurringDonation(
   });
   if (!recorded) return { status: 'already_requested' };
 
-  enqueueSubscriptionEmail(sub, 'donation_subscription_cancel_requested');
+  // A gift that ended at once has no period left to run, so its donor is told
+  // it has ended rather than that it will not renew.
+  if (endsNow) enqueueSubscriptionEmail(sub, 'donation_subscription_canceled', GIFT_ENDED_OCCURRENCE);
+  else enqueueSubscriptionEmail(sub, 'donation_subscription_cancel_requested');
   return { status: 'cancel_requested' };
 }
 

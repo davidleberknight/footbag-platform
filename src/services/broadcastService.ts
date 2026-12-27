@@ -23,7 +23,9 @@
  *     sends it back with a note the member is emailed. A member has at most
  *     one awaiting review; while it waits the form reopens it, a submit
  *     changes it in place, and the member may withdraw it, which closes its
- *     review item. An organizer of a sanctioned event that has ended may
+ *     review item. A preview of the form shows what each chosen place would
+ *     carry and writes nothing; it refuses what a submit would, except a
+ *     missing agreement tick. An organizer of a sanctioned event that has ended may
  *     mark the announcement as that event's after-event summary; only an
  *     event the member currently organizes and whose summary has not been sent
  *     is accepted, a summary must include the announce list among its places,
@@ -35,7 +37,9 @@
  *     post's address, date, places and visibility, and opens (or updates) the post's
  *     one `member_post_review` item. A hidden post is not editable.
  *   - The broadcast archive: one row per send, written when the send lands, and
- *     the admin surfaces that read it back.
+ *     the admin surfaces that read it back, with who sent it, the event it was
+ *     for, and on one send's page how many copies were sent, bounced and held
+ *     back.
  *
  * Does not own:
  *   - Who receives the message. The composer names a list; the enqueue path
@@ -43,11 +47,13 @@
  *     deliverability filters, and decides the stream. This service never
  *     enumerates subscribers.
  *   - The unsubscribe control. The drain mints the one-click headers for the
- *     sends that carry them, and decides which those are; a composed body adds
- *     nothing for unsubscribe, because two mechanisms for one decision is worse
- *     than one.
- *   - Delivery itself, or its outcome. The archive records intent and content,
- *     not what arrived.
+ *     sends that carry them, and decides which those are. The standing footer
+ *     here carries no link and unsubscribes nobody: it says which list the
+ *     message came from and that Email Preferences is where to change that.
+ *   - Delivery itself, or its outcome. The archive row records intent and
+ *     content; the delivery figures are counted when the page is read, from the
+ *     per-recipient copies the row's send key finds, and are not shown once the
+ *     send is past those copies' retention window.
  *
  * Required patterns:
  *   - A send, its archive row and its audit row are one transaction. A send
@@ -61,14 +67,21 @@
  *   - An archived list accepts no further sends, and a group-backed list is
  *     refused here rather than allowed to fail deep in the audience resolver.
  *   - The subject and body are cleaned with the shared write-time sanitizer
- *     before validation and before the send fingerprint is taken. An
- *     announcement's body is cleaned as Markdown, keeping each line's leading
- *     spaces, because the email sends it as typed and the post renders it as
- *     Markdown; with the feed or the blog among its places its subject must
- *     also fit a news item's title.
+ *     before validation and before the send fingerprint is taken. Every body is
+ *     cleaned as Markdown, keeping text in angle brackets and each line's
+ *     leading spaces, because the email sends it as typed and an announcement's
+ *     post renders it as Markdown. An announcement with the feed or the blog
+ *     among its places must have a subject that also fits a news item's title.
  *   - Emailed bodies are plain text. The subject stored on the archive row is
  *     the subject that went out, prefix included, so the record shows what
- *     recipients actually saw.
+ *     recipients actually saw. The send, its archive row and an announcement's
+ *     preview take the subject and body from one function, which ends every
+ *     message to a list its members manage with the standing footer. The
+ *     length limits and the send fingerprint read only the typed text.
+ *   - Only a member's approved announcement carries a sender name, the
+ *     member's, beside the list's address. An administrator's own send to any
+ *     list carries none, and the archive row keeps the bare address: it names
+ *     the member by id, which erasure clears.
  *   - Announcement decisions: the administrator never edits the member's
  *     words or changes their places, and cannot approve their own. Approval
  *     re-checks that the author still holds Tier 2 or Tier 3 and is a full
@@ -103,7 +116,9 @@
  * author's title and body; read: the author's posts), events and
  * event_organizers (read: the summary choices), work_queue_items (insert,
  * payload update and resolve, through the work-queue enqueue for the review
- * items), outbox_emails (through the enqueue path, never directly).
+ * items), outbox_emails (written through the enqueue path, never directly;
+ * read for repeats and delivery figures), ses_events (read: bounces), members
+ * (read: a send's sender name), events (read: a send's event title).
  *
  * Side effects: outbox enqueue, audit_entries append (including
  * `announce.published` and `news.item.author_updated`), work-queue insert,
@@ -126,7 +141,7 @@ import {
 } from '../db/db';
 import { config } from '../config/env';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
-import { getCommunicationService } from './communicationService';
+import { getCommunicationService, WITHHELD_AT_SEND_PREFIX } from './communicationService';
 import { readIntConfig } from './configReader';
 import { actNoticeQueued, emailService } from './emailService';
 import { enforceWorkQueueResolveLimit } from './identityAccessService';
@@ -137,6 +152,7 @@ import { isTier2Plus } from './tierPredicates';
 import { titleAddressRefusal } from './typedTokenRules';
 import { workQueueService } from './workQueueService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
+import { renderNewsMarkdown } from '../lib/newsMarkdown';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
@@ -153,6 +169,8 @@ const ARCHIVE_PAGE_SIZE = 100;
 export const ANNOUNCE_LIST_SLUG = 'announce';
 
 const DAY_IN_MINUTES = 24 * 60;
+
+const COUNTS_NOT_KEPT = 'No longer kept';
 
 const ALREADY_SENT_CHANGED =
   'This announcement was already sent, so your changes were not sent. To send another announcement, open the compose page again.';
@@ -239,7 +257,7 @@ export type SubmitAnnouncementResult =
   /** The member's change to the announcement already waiting for review. */
   | { status: 'saved' }
   /** This form was already submitted; the first submit's outcome stands. */
-  | { status: 'own_repeat'; outcome: 'submitted' | 'published' | 'saved' };
+  | { status: 'own_repeat'; outcome: 'submitted' | 'published' | 'saved' | 'held_daily_limit' };
 
 export type UpdateOwnPostResult =
   | { status: 'updated' }
@@ -375,14 +393,12 @@ interface ValidCompose {
   sendToken: string;
 }
 
-function validateCompose(
-  input: ComposeInput,
-  bodyShape: 'multi_line' | 'markdown' = 'multi_line',
-): ValidCompose {
+function validateCompose(input: ComposeInput): ValidCompose {
   // Cleaned before every check and before the send fingerprint, so a resubmitted
   // form whose text cleans to the same words is recognised as the same send.
   const cleanSubject = sanitizeUserText(input.subject ?? '', 'single_line');
-  const cleanBody = sanitizeUserText(input.bodyText ?? '', bodyShape);
+  // Sent as plain text, so a word in angle brackets is the writer's own and stays.
+  const cleanBody = sanitizeUserText(input.bodyText ?? '', 'markdown');
   const subject = cleanSubject.status === 'ok' ? cleanSubject.text : '';
   const bodyText = cleanBody.status === 'ok' ? cleanBody.text : '';
   const sendToken = (input.sendToken ?? '').trim();
@@ -403,6 +419,62 @@ function validateCompose(
     throw new ValidationError('Some fields need attention.', { fieldErrors: errors });
   }
   return { subject, bodyText, sendToken };
+}
+
+/** A submitted announcement form: the compose fields, the agreement tick, the
+ *  places and the event it is a summary of. */
+export type AnnouncementInput = ComposeInput & {
+  agree?: string; summaryEventId?: string; publishList?: string; publishFeed?: string;
+  publishBlog?: string;
+};
+
+/**
+ * The one check of an announcement form, for its preview and its submit, so
+ * the two refuse the same things. Only a submit requires the agreement tick.
+ */
+function validateAnnouncement(
+  input: AnnouncementInput,
+  memberId: string,
+  opts: { requireAgreement: boolean },
+): { compose: ValidCompose; places: PublishTo; summaryEventId: string | null } {
+  let compose: ValidCompose | null = null;
+  let fieldErrors: Record<string, string> = {};
+  try {
+    compose = validateCompose(input);
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    fieldErrors = { ...(err.fieldErrors ?? {}) };
+  }
+  if (opts.requireAgreement && input.agree !== '1') fieldErrors.agree = AGREE_REQUIRED;
+  const wantsFeed = input.publishFeed === '1';
+  const wantsBlog = input.publishBlog === '1';
+  // A post has one home: the news feed or the blog, never both.
+  const publishTo = wantsFeed && wantsBlog
+    ? null
+    : publishToOf(input.publishList === '1', wantsFeed, wantsBlog);
+  if (wantsFeed && wantsBlog) fieldErrors.publishTo = FEED_AND_BLOG;
+  else if (!publishTo) fieldErrors.publishTo = PLACES_REQUIRED;
+  // The post takes the subject as its title, so it must fit one, and its
+  // address is made from it. Refused here, while the member can change it,
+  // rather than at an administrator's approval.
+  if (compose && publishTo && (includesFeed(publishTo) || includesBlog(publishTo)) && !fieldErrors.subject) {
+    const addressRefusal = titleAddressRefusal(compose.subject);
+    if ([...compose.subject].length > NEWS_TITLE_MAX_LENGTH) fieldErrors.subject = FEED_SUBJECT_TOO_LONG;
+    else if (addressRefusal !== null) fieldErrors.subject = addressRefusal;
+  }
+  // Marked as an event's after-event summary only for an event this member
+  // organizes that still owes one, and only when it goes to the list, since
+  // the obligation is a summary sent to the list.
+  const summaryEventId = input.summaryEventId ? input.summaryEventId : null;
+  if (summaryEventId && !summaryEventChoices(memberId).some((e) => e.id === summaryEventId)) {
+    fieldErrors.summaryEventId = SUMMARY_EVENT_UNAVAILABLE;
+  } else if (summaryEventId && publishTo && !includesList(publishTo)) {
+    fieldErrors.summaryEventId = SUMMARY_NEEDS_LIST;
+  }
+  if (!compose || !publishTo || Object.keys(fieldErrors).length) {
+    throw new ValidationError('Some fields need attention.', { fieldErrors });
+  }
+  return { compose, places: publishTo, summaryEventId };
 }
 
 /**
@@ -444,8 +516,10 @@ export type SendOutcome =
   /** The list resolved to nobody, so there was nothing to send or to record. */
   | { status: 'noop'; reason: 'no_recipients' };
 
-interface ArchiveRowWithList extends EmailArchiveRow {
+interface ArchiveRowWithNames extends EmailArchiveRow {
   mailing_list_name: string | null;
+  sender_name: string | null;
+  event_title: string | null;
 }
 
 export interface ComposeContent {
@@ -519,6 +593,22 @@ export interface AnnounceContent extends ComposeContent {
    *  their organizers; empty for everyone else, and the choice is not shown. */
   summaryEventOptions: Array<{ value: string; label: string; selected: boolean }>;
   hasSummaryEventOptions: boolean;
+  /** One card per chosen place after a preview; empty otherwise. */
+  previewCards: AnnouncementPreviewCard[];
+  hasPreview: boolean;
+}
+
+/** One chosen place as a preview shows it: the email's subject and plain text,
+ *  or the post's title and its rendered body. */
+export interface AnnouncementPreviewCard {
+  place: 'list' | 'feed' | 'blog';
+  title: string;
+  isEmail: boolean;
+  subject: string;
+  /** The email's text; empty on a post's card. */
+  bodyText: string;
+  /** The post's rendered Markdown; empty on the email's card. */
+  bodyHtml: string;
 }
 
 /** One row of the member's own posts: the announcement waiting for review, or
@@ -560,6 +650,7 @@ export interface MemberPostEditContent {
 export interface BroadcastRowViewModel {
   id: string;
   subject: string;
+  senderLabel: string;
   audienceLabel: string;
   recipientCount: number;
   sentAtDisplay: string;
@@ -578,10 +669,15 @@ export interface BroadcastDetailContent {
   id: string;
   subject: string;
   bodyText: string;
+  senderLabel: string;
   audienceLabel: string;
   fromIdentityDisplay: string;
   recipientCount: number;
   sentAtDisplay: string;
+  /** Each a figure, or a line saying the figures are no longer kept. */
+  copiesSentDisplay: string;
+  copiesBouncedDisplay: string;
+  copiesHeldBackDisplay: string;
   backHref: string;
 }
 
@@ -590,12 +686,32 @@ function tsDisplay(iso: string): string {
   return `${iso.slice(0, 19).replace('T', ' ')} UTC`;
 }
 
-function audienceLabelOf(row: ArchiveRowWithList): string {
+function audienceLabelOf(row: ArchiveRowWithNames): string {
   if (row.archive_type === 'mailing_list') {
     return row.mailing_list_name ?? row.mailing_list_id ?? 'A mailing list';
   }
-  if (row.archive_type === 'event_participants') return 'An event\'s participants';
+  if (row.archive_type === 'event_participants') return `Participants of ${row.event_title}`;
   return 'Community announcements';
+}
+
+/** Whose message it was; erasing a member's account clears the link to them. */
+function senderLabelOf(row: ArchiveRowWithNames): string {
+  return row.sender_name ?? 'No longer on record';
+}
+
+/**
+ * How delivery went for one send, counted from its per-recipient copies, or
+ * null where they cannot be counted: the send recorded no key to find them by,
+ * or it is older than the window those copies are kept for, past which a count
+ * would report the deleted ones as never sent.
+ */
+function deliveryCountsOf(row: ArchiveRowWithNames): { sent: number; bounced: number; held_back: number } | null {
+  if (!row.send_key) return null;
+  const keptDays = readIntConfig('outbox_retention_days', 90);
+  if (Date.parse(row.sent_at) < Date.now() - keptDays * DAY_IN_MINUTES * 60_000) return null;
+  return outbox.countDeliveryInKeyRange.get(
+    WITHHELD_AT_SEND_PREFIX, `${row.send_key}:`, `${row.send_key};`,
+  ) as { sent: number; bounced: number; held_back: number };
 }
 
 /**
@@ -604,6 +720,17 @@ function audienceLabelOf(row: ArchiveRowWithList): string {
  */
 function applyPrefix(prefix: string, subject: string): string {
   return prefix ? `[${prefix}] ${subject}` : subject;
+}
+
+/** The subject and body a list's recipients receive: the one source for the
+ *  send, its archive row and the preview, so none can differ from another. A
+ *  list its members cannot manage is not in Email Preferences, so a message to
+ *  it does not point there. */
+function emailAsSent(list: MailingListRow, compose: ValidCompose): { subject: string; bodyText: string } {
+  const footer = list.is_member_manageable === 1
+    ? `\n\n--\nYou received this because you subscribe to ${list.name}. To change which emails you receive, log in to footbag.org and open Email Preferences from your profile.`
+    : '';
+  return { subject: applyPrefix(list.subject_prefix, compose.subject), bodyText: `${compose.bodyText}${footer}` };
 }
 
 /**
@@ -644,11 +771,12 @@ function sendToListInTx(
      *  the archive names the member as sender while the audit row names the
      *  administrator who acted. */
     senderMemberId?: string;
+    /** The name recipients see beside the list's address, for a member's words. */
+    senderName?: string;
   },
 ): SendOutcome {
-  const { subject, bodyText } = compose;
+  const { subject: sentSubject, bodyText } = emailAsSent(list, compose);
   const senderMemberId = opts.senderMemberId ?? actorMemberId;
-  const sentSubject = applyPrefix(list.subject_prefix, subject);
   const archiveId = `bcast_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
   const now = new Date().toISOString();
 
@@ -659,12 +787,14 @@ function sendToListInTx(
   if (prior === 'same') return { status: 'noop', reason: 'already_sent' };
   if (prior === 'changed') throw new ValidationError(ALREADY_SENT_CHANGED);
 
+  const key = sendKey(compose, senderMemberId);
   const enqueued = getCommunicationService().enqueue({
     audience: { kind: 'list', slug: list.slug },
     subject: sentSubject,
     bodyText,
-    idempotencyKey: sendKey(compose, senderMemberId),
+    idempotencyKey: key,
     fromIdentity: list.from_identity ?? undefined,
+    senderName: opts.senderName,
   });
 
   if (enqueued.recipients === 0) return { status: 'noop', reason: 'no_recipients' };
@@ -678,7 +808,7 @@ function sendToListInTx(
   emailArchives.insertArchive.run(
     archiveId, now, actorMemberId, now, actorMemberId,
     opts.archiveType ?? 'mailing_list', list.slug, null,
-    senderMemberId, list.from_identity, sentSubject, bodyText, now, enqueued.enqueued,
+    senderMemberId, list.from_identity, sentSubject, bodyText, now, enqueued.enqueued, key,
   );
 
   appendAuditEntry({
@@ -823,11 +953,17 @@ export const broadcastService = {
       presetPlace?: string;
       fieldErrors?: Record<string, string>;
       notice?: string;
+      /** What `previewAnnouncement` returned for the submitted text. */
+      previewCards?: AnnouncementPreviewCard[];
     } = {},
   ): PageViewModel<AnnounceContent> | null {
+    const previewCards = opts.previewCards ?? [];
     const summaryChoices = summaryEventChoices(memberId);
     const latest = memberAnnouncements.findLatestForMember.get(memberId) as
-      | { subject: string; body_text: string; status: string; admin_comment: string | null; publish_to: PublishTo }
+      | {
+        subject: string; body_text: string; status: string; admin_comment: string | null;
+        publish_to: PublishTo; summary_event_id: string | null;
+      }
       | undefined;
     const isReturned = latest?.status === 'returned';
     const pending = memberAnnouncements.findPendingForMemberFull.get(memberId) as
@@ -849,7 +985,11 @@ export const broadcastService = {
       ?? (pending
         ? { subject: pending.subject, bodyText: pending.body_text }
         : isReturned && latest ? { subject: latest.subject, bodyText: latest.body_text } : undefined);
-    const summaryEventId = opts.summaryEventId ?? (!opts.submitted ? pending?.summary_event_id ?? undefined : undefined);
+    // The event follows the row that fills the form, so a summary resubmitted
+    // as it stands still meets its event's obligation. An event no longer
+    // among the choices matches no option, which leaves "no event" chosen.
+    const reopened = pending ?? (isReturned ? latest : undefined);
+    const summaryEventId = opts.submitted ? opts.summaryEventId : reopened?.summary_event_id;
     const vm = this.getComposePage(ANNOUNCE_LIST_SLUG, { ...opts, submitted });
     if (!vm) return null;
     const n = vm.content.recipientCount;
@@ -890,8 +1030,38 @@ export const broadcastService = {
           selected: e.id === summaryEventId,
         })),
         hasSummaryEventOptions: summaryChoices.length > 0,
+        previewCards,
+        hasPreview: previewCards.length > 0,
       },
     };
+  },
+
+  /**
+   * What each place the member ticked would show, from the cleaned text a
+   * submit would store. Refuses what a submit would refuse, except that the
+   * agreement tick is asked for only when the announcement is submitted.
+   * Writes nothing.
+   */
+  previewAnnouncement(input: AnnouncementInput, memberId: string): AnnouncementPreviewCard[] {
+    const { compose, places } = validateAnnouncement(input, memberId, { requireAgreement: false });
+    const cards: AnnouncementPreviewCard[] = [];
+    if (includesList(places)) {
+      const list = mailingLists.getBySlug.get(ANNOUNCE_LIST_SLUG) as MailingListRow | undefined;
+      if (!list) throw new NotFoundError(`No mailing list "${ANNOUNCE_LIST_SLUG}"`);
+      cards.push({ place: 'list', title: 'By Email', isEmail: true, ...emailAsSent(list, compose), bodyHtml: '' });
+    }
+    if (includesFeed(places) || includesBlog(places)) {
+      const isFeed = includesFeed(places);
+      cards.push({
+        place: isFeed ? 'feed' : 'blog',
+        title: isFeed ? 'In the News Feed' : 'On the Blog',
+        isEmail: false,
+        subject: compose.subject,
+        bodyText: '',
+        bodyHtml: renderNewsMarkdown(compose.bodyText, { memberAuthored: true }),
+      });
+    }
+    return cards;
   },
 
   /**
@@ -905,52 +1075,8 @@ export const broadcastService = {
    * submitted twice finds the row its first submit wrote and reports that
    * outcome.
    */
-  submitAnnouncement(
-    input: ComposeInput & {
-      agree?: string; summaryEventId?: string; publishList?: string; publishFeed?: string;
-      publishBlog?: string;
-    },
-    memberId: string,
-  ): SubmitAnnouncementResult {
-    let compose: ValidCompose | null = null;
-    let fieldErrors: Record<string, string> = {};
-    try {
-      compose = validateCompose(input, 'markdown');
-    } catch (err) {
-      if (!(err instanceof ValidationError)) throw err;
-      fieldErrors = { ...(err.fieldErrors ?? {}) };
-    }
-    if (input.agree !== '1') fieldErrors.agree = AGREE_REQUIRED;
-    const wantsFeed = input.publishFeed === '1';
-    const wantsBlog = input.publishBlog === '1';
-    // A post has one home: the news feed or the blog, never both.
-    const publishTo = wantsFeed && wantsBlog
-      ? null
-      : publishToOf(input.publishList === '1', wantsFeed, wantsBlog);
-    if (wantsFeed && wantsBlog) fieldErrors.publishTo = FEED_AND_BLOG;
-    else if (!publishTo) fieldErrors.publishTo = PLACES_REQUIRED;
-    // The post takes the subject as its title, so it must fit one, and its
-    // address is made from it. Refused here, while the member can change it,
-    // rather than at an administrator's approval.
-    if (compose && publishTo && (includesFeed(publishTo) || includesBlog(publishTo)) && !fieldErrors.subject) {
-      const addressRefusal = titleAddressRefusal(compose.subject);
-      if ([...compose.subject].length > NEWS_TITLE_MAX_LENGTH) fieldErrors.subject = FEED_SUBJECT_TOO_LONG;
-      else if (addressRefusal !== null) fieldErrors.subject = addressRefusal;
-    }
-    // Marked as an event's after-event summary only for an event this member
-    // organizes that still owes one, and only when it goes to the list, since
-    // the obligation is a summary sent to the list.
-    const summaryEventId = input.summaryEventId ? input.summaryEventId : null;
-    if (summaryEventId && !summaryEventChoices(memberId).some((e) => e.id === summaryEventId)) {
-      fieldErrors.summaryEventId = SUMMARY_EVENT_UNAVAILABLE;
-    } else if (summaryEventId && publishTo && !includesList(publishTo)) {
-      fieldErrors.summaryEventId = SUMMARY_NEEDS_LIST;
-    }
-    if (!compose || !publishTo || Object.keys(fieldErrors).length) {
-      throw new ValidationError('Some fields need attention.', { fieldErrors });
-    }
-    const valid = compose;
-    const places = publishTo;
+  submitAnnouncement(input: AnnouncementInput, memberId: string): SubmitAnnouncementResult {
+    const { compose: valid, places, summaryEventId } = validateAnnouncement(input, memberId, { requireAgreement: true });
 
     const perDay = readIntConfig('announce_send_rate_limit_per_day', 1);
     let result: SubmitAnnouncementResult = { status: 'submitted' };
@@ -969,11 +1095,14 @@ export const broadcastService = {
             && prior.body_text === valid.bodyText && prior.publish_to === places
             && prior.summary_event_id === summaryEventId) {
             // The first submit's outcome, read from the row it left: a post
-            // that went up, a change saved to the one waiting, or a new one
-            // waiting.
+            // that went up, a change saved to the one waiting, a blog post
+            // waiting, which only the daily limit makes it do, or any other
+            // new one waiting.
             const outcome = prior.status === 'approved' && prior.news_item_id && places === 'blog'
               ? 'published'
-              : prior.status === 'pending' && prior.version > 1 ? 'saved' : 'submitted';
+              : prior.status !== 'pending' ? 'submitted'
+                : prior.version > 1 ? 'saved'
+                  : places === 'blog' ? 'held_daily_limit' : 'submitted';
             result = { status: 'own_repeat', outcome };
             return;
           }
@@ -1078,9 +1207,10 @@ export const broadcastService = {
   /**
    * The member's own posts: the announcement waiting for review first, then
    * every blog post and Community post they wrote, newest first, hidden ones
-   * included so the member sees what became of them. A post they may change
-   * carries its edit link; a hidden one, or any post once the member no longer
-   * holds Tier 2 or Tier 3, carries none.
+   * included so the member sees what became of them. A row they may change
+   * carries its edit link; a hidden post, or any row once the member no longer
+   * holds Tier 2 or Tier 3, carries none. The waiting announcement can be
+   * withdrawn either way.
    */
   getMemberPostsPage(
     memberKey: string,
@@ -1103,7 +1233,7 @@ export const broadcastService = {
         publishedText: null,
         statusLabel: 'Waiting for review',
         viewHref: null,
-        editHref: `/members/${memberKey}/announce`,
+        editHref: canEdit ? `/members/${memberKey}/announce` : null,
         withdrawAction: `/members/${memberKey}/announce/withdraw`,
       });
     }
@@ -1276,7 +1406,7 @@ export const broadcastService = {
         // The announcement's own id is the send's token, so a second approval
         // can never mail the list twice.
         sendToken: current.id,
-      }, 'markdown');
+      });
       const now = new Date();
       const nowIso = now.toISOString();
       const since = new Date(now.getTime() - DAY_IN_MINUTES * 60_000).toISOString();
@@ -1292,6 +1422,7 @@ export const broadcastService = {
           archiveType: 'announce',
           actorType: 'admin',
           senderMemberId: announcement.member_id,
+          senderName: `${author.display_name} via IFPA Announcements`,
         });
         // Nobody can receive it: refused, and the announcement stays waiting,
         // because marking it approved would record a send that never happened.
@@ -1438,9 +1569,10 @@ export const broadcastService = {
     const offset = (page - 1) * ARCHIVE_PAGE_SIZE;
     const totalPages = Math.max(1, Math.ceil(total / ARCHIVE_PAGE_SIZE));
     const pageHref = (p: number) => (p > 1 ? `/admin/broadcasts?page=${p}` : '/admin/broadcasts');
-    const rows = (emailArchives.listRecent.all(ARCHIVE_PAGE_SIZE, offset) as ArchiveRowWithList[]).map((row) => ({
+    const rows = (emailArchives.listRecent.all(ARCHIVE_PAGE_SIZE, offset) as ArchiveRowWithNames[]).map((row) => ({
       id: row.id,
       subject: row.subject,
+      senderLabel: senderLabelOf(row),
       audienceLabel: audienceLabelOf(row),
       recipientCount: row.recipient_count,
       sentAtDisplay: tsDisplay(row.sent_at),
@@ -1452,8 +1584,8 @@ export const broadcastService = {
       page: {
         sectionKey: 'admin', pageKey: 'admin_broadcasts', title: 'Broadcasts',
         instructions: {
-          what: 'Every mailing-list send, one entry per send.',
-          why: 'To check what went out, when, and to which list.',
+          what: 'Every email sent to a mailing list, an event\'s participants or the community, one entry per send.',
+          why: 'To check what went out, when, who sent it, and to which group.',
           how: 'Open an entry to read the subject and message as sent.',
           headsUp: ['No recipient is named here.'],
         },
@@ -1470,8 +1602,10 @@ export const broadcastService = {
 
   /** One archived send, or null when no row holds that id. */
   getBroadcastDetailPage(id: string): PageViewModel<BroadcastDetailContent> | null {
-    const row = emailArchives.getById.get(id) as ArchiveRowWithList | undefined;
+    const row = emailArchives.getById.get(id) as ArchiveRowWithNames | undefined;
     if (!row) return null;
+    const counts = deliveryCountsOf(row);
+    const countDisplay = (n: number | undefined) => (n === undefined ? COUNTS_NOT_KEPT : String(n));
 
     return {
       seo: { title: 'Broadcasts', noindex: true },
@@ -1485,10 +1619,14 @@ export const broadcastService = {
         id: row.id,
         subject: row.subject,
         bodyText: row.body_text,
+        senderLabel: senderLabelOf(row),
         audienceLabel: audienceLabelOf(row),
         fromIdentityDisplay: row.from_identity ?? 'The platform default sender',
         recipientCount: row.recipient_count,
         sentAtDisplay: tsDisplay(row.sent_at),
+        copiesSentDisplay: countDisplay(counts?.sent),
+        copiesBouncedDisplay: countDisplay(counts?.bounced),
+        copiesHeldBackDisplay: countDisplay(counts?.held_back),
         backHref: '/admin/broadcasts',
       },
     };

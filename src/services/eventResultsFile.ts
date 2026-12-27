@@ -9,6 +9,9 @@
  * competition, sport (only for a competition the event does not carry),
  * place, player, partner (doubles) and score (optional, kept as written).
  * A header may also say division for competition and category for sport.
+ * A file that is not UTF-8 is refused rather than decoded by guess, because a
+ * spreadsheet's plain CSV encoding differs by country and a wrong guess would
+ * publish wrong names.
  *
  * The same text is read twice, at preview and at commit, with the organizer's
  * decisions from the preview (which repeated places are ties, which unknown
@@ -29,6 +32,8 @@ import { CURRENT_SPORTS, SPORT_LABELS } from './sportCategories';
 
 export const RESULTS_FILE_MAX_BYTES = 256 * 1024;
 export const RESULTS_FILE_MAX_ROWS = 2000;
+export const RESULTS_FILE_DAMAGED_TEXT = 'Some letters in this file could not be read, so names would be damaged. '
+  + 'In Excel, choose Save As, pick CSV UTF-8 (Comma delimited), and upload the new file.';
 const NAME_MAX = 100;
 const SCORE_MAX = 100;
 
@@ -158,6 +163,8 @@ export function readResultsFile(
   if (Buffer.byteLength(text, 'utf8') > RESULTS_FILE_MAX_BYTES) {
     return emptyPreview([`The file is larger than ${RESULTS_FILE_MAX_BYTES / 1024} KB.`]);
   }
+  // U+FFFD is what decoding as UTF-8 leaves where a byte could not be read.
+  if (text.includes('\uFFFD')) return emptyPreview([RESULTS_FILE_DAMAGED_TEXT]);
   const parsed = parseCsv(text);
   if (!parsed.ok) {
     return emptyPreview([`The file is not readable as CSV: a quotation mark on line ${parsed.line} is out of place.`]);

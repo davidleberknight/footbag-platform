@@ -581,10 +581,11 @@ describe('what a donor is shown of their own gift', () => {
     deliver(stub.buildSignedStubWebhookEvent(once.sessionId));
     const yearly = await paymentService.startDonation(M_NOTED, 2500, note, true, '/x');
     deliver(stub.buildSignedStubWebhookEvent(yearly.sessionId));
-    deliver(stub.buildSignedStubSubscriptionEvent(yearly.sessionId, 'invoice_failed', { invoiceId: 'in_edge_noted' }));
+    // Cancelled while paid up, because only then is the donor told it will not renew.
     await paymentService.cancelRecurringDonation(
       M_NOTED, stub.sessions.get(yearly.sessionId)!.stripeSubscriptionId!,
     );
+    deliver(stub.buildSignedStubSubscriptionEvent(yearly.sessionId, 'invoice_failed', { invoiceId: 'in_edge_noted' }));
     deliver(stub.buildSignedStubSubscriptionEvent(yearly.sessionId, 'deleted'));
 
     const db = openDb();

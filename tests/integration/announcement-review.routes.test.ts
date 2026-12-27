@@ -7,8 +7,9 @@
  *     author, and offers exactly the two declared decisions
  *   - the item page names the places the member chose
  *   - approving publishes to each place chosen. To the announce list under the
- *     member's name: one message per subscriber from the list address, an
- *     announce archive row naming the member as sender. To the news feed: a
+ *     member's name: one message per subscriber from the list address, the
+ *     member's name beside it and the standing text on managing emails at its
+ *     end, and an announce archive row naming the member as sender. To the news feed: a
  *     public Community post with the member as author. Then the announcement
  *     approved with both records, the item resolved, an audit row naming the
  *     approving administrator with no member text, and the member emailed with
@@ -139,9 +140,11 @@ function itemRow(id: string) {
 }
 function listMail(subjectLike: string) {
   return db.prepare(
-    "SELECT recipient_member_id, from_identity, stream FROM outbox_emails WHERE mailing_list_id = 'announce' AND subject = ?",
-  ).all(subjectLike) as Array<{ recipient_member_id: string; from_identity: string; stream: string }>;
+    "SELECT recipient_member_id, from_identity, stream, body_text FROM outbox_emails WHERE mailing_list_id = 'announce' AND subject = ?",
+  ).all(subjectLike) as Array<{ recipient_member_id: string; from_identity: string; stream: string; body_text: string }>;
 }
+/** The text every message to the announce list ends with. */
+const FOOTER = '\n\n--\nYou received this because you subscribe to Community Announcements. To change which emails you receive, log in to footbag.org and open Email Preferences from your profile.';
 function memberMail(template: string) {
   return db.prepare(
     'SELECT subject, body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = ? ORDER BY created_at, id',
@@ -263,24 +266,35 @@ describe('approving what was read', () => {
 
 describe('approving', () => {
   // Defect caught: approval sends nothing, sends under the administrator's
-  // name, leaves the item open, puts the member's words in the ledger, or
-  // never tells the member.
+  // name or nobody's, so a subscriber takes a member's words for IFPA's own,
+  // tells the subscriber nothing about managing the emails, leaves the item
+  // open, puts the member's words in the ledger, or never tells the member.
   it('sends it to the list under the member\'s name and records every side of it', async () => {
-    const { itemId, annId } = seedHeld(AUTHOR, { subject: 'Approved and out' });
+    const { itemId, annId } = seedHeld(AUTHOR, { subject: 'Approved and out', body_text: 'Meet at the park.\n\nBring a bag.' });
     const res = await approve(itemId, UNTICKED);
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/admin/work-queue');
 
     const mail = listMail('Approved and out');
     expect(mail.map((m) => m.recipient_member_id).sort()).toEqual([SUB_ONE, SUB_TWO]);
-    expect(mail.every((m) => m.from_identity === 'announce@footbag.org' && m.stream === 'bulk')).toBe(true);
+    for (const m of mail) {
+      expect(m.from_identity).toBe('Annie Author via IFPA Announcements <announce@footbag.org>');
+      expect(m.stream).toBe('bulk');
+      expect(m.body_text).toBe(`Meet at the park.\n\nBring a bag.${FOOTER}`);
+    }
 
     const ann = annRow(annId);
     expect(ann.status).toBe('approved');
     expect(ann.decided_by_member_id).toBe(ADMIN);
-    const archive = db.prepare('SELECT archive_type, sender_member_id, recipient_count FROM email_archives WHERE id = ?')
-      .get(ann.email_archive_id) as { archive_type: string; sender_member_id: string; recipient_count: number };
-    expect(archive).toEqual({ archive_type: 'announce', sender_member_id: AUTHOR, recipient_count: 2 });
+    // The archive names the member by id, which erasure clears, so its sender
+    // is the address alone; its text is the text subscribers got.
+    const archive = db.prepare(
+      'SELECT archive_type, sender_member_id, recipient_count, from_identity, body_text FROM email_archives WHERE id = ?',
+    ).get(ann.email_archive_id);
+    expect(archive).toEqual({
+      archive_type: 'announce', sender_member_id: AUTHOR, recipient_count: 2,
+      from_identity: 'announce@footbag.org', body_text: `Meet at the park.\n\nBring a bag.${FOOTER}`,
+    });
 
     expect(itemRow(itemId)).toEqual({ status: 'resolved', decision_label: 'approved' });
 
@@ -376,8 +390,12 @@ describe('approving', () => {
     const { itemId, annId } = seedHeld(AUTHOR, { subject: 'List and blog', publish_to: 'list_blog' });
     expect((await approve(itemId, UNTICKED)).status).toBe(303);
     const ann = annRow(annId);
-    expect(listMail('List and blog').map((m) => m.recipient_member_id).sort()).toEqual([SUB_ONE, SUB_TWO]);
+    const mail = listMail('List and blog');
+    expect(mail.map((m) => m.recipient_member_id).sort()).toEqual([SUB_ONE, SUB_TWO]);
     expect(newsRow(ann.news_item_id)?.news_type).toBe('blog_post');
+    // The note on managing emails belongs to the email, never to the post.
+    expect(mail.every((m) => m.body_text.endsWith(FOOTER))).toBe(true);
+    expect(newsRow(ann.news_item_id)?.body).not.toContain('Email Preferences');
   });
 
   // Defect caught: an approval for both places publishes to only one of them.
