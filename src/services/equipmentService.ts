@@ -273,7 +273,7 @@ const SECTIONS: EquipmentSectionViewModel[] = [
   {
     id: 'square-games',
     heading: '2-Square and 4-Square Equipment',
-    paragraphs: ['Both games are played on a court of squares chalked or taped on any flat surface.'],
+    paragraphs: ['Both games are played on a court of squares chalked or taped on any flat surface. These sizes are practical guidance, not official IFPA figures: the X-Square rules are unofficial.'],
     items: [
       {
         lead: 'Court',

@@ -146,6 +146,14 @@ describe('GET /equipment', () => {
     }
   });
 
+  it('says the square-game sizes are not official, and cites no rule for them', async () => {
+    const res = await page('/equipment');
+    const section = res.text.match(/id="square-games">([\s\S]*?)<\/section>/)?.[1] ?? '';
+    // An organizer would otherwise mark out a court believing IFPA requires it.
+    expect(section).toMatch(/unofficial/i);
+    expect(section).not.toContain('Official IFPA rule:');
+  });
+
   it('links the vendor name to the vendor site as a safe external link', async () => {
     const res = await page('/equipment');
     const main = mainOf(res.text);

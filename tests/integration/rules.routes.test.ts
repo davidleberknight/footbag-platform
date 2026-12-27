@@ -59,9 +59,16 @@ describe('GET /rules/x-square/2-square', () => {
     expect(res.text).toContain('it&#39;s okay to HAVE FUN!');
   });
 
-  it('shows the IFPA, 2020 metadata line', async () => {
-    const res = await page('/rules/x-square/2-square');
-    expect(res.text).toMatch(/<p class="rules-meta">IFPA, 2020<\/p>/);
+  it('presents the rules as unofficial, with no IFPA adoption year', async () => {
+    for (const path of ['/rules/x-square/2-square', '/rules/x-square/4-square']) {
+      const res = await page(path);
+      // A tournament director would otherwise take rules IFPA never adopted
+      // for official ones.
+      expect(res.text.match(/<h1>([^<]+)<\/h1>/)?.[1], path).toMatch(/unofficial/i);
+      const meta = res.text.match(/<p class="rules-meta">([^<]+)<\/p>/)?.[1];
+      expect(meta, path).toMatch(/unofficial/i);
+      expect(meta, path).not.toMatch(/\d{4}/);
+    }
   });
 
   it('ends with one back link, to the Rules landing the page is nested under', async () => {
@@ -79,7 +86,7 @@ describe('GET /rules/x-square/2-square', () => {
 
   it('renders the browser tab title without double Footbag prefix', async () => {
     const res = await page('/rules/x-square/2-square');
-    expect(res.text).toContain('<title>Footbag 2-Square Rules</title>');
+    expect(res.text).toContain('<title>Unofficial Footbag 2-Square Rules</title>');
     expect(res.text).not.toContain('<title>Footbag Footbag');
   });
 });
@@ -273,7 +280,62 @@ describe('GET /rules/freestyle/footbag-freestyle', () => {
   });
 });
 
-describe('GET /rules with all four disciplines', () => {
+describe('GET /rules/general/general', () => {
+  it('returns 200 and renders verbatim Article I text', async () => {
+    const res = await page('/rules/general/general');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('Maximum: 6.35cm (2.5 inches)');
+    expect(res.text).toContain('A tournament director shall have the discretion to suspend or change one or more of the rules');
+    expect(res.text).toMatch(/<p class="rules-meta">IFPA Article I<\/p>/);
+  });
+
+  it('carries the sections the other articles and tournament directors rely on', async () => {
+    const res = await page('/rules/general/general');
+    // The net, golf, freestyle and consecutive rules all send the reader to
+    // the footbag specification for the legal size and weight; the suspension
+    // section is what lets a director run a category the rules do not list.
+    expect(res.text).toContain('id="107-01-footbag-specifications"');
+    expect(res.text).toContain('href="#110-suspension-of-rules"');
+  });
+});
+
+describe('GET /rules/consecutives/footbag-consecutive', () => {
+  it('returns 200 and renders verbatim Article II text', async () => {
+    const res = await page('/rules/consecutives/footbag-consecutive');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('No player is allowed more than 25 consecutive kicks before passing the footbag.');
+    expect(res.text).toContain('The deduction for each non-alternating kick is 3 points.');
+    expect(res.text).toMatch(/<p class="rules-meta">IFPA Article II<\/p>/);
+  });
+});
+
+describe('GET /rules group order and status', () => {
+  it('lists the articles in rulebook order, then the unofficial rules', async () => {
+    const res = await page('/rules');
+    // A reader following "Article III" from another rule looks for it third.
+    const order = [...res.text.matchAll(/<section class="content-section" id="([^"]+)">/g)].map((m) => m[1]);
+    expect(order).toEqual(['general', 'consecutives', 'net', 'golf', 'freestyle', 'x-square']);
+  });
+
+  it('marks the X-Square group and its links unofficial, and no other group', async () => {
+    const res = await page('/rules');
+    const groups = [...res.text.matchAll(/<section class="content-section" id="([^"]+)">([\s\S]*?)<\/section>/g)];
+    expect(groups.length).toBeGreaterThan(1);
+    for (const [, id, body] of groups) {
+      const heading = body!.match(/<h2>([^<]+)<\/h2>/)?.[1];
+      const links = [...body!.matchAll(/card-link">([^<]+)<\/a>/g)].map((m) => m[1]);
+      expect(links.length, id).toBeGreaterThan(0);
+      // Unadopted rules shown as IFPA's own, or an adopted article disowned,
+      // misleads anyone running an event.
+      for (const text of [heading, ...links]) {
+        if (id === 'x-square') expect(text, id).toMatch(/unofficial/i);
+        else expect(text, id).not.toMatch(/unofficial/i);
+      }
+    }
+  });
+});
+
+describe('GET /rules with every discipline', () => {
   it('lists every discipline group on the index', async () => {
     const res = await page('/rules');
     expect(res.text).toContain('X-Square');

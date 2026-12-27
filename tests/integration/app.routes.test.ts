@@ -699,6 +699,19 @@ describe('game section pages (X-Square, Golf, Sideline)', () => {
     expect(res.text).not.toContain('/rules/sideline/');
   });
 
+  // Defect caught: the page offers rules IFPA has not adopted without saying so,
+  // or names them differently from the page the link opens.
+  it('names each X-Square rules link as the unofficial page it opens', async () => {
+    const res = await page('/x-square');
+    const links = [...res.text.matchAll(/<a[^>]*href="(\/rules\/x-square\/[^"]+)"[^>]*>\s*([^<]+?)\s*<\/a>/g)];
+    expect(links.map((m) => m[1]).sort()).toEqual(['/rules/x-square/2-square', '/rules/x-square/4-square']);
+    for (const [, href, label] of links) {
+      const rule = await page(href!);
+      expect(label, href).toBe(rule.text.match(/<h1>([^<]+)<\/h1>/)?.[1]);
+      expect(label, href).toMatch(/unofficial/i);
+    }
+  });
+
   // Defect caught: a game with its own section, or its clip, drifts back onto the
   // open-play page, or the page loses its pointer to the X-Square games.
   it('keeps Sideline to open play, pointing at the X-Square games', async () => {

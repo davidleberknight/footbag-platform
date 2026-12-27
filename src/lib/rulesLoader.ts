@@ -5,6 +5,7 @@ import { marked } from 'marked';
 export interface RulesCategoryFrontmatter {
   category: string;
   categoryLabel: string;
+  status: string | null;
   authority: string;
   effective: string | null;
 }
@@ -14,6 +15,8 @@ export interface ParsedRulePage {
   categoryLabel: string;
   slug: string;
   title: string;
+  /** True when the file's header says `status: unofficial`: rules IFPA has not adopted. */
+  unofficial: boolean;
   authority: string;
   effective: string | null;
   bodyHtml: string;
@@ -91,6 +94,7 @@ function buildCache(): Map<string, ParsedRulePage> {
     const { fm, body } = parseFrontmatter(raw);
     const category = fm['category'] ?? path.basename(file, '.md');
     const categoryLabel = fm['categoryLabel'] ?? category;
+    const unofficial = fm['status'] === 'unofficial';
     const authority = fm['authority'] ?? '';
     const effective = fm['effective'] ?? null;
 
@@ -103,6 +107,7 @@ function buildCache(): Map<string, ParsedRulePage> {
         categoryLabel,
         slug,
         title: headingText,
+        unofficial,
         authority,
         effective,
         bodyHtml: html,
@@ -129,10 +134,12 @@ export function getRulePage(category: string, slug: string): ParsedRulePage | un
 export interface RuleCategoryGroup {
   category: string;
   label: string;
+  unofficial: boolean;
   pages: ParsedRulePage[];
 }
 
-const CATEGORY_ORDER = ['net', 'freestyle', 'x-square', 'golf'];
+// The rulebook's articles I to V in order, then the rules IFPA has not adopted.
+const CATEGORY_ORDER = ['general', 'consecutives', 'net', 'golf', 'freestyle', 'x-square'];
 
 export function listGroupedByCategory(): RuleCategoryGroup[] {
   const byCategory = new Map<string, ParsedRulePage[]>();
@@ -148,6 +155,7 @@ export function listGroupedByCategory(): RuleCategoryGroup[] {
       return {
         category,
         label: pages[0]!.categoryLabel,
+        unofficial: pages[0]!.unofficial,
         pages,
       };
     });

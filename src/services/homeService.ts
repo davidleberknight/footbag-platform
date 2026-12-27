@@ -122,7 +122,7 @@ export const homeService = {
         {
           label: 'Rules',
           href: '/rules',
-          description: 'Official IFPA rules for Footbag Net, Freestyle, X-Square and Footbag Golf.',
+          description: 'Official IFPA rules for consecutives, net, golf and freestyle, plus unofficial rules for X-Square.',
         },
         {
           label: 'Hall of Fame',

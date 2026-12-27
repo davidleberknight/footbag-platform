@@ -53,9 +53,16 @@ describe('rules MD loader', () => {
 
   it('attaches discipline-level metadata to every rule page', () => {
     for (const page of listRulePages().filter((p) => p.category === 'x-square')) {
-      expect(page.authority).toBe('IFPA');
-      expect(page.effective).toBe('2020');
+      expect(page.unofficial).toBe(true);
+      expect(page.effective).toBeNull();
     }
+  });
+
+  // Defect caught: an adopted article shown to visitors as unofficial, or
+  // unadopted rules shown as IFPA's own.
+  it('treats a rules file as official unless its header says otherwise', () => {
+    const unofficial = new Set(listRulePages().filter((p) => p.unofficial).map((p) => p.category));
+    expect([...unofficial]).toEqual(['x-square']);
   });
 
   it('returns undefined for an unknown discipline or slug', () => {

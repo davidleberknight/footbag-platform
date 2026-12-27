@@ -21,8 +21,8 @@ let createApp: Awaited<ReturnType<typeof importApp>>;
 const EXPECTED: ReadonlyArray<readonly [string, string]> = [
   ['/movelist', '/freestyle/tricks'],
   ['/freestyle/index.html', '/freestyle/tricks?view=add'],
-  ['/rules/chapter/100', '/rules'],
-  ['/rules/chapter/200', '/consecutives'],
+  ['/rules/chapter/100', '/rules/general/general'],
+  ['/rules/chapter/200', '/rules/consecutives/footbag-consecutive'],
   ['/rules/chapter/300', '/rules/net/footbag-net'],
   ['/rules/chapter/400', '/rules/golf/footbag-golf'],
   ['/rules/chapter/500', '/rules/freestyle/footbag-freestyle'],

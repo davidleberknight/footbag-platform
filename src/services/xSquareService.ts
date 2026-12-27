@@ -10,8 +10,8 @@
  *   - Static hero carrying the 2-Square artwork as its mascot, an explainer, then 2-Square and
  *     4-Square, each with its cartoon icon beside the heading, an optional curated demo clip (4-Square's
  *     followed by a link to browse every #x_square clip once a live clip beyond the demo carries it)
- *     and internal "More info" links (its rules page under /rules/x-square/, the court setup section of
- *     the equipment page).
+ *     and internal "More info" links (its rules page under /rules/x-square/, labelled unofficial as that
+ *     page is titled, and the court setup section of the equipment page).
  */
 import { PageViewModel } from '../types/page';
 import { SportSectionContent, SportSectionGame } from '../types/sportSection';
@@ -33,7 +33,7 @@ const TWO_SQUARE: SportSectionGame = {
   browseVideos: null,
   moreInfo: [
     {
-      label: '2-Square Rules',
+      label: 'Unofficial 2-Square Rules',
       href: '/rules/x-square/2-square',
       external: false,
     },
@@ -59,7 +59,7 @@ const FOUR_SQUARE: SportSectionGame = {
   browseVideos: null,
   moreInfo: [
     {
-      label: '4-Square Rules',
+      label: 'Unofficial 4-Square Rules',
       href: '/rules/x-square/4-square',
       external: false,
     },

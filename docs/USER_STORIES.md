@@ -568,7 +568,7 @@ Success Criteria:
 
 - Initial educational pages (trick tutorials, rules, equipment guides, etc.) are static content.
 - Developers provide initial content as static files for the website.
-- Rules pages are served from the IFPA-governed `ifpa/rules/` content, which IFPA authors and maintains; the published pages are the IFPA rules, and no separate ratification notice is required.
+- Rules pages are served from the IFPA-governed `ifpa/rules/` content, which IFPA authors and maintains, and are listed in the rulebook's article order. A page is presented as official only when its rules have been through IFPA's rules process; those pages need no separate ratification notice. Rules that have not, currently the X-Square rules, are labelled unofficial wherever they are listed, titled or linked.
 - The sanctioning guidelines page (`/ifpa/sanctioning-guidelines`) offers the IFPA logo for download at print quality, for sanctioned events to use in their publicity.
 - The equipment page (`/equipment`) is the site's own practical guidance on footbags, shoes, and setting up each game's court or targets, a sibling of the rules rather than part of them. Official equipment requirements live only in the rules: where the equipment page states an official figure, it states it as the rule does and links to the rule section that governs it. Vendors and brands are named for information only, not as an IFPA endorsement; a vendor's name links to its site.
 - Rules and Equipment are sibling top-level sections in the site navigation.

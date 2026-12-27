@@ -1,8 +1,8 @@
 ---
 category: x-square
 categoryLabel: X-Square
-authority: IFPA
-effective: 2020
+status: unofficial
+authority: Unofficial, not adopted by IFPA
 parentHref: /x-square
 parentLabel: X-Square
 ---

@@ -31,9 +31,9 @@ const LEGACY_REDIRECTS: Readonly<Record<string, string>> = Object.freeze({
   // The same move list under its older address, cited for its breakdown by ADD.
   '/freestyle/index.html': '/freestyle/tricks?view=add',
   // The rulebook's general chapter, cited for the footbag specifications.
-  '/rules/chapter/100': '/rules',
+  '/rules/chapter/100': '/rules/general/general',
   // The IFPA rulebook chapters, one per sport, cited sport by sport.
-  '/rules/chapter/200': '/consecutives',
+  '/rules/chapter/200': '/rules/consecutives/footbag-consecutive',
   '/rules/chapter/300': '/rules/net/footbag-net',
   '/rules/chapter/400': '/rules/golf/footbag-golf',
   '/rules/chapter/500': '/rules/freestyle/footbag-freestyle',
