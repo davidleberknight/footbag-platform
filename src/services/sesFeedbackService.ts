@@ -40,8 +40,9 @@
  *
  * Side effects: admin-alerts outbox enqueue when an area is switched off.
  *
- * Transport auth (the shared-secret query key plus SNS signature verification
- * on the webhook request) is the IPC controller's concern, not this service's.
+ * Transport is not this service's concern: the worker reads the feedback from
+ * its queue under the runtime role and checks that each message names the
+ * expected topic before handing it over.
  */
 import { randomUUID } from 'crypto';
 import {

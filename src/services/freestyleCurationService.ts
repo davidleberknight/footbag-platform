@@ -75,8 +75,9 @@
  *     confirmation, and its group and position on the operators page. An
  *     operator holds no ADD, is never removed, and its slug is never edited. A
  *     save is refused, with every reason and the submitted values kept, when a
- *     field breaks the rules in freestyleOperatorRules. An unchanged submit
- *     writes nothing; a save writes its save file first, then the row and one
+ *     field breaks the rules in freestyleOperatorRules or a new slug is already
+ *     an operator's or an alias's. An unchanged submit writes nothing; a save
+ *     writes its save file first, then the row and one
  *     `freestyle.operator.created` or `freestyle.operator.updated` audit row in
  *     one transaction.
  *   - The notation authoring funnel: the backlog of Emerging Vocabulary rulings
@@ -101,7 +102,9 @@
  *
  * Write discipline: updateTrickScalars validates the submitted fields for row
  * shape (canonical name required, ADD numeric/empty/"modifier", category and
- * review status within the existing allowed values, the active flag a boolean, the
+ * review status within the existing allowed values, a change of category to
+ * modifier or operator only for a slug one of those registries holds, the active
+ * flag a boolean, the
  * browse sort position a whole number zero or greater with a
  * cleared field meaning the unset zero, each
  * editorial prose field within a length cap, a non-empty base trick, reverse-pair
@@ -873,6 +876,7 @@ function displayNameViolation(slug: string, name: string): string | null {
   return null;
 }
 const ALIAS_TEXT_MAX = 200;
+const ALIAS_TEXT_TOO_LONG = `Alias text must be ${ALIAS_TEXT_MAX} characters or fewer.`;
 
 // Pre-go-live guardrail, parallel to the curated-media one. It fires only where a
 // curator write touches the committed pre-go-live source of truth in a developer
@@ -1997,7 +2001,9 @@ export const freestyleCurationService = {
     const aliasRows: { slug: string; text: string }[] = [];
     for (const text of aliasTexts) {
       const aliasSlug = trickNameToSlug(text);
-      if (!aliasSlug) {
+      if (text.length > ALIAS_TEXT_MAX) {
+        fieldErrors.aliases = ALIAS_TEXT_TOO_LONG;
+      } else if (!aliasSlug) {
         fieldErrors.aliases = `"${text}" does not produce a usable alias.`;
       } else if (aliasSlug === slug) {
         fieldErrors.aliases = `"${text}" is the trick's own name, not an alias of it.`;
@@ -2478,6 +2484,11 @@ export const freestyleCurationService = {
     const category = categoryRaw === '' ? null : categoryRaw;
     if (category !== null && !allowedCategories().includes(category)) {
       fieldErrors.category = 'Category must be one of the existing category values.';
+    } else if (category !== null && category !== current.category
+        && NON_TRICK_CATEGORIES.has(category) && !isModifierOrOperatorSlug(slug)) {
+      // Filed there, the row leaves every trick list, and no modifier or operator
+      // page would show it. A row already there keeps its category.
+      fieldErrors.category = 'Only a registered modifier or operator can have this category.';
     }
 
     const reviewStatus = (input.reviewStatus ?? '').trim();
@@ -2787,7 +2798,7 @@ export const freestyleCurationService = {
       throw new ValidationError('Alias text is required.');
     }
     if (aliasText.length > ALIAS_TEXT_MAX) {
-      throw new ValidationError(`Alias text must be ${ALIAS_TEXT_MAX} characters or fewer.`);
+      throw new ValidationError(ALIAS_TEXT_TOO_LONG);
     }
 
     const aliasType = (input.aliasType ?? '').trim();
@@ -3324,7 +3335,10 @@ export const freestyleCurationService = {
     if (!retrievedAt) {
       throw new ValidationError('A retrieval timestamp is required.');
     }
-    if (!SOURCE_RETRIEVED_AT_PATTERN.test(retrievedAt) || Number.isNaN(Date.parse(retrievedAt))) {
+    // A day the month does not have still parses, rolled over into the next month,
+    // so the date read back must be the date typed.
+    const retrievedTime = SOURCE_RETRIEVED_AT_PATTERN.test(retrievedAt) ? Date.parse(retrievedAt) : Number.NaN;
+    if (Number.isNaN(retrievedTime) || new Date(retrievedTime).toISOString() !== retrievedAt) {
       throw new ValidationError('The retrieval timestamp must be an ISO-8601 UTC value such as 2026-04-20T00:00:00.000Z.');
     }
 
@@ -4195,7 +4209,8 @@ export const freestyleCurationService = {
   },
 
   // Add one operator. The slug is permanent; it may equal a modifier's, and then
-  // the two describe the same thing. The row, its save file and its audit entry
+  // the two describe the same thing, but not an alias's, whose address already
+  // leads to a trick. The row, its save file and its audit entry
   // land together behind the persona guard. Returns the stored slug. Throws
   // OperatorValidationError on bad input.
   createOperator(input: FreestyleOperatorInput, actorMemberId: string): string {
@@ -4204,6 +4219,7 @@ export const freestyleCurationService = {
     if (!slug) errors.push('Slug is required.');
     else if (!OPERATOR_SLUG_PATTERN.test(slug)) errors.push('Slug may use only lowercase letters, digits and underscores.');
     else if (findOperator(slug)) errors.push(`An operator "${slug}" already exists.`);
+    else if (freestyleTrickAliases.getByAliasSlug.get(slug)) errors.push(`"${slug}" is already an alias of another trick.`);
     let validated: OperatorFields | null = null;
     try {
       validated = validateOperatorFields(input);

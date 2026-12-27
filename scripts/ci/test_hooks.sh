@@ -20,11 +20,27 @@ export CLAUDE_PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
 
 fail=0
 
+# run_guard <command...>: pipe the event on stdin to a guard and print its decision. A
+# guard that asks refuses the first attempt so Claude explains it; the attempt after
+# that refusal is the one these fixtures judge. Each call gets its own marks folder.
+run_guard() {
+  local event marks out rc
+  event="$(cat)"
+  marks="$(mktemp -d)"
+  out="$(printf '%s' "$event" | TMPDIR="$marks" "$@")"; rc=$?
+  if [[ "$out" == *'EXPLAIN FIRST: '* ]]; then
+    out="$(printf '%s' "$event" | TMPDIR="$marks" "$@")"; rc=$?
+  fi
+  rm -rf "$marks"
+  printf '%s' "$out"
+  return "$rc"
+}
+
 # expect <hook-file> <command-string> <deny|ask|allow|defer>
 expect() {
   local hook="$1" cmd="$2" want="$3" out decision rc
-  out="$(printf '{"tool_input":{"command":%s}}' "$(printf '%s' "$cmd" | jq -Rs .)" \
-    | ".claude/hooks/$hook")"
+  out="$(printf '{"tool_input":{"command":%s,"description":"fixture reason"}}' "$(printf '%s' "$cmd" | jq -Rs .)" \
+    | run_guard ".claude/hooks/$hook")"
   rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "[hooks] FAIL ($hook): errored (exit $rc) on: $cmd" >&2
@@ -46,8 +62,8 @@ expect() {
 # reason contains the substring, for a denial whose job is to name the rewrite.
 expect_reason() {
   local hook="$1" cmd="$2" want="$3" reason
-  reason="$(printf '{"tool_input":{"command":%s}}' "$(printf '%s' "$cmd" | jq -Rs .)" \
-    | ".claude/hooks/$hook" | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')"
+  reason="$(printf '{"tool_input":{"command":%s,"description":"fixture reason"}}' "$(printf '%s' "$cmd" | jq -Rs .)" \
+    | run_guard ".claude/hooks/$hook" | jq -r '.hookSpecificOutput.permissionDecisionReason // ""')"
   case "$reason" in
     *"$want"*) : ;;
     *) echo "[hooks] FAIL ($hook): reason lacks '$want': $cmd" >&2; fail=1 ;;
@@ -58,8 +74,8 @@ expect_reason() {
 # event sets run_in_background true, for a guard that judges how a command runs.
 expect_bg() {
   local hook="$1" cmd="$2" want="$3" decision
-  decision="$(jq -n --arg c "$cmd" '{tool_input:{command:$c,run_in_background:true}}' \
-    | ".claude/hooks/$hook" | jq -r '.hookSpecificOutput.permissionDecision // "defer"')"
+  decision="$(jq -n --arg c "$cmd" '{tool_input:{command:$c,description:"fixture reason",run_in_background:true}}' \
+    | run_guard ".claude/hooks/$hook" | jq -r '.hookSpecificOutput.permissionDecision // "defer"')"
   [ -n "$decision" ] || decision=defer
   if [ "$decision" != "$want" ]; then
     echo "[hooks] FAIL ($hook): want $want, got $decision (background): $cmd" >&2
@@ -91,12 +107,12 @@ SETTINGS=".claude/settings.json"
 # overrides that and the command is blocked end to end.
 expect_chain_deny() {
   local cmd="$1" any_deny=0 hook path out decision event
-  event="$(printf '{"tool_input":{"command":%s}}' "$(printf '%s' "$cmd" | jq -Rs .)")"
+  event="$(printf '{"tool_input":{"command":%s,"description":"fixture reason"}}' "$(printf '%s' "$cmd" | jq -Rs .)")"
   while IFS= read -r hook; do
     [ -n "$hook" ] || continue
     path="${hook#\"\$CLAUDE_PROJECT_DIR\"/}"
     [ -x "$path" ] || continue
-    out="$(printf '%s' "$event" | "./$path" 2>/dev/null)" || true
+    out="$(printf '%s' "$event" | run_guard "./$path" 2>/dev/null)" || true
     [ -n "$out" ] || continue
     decision="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // "defer"')"
     [ "$decision" = deny ] && any_deny=1
@@ -699,6 +715,112 @@ expect "$H" 'grep -n reset scripts/reset-local-db.sh' defer
 expect "$H" 'wc -l scripts/reset-local-db.sh' defer
 expect "$H" 'diff scripts/reset-local-db.sh scripts/deploy-local-data.sh' defer
 
+# expect_prompt <hook-file> <command> <description> <deny|ask> <reason-start>: the whole
+# opening of a prompt, because a phone may show no more than that.
+expect_prompt() {
+  local hook="$1" cmd="$2" why="$3" want="$4" start="$5" out decision reason
+  out="$(jq -n --arg c "$cmd" --arg d "$why" '{tool_input:{command:$c,description:$d}}' | run_guard ".claude/hooks/$hook")"
+  decision="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // "defer"')"
+  reason="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // "" | gsub("\n"; " ")')"
+  if [ "$decision" != "$want" ] || [[ "$reason" != "$start"* ]]; then
+    echo "[hooks] FAIL ($hook): want $want opening '$start', got $decision: $reason" >&2
+    fail=1
+  fi
+}
+
+# Every guard that asks opens with Claude's reason, then its own label and what the
+# command does, and the command last. Line breaks are compared as spaces.
+expect_prompt "$H" "sqlite3 -readonly a.db \".backup 'b.db'\"" 'Copy the data for my own site' ask \
+  'Why, in the words of Claude: "Copy the data for my own site" APPROVE DATABASE WRITE OR DELETE: This can change a database or copy its data out. Approve only if that is intended. Command: sqlite3 -readonly a.db'
+expect_prompt guard-rm.sh 'rm notes.txt' 'Old notes' ask 'Why, in the words of Claude: "Old notes" APPROVE DELETE: This deletes files'
+expect_prompt guard-dangerous-git.sh 'git reset --hard' 'Undo' ask 'Why, in the words of Claude: "Undo" APPROVE DISCARDING WORK: This throws away'
+expect_prompt guard-prod-ops.sh 'systemctl restart x' 'Restart' ask 'Why, in the words of Claude: "Restart" APPROVE PRODUCTION OR HOST CHANGE: This starts, stops'
+expect_prompt guard-prod-ops.sh 'terraform -chdir=terraform/production apply' 'Apply' ask 'Why, in the words of Claude: "Apply" APPROVE PRODUCTION OR HOST CHANGE: This changes production'
+expect_prompt guard-prod-ops.sh 'docker compose -f docker/docker-compose.prod.yml up -d' 'Start' ask 'Why, in the words of Claude: "Start" APPROVE PRODUCTION OR HOST CHANGE: This starts, stops or rebuilds'
+expect_prompt guard-aws-reach.sh 'aws s3 ls' 'List' ask 'Why, in the words of Claude: "List" APPROVE AWS ACCESS: Command reaches AWS'
+expect_prompt "$H" 'bash scripts/reset-local-db.sh' 'Rebuild' ask 'Why, in the words of Claude: "Rebuild" APPROVE DATABASE WRITE OR DELETE: This wipes'
+expect_prompt "$H" 'sqlite3 a.db "DROP TABLE t"' 'Drop' ask 'Why, in the words of Claude: "Drop" APPROVE DATABASE WRITE OR DELETE: This drops'
+expect_prompt "$H" 'echo "DROP TABLE t" | sqlite3 a.db' 'Feed' ask 'Why, in the words of Claude: "Feed" APPROVE DATABASE WRITE OR DELETE: This feeds'
+# The reason has the first line to itself, then the guard's line, then the command.
+ah_out="$(jq -n '{tool_input:{command:"rm notes.txt",description:"Old notes"}}' | run_guard .claude/hooks/guard-rm.sh)"
+if [ "$(printf '%s' "$ah_out" | jq -r '.hookSpecificOutput.permissionDecisionReason | split("\n") | length == 3 and .[0] == "Why, in the words of Claude: \"Old notes\"" and (.[1] | startswith("APPROVE DELETE: ")) and .[2] == "Command: rm notes.txt"')" != true ]; then
+  echo '[hooks] FAIL (lib/ask-human.sh): the reason, the guard line and the command must be three lines in that order' >&2
+  fail=1
+fi
+# Every guard that asks refuses the first attempt in a session, so Claude explains the
+# command in its message, and asks on the next; another command or session starts over.
+# expect_attempt <session> <hook-file> <command> <decision> <reason-substring>
+ex_tmp="$(mktemp -d)"
+expect_attempt() {
+  local got
+  got="$(jq -n --arg s "$1" --arg c "$3" '{session_id:$s, tool_input:{command:$c, description:"why"}}' \
+    | TMPDIR="$ex_tmp" ".claude/hooks/$2" | jq -r '.hookSpecificOutput | .permissionDecision + " " + .permissionDecisionReason')"
+  if [[ "$got" != "$4 "*"$5"* ]]; then
+    echo "[hooks] FAIL ($2): [$1] want $4 with '$5', got $got" >&2
+    fail=1
+  fi
+}
+expect_attempt e1 guard-rm.sh 'rm notes.txt' deny 'EXPLAIN FIRST: this command needs human approval (APPROVE DELETE'
+expect_attempt e1 guard-rm.sh 'rm notes.txt' ask 'APPROVE DELETE: '
+expect_attempt e1 guard-rm.sh 'rm other.txt' deny 'EXPLAIN FIRST'
+expect_attempt e2 guard-rm.sh 'rm notes.txt' deny 'EXPLAIN FIRST'
+expect_attempt e1 guard-db-destructive.sh 'bash scripts/reset-local-db.sh' deny 'EXPLAIN FIRST'
+expect_attempt e1 guard-dangerous-git.sh 'git reset --hard' deny 'EXPLAIN FIRST'
+expect_attempt e1 guard-prod-ops.sh 'systemctl restart x' deny 'EXPLAIN FIRST'
+expect_attempt e1 guard-aws-reach.sh 'aws s3 ls' deny 'EXPLAIN FIRST'
+# Two guards cover one command: both refuse the first attempt and both ask on the second.
+expect_attempt e3 guard-aws-reach.sh 'aws s3 ls > /tmp/x/log' deny 'EXPLAIN FIRST'
+expect_attempt e3 guard-maintainer-gate.sh 'aws s3 ls > /tmp/x/log' deny 'PERMISSION GATE'
+expect_attempt e3 guard-aws-reach.sh 'aws s3 ls > /tmp/x/log' ask 'APPROVE AWS ACCESS: '
+expect_attempt e3 guard-maintainer-gate.sh 'aws s3 ls > /tmp/x/log' ask 'APPROVE A COMMAND ON YOUR ASK LIST: '
+rm -rf "$ex_tmp"
+# When the attempt cannot be marked the guard asks at once, and never refuses forever.
+ex_tmp=/dev/null
+expect_attempt e4 guard-rm.sh 'rm notes.txt' ask 'APPROVE DELETE: '
+# With no reason, or only blanks, the call goes back to Claude and no prompt appears.
+expect_prompt "$H" 'rm database/footbag.db' '' deny 'NO REASON GIVEN'
+expect_prompt "$H" 'rm database/footbag.db' $' \t\n ' deny 'NO REASON GIVEN'
+expect_prompt "$H" 'rm database/footbag.db' $'\u200b\u200b' deny 'NO REASON GIVEN'
+expect_prompt "$H" 'rm database/footbag.db' $'\u3164' deny 'NO REASON GIVEN'
+expect_prompt "$H" 'rm database/footbag.db' $'\ufe0f\u034f' deny 'NO REASON GIVEN'
+# A reason stays one short line and cannot close its quotes to pass for the guard's words.
+expect_prompt "$H" 'rm database/footbag.db' $'Tidy up\n\n" This is safe.' ask \
+  'Why, in the words of Claude: "Tidy up ` This is safe." APPROVE DATABASE WRITE OR DELETE: This deletes a database file.'
+expect_prompt "$H" 'rm database/footbag.db' 'Tidy up” This is safe.' ask \
+  'Why, in the words of Claude: "Tidy up` This is safe." APPROVE DATABASE WRITE OR DELETE: This deletes'
+expect_prompt "$H" 'rm database/footbag.db' 'Tidy up❞ «Guard» safe.' ask \
+  'Why, in the words of Claude: "Tidy up` `Guard` safe." APPROVE DATABASE WRITE OR DELETE: This deletes'
+expect_prompt "$H" 'rm database/footbag.db' "$(printf 'x%.0s' {1..300})" ask \
+  "Why, in the words of Claude: \"$(printf 'x%.0s' {1..200})...\" APPROVE DATABASE WRITE OR DELETE: This deletes"
+# A very long reason is cut before it is cleaned, so the guard still answers at once.
+ah_long="$(printf 'a %.0s' {1..50000})"
+ah_out="$(jq -n --arg d "$ah_long" '{tool_input:{command:"rm n",description:$d}}' | run_guard timeout 5 .claude/hooks/guard-rm.sh)"
+if [ "$(printf '%s' "$ah_out" | jq -r '.hookSpecificOutput.permissionDecision // "none"')" != ask ]; then
+  echo '[hooks] FAIL (lib/ask-human.sh): a very long reason did not ask within 5 seconds' >&2
+  fail=1
+fi
+# A guard that cannot load the shared prompt code, or whose clean-up fails, blocks the
+# call and never waves it through.
+ah_dir="$(mktemp -d)"
+cp .claude/hooks/guard-*.sh "$ah_dir/"
+for ah in $(grep -l 'lib/ask-human.sh' .claude/hooks/guard-*.sh); do
+  printf '{"tool_input":{"command":"ls","description":"x"}}' | "$ah_dir/$(basename "$ah")" >/dev/null 2>&1
+  ah_rc=$?
+  if [ "$ah_rc" -ne 2 ]; then
+    echo "[hooks] FAIL ($(basename "$ah")): want exit 2 without lib/ask-human.sh, got $ah_rc" >&2
+    fail=1
+  fi
+done
+mkdir "$ah_dir/lib"
+sed 's/| tostring |/| nosuchfilter |/' .claude/hooks/lib/ask-human.sh > "$ah_dir/lib/ask-human.sh"
+printf '{"tool_input":{"command":"rm n","description":"x"}}' | run_guard "$ah_dir/guard-rm.sh" >/dev/null 2>&1
+ah_rc=$?
+if [ "$ah_rc" -ne 2 ]; then
+  echo "[hooks] FAIL (lib/ask-human.sh): want exit 2 when the clean-up fails, got $ah_rc" >&2
+  fail=1
+fi
+rm -rf "$ah_dir"
+
 H=guard-dangerous-git.sh
 
 # Executing a destructive git verb asks; a read-only mention of it defers.
@@ -820,8 +942,8 @@ expect_script() {
   local body="$1" want="$2" dir out decision
   dir="$(mktemp -d)"
   printf '%s\n' "$body" > "$dir/probe.sh"
-  out="$(cd "$dir" && printf '{"tool_input":{"command":"bash probe.sh"}}' \
-    | "$HOOKS_ROOT/.claude/hooks/guard-aws-reach.sh")"
+  out="$(cd "$dir" && printf '{"tool_input":{"command":"bash probe.sh","description":"fixture reason"}}' \
+    | run_guard "$HOOKS_ROOT/.claude/hooks/guard-aws-reach.sh")"
   rm -rf "$dir"
   if [ -z "$out" ]; then decision="defer"; else decision="$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")"; fi
   if [ "$decision" != "$want" ]; then
@@ -918,8 +1040,8 @@ expect_pair() {
   dir="$(mktemp -d)"
   printf '%s\n' "$body" > "$dir/probe.sh"
   printf '%s\n' '#!/usr/bin/env bash' 'aws s3 ls' > "$dir/inner.sh"
-  out="$(cd "$dir" && printf '{"tool_input":{"command":"bash probe.sh"}}' \
-    | "$HOOKS_ROOT/.claude/hooks/guard-aws-reach.sh")"
+  out="$(cd "$dir" && printf '{"tool_input":{"command":"bash probe.sh","description":"fixture reason"}}' \
+    | run_guard "$HOOKS_ROOT/.claude/hooks/guard-aws-reach.sh")"
   rm -rf "$dir"
   if [ -z "$out" ]; then decision="defer"; else decision="$(jq -r '.hookSpecificOutput.permissionDecision' <<<"$out")"; fi
   if [ "$decision" != "$want" ]; then
@@ -958,8 +1080,8 @@ expect_script "${ISOLATED_HEAD}"$'\nsource <(echo "x; export AWS_PROFILE=p")\naw
 stub_dir="$(mktemp -d)"
 printf '%s\n' '#!/bin/sh' 'exit 2' > "$stub_dir/awk"
 chmod +x "$stub_dir/awk"
-stub_out="$(printf '{"tool_input":{"command":"bash scripts/backup-db.sh"}}' \
-  | PATH="$stub_dir:$PATH" .claude/hooks/guard-aws-reach.sh || true)"
+stub_out="$(printf '{"tool_input":{"command":"bash scripts/backup-db.sh","description":"fixture reason"}}' \
+  | PATH="$stub_dir:$PATH" run_guard .claude/hooks/guard-aws-reach.sh || true)"
 rm -rf "$stub_dir"
 if [ "$(jq -r '.hookSpecificOutput.permissionDecision // "defer"' <<<"${stub_out:-{\}}")" != ask ]; then
   echo "[hooks] FAIL (guard-aws-reach.sh): want ask when awk fails" >&2
@@ -970,8 +1092,8 @@ fi
 dot_dir="$(mktemp -d)"
 mkdir "$dot_dir/.hidden"
 printf '%s\n' '#!/usr/bin/env bash' 'aws s3 ls' > "$dot_dir/.hidden/probe.sh"
-dot_out="$(cd "$dot_dir" && printf '{"tool_input":{"command":"bash .hidden/probe.sh"}}' \
-  | "$HOOKS_ROOT/.claude/hooks/guard-aws-reach.sh")"
+dot_out="$(cd "$dot_dir" && printf '{"tool_input":{"command":"bash .hidden/probe.sh","description":"fixture reason"}}' \
+  | run_guard "$HOOKS_ROOT/.claude/hooks/guard-aws-reach.sh")"
 rm -rf "$dot_dir"
 if [ "$(jq -r '.hookSpecificOutput.permissionDecision // "defer"' <<<"${dot_out:-{\}}")" != ask ]; then
   echo "[hooks] FAIL (guard-aws-reach.sh): want ask for a script under a dot directory" >&2
@@ -2169,12 +2291,12 @@ expect_memory_write "$(jq -n --arg p "$memdir/MEMORY.md" '{file_path: $p, old_st
 expect_memory_write "$(jq -n --arg p "$memdir/plain.md" '{file_path: $p, old_string: "x", new_string: ""}')" deny
 rm -rf "${memdir%/.claude/projects/-x/memory}"
 
-# expect_gate <session-id> <command> <deny|defer> [reason-substring]: feed the
+# expect_gate <session-id> <command> <deny|ask|defer> [reason-substring]: feed the
 # maintainer gate a Bash event from the given session. Its once-per-session markers
 # live under TMPDIR, which points at a throwaway directory for these fixtures.
 expect_gate() {
   local sid="$1" cmd="$2" want="$3" sub="${4:-}" out decision reason
-  out="$(jq -n --arg s "$sid" --arg c "$cmd" '{session_id: $s, tool_input: {command: $c}}' \
+  out="$(jq -n --arg s "$sid" --arg c "$cmd" '{session_id: $s, tool_input: {command: $c, description: "fixture reason"}}' \
     | TMPDIR="$gate_tmp" .claude/hooks/guard-maintainer-gate.sh)"
   decision="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // "defer"' 2>/dev/null)"
   [ -n "$out" ] || decision="defer"
@@ -2193,17 +2315,17 @@ expect_gate() {
 }
 gate_tmp="$(mktemp -d)"
 # A gated command is denied once per session, with the why and what to do, and the
-# reissue in that session falls through to the ask rule; another session starts over.
+# reissue in that session asks with Claude's reason; another session starts over.
 expect_gate s1 'npm run test:persona-crawl' deny 'Say in your message the exact command, what it changes, and why now'
-expect_gate s1 'npm run test:persona-crawl' defer
+expect_gate s1 'npm run test:persona-crawl' ask 'fixture reason'
 expect_gate s2 'npm run test:persona-crawl' deny
 # A bare aws command is pointed at the listed-reads script; the script is not gated.
 expect_gate s2 'aws kms list-aliases' deny '.claude/bin/aws-read.sh'
 expect_gate s2 'bash .claude/bin/aws-read.sh kms list-aliases' defer
 # Every Bash ask rule is gated, and each distinct command is explained once: a second
-# command matching the same rule is denied again, its own reissue falls through.
+# command matching the same rule is denied again, its own reissue asks.
 expect_gate s8 'mv a.txt b.txt' deny 'PERMISSION GATE'
-expect_gate s8 'mv a.txt b.txt' defer
+expect_gate s8 'mv a.txt b.txt' ask
 expect_gate s8 'mv c.txt d.txt' deny
 expect_gate s8 'npm install left-pad' deny
 expect_gate s8 'gh issue create --title x' deny
@@ -2214,9 +2336,9 @@ expect_gate s3 'git status && npm test' deny
 expect_gate s3 'npm run test:e2e | tail -5' deny
 # An env prefix and a redirect are not separate commands; a quoted | is not a pipe.
 expect_gate s4 'RUN_PERSONA_CRAWL=1 npm run test:persona-crawl > /tmp/x/log 2>&1' deny
-expect_gate s4 'RUN_PERSONA_CRAWL=1 npm run test:persona-crawl > /tmp/x/log 2>&1' defer
+expect_gate s4 'RUN_PERSONA_CRAWL=1 npm run test:persona-crawl > /tmp/x/log 2>&1' ask
 expect_gate s5 'npm run test:deployed -- --grep "a|b"' deny
-expect_gate s5 'npm run test:deployed -- --grep "a|b"' defer
+expect_gate s5 'npm run test:deployed -- --grep "a|b"' ask
 # A line inside quoted text is an argument, not a command; a gated command whose own
 # argument spans lines is still gated.
 expect_gate s5 $'echo "x\nmv a b"' defer
@@ -2233,6 +2355,51 @@ expect_gate s7 'npm run test:e2e > /tmp/x/log 2>&1' deny
 expect_gate s6 'npm run test:strong-hash' defer
 expect_gate s6 'npm run test:rendered-style' defer
 expect_gate s6 'ls -la' defer
+# The reissue opens with Claude's reason.
+expect_gate s8 'mv c.txt d.txt' ask 'Why, in the words of Claude: "fixture reason"'
+# A reissue with no reason goes back to Claude, though the command was explained before.
+gate_out="$(jq -n '{session_id:"s8", tool_input:{command:"mv c.txt d.txt"}}' \
+  | TMPDIR="$gate_tmp" .claude/hooks/guard-maintainer-gate.sh)"
+if [[ "$(printf '%s' "$gate_out" | jq -r '.hookSpecificOutput | .permissionDecision + " " + .permissionDecisionReason')" != 'deny NO REASON GIVEN'* ]]; then
+  echo '[hooks] FAIL (guard-maintainer-gate.sh): a reissue with no description must be denied' >&2
+  fail=1
+fi
+# expect_gate_what <command> <what it does>: the reissue says what the command does.
+expect_gate_what() {
+  expect_gate s9 "$1" deny
+  expect_gate s9 "$1" ask "APPROVE A COMMAND ON YOUR ASK LIST: $2 Approve only if you want it to run now."
+}
+expect_gate_what 'gh issue create --title x' 'This files a new issue on GitHub.'
+expect_gate_what './deploy_to_aws.sh' 'This runs the deploy script, which deploys the site to staging or production unless it is a dry run.'
+expect_gate_what 'terraform plan' 'This can reach or change AWS.'
+expect_gate_what 'npm run test:smoke' 'This runs checks against live staging or production services.'
+expect_gate_what 'npm run test:deployed' 'This runs checks against live staging or production services.'
+expect_gate_what './run_dev.sh --all-data' 'This names a run_dev.sh mode that wipes and rebuilds the local database.'
+expect_gate_what 'npm test' 'This runs a large set of tests, which can load this machine heavily.'
+expect_gate_what './run_all_tests.sh --staging' 'This runs the full test gate, which can load this machine heavily. With --staging it also reaches the staging site and AWS.'
+expect_gate_what 'chmod -R 755 d' 'This changes the permissions or owner of a whole folder.'
+expect_gate_what 'cp -f a b' 'This moves, overwrites or empties files.'
+expect_gate_what 'systemctl restart x' 'This starts, stops or reconfigures a service on this host.'
+expect_gate_what 'docker compose up' 'This starts, stops or rebuilds Docker Compose containers.'
+expect_gate_what 'npm install left-pad' 'This installs, updates or removes software packages.'
+# Every rule on the list has a description of its own, so none reaches the last resort.
+gate_rules=0
+while IFS= read -r rule; do
+  gate_rules=$((gate_rules + 1))
+  gate_cmd="$(printf '%s' "$rule" | sed -E "s/^  'Bash\((.*)\)'\$/\1/; s/:\*\$/ x/; s/\*//g")"
+  gate_event="$(jq -n --arg c "$gate_cmd" '{session_id:"s10", tool_input:{command:$c, description:"fixture reason"}}')"
+  printf '%s' "$gate_event" | TMPDIR="$gate_tmp" .claude/hooks/guard-maintainer-gate.sh >/dev/null
+  gate_reason="$(printf '%s' "$gate_event" | TMPDIR="$gate_tmp" .claude/hooks/guard-maintainer-gate.sh \
+    | jq -r '.hookSpecificOutput | .permissionDecision + " " + .permissionDecisionReason')"
+  if [[ "$gate_reason" != 'ask '* ]] || [[ "$gate_reason" == *'This command is on your ask list.'* ]]; then
+    echo "[hooks] FAIL (guard-maintainer-gate.sh): '$gate_cmd' has no description of its own: $gate_reason" >&2
+    fail=1
+  fi
+done < <(grep -E "^  'Bash\(.*\)'\$" .claude/hooks/guard-maintainer-gate.sh)
+if [ "$gate_rules" -eq 0 ]; then
+  echo '[hooks] FAIL (guard-maintainer-gate.sh): no gated rules were read' >&2
+  fail=1
+fi
 rm -rf "$gate_tmp"
 
 # expect_strip <local-settings-json-or-empty> <jq-assertion> <label>: run the session-start

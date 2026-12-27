@@ -22,10 +22,14 @@
  * and an accepted competitor is recorded by name only. A name matching several
  * registrations is refused, naming its row. An acceptance is keyed by the row
  * and the folded name in it, so it never carries over to another row or to an
- * edited name, and nothing is accepted unless the organizer ticked it. A
- * doubles row naming a competitor whose own entry in that division names no
- * partner is refused the same way: the organizer adds the partner to the
- * entry first, so results and registrations agree.
+ * edited name, and nothing is accepted unless the organizer ticked it.
+ *
+ * A doubles row placing two registered players is flagged when either has an
+ * entry in that division and the two entries do not name each other. The
+ * organizer corrects the entries or accepts that row's pair, and an accepted
+ * pair keeps both players' member links. Two players with no entry in that
+ * division are not flagged, because divisions are combined on the day; a row
+ * with an unregistered player is settled by accepting that name.
  */
 import { parseCsv, startsLikeFormula } from '../lib/csv';
 import { CURRENT_SPORTS, SPORT_LABELS } from './sportCategories';
@@ -59,8 +63,8 @@ export interface ResultsCandidate {
   memberId: string;
   displayName: string;
   historicalPersonId: string | null;
-  /** The doubles divisions this registration entered without a partner. */
-  partnerlessDivisionIds?: readonly string[];
+  /** The member each doubles entry of this registration names, by division id; null for an entry naming nobody. */
+  partnerByDivision?: ReadonlyMap<string, string | null>;
 }
 
 export interface ResultsDecisions {
@@ -68,7 +72,10 @@ export interface ResultsDecisions {
   ties: ReadonlySet<string>;
   /** Folded names of unknown divisions the organizer confirmed were contested. */
   newDivisions: ReadonlySet<string>;
-  /** `${line}|${foldName(name)}` for each unmatched competitor the organizer accepted by name only. */
+  /**
+   * `${line}|${foldName(name)}` for each unmatched competitor the organizer accepted by name only,
+   * and `pair|${line}|${foldName(player)}|${foldName(partner)}` for each accepted doubles pair.
+   */
   accepted: ReadonlySet<string>;
 }
 
@@ -84,6 +91,14 @@ export interface ResultsUnmatched {
   key: string;
   line: number;
   name: string;
+  accepted: boolean;
+}
+
+/** A doubles row whose two registered players' entries do not name each other, and whether the organizer accepted it. */
+export interface ResultsUnpaired {
+  key: string;
+  line: number;
+  names: [string, string];
   accepted: boolean;
 }
 
@@ -124,6 +139,8 @@ export interface ResultsPreview {
   unmatched: ResultsUnmatched[];
   /** How many of them the organizer accepted by name only. */
   acceptedCount: number;
+  /** Every doubles pair whose registrations do not name each other, in file order. */
+  unpaired: ResultsUnpaired[];
   /** True when committing would write: no file error and no problem left. */
   committable: boolean;
 }
@@ -146,8 +163,17 @@ export function resultsFileTemplate(): string {
 function emptyPreview(fileErrors: string[]): ResultsPreview {
   return {
     fileErrors, problems: [], groups: [], unknownDivisions: [], rowCount: 0,
-    missingDivisions: [], unmatched: [], acceptedCount: 0, committable: false,
+    missingDivisions: [], unmatched: [], acceptedCount: 0, unpaired: [], committable: false,
   };
+}
+
+// Whether two registered players' entries in a doubles division disagree about
+// them being a pair. With no entry there for either, there is nothing to disagree.
+function entriesDisagree(divisionId: string, a: ResultsCandidate, b: ResultsCandidate): boolean {
+  const namedByA = a.partnerByDivision?.get(divisionId);
+  const namedByB = b.partnerByDivision?.get(divisionId);
+  if (namedByA === undefined && namedByB === undefined) return false;
+  return namedByA !== b.memberId || namedByB !== a.memberId;
 }
 
 /**
@@ -207,8 +233,7 @@ export function readResultsFile(
   const ambiguous: string[] = [];
   const unmatched: ResultsUnmatched[] = [];
   let acceptedCount = 0;
-  // Rows placing a doubles entry whose registration names no partner.
-  const partnerless: string[] = [];
+  const unpaired: ResultsUnpaired[] = [];
   const matchName = (name: string, line: number): ResultsCompetitor => {
     const found = byCandidate.get(foldName(name)) ?? [];
     // Several matches stay refused whatever the form posts, so a result is
@@ -282,10 +307,10 @@ export function readResultsFile(
       return;
     }
     const competitors = [player, ...(partner !== '' ? [partner] : [])].map((name) => matchName(name, line));
-    const divisionId = group.divisionId;
-    if (divisionId && group.teamType === 'doubles') {
-      const flagged = competitors.find((c) => c.match?.partnerlessDivisionIds?.includes(divisionId));
-      if (flagged) partnerless.push(`row ${line} (${flagged.name})`);
+    const [first, second] = competitors;
+    if (group.divisionId && first.match && second?.match && entriesDisagree(group.divisionId, first.match, second.match)) {
+      const pairKey = `pair|${line}|${foldName(player)}|${foldName(partner)}`;
+      unpaired.push({ key: pairKey, line, names: [player, partner], accepted: decisions.accepted.has(pairKey) });
     }
     group.placements.push({ place: Number(placeText), competitors, score: score === '' ? null : score, isTie: false });
   });
@@ -327,8 +352,9 @@ export function readResultsFile(
   if (ambiguous.length > 0) {
     problems.push(`These names match more than one confirmed registration for this event: ${ambiguous.join(', ')}.`);
   }
-  if (partnerless.length > 0) {
-    problems.push(`Results place a doubles pair whose registrations don't name each other: ${partnerless.join(', ')}. Pair them with Edit Entry on the participant list, then upload the file again.`);
+  const undecidedPairs = unpaired.filter((u) => !u.accepted).map((u) => `row ${u.line} (${u.names.join(' and ')})`);
+  if (undecidedPairs.length > 0) {
+    problems.push(`Results place a doubles pair whose registrations don't name each other: ${undecidedPairs.join(', ')}. Correct the registrations on the participant list and check again. If they did play together, tick the pair below to publish it.`);
   }
   const present = new Set([...groups.values()].map((g) => g.divisionId).filter(Boolean));
   const missingDivisions = divisions.filter((d) => !d.hasResults && !present.has(d.id)).map((d) => d.name);
@@ -343,6 +369,7 @@ export function readResultsFile(
     missingDivisions,
     unmatched,
     acceptedCount,
+    unpaired,
     committable: problems.length === 0 && ordered.length > 0,
   };
 }

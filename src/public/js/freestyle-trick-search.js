@@ -77,12 +77,19 @@
     if (q === lastQuery) return;
     lastQuery = q;
     fetch(url + '?q=' + encodeURIComponent(q), { headers: { Accept: 'application/json' } })
-      .then(function (r) { return r.ok ? r.json() : []; })
+      .then(function (r) {
+        if (!r.ok) throw new Error('suggest request failed');
+        return r.json();
+      })
       .then(function (items) {
         // Ignore stale responses if the field changed while in flight.
         if (input.value.trim() === q) render(items, q);
       })
-      .catch(function () { /* leave the server-rendered results in place */ });
+      .catch(function () {
+        // A failure says nothing about which tricks match: leave the results as they
+        // are, and let the same text be asked for again.
+        if (lastQuery === q) lastQuery = null;
+      });
   }
 
   input.addEventListener('input', function () {

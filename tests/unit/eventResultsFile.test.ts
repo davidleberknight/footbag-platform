@@ -162,22 +162,73 @@ describe('readResultsFile', () => {
     expect(ok.groups[0].placements[0].competitors.map((c) => c.match?.memberId)).toEqual(['m-anna', 'm-ben']);
   });
 
-  it('refuses a doubles row placing an entry whose registration names no partner, naming the row', () => {
-    // Defect caught: a doubles result is published for an entry the
-    // registrations say has no partner, so results and registrations disagree
-    // about who played.
-    const partnerless = { ...ANNA, partnerlessDivisionIds: [DOUBLES.id] };
-    const out = readResultsFile(
-      `${HEADER}Open Doubles Footbag Net,,1,Ben Ito,Anna Ångström,\nOpen Doubles Footbag Net,,2,Cara Diaz,Ben Ito,\n`,
-      [DOUBLES], [partnerless, BEN, CARA], NONE,
-    );
-    expect(out.committable).toBe(false);
-    const said = out.problems.join(' ');
-    expect(said).toContain('row 2 (Anna Ångström)');
-    expect(said).not.toContain('row 3');
-    // The flag is per division: the same registrant placing in singles is fine.
-    const singles = readResultsFile(`${HEADER}Open Singles Footbag Net,,1,Anna Ångström,,\n`, [SINGLES, DOUBLES], [partnerless], NONE);
-    expect(singles.committable).toBe(true);
+  describe('a doubles pair whose registrations do not name each other', () => {
+    const entered = (c: ResultsCandidate, partnerId: string | null): ResultsCandidate =>
+      ({ ...c, partnerByDivision: new Map([[DOUBLES.id, partnerId]]) });
+    const ROW = `${HEADER}Open Doubles Footbag Net,,1,Ben Ito,Anna Ångström,\n`;
+    const KEY = `pair|2|${foldName('Ben Ito')}|${foldName('Anna Ångström')}`;
+    const readPair = (candidates: ResultsCandidate[], accepted: string[] = [], text = ROW) =>
+      readResultsFile(text, [SINGLES, DOUBLES], candidates, { ...NONE, accepted: new Set(accepted) });
+
+    it('is held until the organizer accepts that row, and then keeps both players\' member links', () => {
+      // Defect caught: the organizer cannot publish who really played, a
+      // mismatch is published unseen, or accepting it costs a player their link.
+      const people = [entered(ANNA, null), entered(BEN, 'm-anna')];
+      const held = readPair(people);
+      expect(held.committable).toBe(false);
+      expect(held.unpaired).toEqual([{ key: KEY, line: 2, names: ['Ben Ito', 'Anna Ångström'], accepted: false }]);
+      expect(held.problems.join(' ')).toContain('row 2 (Ben Ito and Anna Ångström)');
+      const accepted = readPair(people, [KEY]);
+      expect(accepted.committable).toBe(true);
+      expect(accepted.unpaired.map((u) => u.accepted)).toEqual([true]);
+      expect(accepted.groups[0].placements[0].competitors.map((c) => c.match?.memberId)).toEqual(['m-ben', 'm-anna']);
+      // Nobody was accepted without a registration, so that count stays zero.
+      expect(accepted.acceptedCount).toBe(0);
+    });
+
+    it('is flagged whenever either entry in that division names someone else or the other player has none', () => {
+      // Defect caught: two players each properly paired with somebody else are
+      // published as a pair with nobody told.
+      const eachPairedElsewhere = [entered(ANNA, 'm-cara'), entered(BEN, 'm-dan')];
+      const onlyOneEntered = [entered(ANNA, 'm-ben'), BEN];
+      const oneNamesAnother = [entered(ANNA, 'm-ben'), entered(BEN, 'm-cara')];
+      for (const [why, people] of Object.entries({ eachPairedElsewhere, onlyOneEntered, oneNamesAnother })) {
+        expect(readPair(people).unpaired.length, why).toBe(1);
+      }
+    });
+
+    it('is not flagged when the entries name each other, or when neither entered that division', () => {
+      // Defect caught: a good pair needs a needless tick, or a whole division
+      // folded into another on the day needs one per row.
+      const matched = [entered(ANNA, 'm-ben'), entered(BEN, 'm-anna')];
+      for (const [why, people] of Object.entries({ matched, neither: [ANNA, BEN] })) {
+        const out = readPair(people);
+        expect(out.unpaired, why).toEqual([]);
+        expect(out.committable, why).toBe(true);
+      }
+      // The flag is per division: the same registrant placing in singles is fine.
+      expect(readPair([entered(ANNA, null)], [], `${HEADER}Open Singles Footbag Net,,1,Anna Ångström,,\n`).committable).toBe(true);
+    });
+
+    it('takes an acceptance for that row and that pair only', () => {
+      // Defect caught: a tick for one pair publishes another, or survives an
+      // edited file whose row now names a different pair.
+      const people = [entered(ANNA, null), entered(BEN, null), entered(CARA, null)];
+      expect(readPair(people, [KEY.replace('pair|2', 'pair|3')]).committable).toBe(false);
+      expect(readPair(people, [KEY], ROW.replace('Ben Ito', 'Cara Diaz')).committable).toBe(false);
+      const twoRows = `${ROW}Open Doubles Footbag Net,,2,Cara Diaz,Anna Ångström,\n`;
+      expect(readPair(people, [KEY], twoRows).unpaired.map((u) => u.accepted)).toEqual([true, false]);
+    });
+
+    it('never stands in for accepting an unregistered name, whose own acceptance settles the row', () => {
+      // Defect caught: a pair tick lets an unregistered name through, or one
+      // row asks the organizer for two ticks.
+      const people = [entered(ANNA, 'm-cara')];
+      const held = readPair(people, [KEY]);
+      expect(held.committable).toBe(false);
+      expect(held.unpaired).toEqual([]);
+      expect(readPair(people, [`2|${foldName('Ben Ito')}`]).committable).toBe(true);
+    });
   });
 
   it('refuses a row with no place or a place that is not a whole number from 1', () => {

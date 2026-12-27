@@ -18,6 +18,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { flashCookieOf } from '../fixtures/flashCookie';
+import { formsOn } from '../fixtures/formBrowser';
 
 import {
   setTestEnv,
@@ -27,6 +28,7 @@ import {
 } from '../fixtures/testDb';
 import {
   insertFreestyleEvAdjudication,
+  insertFreestyleOperator,
   insertFreestyleTrick,
   insertFreestyleTrickAlias,
   insertFreestyleTrickSource,
@@ -447,6 +449,17 @@ describe('what the form refuses', () => {
     expect(trick('pixie_alias_attempt')).toBeUndefined();
   });
 
+  // Defect caught: publishing gives a trick an alias that is an operator's own
+  // address, where the operator is in the operator registry alone.
+  it('refuses an alias that is an operator', async () => {
+    insertFreestyleOperator(db, { slug: 'zz_operator' });
+    const id = publishableDraft('pub-alias-operator');
+    const res = await post(publishHref(id), validForm({ canonicalName: 'operator alias attempt', aliases: 'Zz Operator' }));
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('is already a modifier or operator');
+    expect(trick('operator_alias_attempt')).toBeUndefined();
+  });
+
   // Defect caught: markup in an alias reaches the derived slug, so a tagged
   // spelling of an existing trick's name slips past the collision check.
   it('cleans an alias before deriving its slug, so a tagged spelling still collides', async () => {
@@ -457,6 +470,34 @@ describe('what the form refuses', () => {
     expect(res.text).toContain('already a canonical trick slug');
     expect(trickCount()).toBe(tricksBefore);
     expect(publishAudits('tagged_alias_attempt')).toHaveLength(0);
+  });
+
+  // Defect caught: publishing stores another name longer than the alias editor
+  // would ever take, and it is shown beside the trick's name. The limit counts the
+  // stored text of each name, so a name of exactly 200 characters is still taken
+  // and two long names together are not mistaken for one too long.
+  it('refuses another name over 200 characters, writes nothing, keeps every value, and takes 200', async () => {
+    const id = publishableDraft('pub-alias-long');
+    const tricksBefore = trickCount();
+    const aliasesBefore = aliasCount();
+    const tooLong = 'z'.repeat(201);
+    const typed = validForm({ canonicalName: 'long alias attempt', aliases: `short name|${tooLong}`, modifierLinks: 'pixie' });
+    const refused = await post(publishHref(id), typed);
+    expect(refused.status).toBe(422);
+    expect(refused.text).toMatch(
+      /id="aliases"[^>]*>\s*<p class="form-field-error" role="alert">Alias text must be 200 characters or fewer\.<\/p>/);
+    const form = formsOn(refused.text).find((f) => f.action === publishHref(id))!;
+    expect(Object.fromEntries(form.fields.map((f) => [f.name, f.value]))).toMatchObject(typed);
+    expect(trickCount()).toBe(tricksBefore);
+    expect(aliasCount()).toBe(aliasesBefore);
+    expect(ruling(id).published_trick_slug).toBeNull();
+    expect(publishAudits('long_alias_attempt')).toHaveLength(0);
+
+    const longest = 'y'.repeat(200);
+    const taken = await post(publishHref(id), { ...typed, aliases: `<b>${longest}</b>|${'x'.repeat(200)}` });
+    expect(taken.status).toBe(303);
+    expect(db.prepare('SELECT alias_text FROM freestyle_trick_aliases WHERE trick_slug = ? ORDER BY alias_slug').all('long_alias_attempt'))
+      .toEqual([{ alias_text: 'x'.repeat(200) }, { alias_text: longest }]);
   });
 
   // Defect caught: a name made only of markup passes the required check, so a

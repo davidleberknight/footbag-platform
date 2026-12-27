@@ -6,6 +6,9 @@
  *   - The compose surface: validating a subject and a plain-text body, applying
  *     the list's subject prefix, and handing the send to the one enqueue path
  *     by naming the audience.
+ *   - The check page an administrator reads between composing and sending: the
+ *     email as recipients will receive it, its sender, its list and how many
+ *     people it reaches, with a box to tick for each thing to check.
  *   - The community announcement an organizer-tier member writes: the
  *     member's form (with its Community Standards agreement and its places:
  *     the announce list, the news feed as a Community post, or the blog as the
@@ -44,8 +47,8 @@
  * Does not own:
  *   - Who receives the message. The composer names a list; the enqueue path
  *     resolves that list to recipients, applies the suppression gate and the
- *     deliverability filters, and decides the stream. This service never
- *     enumerates subscribers.
+ *     deliverability filters, and decides the stream. This service only counts
+ *     that audience for the check page, from the resolver's own query.
  *   - The unsubscribe control. The drain mints the one-click headers for the
  *     sends that carry them, and decides which those are. The standing footer
  *     here carries no link and unsubscribes nobody: it says which list the
@@ -64,6 +67,9 @@
  *     sender, subject and body, so a form resubmitted with any of them changed
  *     is not taken for that send: it is refused, inside the send's
  *     transaction, rather than reported sent while nothing went out.
+ *   - An administrator's send is refused until every box on the check page is
+ *     ticked, checked here and not only by the browser. The check page writes
+ *     nothing and refuses whatever the send would refuse.
  *   - An archived list accepts no further sends, and a group-backed list is
  *     refused here rather than allowed to fail deep in the audience resolver.
  *   - The subject and body are cleaned with the shared write-time sanitizer
@@ -74,8 +80,8 @@
  *     among its places must have a subject that also fits a news item's title.
  *   - Emailed bodies are plain text. The subject stored on the archive row is
  *     the subject that went out, prefix included, so the record shows what
- *     recipients actually saw. The send, its archive row and an announcement's
- *     preview take the subject and body from one function, which ends every
+ *     recipients actually saw. The send, its archive row, the check page and an
+ *     announcement's preview take the subject and body from one function, which ends every
  *     message to a list its members manage with the standing footer. The
  *     length limits and the send fingerprint read only the typed text.
  *   - Only a member's approved announcement carries a sender name, the
@@ -111,6 +117,7 @@
  *     `member_post_review` item's payload rather than raising a second.
  *
  * Persistence: email_archives (write/read), mailing_lists (read),
+ * mailing_list_subscriptions (read: the check page's count),
  * member_announcements (write/read), news_items (insert: the Community post or
  * blog post, through the news service's authored-item rules; update: the
  * author's title and body; read: the author's posts), events and
@@ -131,6 +138,7 @@ import {
   account,
   emailArchives,
   mailingLists,
+  mailingListSubscriptions,
   memberAnnouncements,
   newsItems,
   outbox,
@@ -152,6 +160,7 @@ import { isTier2Plus } from './tierPredicates';
 import { titleAddressRefusal } from './typedTokenRules';
 import { workQueueService } from './workQueueService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
+import { applyListPrefix } from '../lib/listSubject';
 import { renderNewsMarkdown } from '../lib/newsMarkdown';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import type { PageViewModel } from '../types/page';
@@ -175,6 +184,9 @@ const COUNTS_NOT_KEPT = 'No longer kept';
 const ALREADY_SENT_CHANGED =
   'This announcement was already sent, so your changes were not sent. To send another announcement, open the compose page again.';
 
+const FORM_ALREADY_USED =
+  'An email was already sent from this form, so these changes were not sent. To send them as a new email, check it again.';
+
 const FORM_EXPIRED = 'This form has expired. Open the compose page again and resend.';
 
 /** The work-queue task type a held announcement raises. */
@@ -190,6 +202,16 @@ const STALE_APPROVAL =
 const WITHDRAWN_REASON = 'Closed: the member withdrew the announcement.';
 
 const RETURN_COMMENT_MAX = 500;
+
+/** What an administrator confirms on the check page before a list email goes
+ *  out, in the order the page asks. Every one is required. */
+const SEND_CHECKS = [
+  { name: 'checkedAudience', label: 'This is the right list, and the number of people looks right.' },
+  { name: 'checkedText',     label: 'I have proofread the subject and the whole message.' },
+  { name: 'checkedDetails',  label: 'I have checked the names, dates, times, places and web addresses.' },
+] as const;
+const CHECKS_REQUIRED =
+  'Tick every box to confirm you have checked the email. Nothing has been sent.';
 
 const AGREE_REQUIRED =
   'Tick the box to confirm you have read and agree to the Community Standards.';
@@ -508,6 +530,29 @@ export interface ComposeInput {
   sendToken?: string;
 }
 
+/** Which of the check page's boxes are ticked. */
+export type SendChecks = Record<(typeof SEND_CHECKS)[number]['name'], boolean>;
+
+/** The page an administrator reads and confirms before a list email goes out. */
+export interface SendCheckContent {
+  caution: string;
+  listName: string;
+  /** Everyone the send would reach, from the query the send itself uses. */
+  recipientCount: number;
+  fromIdentityDisplay: string;
+  /** The email as recipients receive it, prefix and standing footer included. */
+  subjectAsSent: string;
+  messageAsSent: string;
+  /** The typed text, carried by both of the page's forms. */
+  subject: string;
+  bodyText: string;
+  sendToken: string;
+  sendAction: string;
+  editAction: string;
+  checks: Array<{ name: string; label: string; isChecked: boolean }>;
+  errorList: string[];
+}
+
 export type SendOutcome =
   /** The send was enqueued and the archive row written. */
   | { status: 'sent'; archiveId: string; recipients: number; enqueued: number; suppressed: number }
@@ -714,23 +759,16 @@ function deliveryCountsOf(row: ArchiveRowWithNames): { sent: number; bounced: nu
   ) as { sent: number; bounced: number; held_back: number };
 }
 
-/**
- * The subject as recipients see it. A prefix is a label, so it goes in front in
- * brackets rather than being folded into the words the sender wrote.
- */
-function applyPrefix(prefix: string, subject: string): string {
-  return prefix ? `[${prefix}] ${subject}` : subject;
-}
-
 /** The subject and body a list's recipients receive: the one source for the
- *  send, its archive row and the preview, so none can differ from another. A
+ *  send, its archive row, the check page and the preview, so none can differ
+ *  from another. A
  *  list its members cannot manage is not in Email Preferences, so a message to
  *  it does not point there. */
 function emailAsSent(list: MailingListRow, compose: ValidCompose): { subject: string; bodyText: string } {
   const footer = list.is_member_manageable === 1
     ? `\n\n--\nYou received this because you subscribe to ${list.name}. To change which emails you receive, log in to footbag.org and open Email Preferences from your profile.`
     : '';
-  return { subject: applyPrefix(list.subject_prefix, compose.subject), bodyText: `${compose.bodyText}${footer}` };
+  return { subject: applyListPrefix(list.subject_prefix, compose.subject), bodyText: `${compose.bodyText}${footer}` };
 }
 
 /**
@@ -865,9 +903,9 @@ export const broadcastService = {
         sectionKey: 'admin', pageKey: 'admin_mailing_list_compose', title: 'Compose a Message',
         instructions: {
           what: 'Sends one plain-text email to everyone subscribed to this list.',
-          how: 'Write the subject and message, then send.',
+          how: 'Write the subject and message, then check the email on the next page and send it from there.',
           headsUp: [
-            'Sending happens straight away and cannot be undone.',
+            'Nothing is sent from this page. Once you send from the next page, it cannot be undone.',
             'The list\'s subject prefix is added to your subject.',
             'Anyone who has unsubscribed, bounced or is otherwise undeliverable is left out.',
             'The send is recorded in the broadcast archive and the audit log.',
@@ -901,13 +939,65 @@ export const broadcastService = {
   },
 
   /**
-   * Sends a composed message to one list and records it. The enqueue path
-   * resolves the audience and applies every delivery rule; this method decides
-   * only what was written and that it was written down.
+   * The page between composing and sending: the email exactly as the send would
+   * make it, how many people it reaches, and the boxes to tick. Writes nothing.
+   * Refuses what the send would refuse, and a list with nobody to receive it,
+   * so an administrator never proofreads an email that cannot go out.
+   *
+   * The form carries the text as typed, not as shown: cleaning is not stable
+   * when repeated, so posting cleaned text would send other words than these.
+   */
+  getSendCheckPage(
+    slug: string,
+    input: ComposeInput,
+    actorMemberId: string,
+    opts: { checks?: SendChecks; errorList?: string[] } = {},
+  ): PageViewModel<SendCheckContent> {
+    const list = sendableList(slug);
+    const compose = validateCompose(input);
+    if (priorSendUnder(compose, actorMemberId) === 'changed') {
+      throw new ValidationError(FORM_ALREADY_USED, { fieldErrors: { sendToken: FORM_ALREADY_USED } });
+    }
+    const recipientCount = mailingListSubscriptions.listActiveSubscribersBySlug.all(slug).length;
+    if (recipientCount === 0) throw new ValidationError(COMPOSE_NOTICES.no_recipients![1]);
+    const email = emailAsSent(list, compose);
+    const composeHref = `/admin/mailing-lists/${list.slug}/compose`;
+    return {
+      seo: { title: 'Mailing Lists', noindex: true },
+      page: {
+        sectionKey: 'admin', pageKey: 'admin_mailing_list_send_check', title: 'Check Before Sending',
+        instructions: {
+          what: 'Shows the email exactly as members will receive it. Opening this page sends nothing.',
+          how: 'Read the whole email, tick each box once you have checked it, then send.',
+        },
+      },
+      content: {
+        caution: 'This emails everyone on the list. Once sent, it cannot be stopped or taken back.',
+        listName: list.name,
+        recipientCount,
+        fromIdentityDisplay: list.from_identity ?? 'The platform default sender',
+        subjectAsSent: email.subject,
+        messageAsSent: email.bodyText,
+        subject: input.subject ?? '',
+        bodyText: input.bodyText ?? '',
+        sendToken: compose.sendToken,
+        sendAction: `${composeHref}/send`,
+        editAction: `${composeHref}/edit`,
+        checks: SEND_CHECKS.map((c) => ({ ...c, isChecked: opts.checks?.[c.name] === true })),
+        errorList: opts.errorList ?? [],
+      },
+    };
+  },
+
+  /**
+   * Sends a composed message to one list and records it, once every box on the
+   * check page is ticked; a missing tick is refused under the field `checks`.
+   * The enqueue path resolves the audience and applies every delivery rule;
+   * this method decides only what was written and that it was written down.
    */
   sendToList(
     slug: string,
-    input: ComposeInput,
+    input: ComposeInput & { checks: SendChecks },
     actorMemberId: string,
     opts: {
       archiveType?: 'mailing_list' | 'announce';
@@ -918,6 +1008,9 @@ export const broadcastService = {
   ): SendOutcome {
     const list = sendableList(slug);
     const compose = validateCompose(input);
+    if (!SEND_CHECKS.every((c) => input.checks[c.name])) {
+      throw new ValidationError(CHECKS_REQUIRED, { fieldErrors: { checks: CHECKS_REQUIRED } });
+    }
     let outcome: SendOutcome = { status: 'noop', reason: 'no_recipients' };
     // The enqueue writes outbox rows in this same database, so it belongs
     // inside the transaction: a send that lands with no archive row is a

@@ -144,7 +144,7 @@ describe('public surfaces leave a prospective member out', () => {
 describe('admin surfaces never find or name a prospective member', () => {
   it('member search and key lookups find the member and not the prospective member', () => {
     const search = (key: string): string[] =>
-      (dbMod.account.findMemberIdsForAdminSearch.all(key, key, '', 'no-name-matches-this', 50) as { id: string }[])
+      (dbMod.account.findMemberIdsForAdminSearch.all('no-name-matches-this', key, key, '', 50) as { id: string }[])
         .map((r) => r.id);
     expect(search(MEMBER.slug)).toEqual([MEMBER.id]);
     expect(search(PENDING.slug)).toEqual([]);
@@ -256,7 +256,7 @@ describe('admin surfaces never find or name a prospective member', () => {
     const pending = dbMod.legacyClaim.findHolderForAdmin.get(PENDING.id) as { is_nameable: number };
     expect(member.is_nameable).toBe(1);
     expect(pending.is_nameable).toBe(0);
-    const rows = dbMod.deceasedMarking.searchHistoricalPersons.all('', '', 'name pr_', 50) as
+    const rows = dbMod.deceasedMarking.searchHistoricalPersons.all('name pr_', '', '', 50) as
       { person_id: string; claimed_by_is_nameable: number }[];
     const byRecord = new Map(rows.map((r) => [r.person_id, r.claimed_by_is_nameable]));
     expect(byRecord.get(MEMBER.hp)).toBe(1);

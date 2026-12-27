@@ -1176,7 +1176,7 @@ for c in "${CHECKS[@]+"${CHECKS[@]}"}"; do echo "CHECK: $c"; done
 # A targeted run takes a minute or more; in the foreground it blocks every other
 # piece of work until it ends.
 if [ "${#TESTS[@]}" -gt 0 ] || [ "${#CHECKS[@]}" -gt 0 ]; then
-  echo "NOTE: start these together, each lane its own background call with its output in the scratchpad: the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish"
+  echo "NOTE: start these together, each lane its own background call with its output in the scratchpad (heavy jobs queue for one machine-wide slot): the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish"
 fi
 for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "NOTE: $n"; done
 exit 0

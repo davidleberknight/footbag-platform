@@ -8,7 +8,8 @@
  * their register form says who named them and starts with that member chosen;
  * they may still choose someone else. The participant list flags an entry with
  * no partner, one the partner has not named back, and one whose partner named
- * someone else, and the results upload refuses every entry that is not a pair.
+ * someone else, and the results upload holds a row placing two players whose
+ * entries do not name each other until the organizer corrects or accepts it.
  * A member's own event page says when their partner has not named them back.
  * While registration is open a confirmed competitor chooses or changes their
  * own partner from the event page. A partner whose entry named a member who
@@ -466,10 +467,9 @@ describe('choosing a partner from the event page', () => {
 });
 
 describe('results upload', () => {
-  // Defect caught: results are published for a doubles pair whose partner's
-  // own registration named someone else, so the result credits an entry the
-  // registrations never agreed.
-  it('refuses a row for an entry whose partner named someone else, and accepts the pair once they agree', async () => {
+  // Defect caught: results are published, with nobody asked, for a doubles pair
+  // whose partner's own registration named someone else.
+  it('holds a row for an entry whose partner named someone else, and publishes the pair once they agree', async () => {
     const ev = seedEvent({ startInDays: -2 });
     const [adaReg, wrenReg] = withDb((db) => {
       const a = insertRegistration(db, ev.id, ada, { status: 'confirmed' });

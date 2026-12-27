@@ -38,8 +38,8 @@
  *     on top of `members_active` or the bare `members` table for search.
  *   - `searchMembers` is authenticated Tier 0+ only; never callable from public
  *     routes. Minimum 2-character query; substring match on display name; 20-result
- *     cap with `hasMore` flag; no browse-all pagination. Letter case never
- *     matters, accented letters included. A live-member row carries
+ *     cap with `hasMore` flag; no browse-all pagination. Letter case and accents
+ *     never matter, and names spelled as typed come first. A live-member row carries
  *     the row-level tier badge and the Active Player badge, which the search
  *     statements read by joining `member_membership_status_current`, whether the
  *     member's own name matched or that of the historical record they hold; an
@@ -185,6 +185,7 @@ import { formatDateRange } from '../lib/handlebarsHelpers';
 import { validateExternalUrl } from '../lib/externalUrlValidator';
 import { searchRefusalMeta } from '../lib/searchRefusal';
 import { cleanUserText, sanitizeUserText, type TextShape } from '../lib/textSanitizer';
+import { NAME_MATCH_AS_TYPED, convertedLast, typedQuery } from '../lib/nameSearch';
 import {
   assembleBirthDate,
   splitBirthDateParts,
@@ -2345,7 +2346,8 @@ export const memberService = {
    * historical records, which no form can choose, `excludeMemberIds` drops
    * members the form cannot take (the registrant, current organizers), and
    * `fullLocation` shows city and region beside the country, so two members
-   * of one name can be told apart.
+   * of one name can be told apart. Names spelled as typed come before names
+   * found only once accents and special letters are converted.
    */
   searchMembers(
     query: string,
@@ -2354,11 +2356,10 @@ export const memberService = {
   ): MemberSearchResult {
     const limit = opts.limit ?? SEARCH_LIMIT;
     const excluded = new Set(opts.excludeMemberIds ?? []);
-    const trimmed = query.trim();
+    const trimmed = typedQuery(query);
     if (trimmed.length < 2) {
       return { query: trimmed, results: [], hasMore: false, tooShort: trimmed.length > 0, rateLimited: false, retryAfterSeconds: null };
     }
-    const normalized = trimmed.toLowerCase();
 
     // Per-IP and per-member quotas defend the member base against scraping
     // at the legitimate-traffic threshold; member search is held stricter than
@@ -2381,33 +2382,29 @@ export const memberService = {
       };
     }
 
-    const escaped = normalized
-      .replace(/\\/g, '\\\\')
-      .replace(/%/g, '\\%')
-      .replace(/_/g, '\\_');
-
     // Search current members
     // Excluded members are read and dropped, so the cap still counts only
     // members the caller can take.
     const memberRows = (runSqliteRead('searchMembers', () =>
-      account.searchMembers.all(escaped, limit + 1 + excluded.size),
+      account.searchMembers.all(trimmed, limit + 1 + excluded.size),
     ) as MemberSearchRow[]).filter((r) => !excluded.has(r.id));
 
     // Search historical persons
     const historicalRows = opts.includeHistorical === false
       ? []
       : runSqliteRead('searchHistoricalPersons', () =>
-        publicPlayers.searchByName.all(escaped, limit + 1),
+        publicPlayers.searchByName.all(trimmed, limit + 1),
       ) as HistoricalPersonSearchRow[];
 
-    // Merge: members first, then historical persons (deduped by linked slug)
+    // Merge: names spelled as typed first, and within that members first, then
+    // historical persons (deduped by linked slug).
+    const memberRankBySlug = new Map<string, { rank: number }>();
     const seen = new Set<string>();
-    const merged: MemberSearchEntry[] = [];
+    const ranked: Array<{ rank: number; entry: MemberSearchEntry }> = [];
 
     for (const r of memberRows) {
-      if (merged.length >= limit + 1) break;
       seen.add(r.slug);
-      merged.push({
+      const row = { rank: r.match_rank, entry: {
         displayName: r.display_name,
         location: personLocation(opts.fullLocation ? r.city : null, opts.fullLocation ? r.region : null, r.country)?.text ?? null,
         href: `/members/${r.slug}`,
@@ -2421,15 +2418,21 @@ export const memberService = {
         genderLabel: genderPublicLabel(r.gender, r.show_gender, true),
         playerTag: playerTagForMemberSlug(r.slug),
         memberId: r.id,
-      });
+      } };
+      memberRankBySlug.set(r.slug, row);
+      ranked.push(row);
     }
 
     for (const r of historicalRows) {
-      if (merged.length >= limit + 1) break;
-      if (r.linked_member_slug && seen.has(r.linked_member_slug)) continue;
+      if (r.linked_member_slug && seen.has(r.linked_member_slug)) {
+        // The member is listed once, as well placed as the better of their two names.
+        const listed = memberRankBySlug.get(r.linked_member_slug);
+        if (listed && r.match_rank === NAME_MATCH_AS_TYPED) listed.rank = NAME_MATCH_AS_TYPED;
+        continue;
+      }
       if (r.linked_member_slug) seen.add(r.linked_member_slug);
       const isClaimed = Boolean(r.linked_member_slug);
-      merged.push({
+      ranked.push({ rank: r.match_rank, entry: {
         displayName: r.person_name,
         location: personLocation(null, null, r.country)?.text ?? null,
         href: isClaimed ? `/members/${r.linked_member_slug}` : `/history/${r.person_id}`,
@@ -2447,9 +2450,10 @@ export const memberService = {
           ? playerTagForMemberSlug(r.linked_member_slug)
           : playerTagForName(r.person_name),
         memberId: null,
-      });
+      } });
     }
 
+    const merged = ranked.sort((a, b) => convertedLast(a.rank, b.rank)).map((r) => r.entry);
     const hasMore = merged.length > limit;
     const results = hasMore ? merged.slice(0, limit) : merged;
     return { query: trimmed, results, hasMore, tooShort: false, rateLimited: false, retryAfterSeconds: null };

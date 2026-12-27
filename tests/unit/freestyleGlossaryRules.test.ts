@@ -53,10 +53,11 @@ describe('glossaryProblems', () => {
 });
 
 describe('isSitePath', () => {
-  // Defect caught: a protocol-relative or spaced link passes as a site path.
+  // Defect caught: a protocol-relative or spaced link, or one a browser reads as
+  // protocol-relative, passes as a site path.
   it('accepts a site path and refuses everything else', () => {
     expect(isSitePath('/freestyle/concepts#section-surfaces')).toBe(true);
-    for (const bad of ['//example.com', 'freestyle', 'https://example.com', '/a b', '']) {
+    for (const bad of ['//example.com', 'freestyle', 'https://example.com', '/a b', '', '/\\example.com', '/x\\y']) {
       expect(isSitePath(bad), bad).toBe(false);
     }
   });

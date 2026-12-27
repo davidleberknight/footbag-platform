@@ -404,14 +404,53 @@ def map_event_status(seed_status: str, start_date: str, end_date: str) -> tuple[
 # enrichment, curation, or the identity-patch toolchain, so the reseed upsert
 # leaves those untouched on a row that already exists, and the reconciling delete
 # refuses to remove a row carrying one rather than dropping the value silently.
+# The totals are not among them: they are counted from the loaded results.
 SEED_PERSON_OWNED_COLUMNS = (
     "person_name", "legacy_member_id", "country", "first_year", "last_year",
-    "event_count", "placement_count", "bap_member", "bap_nickname",
+    "bap_member", "bap_nickname",
     "bap_induction_year", "hof_member", "hof_induction_year",
     "freestyle_sequences", "freestyle_max_add", "freestyle_unique_tricks",
     "freestyle_diversity_ratio", "signature_trick_1", "signature_trick_2",
     "signature_trick_3", "source_scope",
 )
+
+
+def count_person_totals(conn) -> int:
+    """Set each results-derived person's event and result totals from the results
+    linked to them, and return how many persons were counted.
+
+    Only the loaded rows can answer: the build links names to players, gives a tied
+    team an entry of its own and withholds unmapped divisions, so a total typed in
+    the seed is wrong as soon as any of those changes.
+
+    The first competition year defaults to the earlier of the recorded year and the
+    first linked result, and keeps the recorded year when there is no result. The
+    other loader's provisional persons are not touched.
+    """
+    return conn.execute(
+        """
+        UPDATE historical_persons AS hp
+        SET event_count     = counted.events,
+            placement_count = counted.results,
+            first_year      = MIN(COALESCE(hp.first_year, counted.first_result_year),
+                                  COALESCE(counted.first_result_year, hp.first_year))
+        FROM (
+          SELECT p.person_id,
+                 COUNT(DISTINCT ere.event_id) AS events,
+                 COUNT(DISTINCT ere.id)       AS results,
+                 MIN(CAST(SUBSTR(e.start_date, 1, 4) AS INTEGER)) AS first_result_year
+          FROM historical_persons AS p
+          LEFT JOIN event_result_entry_participants AS erp
+            ON erp.historical_person_id = p.person_id
+          LEFT JOIN event_result_entries AS ere ON ere.id = erp.result_entry_id
+          LEFT JOIN events AS e ON e.id = ere.event_id
+          GROUP BY p.person_id
+        ) AS counted
+        WHERE counted.person_id = hp.person_id
+          AND hp.source_scope IN (?, ?)
+        """,
+        (CANONICAL, UNRESOLVED_STUB),
+    ).rowcount
 
 # The historical_persons columns set by hand, which no seed file carries and this
 # loader never writes. Each holds a decision a reseed cannot reproduce, so a
@@ -1001,8 +1040,6 @@ def main() -> None:
               country,
               first_year,
               last_year,
-              event_count,
-              placement_count,
               bap_member,
               bap_nickname,
               bap_induction_year,
@@ -1016,7 +1053,7 @@ def main() -> None:
               signature_trick_2,
               signature_trick_3,
               source_scope
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(person_id) DO UPDATE SET
               {update_clause}
         """
@@ -1033,8 +1070,6 @@ def main() -> None:
                     row.get("country", "").strip() or None,
                     int(row["first_year"]) if row.get("first_year", "").strip() else None,
                     int(row["last_year"]) if row.get("last_year", "").strip() else None,
-                    int(row["event_count"]) if row.get("event_count", "").strip() else None,
-                    int(row["placement_count"]) if row.get("placement_count", "").strip() else None,
                     parse_bool_col(row.get("bap_member", "")),
                     row.get("bap_nickname", "").strip() or None,
                     int(row["bap_induction_year"]) if row.get("bap_induction_year", "").strip() else None,
@@ -1469,9 +1504,8 @@ def main() -> None:
             """
             INSERT OR IGNORE INTO historical_persons (
               person_id, person_name, country, source_scope,
-              event_count, placement_count,
               bap_member, hof_member, hof_induction_year
-            ) VALUES (?, ?, ?, 'CANONICAL', 1, 1, 0, 0, NULL)
+            ) VALUES (?, ?, ?, 'CANONICAL', 0, 0, NULL)
             """,
             (fx_person_id, "Footbag Hacky", "New Zealand"),
         )
@@ -1494,6 +1528,8 @@ def main() -> None:
             ),
         )
 
+        counted = count_person_totals(conn)
+        print(f"  event and result totals counted for {counted:,} historical persons")
 
         # Every seed event's stored dates are what the seed supplied, checked over
         # the whole loaded table before anything is committed.

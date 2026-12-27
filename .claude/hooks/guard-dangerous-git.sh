@@ -9,6 +9,8 @@ COMMAND="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')"
 
 [ -n "$COMMAND" ] || exit 0
 
+. "$(dirname "${BASH_SOURCE[0]}")/lib/ask-human.sh" || exit 2
+
 # Match only command position (start, or after a separator, optionally via a
 # bash/sh/env/VAR= prefix) so a read-only mention of the verb in an echo/grep
 # argument does not prompt; a real destructive git invocation always sits here.
@@ -29,13 +31,7 @@ else
     | sed -E "s/'[^']*[[:space:]][^']*'//g; s/\"[^\"]*[[:space:]][^\"]*\"//g" | tr -d "'\"")"
 fi
 if printf '%s' "$SCAN" | grep -Eq '(^|[;&|`({]|&&|\|\|)[[:space:]]*git[[:space:]]+(reset[[:space:]]+--hard|clean[[:space:]].*-[a-zA-Z]*f|checkout[[:space:]]+--|restore([[:space:]]|$)|branch[[:space:]]+-D)'; then
-  jq -n --arg cmd "$COMMAND" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "ask",
-      permissionDecisionReason: ("APPROVE DISCARDING WORK: " + $cmd + " throws away uncommitted or committed changes. Approve only if nothing in it is wanted.")
-    }
-  }'
+  ask_human "APPROVE DISCARDING WORK" "This throws away uncommitted or committed changes. Approve only if nothing in it is wanted."
   exit 0
 fi
 

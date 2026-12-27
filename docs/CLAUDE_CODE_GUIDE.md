@@ -80,12 +80,12 @@ Deny beats ask, and ask beats allow, at every layer. A static permission rule is
 | Family | Hooks | Decision | What it protects |
 |---|---|---|---|
 | Repository and GitHub writes | `block-git-mutations.sh`, `guard-dangerous-git.sh` | deny | Commits, pushes and history are the maintainer's; issue edits on the two private repositories are the one sanctioned write |
-| Reach into real systems | `guard-aws-reach.sh`, `guard-prod-ops.sh`, `guard-db-destructive.sh`, `guard-rm.sh` | ask | AWS (including calls hidden inside scripts, but not the reads `.claude/bin/aws-read.sh` accepts), production hosts and services, the database, deletions |
+| Reach into real systems | `guard-aws-reach.sh`, `guard-prod-ops.sh`, `guard-db-destructive.sh`, `guard-rm.sh` | deny once, then ask | AWS (including calls hidden inside scripts, but not the reads `.claude/bin/aws-read.sh` accepts), production hosts and services, the database, deletions |
 | Secrets | `block-secrets.sh`, `guard-secret-reads.sh` | deny | Secret-bearing files, read or written |
 | Shapes the product cannot analyse | `guard-leading-cd.sh`, `guard-shell-loop.sh`, `guard-process-substitution.sh`, `guard-interpreter-writes.sh`, `guard-find-exec.sh`, `guard-readonly-bash.sh` | deny, with the rewrite | Turns a would-be prompt into feedback Claude acts on |
 | Tests | `guard-full-suite-vitest.sh`, `guard-foreground-tests.sh` | deny, with the rewrite | The full gate is the maintainer's; test runs go in the background, and nothing waits on them by sleeping |
 | Heavy browser reads | `guard-heavy-browser-reads.sh` | deny, with the light tool | Screenshots and the network log run only when you ask for them in your own words |
-| Explained prompts | `guard-maintainer-gate.sh` | deny once | Makes Claude say what a gated command does before the prompt appears |
+| Explained prompts | `guard-maintainer-gate.sh` | deny once, then ask | Makes Claude say what a gated command does before the prompt appears, then puts Claude's reason in the prompt |
 | Wording, memory, paths | `guard-ui-wording.sh`, `guard-memory-write.sh`, `guard-companion-paths.sh` | ask or deny | Visitor-facing copy only with your approval, except a short button or field label or an error message, which is announced; memory only with an audit and your yes; companion repositories only through their links |
 | Read-only approval | `allow-readonly-bash.sh` | allow | Parses the whole command and approves only if every part is provably read-only; otherwise stays silent and the normal prompt decides. Safe even as the only hook that fires |
 | End of turn | `guard-question-quality.sh`, `guard-handed-commands.sh`, `require-doc-sync.sh`, `guard-background-work.sh` | block the stop | Questions stand alone and show their sources; no state-changing command is handed to you to type; code changes get one doc sync reminder each; no background work is orphaned, and the closing status is honest |
@@ -93,9 +93,29 @@ Deny beats ask, and ask beats allow, at every layer. A static permission rule is
 
 **Subagents** inherit the permission rules, and the settings hooks fire inside them too. The `auditor`, the one custom agent with `Bash`, also declares the full Bash hook chain in its own frontmatter; the self-check keeps the two in step. A subagent cannot ask you anything: it returns its questions to the main session.
 
-**Reading a prompt.** A hook's prompt opens with what you are approving: `HUMAN APPROVAL OF UI COPY`, `APPROVE DELETE`, `APPROVE AWS ACCESS`, `APPROVE PRODUCTION OR HOST CHANGE`, `APPROVE DATABASE WRITE OR DELETE` or `APPROVE DISCARDING WORK`. It then names the command, path or text. A prompt from a permission rule shows only the command, so Claude explains it in its message just before. A prompt that says neither why nor what is a harness defect worth reporting.
+## 6. Approvals and approval fatigue
 
-## 6. Permission files
+**Approval fatigue.** This is Anthropic's name for what happens when a person is asked too often: they stop paying attention to what they approve, and the prompt protects nothing. So the three outcomes above keep a balance: an ordinary read does not prompt, work Claude can do another way goes back to Claude, and a prompt is kept for an action that writes, deletes or reaches something real. Hold a new guard or rule to the same balance: ask only what is yours to decide.
+
+**Every request says why, in plain English.** A prompt you cannot understand is as easy to wave through as one too many. Claude says what it is about to do, what it affects and why in its message just before the prompt, and that message is enough to decide on. On a phone it is the only part you see without a tap: the app folds everything in the prompt behind "show details", and nothing here can change that. What the prompt itself adds depends on what raised it:
+
+| What raises the prompt | What the prompt says |
+|---|---|
+| A command guard: a deletion, AWS, the database, production, or a service or container change | Claude's reason; then `APPROVE DELETE`, `APPROVE AWS ACCESS`, `APPROVE DATABASE WRITE OR DELETE` or `APPROVE PRODUCTION OR HOST CHANGE`, with what the command does; then the command |
+| Any other command on the ask list, such as a full test run or a package install | The same three lines, the second opening `APPROVE A COMMAND ON YOUR ASK LIST` |
+| The wording guard | `HUMAN APPROVAL OF UI COPY`, why it asks, and the text before and after |
+| The memory guard | `HUMAN APPROVAL OF MEMORY WRITE`, the file, and what memory is for |
+| Claude Code itself, or a rule on another tool, such as an edit under `.claude/` or an unlisted web page | Nothing from this project; Claude's message is the explanation |
+
+A command guard's prompt reads like this:
+
+> Why, in the words of Claude: "Remove the old notes file, now merged into the guide"<br>
+> APPROVE DELETE: This deletes files, and the guard could not confirm that all of them are in the session scratchpad. Approve only if these files should go.<br>
+> Command: rm notes.txt
+
+The words in quotation marks are Claude's claim, not a check, so judge the command too. A command guard never asks without a reason: it sends the command back to Claude. Every command these guards ask about is also refused the first time Claude runs it in a session; the refusal goes to Claude, not you, and tells it to explain the command in its message first. When two guards cover one command, either text may show, and each stands alone. A request with no reason in the message or the prompt is a harness defect worth reporting.
+
+## 7. Permission files
 
 | File | Scope | Who writes it | Holds |
 |---|---|---|---|
@@ -105,14 +125,14 @@ Deny beats ask, and ask beats allow, at every layer. A static permission rule is
 
 The allow list holds read-only heads and a short, reviewed list of development conveniences. The full test gate, deploys, every bare `aws` command, Terraform, package installs and destructive commands sit in ask or deny. The exact lists are in `.claude/settings.json`.
 
-## 7. Changing the harness
+## 8. Changing the harness
 
 - Start with the `update-config` skill. `.claude/rules/claude-harness-governance.md` loads with it and holds the discipline: plan mode first, literal before and after text, approved first for a hook, settings or permission change, a permission rule before a hook wherever one can express the guard, a fixture test for every hook, and this guide synced in the same change.
 - `bash scripts/ci/assert_claude_harness.sh` checks the harness for consistency (valid settings, wired hooks, resolving references, rule sizes, the ask-list floor and more; its header lists every check). It runs in CI as the `harness` job. `bash scripts/ci/test_hooks.sh` is the hook fixture suite.
 - `/doctor prompt-audit` reports stale or conflicting instruction text. `/skill-doctor` and `/context` show what each skill and file costs in context.
 - The `bug-hunt` skill's discrepancy lane tests the guards adversarially, and the `extended-doc-sync` audit finds where this guide has drifted from the configuration.
 
-## 8. Memory and companion repositories
+## 9. Memory and companion repositories
 
 **Memory** holds only machine-local facts and your own working preferences. Every project fact goes to its canonical home, because memory is per-machine and never reaches subagents or other developers. `guard-memory-write.sh` gates every write, and the `audit-memory` skill reviews the store on request.
 
@@ -124,7 +144,7 @@ The allow list holds read-only heads and a short, reviewed list of development c
 
 The rules for touching them live here, in `.claude/rules/private-repo.md` and `legacy_data/CLAUDE.md`. No skill fails when one is absent: it says what wiring is missing in one line and carries on with the rest. Setup is in `docs/DEV_ONBOARDING.md` for developers and testers, and in the private repository's `ONBOARDING.md` (private GitHub repo) for everyone with private access.
 
-## 9. Subagents and parallel work
+## 10. Subagents and parallel work
 
 A subagent buys two things: a separate context, so the main session keeps only the conclusion, and a second pair of hands. It pays for both by starting from nothing, reloading the project's instructions and returning a summary that drops detail. Three things are weighed together: elapsed time, room in the main context, and tokens.
 
@@ -145,7 +165,7 @@ A subagent buys two things: a separate context, so the main session keeps only t
 - **One session at a time needs the maintainer.** Everything else beside it must be able to finish without asking.
 - **An isolated worktree suits only a self-contained change.** It starts from committed work, so it misses uncommitted edits, and Claude does not merge the result back.
 
-## 10. I want to...
+## 11. I want to...
 
 | I want to | Start here |
 |---|---|
@@ -153,12 +173,12 @@ A subagent buys two things: a separate context, so the main session keeps only t
 | Add or change a skill | `update-config`; the authoring standard is in `claude-harness-governance.md` |
 | Add or change a guard | `update-config`; a permission rule first, a hook only where a rule cannot express it, with a fixture in `scripts/ci/test_hooks.sh` |
 | Stop a prompt I keep seeing | Check whether it is a read Claude should express differently (a deny with a rewrite) or one that deserves a reviewed allow in `.claude/settings.json`; never click "don't ask again" expecting it to last |
-| Understand why a prompt appeared | Its opening words (section 5); otherwise the hook named in the prompt, or `/permissions` |
+| Understand why a prompt appeared | Claude's message just before it, and its opening words (section 6); otherwise `/permissions` |
 | Work out why a rule or skill did not load | `/context`, then the official "debug your config" page |
 | See what the harness costs in context | `/context`, `/skill-doctor` |
 | Check the harness after a change | `bash scripts/ci/assert_claude_harness.sh` |
 
-## 11. Official documentation
+## 12. Official documentation
 
 All under `https://code.claude.com/docs/en/`.
 

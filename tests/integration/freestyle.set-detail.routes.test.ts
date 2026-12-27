@@ -5,13 +5,13 @@
  *   - 200 status on known canonical-set slugs, 404 on unknown slugs
  *     (anti-enumeration)
  *   - Every set page has the same sections in the same order: what it is, the
- *     formula, a worked example only where a teaching guide supplies one,
+ *     formula where it has one, a worked example only where a teaching guide supplies one,
  *     example tricks, and related sets where the set has any
  *   - A set whose formula is under review opens with the review notice; no
  *     other set does
  *   - Every set page stays under 600 words and six sections
  *   - The formula shows on every set that has one, with a guide's +N sentence
- *     under it, and the pending line on a set that has none
+ *     under it, and no formula section on a set that has none
  *   - A set without a guide lists every linked trick; a guided set leaves the
  *     full list to the dictionary's By set view and links it
  */
@@ -35,7 +35,7 @@ import {
 } from '../fixtures/factories';
 import { SET_REVIEW_ASPECTS, SET_SUBTYPE_SPECS } from '../../src/content/freestyleCanonicalSets';
 import { STAGED_SETS } from '../../freestyle/inputs/curator_content/freestyleSets';
-import { seedStagedSets } from '../fixtures/stagedSets';
+import { seedStagedSets, stagedSet } from '../fixtures/stagedSets';
 import { buildSetEducationContent, hasSetEducationPage } from '../../src/services/symbolicSetEducation';
 
 const { dbPath } = setTestEnv('3221');
@@ -308,7 +308,7 @@ describe('GET /freestyle/sets/:slug — one standard set page', () => {
       const guided = TEACHING_SLUGS.includes(set.slug);
       const expected = [
         'What It Is',
-        'Formula',
+        ...(setNamed(set.slug).formula ? ['Formula'] : []),
         ...(guided ? ['Progression'] : []),
         'Example Tricks',
         ...(set.relatedSets.length > 0 ? ['Related Sets'] : []),
@@ -364,15 +364,16 @@ describe('GET /freestyle/sets/:slug — one standard set page', () => {
     },
   );
 
-  it('shows every guided page its own guide definition under What it is', async () => {
-    // Defect caught: a guided page showing the set's plain explanation instead
-    // of its guide's definition, an empty definition, or another set's.
+  it('shows every guided page its own stored explanation under What it is', async () => {
+    // Defect caught: a guided page showing its guide's words, which no
+    // administrator can edit, instead of the set's stored explanation, an empty
+    // explanation, or another set's.
     for (const slug of TEACHING_SLUGS) {
       const { text } = await page(`/freestyle/sets/${slug}`);
-      const definition = /aria-label="What it is">[\s\S]*?<p>([^<]*)<\/p>/.exec(text)?.[1]?.trim() ?? '';
-      const expected = Handlebars.escapeExpression(buildSetEducationContent(slug, [])!.definition);
-      expect(definition, slug).not.toBe('');
-      expect(definition, slug).toBe(expected);
+      const shown = /aria-label="What it is">[\s\S]*?<p>([^<]*)<\/p>/.exec(text)?.[1]?.trim() ?? '';
+      const expected = Handlebars.escapeExpression(stagedSet(slug).explanation);
+      expect(shown, slug).not.toBe('');
+      expect(shown, slug).toBe(expected);
     }
   });
 });
@@ -444,9 +445,10 @@ describe('/freestyle/sets/:slug — formula, and what a visitor is not shown', (
     expect(res.text).not.toMatch(/side relation is not settled/);
   });
 
-  it('shows every set its own formula, or the pending line where it has none', async () => {
+  it('shows every set its own formula, and no formula section where it has none', async () => {
     // Defect caught: a set page losing the notation the set encyclopedia story
-    // keeps on the detail page, or a set with no formula showing an empty block.
+    // keeps on the detail page, or a set with no formula showing an empty
+    // section or a promise of one.
     const app = await createApp();
     const withFormula = CANONICAL_SETS.filter(s => s.formula.trim().length > 0);
     const without = CANONICAL_SETS.filter(s => s.formula.trim().length === 0);
@@ -458,8 +460,8 @@ describe('/freestyle/sets/:slug — formula, and what a visitor is not shown', (
       const body = formulaSection(res.text) ?? '';
       const hasFormula = set.formula.trim().length > 0;
       const shown = body.includes(`<code class="set-detail-formula">${Handlebars.escapeExpression(set.formula)}</code>`);
-      const pending = !body.includes('set-detail-formula') && body.includes('set-detail-component-note');
-      if (hasFormula ? !shown : !pending) wrong.push(set.slug);
+      const absent = !res.text.includes('aria-label="Formula"') && !res.text.includes('set-detail-formula');
+      if (hasFormula ? !shown : !absent) wrong.push(set.slug);
     }
     expect(wrong).toEqual([]);
   });

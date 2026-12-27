@@ -256,6 +256,21 @@ describe('POST /admin/freestyle/sources — validation and rollback', () => {
     expect(res.text).toContain('ISO-8601 UTC');
     expect(sourceRow('unreal-ts')).toBeUndefined();
   });
+
+  // Defect caught: a day the month does not have is stored as the retrieval date,
+  // so the registry cites a day that never happened; or a real leap day is refused.
+  it('refuses a day that month does not have, and accepts a real leap day', async () => {
+    for (const [id, day] of [['ts-feb-30', '2026-02-30'], ['ts-apr-31', '2026-04-31'], ['ts-feb-29', '2027-02-29']]) {
+      const res = await post('/admin/freestyle/sources', admin(), validBody({ id: id!, retrievedAt: `${day}T00:00:00.000Z` }));
+      expect(res.status, day).toBe(422);
+      expect(res.text, day).toContain('ISO-8601 UTC');
+      expect(sourceRow(id!), day).toBeUndefined();
+      expect(createdAudits(id!), day).toHaveLength(0);
+    }
+    const leap = await post('/admin/freestyle/sources', admin(), validBody({ id: 'ts-leap', retrievedAt: '2024-02-29T00:00:00.000Z' }));
+    expect(leap.status).toBe(303);
+    expect(sourceRow('ts-leap')!.retrieved_at).toBe('2024-02-29T00:00:00.000Z');
+  });
 });
 
 describe('POST /admin/freestyle/sources — write gate and persona guard', () => {

@@ -26,7 +26,9 @@
         </div>
         <div class="form-field">
           <label for="consecutive-section">Section</label>
-          <input type="text" id="consecutive-section" name="section" value="{{content.fields.section}}" />
+          <select id="consecutive-section" name="section">
+            {{#each content.sectionOptions}}<option value="{{this.value}}" {{#if this.selected}}selected{{/if}}>{{this.label}}</option>{{/each}}
+          </select>
           {{#if content.fieldErrors.section}}<p class="form-field-error" role="alert">{{content.fieldErrors.section}}</p>{{/if}}
         </div>
         <div class="form-field">

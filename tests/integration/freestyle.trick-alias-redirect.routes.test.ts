@@ -25,6 +25,7 @@ import {
 import {
   insertFreestyleTrick,
   insertFreestyleTrickAlias,
+  insertFreestyleTrickModifier,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3998');
@@ -93,6 +94,15 @@ beforeAll(async () => {
     review_status: 'expert_reviewed',
     is_active: 0,
   });
+  // Two inactive set rows left from when sets were tricks: one still has a modifier
+  // page, the other has no page anywhere.
+  for (const slug of ['zzz_old_set', 'zzz_pageless_set']) {
+    insertFreestyleTrick(db, {
+      slug, canonical_name: slug.replace(/_/g, ' '), adds: '0', category: 'set',
+      review_status: 'expert_reviewed', is_active: 0,
+    });
+  }
+  insertFreestyleTrickModifier(db, { slug: 'zzz_old_set' });
   db.close();
   createApp = await importApp();
 });
@@ -138,6 +148,17 @@ describe('GET /freestyle/tricks/:slug — alias canonicalization', () => {
     const res = await request(await createApp()).get('/freestyle/tricks/spinning');
     expect(res.status).toBe(301);
     expect(res.headers.location).toBe('/freestyle/modifier/spinning');
+  });
+
+  // Defect caught: a reader following an old address for a set-modifier meets Page Not
+  // Found, although the modifier's page is there.
+  it('301-redirects a modifier slug that an inactive set row shadows to its modifier page', async () => {
+    const app = await createApp();
+    const res = await request(app).get('/freestyle/tricks/zzz_old_set');
+    expect(res.status).toBe(301);
+    expect(res.headers.location).toBe('/freestyle/modifier/zzz_old_set');
+    expect((await request(app).get(res.headers.location!)).status).toBe(200);
+    expect((await request(app).get('/freestyle/tricks/zzz_pageless_set')).status).toBe(404);
   });
 
   it('404s an unknown slug that is neither canonical nor alias', async () => {

@@ -10,10 +10,11 @@ import type { PlayerEventGroup } from '../types/playerProfile';
 
 /** Row fields required to shape a two-sided partnership / team pair. */
 export interface PartnershipPairRow {
-  person_id_a:    string;
+  /** Null for a player known only by a member account, whose link is the slug's. */
+  person_id_a:    string | null;
   person_name_a:  string;
   member_slug_a:  string | null;
-  person_id_b:    string;
+  person_id_b:    string | null;
   person_name_b:  string;
   member_slug_b:  string | null;
 }
@@ -24,10 +25,10 @@ export interface PartnershipPairRow {
  * spread the return into their view model.
  */
 export function shapePartnershipPair(row: PartnershipPairRow): {
-  personIdA:   string;
+  personIdA:   string | null;
   personNameA: string;
   hrefA:       string | null;
-  personIdB:   string;
+  personIdB:   string | null;
   personNameB: string;
   hrefB:       string | null;
 } {

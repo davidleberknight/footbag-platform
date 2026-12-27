@@ -51,6 +51,7 @@ import {
   applyPersonRenameInTx, personRenameAudit, personRenameLines, resolvePersonRename, type PersonRename,
 } from './personRename';
 import { cleanUserText } from '../lib/textSanitizer';
+import { NAME_MATCH_CONVERTED, convertedLast, typedQuery } from '../lib/nameSearch';
 import type { PageViewModel } from '../types/page';
 import type { PickerRecord, RecordSearchOutcome } from './memberPicker';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -64,6 +65,7 @@ const CORRECTED = 'legacy.historical_person_corrected';
 const CONFIRM_INSTRUCTIONS = { what: 'Review this change before it is written.' };
 
 interface HistoricalRecordRow {
+  match_rank: number;
   person_id: string;
   person_name: string;
   country: string | null;
@@ -205,7 +207,8 @@ function shapeRow(row: HistoricalRecordRow): RecordResultView {
 /**
  * The records matching an administrator's query: by exact record id or old
  * account id, or by part of the name in any of its nickname forms ("David"
- * also finds a record filed as "Dave"), at most `limit`, in name order.
+ * also finds a record filed as "Dave"), at most `limit`, names spelled as typed
+ * first, then in name order.
  */
 function searchRecords(query: string, limit: number): { results: RecordResultView[]; hasMore: boolean } {
   const { rows, hasMore } = searchRecordRows(query, limit);
@@ -242,15 +245,20 @@ function shapeMemberFindRow(row: HistoricalRecordRow): MemberFindRecordView {
 
 function searchRecordRows(query: string, limit: number): { rows: HistoricalRecordRow[]; hasMore: boolean } {
   const seen = new Map<string, HistoricalRecordRow>();
-  for (const variant of nicknameQueryVariants(query)) {
-    const escaped = variant.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+  for (const [i, variant] of nicknameQueryVariants(query).entries()) {
     const rows = deceasedMarking.searchHistoricalPersons.all(
-      query, query, escaped, limit + 1,
+      variant, query, query, limit + 1,
     ) as HistoricalRecordRow[];
-    for (const row of rows) if (!seen.has(row.person_id)) seen.set(row.person_id, row);
+    for (const row of rows) {
+      // A nickname form is not what was typed, so it ranks with the converted spellings.
+      if (!seen.has(row.person_id)) {
+        seen.set(row.person_id, i === 0 ? row : { ...row, match_rank: NAME_MATCH_CONVERTED });
+      }
+    }
   }
   const rows = [...seen.values()].sort((a, b) =>
-    a.person_name.localeCompare(b.person_name, undefined, { sensitivity: 'base' })
+    convertedLast(a.match_rank, b.match_rank)
+    || a.person_name.localeCompare(b.person_name, undefined, { sensitivity: 'base' })
     || a.person_id.localeCompare(b.person_id));
   return { rows: rows.slice(0, limit), hasMore: rows.length > limit };
 }
@@ -362,13 +370,12 @@ export const adminHistoricalRecordService = {
    * form that takes the record makes its own refusals rather than hiding them.
    */
   lookupRecordsForPicker(rawQuery: string, limit: number): RecordSearchOutcome {
-    const query = rawQuery.trim();
+    const query = typedQuery(rawQuery);
     if (query.length < MIN_LOOKUP_QUERY) {
       return { results: [], hasMore: false, tooShort: true, rateLimited: false, retryAfterSeconds: null };
     }
-    const escaped = query.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`);
     const rows = deceasedMarking.searchHistoricalPersons.all(
-      query, query, escaped, limit + 1,
+      query, query, query, limit + 1,
     ) as HistoricalRecordRow[];
     return {
       results: rows.slice(0, limit).map((r) => {
@@ -407,7 +414,7 @@ export const adminHistoricalRecordService = {
     rawQuery: string,
     opts: { notice?: OutcomeNoticeView | null; errorMessage?: string } = {},
   ): PageViewModel<AdminHistoricalRecordsContent> {
-    const query = rawQuery.trim();
+    const query = typedQuery(rawQuery);
     const title = 'Historical Records';
     let results: RecordResultView[] = [];
     let hasMore = false;

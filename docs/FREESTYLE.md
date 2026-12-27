@@ -430,6 +430,7 @@ These surfaces are held elsewhere, so an edit does not change them:
   `freestyleAddAnalysisContent.ts`; the teaching guides in
   `symbolicModifierEducation.ts` and `symbolicSetEducation.ts` are maintained
   outside the admin workbench. A trick, set or modifier edit does not change them.
+  A set's own explanation is the stored one, and an edit does change it.
 - **Slugs named outside the database.** The landing teaching order, the mosaic,
   the core-atom set, the getting-started lessons, the quantity ladders and the
   teaching guides name tricks by slug. Retiring a trick checks database

@@ -181,11 +181,10 @@ services:
       WORKER_INTERNAL_URL: ${WORKER_INTERNAL_URL:-http://worker:3100}
       WEB_INTERNAL_URL: ${WEB_INTERNAL_URL:-http://web:3000}
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?must be set in /srv/footbag/env (worker<->web auth)}
-      # Expected publishing topic for each SNS feed. A valid signature proves
-      # only that some topic in some AWS account signed the payload, so AWS's own
-      # guidance pairs signature verification with rejecting an unexpected
-      # TopicArn. Unset means that feed refuses every delivery: a feed that
-      # cannot be authenticated is off rather than trusting.
+      # Expected publishing topic for each SNS feed. The worker reads the feed
+      # from its queue and refuses a message naming any other topic, so one
+      # delivered onto the same queue by another subscription is not read as
+      # this feed's. Unset means that feed refuses every delivery.
       SES_FEEDBACK_TOPIC_ARN: ${SES_FEEDBACK_TOPIC_ARN:-}
       ALARM_TOPIC_ARN: ${ALARM_TOPIC_ARN:-}
       ALARM_ADDITIONAL_TOPIC_ARNS: ${ALARM_ADDITIONAL_TOPIC_ARNS:-}
@@ -339,11 +338,10 @@ services:
       WORKER_INTERNAL_URL: ${WORKER_INTERNAL_URL:-http://worker:3100}
       WEB_INTERNAL_URL: ${WEB_INTERNAL_URL:-http://web:3000}
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?must be set in /srv/footbag/env (worker<->web auth)}
-      # Expected publishing topic for each SNS feed. A valid signature proves
-      # only that some topic in some AWS account signed the payload, so AWS's own
-      # guidance pairs signature verification with rejecting an unexpected
-      # TopicArn. Unset means that feed refuses every delivery: a feed that
-      # cannot be authenticated is off rather than trusting.
+      # Expected publishing topic for each SNS feed. The worker reads the feed
+      # from its queue and refuses a message naming any other topic, so one
+      # delivered onto the same queue by another subscription is not read as
+      # this feed's. Unset means that feed refuses every delivery.
       SES_FEEDBACK_TOPIC_ARN: ${SES_FEEDBACK_TOPIC_ARN:-}
       ALARM_TOPIC_ARN: ${ALARM_TOPIC_ARN:-}
       ALARM_ADDITIONAL_TOPIC_ARNS: ${ALARM_ADDITIONAL_TOPIC_ARNS:-}

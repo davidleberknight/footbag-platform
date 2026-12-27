@@ -1,7 +1,8 @@
 # A dev site of your own
 
 For when a site this session did not start answers on port 3000. Never run `./run_dev.sh` or
-`scripts/e2e/reclaim-e2e-ports.sh` then: both stop whatever holds the usual ports.
+`scripts/e2e/reclaim-e2e-ports.sh` then: both stop whatever holds the usual ports. Run at most one
+site per session: a subagent uses its session's site and never starts one.
 
 1. Pick three free ports: `lsof -i:3020 -i:4020 -i:3120` prints nothing. Otherwise add 10 to each.
 2. In the session scratchpad make a folder `D` holding `tmp`, `media` and `curated/saves`, then copy

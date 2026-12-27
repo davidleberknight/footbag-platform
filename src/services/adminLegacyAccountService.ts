@@ -20,6 +20,7 @@
  * Service shape: singleton object (no external adapters beyond db.ts).
  */
 import { legacyMembers } from '../db/db';
+import { NAME_MATCH_CONVERTED, convertedLast, typedQuery } from '../lib/nameSearch';
 import type { PickerRecord, RecordSearchOutcome } from './memberPicker';
 
 const MIN_LOOKUP_QUERY = 2;
@@ -43,6 +44,7 @@ function shapeRecord(row: LegacyAccountRow): PickerRecord {
 }
 
 interface AdminLegacyAccountRow extends LegacyAccountRow {
+  match_rank: number;
   legacy_user_id: string | null;
   claimed_by_member_id: string | null;
   claimed_by_display_name: string | null;
@@ -86,16 +88,15 @@ export const adminLegacyAccountService = {
    * the search into a way to browse archived addresses.
    */
   lookupAccountsForPicker(rawQuery: string, limit: number): RecordSearchOutcome {
-    const query = rawQuery.trim();
+    const query = typedQuery(rawQuery);
     if (query.length < MIN_LOOKUP_QUERY) {
       return { results: [], hasMore: false, tooShort: true, rateLimited: false, retryAfterSeconds: null };
     }
     const lowered = query.toLowerCase();
-    const escaped = lowered.replace(/[\\%_]/g, (ch) => `\\${ch}`);
     // One over the cap, so a full set of rows can be told apart from a set that
     // was truncated.
     const rows = legacyMembers.searchUnclaimedForAdmin.all(
-      query, lowered, escaped, escaped, lowered, lowered, lowered, limit + 1,
+      query, query, query, lowered, lowered, lowered, lowered, limit + 1,
     ) as LegacyAccountRow[];
     return {
       results: rows.slice(0, limit).map(shapeRecord),
@@ -115,18 +116,23 @@ export const adminLegacyAccountService = {
   findAccountsForAdmin(rawQuery: string, nameVariants: string[], limit: number): {
     results: AdminLegacyAccountView[]; hasMore: boolean;
   } {
-    const query = rawQuery.trim();
+    const query = typedQuery(rawQuery);
     const lowered = query.toLowerCase();
     const seen = new Map<string, AdminLegacyAccountRow>();
-    for (const variant of nameVariants.length > 0 ? nameVariants : [lowered]) {
-      const escaped = variant.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+    for (const [i, variant] of (nameVariants.length > 0 ? nameVariants : [lowered]).entries()) {
       const rows = legacyMembers.searchAllForAdmin.all(
-        query, lowered, escaped, escaped, lowered, lowered, lowered, limit + 1,
+        variant, variant, query, lowered, lowered, lowered, lowered, limit + 1,
       ) as AdminLegacyAccountRow[];
-      for (const row of rows) if (!seen.has(row.legacy_member_id)) seen.set(row.legacy_member_id, row);
+      for (const row of rows) {
+        // A nickname form is not what was typed, so it ranks with the converted spellings.
+        if (!seen.has(row.legacy_member_id)) {
+          seen.set(row.legacy_member_id, i === 0 ? row : { ...row, match_rank: NAME_MATCH_CONVERTED });
+        }
+      }
     }
     const rows = [...seen.values()].sort((a, b) =>
-      accountName(a).localeCompare(accountName(b), undefined, { sensitivity: 'base' })
+      convertedLast(a.match_rank, b.match_rank)
+      || accountName(a).localeCompare(accountName(b), undefined, { sensitivity: 'base' })
       || a.legacy_member_id.localeCompare(b.legacy_member_id));
     return { results: rows.slice(0, limit).map(shapeAdminAccount), hasMore: rows.length > limit };
   },

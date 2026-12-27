@@ -17,6 +17,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { flashCookieOf } from '../fixtures/flashCookie';
+import { Browser, theForm, type Form } from '../fixtures/formBrowser';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember, insertFreestyleRecord, insertHistoricalPerson, createTestSessionJwt } from '../fixtures/factories';
@@ -296,7 +297,7 @@ describe('POST /admin/freestyle/records/:id/edit — successful save', () => {
 
   it('shows the saved banner on the follow-up GET, and only with the save cookie', async () => {
     const save = await post('/admin/freestyle/records/rec_save_ok/edit', admin(),
-      validBody({ trickName: 'Save Trick Edited', confidence: 'verified' }));
+      validBody({ trickName: 'Save Trick Edited', confidence: 'verified', valueNumeric: '43' }));
     const res = await get(save.headers.location as string, `${admin()}; ${flashCookieOf(save)}`);
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/class="form-success-banner" role="status">Saved\./);
@@ -682,5 +683,188 @@ describe('freestyle records — the holder is chosen from a search, never typed'
     expect(res.status).toBe(200);
     expect(res.text).toContain(chooses(PERSON_ID));
     expect(count()).toBe(before);
+  });
+});
+
+describe('freestyle records — a save that changes nothing', () => {
+  const editPath = (id: string) => `/admin/freestyle/records/${id}/edit`;
+  const saveFile = (id: string) => path.join(process.env.CURATOR_SAVES_DIR!, 'records', `${id}.json`);
+
+  // Defect caught: pressing Save on an untouched form re-dates the record, adds an
+  // audit entry for an edit nobody made and tells the curator something was saved.
+  // The second record holds every field in a form the editor tidies on the way in,
+  // so its untouched save must not read as an edit either.
+  it('writes no row, audit entry or save file and shows no saved message, and a real change still does', async () => {
+    const stamp = '2020-01-01T00:00:00.000Z';
+    insertFreestyleRecord(db, {
+      id: 'rec_same_plain', person_id: PERSON_ID, display_name: null, trick_name: 'Same Plain Trick',
+      sort_name: 'same plain', adds_count: 4, value_numeric: 12.5, achieved_date: '2020-06-01',
+      date_precision: 'month', video_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      video_timecode: '1:43', notes: 'First line.\n\nSecond line.', curator_review_note: 'Under review.',
+      superseded_by: 'rec_linked',
+    });
+    insertFreestyleRecord(db, {
+      id: 'rec_same_old', display_name: 'Old   Shape  Holder', trick_name: 'Same Old Trick',
+      achieved_date: ' 2020-06-01 ', video_url: ' https://vimeo.com/123456 ',
+      notes: 'Line   one.\r\n\r\n\r\n\r\nLine two.  ',
+    });
+    db.prepare("UPDATE freestyle_records SET updated_at = ? WHERE id IN ('rec_same_plain', 'rec_same_old')").run(stamp);
+
+    const browser = new Browser(await createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+    for (const id of ['rec_same_plain', 'rec_same_old']) {
+      const before = storedRecord(id);
+      const landed = await browser.submit(theForm(await browser.visit(editPath(id)), editPath(id)));
+      expect(landed.first.status, id).toBe(303);
+      expect(landed.path, id).toBe(editPath(id));
+      expect(landed.status, id).toBe(200);
+      expect(landed.html, id).not.toContain('form-success-banner');
+      expect(storedRecord(id), id).toEqual(before);
+      expect(auditRows(id), id).toHaveLength(0);
+      expect(fs.existsSync(saveFile(id)), id).toBe(false);
+
+      const changed = await browser.submit(theForm(landed, editPath(id)), { trickName: 'Same Changed Trick' });
+      expect(changed.html, id).toContain('form-success-banner');
+      expect(storedRecord(id).trick_name, id).toBe('Same Changed Trick');
+      expect(storedRecord(id).updated_at, id).not.toBe(stamp);
+      expect(auditRows(id).map((a) => (JSON.parse(a.metadata_json) as { changedFields: string[] }).changedFields), id)
+        .toEqual([['trick_name']]);
+      expect(fs.existsSync(saveFile(id)), id).toBe(true);
+    }
+  });
+
+  // Defect caught: an edit to one field reads as no change, so the curator is sent
+  // back to the form and what they typed is gone.
+  it('saves an edit to any one field, and audits that field alone', async () => {
+    insertFreestyleRecord(db, {
+      id: 'rec_each_field', display_name: 'Each Field Holder', trick_name: 'Each Field Trick', value_numeric: 10,
+      achieved_date: '2020-06-01', date_precision: 'day', confidence: 'verified',
+    });
+    const id = 'rec_each_field';
+    const browser = new Browser(await createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+    const edits: [field: string, column: string, typed: string, stored: string | number][] = [
+      ['displayName', 'display_name', 'Another Holder', 'Another Holder'],
+      ['personId', 'person_id', PERSON_ID, PERSON_ID],
+      ['trickName', 'trick_name', 'Another Trick', 'Another Trick'],
+      ['sortName', 'sort_name', 'another sort', 'another sort'],
+      ['addsCount', 'adds_count', '7', 7],
+      ['valueNumeric', 'value_numeric', '11', 11],
+      ['valueText', 'value_text', 'eleven or so', 'eleven or so'],
+      ['datePrecision', 'date_precision', 'month', 'month'],
+      ['achievedDate', 'achieved_date', '2021-07-01', '2021-07-01'],
+      ['source', 'source', 'another source', 'another source'],
+      ['confidence', 'confidence', 'disputed', 'disputed'],
+      ['videoUrl', 'video_url', 'https://vimeo.com/123456', 'https://vimeo.com/123456'],
+      ['videoTimecode', 'video_timecode', '2:34', '2:34'],
+      ['notes', 'notes', 'Another note.', 'Another note.'],
+      ['curatorReviewNote', 'curator_review_note', 'Another review note.', 'Another review note.'],
+      ['supersededBy', 'superseded_by', 'rec_guard', 'rec_guard'],
+    ];
+    for (const [i, [field, column, typed, stored]] of edits.entries()) {
+      const saved = await browser.submit(theForm(await browser.visit(editPath(id)), editPath(id)), { [field]: typed });
+      expect(saved.first.status, field).toBe(303);
+      expect(storedRecord(id)[column], field).toBe(stored);
+      const audited = auditRows(id).map((a) => (JSON.parse(a.metadata_json) as { changedFields: string[] }).changedFields);
+      expect(audited, field).toHaveLength(i + 1);
+      expect(audited.flat().sort(), field).toEqual(edits.slice(0, i + 1).map((e) => e[1]).sort());
+    }
+  });
+});
+
+describe('freestyle records — two records cannot each have beaten the other', () => {
+  // Defect caught: a curator who linked a pair the wrong way round adds the right
+  // link before clearing the wrong one, and both records leave every public list.
+  it('refuses the second link of a pair, keeps what was typed, and takes the corrected form', async () => {
+    insertFreestyleRecord(db, { id: 'rec_pair_new', display_name: 'Pair New Holder', trick_name: 'Pair Trick', value_numeric: 60 });
+    insertFreestyleRecord(db, { id: 'rec_pair_old', display_name: 'Pair Old Holder', trick_name: 'Pair Trick', value_numeric: 50, superseded_by: 'rec_pair_new' });
+    const before = storedRecord('rec_pair_new');
+    const editPath = '/admin/freestyle/records/rec_pair_new/edit';
+    const browser = new Browser(await createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+
+    const refused = await browser.submit(theForm(await browser.visit(editPath), editPath),
+      { supersededBy: 'rec_pair_old', trickName: 'Pair Trick Typed' });
+    expect(refused.status).toBe(422);
+    expect(refused.html).toMatch(
+      /id="record-supersededBy"[^>]*value="rec_pair_old"[^>]*>\s*<p class="form-field-error" role="alert">That record is already superseded by this one\.<\/p>/);
+    expect(refused.html).toContain('value="Pair Trick Typed"');
+    expect(storedRecord('rec_pair_new')).toEqual(before);
+    expect(auditRows('rec_pair_new')).toHaveLength(0);
+
+    const corrected = await browser.submit(theForm(refused, editPath), { supersededBy: 'rec_guard' });
+    expect(corrected.first.status).toBe(303);
+    expect(storedRecord('rec_pair_new')).toMatchObject({ superseded_by: 'rec_guard', trick_name: 'Pair Trick Typed' });
+  });
+
+  // Defect caught: three records each beaten by the next, the last by the first, all
+  // leave every public list; or the check never ends on a loop already stored.
+  it('refuses a link that closes a longer loop, and still answers when a loop is already stored', async () => {
+    insertFreestyleRecord(db, { id: 'rec_loop_top', display_name: 'Loop Top', trick_name: 'Loop Trick' });
+    insertFreestyleRecord(db, { id: 'rec_loop_mid', display_name: 'Loop Mid', trick_name: 'Loop Trick', superseded_by: 'rec_loop_top' });
+    insertFreestyleRecord(db, { id: 'rec_loop_low', display_name: 'Loop Low', trick_name: 'Loop Trick', superseded_by: 'rec_loop_mid' });
+    const editPath = '/admin/freestyle/records/rec_loop_top/edit';
+    const browser = new Browser(await createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+    const link = async (to: string) =>
+      browser.submit(theForm(await browser.visit(editPath), editPath), { supersededBy: to });
+
+    const refused = await link('rec_loop_low');
+    expect(refused.status).toBe(422);
+    expect(refused.html).toContain('That record is already superseded by this one.');
+    expect(storedRecord('rec_loop_top').superseded_by).toBeNull();
+
+    insertFreestyleRecord(db, { id: 'rec_ring_a', display_name: 'Ring A', trick_name: 'Ring Trick' });
+    insertFreestyleRecord(db, { id: 'rec_ring_b', display_name: 'Ring B', trick_name: 'Ring Trick', superseded_by: 'rec_ring_a' });
+    db.prepare(`UPDATE freestyle_records SET superseded_by = 'rec_ring_b' WHERE id = 'rec_ring_a'`).run();
+    expect((await link('rec_ring_a')).first.status).toBe(303);
+  });
+});
+
+describe('freestyle records — every named record type stays choosable', () => {
+  // Defect caught: retyping the only record of a type removes that type from the
+  // form, so the curator who picked the wrong type cannot put it back.
+  it('offers a type no record holds any more, beside a stored type with no plain name', async () => {
+    insertFreestyleRecord(db, { id: 'rec_only_juggle', record_type: 'trick_consecutive_juggle', trick_name: 'Juggle Trick' });
+    insertFreestyleRecord(db, { id: 'rec_unnamed_type', record_type: 'zz_unnamed_type', trick_name: 'Unnamed Type Trick' });
+    const editPath = '/admin/freestyle/records/rec_only_juggle/edit';
+    const browser = new Browser(await createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+
+    const away = await browser.submit(theForm(await browser.visit(editPath), editPath), { recordType: 'trick_consecutive' });
+    expect(away.first.status).toBe(303);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM freestyle_records WHERE record_type = 'trick_consecutive_juggle'").get())
+      .toEqual({ n: 0 });
+
+    const everyType = ['trick_consecutive', 'trick_consecutive_dex', 'trick_consecutive_juggle', 'zz_unnamed_type'];
+    const offered = (form: Form) => form.fields.find((f) => f.name === 'recordType')!.offered;
+    expect([...offered(theForm(away, editPath))].sort()).toEqual(everyType);
+    const blank = theForm(await browser.visit('/admin/freestyle/records/new'), '/admin/freestyle/records');
+    expect([...offered(blank)].sort()).toEqual(everyType);
+
+    const back = await browser.submit(theForm(away, editPath), { recordType: 'trick_consecutive_juggle' });
+    expect(back.first.status).toBe(303);
+    expect(recordRow('rec_only_juggle').record_type).toBe('trick_consecutive_juggle');
+  });
+});
+
+describe('GET /admin/freestyle/records — the status of each record', () => {
+  // Defect caught: a record withdrawn as disputed, or held as provisional, is off
+  // every public page while the list tells the curator it is current.
+  it('names a doubtful record by its confidence, and a beaten one as superseded whatever its confidence', async () => {
+    const seeded: [string, string, string | null, string][] = [
+      ['Verified', 'verified', null, 'Current'],
+      ['Probable', 'probable', null, 'Current'],
+      ['Provisional', 'provisional', null, 'Provisional'],
+      ['Disputed', 'disputed', null, 'Disputed'],
+      ['Beaten Probable', 'probable', 'rec_guard', 'Superseded'],
+      ['Beaten Provisional', 'provisional', 'rec_guard', 'Superseded'],
+      ['Beaten Disputed', 'disputed', 'rec_guard', 'Superseded'],
+    ];
+    for (const [name, confidence, supersededBy] of seeded) {
+      insertFreestyleRecord(db, {
+        display_name: `Status ${name} Holder`, trick_name: 'Status Trick', value_numeric: 3, confidence, superseded_by: supersededBy,
+      });
+    }
+    const res = await get('/admin/freestyle/records?q=Status+Trick', admin());
+    expect(res.status).toBe(200);
+    const shown = Object.fromEntries([...res.text.matchAll(
+      /<td>Status ([^<]*) Holder<\/td>\s*<td>[^<]*<\/td>\s*<td>[^<]*<\/td>\s*<td>([^<]*)<\/td>/g)].map((m) => [m[1], m[2]]));
+    expect(shown).toEqual(Object.fromEntries(seeded.map(([name, , , status]) => [name, status])));
   });
 });

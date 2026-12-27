@@ -8,10 +8,9 @@
 // They remain fully visible with provenance on the admin curator workbench
 // (/admin/freestyle/emerging-vocabulary), which is where the reconciliation runs.
 //
-// A name leaves this set one of two ways: it resolves to a canonical (an alias is
-// registered, and the request-time DB filter drops it on its own), or the
-// reconciliation confirms it is a genuinely-unresolved trick and a maintainer clears
-// it from the hold. Matched case-insensitively on the observational row name.
+// A name leaves this set when a maintainer clears it, either because it is settled
+// as another name for one trick, and then the Name Archive lists it with that trick,
+// or because the reconciliation confirms it is a genuinely-unresolved trick. Matched case-insensitively on the observational row name.
 export const EV_REVIEW_HELD_NAMES: ReadonlySet<string> = new Set([
   'bs fusion',
   'bs pigbeater',
@@ -81,4 +80,13 @@ export const EV_REVIEW_HELD_NAMES: ReadonlySet<string> = new Set([
   'your mom',
   'your sister',
   'zulu le loup',
+  // Shown on one trick's page as another name for it, while another record ties the
+  // same name to a different trick or lists it under an open question. A curator
+  // says which holds.
+  'fracture',
+  'frantic legover',
+  'little apple',
+  'swifter',
+  'void',
+  'whirlygig',
 ]);

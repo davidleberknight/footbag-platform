@@ -174,9 +174,8 @@ function resolveMemberIds(raw: string | null | undefined): string[] | null {
   const input = (raw ?? '').trim();
   if (input === '') return null;
   const normalized = slugInProfileAddress(input) ?? input.toLowerCase();
-  const escaped = normalized.replace(/[\\%_]/g, (ch) => `\\${ch}`);
   const found = (account.findMemberIdsForAdminSearch.all(
-    input, normalized, normalized, escaped, MEMBER_RESOLVE_LIMIT,
+    normalized, input, normalized, normalized, MEMBER_RESOLVE_LIMIT,
   ) as Array<{ id: string }>).map((r) => r.id);
   return [...new Set([input, ...found])];
 }

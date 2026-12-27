@@ -445,9 +445,9 @@ else
 fi
 
 # --- Check 14: every maintainer-gated command is also an ask rule ---
-# guard-maintainer-gate.sh denies a gated command once so Claude says why, then leaves
-# the reissue to the permissions.ask entry it copies. A gated entry missing from the ask
-# list would let the reissue run unprompted, so the ask list must stay the floor. A tree
+# guard-maintainer-gate.sh denies a gated command once so Claude says why, then asks on
+# the reissue with that reason in the prompt. The permissions.ask entry it copies still
+# prompts when the guard does not run, so the ask list must stay the floor. A tree
 # without the hook skips this with a note; the wired-hooks check catches a hook that
 # settings.json wires but the tree lacks.
 GATE_HOOK=".claude/hooks/guard-maintainer-gate.sh"
@@ -470,8 +470,8 @@ else
 fi
 
 # --- Check 14b: every Bash ask rule is gated ---
-# An ask rule's prompt shows only the command and the rule, never a reason. The gate makes
-# Claude explain each gated command in its message before the prompt, so a Bash ask entry
+# An ask rule carries no reason of its own. The gate makes Claude explain each gated
+# command in its message and puts its reason in the prompt, so a Bash ask entry
 # missing from the gate's list would prompt the human with no explanation at all.
 if [ -f "$GATE_HOOK" ]; then
   ungated=$(printf '%s\n' "$ask_rules" | grep -E '^Bash\(' | grep -vxF -f <(printf '%s\n' "$gate_rules") || true)
@@ -480,7 +480,7 @@ if [ -f "$GATE_HOOK" ]; then
     ( IFS=$'\n'; printf '  %s\n' $ungated >&2 )
     fail=1
   else
-    echo "[harness] every Bash ask rule is gated, so Claude explains it before the prompt"
+    echo "[harness] every Bash ask rule is gated, so its prompt carries Claude's reason"
   fi
 fi
 

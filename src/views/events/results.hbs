@@ -89,12 +89,28 @@
               {{/each}}
             </fieldset>
           {{/if}}
-          {{#if content.preview.unmatched.length}}
+          {{#if content.preview.correctRegistrationsHref}}
             <p><a href="{{siteHref content.preview.correctRegistrationsHref}}" class="action-link">Correct the Registrations</a></p>
+          {{/if}}
+          {{#if content.preview.unmatched.length}}
             <fieldset class="form-fieldset">
               <legend>Names With No Registration</legend>
               <p>{{content.preview.unmatchedIntro}}</p>
               {{#each content.preview.unmatched}}
+                <div class="form-field">
+                  <label>
+                    <input type="checkbox" name="{{this.field}}" value="{{this.value}}"{{#if this.checked}} checked{{/if}} />
+                    {{this.label}}
+                  </label>
+                </div>
+              {{/each}}
+            </fieldset>
+          {{/if}}
+          {{#if content.preview.unpaired.length}}
+            <fieldset class="form-fieldset">
+              <legend>Pairs Not Matched in Registration</legend>
+              <p>{{content.preview.unpairedIntro}}</p>
+              {{#each content.preview.unpaired}}
                 <div class="form-field">
                   <label>
                     <input type="checkbox" name="{{this.field}}" value="{{this.value}}"{{#if this.checked}} checked{{/if}} />

@@ -308,6 +308,23 @@ beforeAll(async () => {
     description: 'no notation populated', notation: null, sort_order: 65,
   });
 
+  // A made-up trick with one alias shown to readers and one held back, each
+  // nothing like its own name, so no spelling-variant filter can hide either.
+  insertFreestyleTrick(db, {
+    slug: 'zz_two_names', canonical_name: 'zz two names', adds: '4',
+    base_trick: 'whirl', trick_family: 'whirl', category: 'compound', sort_order: 210,
+  });
+  insertFreestyleTrickAlias(db, 'quagmire_loop', 'zz_two_names', 'Quagmire Loop', { alias_type: 'common', alias_display: 1 });
+  insertFreestyleTrickAlias(db, 'zanzibar_loop', 'zz_two_names', 'Zanzibar Loop', { alias_type: 'historical', alias_display: 0 });
+  // A made-up trick whose notation names a modifier the registry here holds at an
+  // impossible figure. The modifier is a real one only because the tooltip prints a
+  // figure for the words it has a label for; the figure says nothing about it.
+  insertFreestyleTrickModifier(db, { slug: 'symposium', modifier_name: 'symposium', modifier_type: 'body', add_bonus: 77, add_bonus_rotational: 77 });
+  insertFreestyleTrick(db, {
+    slug: 'zz_odd_figure', canonical_name: 'zz odd figure', adds: '4',
+    base_trick: 'whirl', trick_family: 'whirl', category: 'compound', notation: 'SYMPOSIUM WHIRL', sort_order: 211,
+  });
+
   // A trick whose tutorial-tier coverage comes from the curator-tagged
   // channel (media_items + media_tags + tags). It must surface as
   // 'tutorial' on the dictionary index media chip.
@@ -383,6 +400,17 @@ describe('GET /freestyle/tricks', () => {
     expect(atwCard).toMatch(/<code[^>]*>[\s\S]*?TOE[\s\S]*?\[DEX\]/);
     // Leg-over orthographic noise still filtered out everywhere.
     expect(res.text).not.toContain('leg over');
+  });
+
+  // Defect caught: an alias a curator holds back is printed beside the trick's
+  // name in the dictionary.
+  it('prints the alias shown to readers beside the name and never the one held back', async () => {
+    const res = await page('/freestyle/tricks/4');
+    expect(res.status).toBe(200);
+    const at = res.text.indexOf('data-trick-slug="zz_two_names"');
+    expect(at).toBeGreaterThan(0);
+    expect(res.text.slice(at, res.text.indexOf('</article>', at))).toContain('Quagmire Loop');
+    expect(res.text).not.toContain('Zanzibar Loop');
   });
 });
 
@@ -870,6 +898,14 @@ describe('GET /freestyle/tricks/:slug — notation display', () => {
     const idxWhirl   = res.text.indexOf('>WHIRL<');
     expect(idxParadox).toBeGreaterThan(-1);
     expect(idxWhirl).toBeGreaterThan(idxParadox);
+  });
+
+  // Defect caught: the tooltip prints a figure typed into the code, so a figure
+  // an administrator changes in the registry never reaches the reader.
+  it('takes the figure in a modifier\'s tooltip from the registry', async () => {
+    const res = await page('/freestyle/tricks/zz_odd_figure');
+    expect(res.status).toBe(200);
+    expect(res.text).toMatch(/data-role="modifier" title="[^"]*\(\+77 ADD\)">SYMPOSIUM<\/span>/);
   });
 
   it('classifies BLURRY MIRAGE as set + core_family (BLURRY rendered as set, not modifier)', async () => {

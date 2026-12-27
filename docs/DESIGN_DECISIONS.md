@@ -1251,7 +1251,7 @@ A trick takes the bare token: its slug, its hashtag body (the text after `#`), a
 
 A person is credited by a player hashtag, `#player_{person_slug}`, whose slug is a member's own slug or a historical-person record's folded name; it is freely creatable, never creates an identity, and one matching neither is an ordinary hashtag; the uploader hashtag `#by_{member_slug}` is system-applied and names who uploaded. Records have no separate hashtag namespace; record-attributed media is reachable through its parent trick's gallery. No foreign key exists from `media_items` to domain tables; domain coupling is tag-based. An event's or club's cover photo is the one pointer the other way, `cover_media_id` on `events` and `clubs`, honoured only while that photo still carries the entity's hashtag, so the hashtag still decides what belongs to an event or club. `tags.standard_type` remains scoped to events and clubs.
 
-Every other slug and hashtag body the site or the historical pipeline makes from text comes from one folding rule, held as one committed copy of the Unicode CLDR Latin-ASCII transliteration table that the server, the browser scripts and the pipeline all read: transliterate, lowercase, drop apostrophes, and turn any other run of characters into one underscore. Text holding a letter or digit with no a to z form is refused rather than shortened. Every server-side check on a typed hashtag or slug goes through one module, and a person is shown a folded value before it becomes permanent. Trick slugs are curated by the freestyle dictionary and keep their own form; mailing-list names are email-style and outside the rule.
+Every other slug and hashtag body the site or the historical pipeline makes from text comes from one folding rule, held as one committed copy of the Unicode CLDR Latin-ASCII transliteration table that the server, the browser scripts and the pipeline all read: transliterate, lowercase, drop apostrophes, and turn any other run of characters into one underscore. Text holding a letter or digit with no a to z form is refused rather than shortened. Every server-side check on a typed hashtag or slug goes through one module, and a person is shown a folded value before it becomes permanent. Every name search compares by the same table, through one function; it also accepts the German and Nordic two-letter spellings (Mueller for Müller) and leaves other scripts as typed. Trick slugs are curated by the freestyle dictionary and keep their own form; mailing-list names are email-style and outside the rule.
 
 Alias hashtags for tricks canonicalize to the parent trick's slug at write time on every curator path (admin UI, seeder, migration script); `tags` and `media_tags` therefore carry canonical slugs only, and `freestyle_trick_aliases` is the single source of truth for the alias-to-canonical mapping.
 
@@ -2920,7 +2920,7 @@ Requirements:
 
 - A row whose controls can outgrow a phone's width wraps them as whole buttons rather than squeezing their labels.
 
-- A destructive control in a row takes the same compact outlined button; its confirm step, not its colour, is what guards it.
+- A destructive control in a row takes the same compact outlined button; its label, and its confirm step where it has one, guard it, not its colour.
 
 - The site frame's own controls and a media player's controls are styled by their component and sit outside the tiers.
 
@@ -2928,7 +2928,7 @@ Trade-offs:
 
 - A row of compact buttons carries more visual weight than a row of text controls.
 
-- A destructive control is not marked by colour; the reader relies on its label and its confirm step.
+- A destructive control is not marked by colour; the reader relies on its label, and on its confirm step where it has one.
 
 Impact:
 
@@ -5273,7 +5273,7 @@ Trade-offs:
 
 - Complex queries (multi-attribute searches) may approach or exceed 1-second target.
 
-- No text search capability beyond simple substring matching for member names.
+- No text search capability beyond substring matching on names, which ignores accents.
 
 Impact:
 

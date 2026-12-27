@@ -2340,17 +2340,13 @@ function inclusiveToBound(to: string | undefined): string | undefined {
 // can produce; beyond it the administrator narrows the search.
 function resolveMemberIdsForPaymentSearch(input: string): string[] {
   const normalized = slugInProfileAddress(input) ?? input.toLowerCase();
-  const escaped = normalized
-    .replace(/\\/g, '\\\\')
-    .replace(/%/g, '\\%')
-    .replace(/_/g, '\\_');
   // A slug is stored lowercase, so a typed one is compared lowercased, as the
   // member lookup compares it.
   const rows = account.findMemberIdsForAdminSearch.all(
+    normalized,
     input,
     normalized,
     normalized,
-    escaped,
     MEMBER_SEARCH_RESOLVE_LIMIT,
   ) as Array<{ id: string }>;
   return rows.map((r) => r.id);

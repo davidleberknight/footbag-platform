@@ -166,6 +166,19 @@ beforeAll(async () => {
     score: 75000, note: 'Intentionally ended on that number',
   });
 
+  // One subsection whose rows an administrator gave positions either side of
+  // another subsection's row.
+  for (const [sort_order, subsection, score, note] of [
+    [651, 'Split Table', 11111, 'Intentionally ended on that number'],
+    [652, 'Table Between', 22222, null],
+    [653, 'Split Table', 12345, 'Intentionally ended on that number'],
+  ] as const) {
+    insertConsecutiveKicksRecord(db, {
+      sort_order, section: 'World Record Progression', subsection, discipline: 'Open Singles',
+      year: '1990', player_1: 'Constance Constable', player_2: null, score, note,
+    });
+  }
+
   // A milestone row with no count: the real data's one such row exists only to
   // carry its note.
   insertConsecutiveKicksRecord(db, {
@@ -213,6 +226,23 @@ describe('GET /consecutives', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Ted Martin');
     expect(res.text).toContain('63,326');
+  });
+
+  // Defect caught: a subsection whose rows are not next to each other in the
+  // stored order is drawn as two tables under one repeated heading, each with
+  // part of its records and part of its sentence below.
+  it('draws one table for each subsection, wherever its rows fall in the order', async () => {
+    const res = await page('/consecutives');
+    const headings = [...res.text.matchAll(/<h3 class="content-subheading">([^<]+)<\/h3>/g)].map((m) => m[1]!);
+    expect(headings.filter((h) => h === 'Split Table')).toHaveLength(1);
+    const at = res.text.indexOf('<h3 class="content-subheading">Split Table</h3>');
+    const block = res.text.slice(at, res.text.indexOf('<h3 class="content-subheading">', at + 1));
+    expect(block.indexOf('11,111')).toBeGreaterThan(-1);
+    expect(block.indexOf('12,345')).toBeGreaterThan(block.indexOf('11,111'));
+    expect(block).not.toContain('22,222');
+    expect(block).toContain('The runs of 11,111 and 12,345 were stopped on purpose.');
+    // A subsection keeps the place of its first row.
+    expect(headings.indexOf('Table Between')).toBe(headings.indexOf('Split Table') + 1);
   });
 
   // Defect caught: a newcomer meets a wall of tables before being told what

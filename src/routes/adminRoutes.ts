@@ -183,7 +183,9 @@ adminRouter.get('/mailing-lists/new',                 adminMailingListController
 adminRouter.post('/mailing-lists/new',                adminMailingListController.create);
 adminRouter.get('/mailing-lists/:slug',               adminMailingListController.detail);
 adminRouter.get('/mailing-lists/:slug/compose',       adminBroadcastController.composeForm);
-adminRouter.post('/mailing-lists/:slug/compose',      adminBroadcastController.send);
+adminRouter.post('/mailing-lists/:slug/compose',      adminBroadcastController.check);
+adminRouter.post('/mailing-lists/:slug/compose/edit', adminBroadcastController.edit);
+adminRouter.post('/mailing-lists/:slug/compose/send', adminBroadcastController.send);
 adminRouter.get('/mailing-lists/:slug/edit',          adminMailingListController.editForm);
 adminRouter.post('/mailing-lists/:slug/edit',         adminMailingListController.update);
 adminRouter.post('/mailing-lists/:slug/archive',      adminMailingListController.archive);

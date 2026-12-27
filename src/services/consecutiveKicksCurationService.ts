@@ -15,14 +15,16 @@
  *     read-only).
  *
  * Write discipline: updateRow validates the submitted fields (section, subsection,
- * and record type required; score and rank each empty or a whole number; the display
+ * and record type required; the section one of the four the public page reads; score
+ * and rank each empty or a whole number; a score or a note present; the display
  * position a unique positive whole number, checked against the other rows before
  * the write with the column's UNIQUE constraint as the backstop). Every free-text
  * field is cleaned with the shared write-time text sanitizer before those checks
  * run (single-line for names, labels and dates, multi-line for the note), and the
  * changed-field list and the own-repeat check compare cleaned values. The update and
- * its one audit entry commit together in a single transaction; the id is not
- * editable. Every write path first runs the pre-go-live persona guard, so a seeded
+ * its one audit entry commit together in a single transaction, and an unchanged
+ * submit writes neither; the id is not editable. Every write path first runs the
+ * pre-go-live persona guard, so a seeded
  * test persona cannot author record content in a developer checkout; in staging and
  * production the guard is a no-op and the admin remains the audit actor.
  *
@@ -32,13 +34,13 @@
  * whole row.
  */
 import { randomUUID } from 'node:crypto';
-import { consecutiveKicksRecords, transaction } from '../db/db';
+import { CONSECUTIVE_KICKS_SECTIONS, consecutiveKicksRecords, transaction } from '../db/db';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
 import { auditChangesBetween } from '../lib/auditChanges';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
-import { CURATION_SUCCESS } from './freestyleCurationService';
+import { CURATION_SUCCESS, type CurationSaveResult } from './freestyleCurationService';
 import { getCuratedAuthoringAdapter, type CuratedSaveReceipt } from '../adapters/curatedAuthoringAdapter';
 import { writeFileThenCommit } from './curatedSaveFlow';
 import { isSeededTestPersonaMemberId } from '../lib/personaGuards';
@@ -129,6 +131,7 @@ export interface ConsecutiveEditContent {
   formAction: string;
   deleteHref: string;
   fields: ConsecutiveEditFields;
+  sectionOptions: { value: string; label: string; selected: boolean }[];
   backHref: string;
   saved: boolean;
   fieldErrors: Record<string, string>;
@@ -194,6 +197,16 @@ function numOrEmpty(value: number | null): string {
 
 function joinPlayers(p1: string | null, p2: string | null): string {
   return [p1, p2].filter(Boolean).join(' & ');
+}
+
+const PUBLIC_SECTIONS: readonly string[] = Object.values(CONSECUTIVE_KICKS_SECTIONS);
+
+// The section choices. A value outside the list (blank on a new row, or a refused or
+// stored name the page does not read) leads them as the selected choice, so the form
+// never shows a section the row does not have.
+function sectionOptions(section: string): ConsecutiveEditContent['sectionOptions'] {
+  const values = PUBLIC_SECTIONS.includes(section) ? PUBLIC_SECTIONS : [section, ...PUBLIC_SECTIONS];
+  return values.map((v) => ({ value: v, label: v === '' ? 'Choose a section' : v, selected: v === section }));
 }
 
 export const consecutiveKicksCurationService = {
@@ -283,6 +296,7 @@ export const consecutiveKicksCurationService = {
         formAction: `/admin/freestyle/consecutive-records/${row.id}/edit`,
         deleteHref: `/admin/freestyle/consecutive-records/${row.id}/delete`,
         fields,
+        sectionOptions: sectionOptions(fields.section),
         backHref:  '/admin/freestyle/consecutive-records',
         saved:     opts.saved === true,
         fieldErrors,
@@ -325,6 +339,7 @@ export const consecutiveKicksCurationService = {
         formAction: '/admin/freestyle/consecutive-records',
         deleteHref: '',
         fields,
+        sectionOptions: sectionOptions(fields.section),
         backHref:  '/admin/freestyle/consecutive-records',
         saved:     false,
         fieldErrors,
@@ -335,9 +350,10 @@ export const consecutiveKicksCurationService = {
   },
 
   // Update one row's editable fields, then append one audit entry, in a single
-  // transaction. Throws NotFoundError for an unknown id and ValidationError (with
-  // per-field messages) on bad input.
-  updateRow(id: string, input: ConsecutiveScalarInput, actorMemberId: string): void {
+  // transaction. An unchanged submit writes nothing and says so. Throws
+  // NotFoundError for an unknown id and ValidationError (with per-field messages)
+  // on bad input.
+  updateRow(id: string, input: ConsecutiveScalarInput, actorMemberId: string): CurationSaveResult {
     assertActorMayCurateFreestyle(actorMemberId);
     const current = consecutiveKicksRecords.getForCurationById.get(id) as ConsecutiveCurationDbRow | undefined;
     if (!current) throw new NotFoundError(`No consecutive-kicks record "${id}"`);
@@ -362,7 +378,9 @@ export const consecutiveKicksCurationService = {
     mark(v.eventName !== comparableStored(current.event_name, 'single_line'), 'event_name');
     mark(v.location !== comparableStored(current.location, 'single_line'), 'location');
 
-    writeFileThenCommit(changedFields.length > 0 ? saveRowFile(id, v) : null, () => transaction(() => {
+    if (changedFields.length === 0) return { status: 'unchanged' };
+
+    writeFileThenCommit(saveRowFile(id, v), () => transaction(() => {
       consecutiveKicksRecords.updateForCuration.run(
         v.sortOrder, v.section, v.subsection, v.discipline, v.year, v.rank,
         v.player1, v.player2, v.score, v.note, v.eventDate, v.eventName, v.location, id,
@@ -379,6 +397,7 @@ export const consecutiveKicksCurationService = {
         },
       });
     }));
+    return { status: 'saved' };
   },
 
   // Add one new row. Validates the same fields as an edit, generates the id,
@@ -554,6 +573,9 @@ function validateConsecutiveInput(input: ConsecutiveScalarInput, selfId: string)
   const location   = text(input.location, 'single_line', 'location');
 
   if (!section && !fieldErrors.section) fieldErrors.section = 'Section is required.';
+  if (section && !PUBLIC_SECTIONS.includes(section)) {
+    fieldErrors.section = 'Choose one of the sections the public page shows.';
+  }
   if (!subsection && !fieldErrors.subsection) fieldErrors.subsection = 'Subsection is required.';
   if (!discipline && !fieldErrors.discipline) fieldErrors.discipline = 'Record type is required.';
 
@@ -571,6 +593,9 @@ function validateConsecutiveInput(input: ConsecutiveScalarInput, selfId: string)
 
   const rank = wholeOrNull(input.rank, 'rank', 'Rank', fieldErrors);
   const score = wholeOrNull(input.score, 'score', 'Score', fieldErrors);
+  if (score === null && note === null && !fieldErrors.score && !fieldErrors.note) {
+    fieldErrors.score = 'Enter a score or a note.';
+  }
 
   if (Object.keys(fieldErrors).length > 0) {
     throw new ValidationError('Some fields need attention.', { fieldErrors });

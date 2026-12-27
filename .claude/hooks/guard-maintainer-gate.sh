@@ -10,15 +10,18 @@ SESSION="$(printf '%s' "$INPUT" | jq -r '.session_id // "nosession"' | tr -cd 'A
 
 [ -n "$COMMAND" ] || exit 0
 
+. "$(dirname "${BASH_SOURCE[0]}")/lib/ask-human.sh" || exit 2
+
 # Every Bash entry in permissions.ask stops its command at a prompt, and an ask rule
-# carries no explanation: the prompt shows only the command and the rule. A prompt that
-# arrives unannounced, or that offers to save a rule for some trailing plumbing, tells the
-# human nothing. Deny each distinct gated command once per session, and every time it is
-# combined with other commands, so Claude says in its message what it runs, what it
-# changes and why, and runs it on its own; the reissue falls through to the ask rule,
-# which prompts as before. Modelled on guard-leading-cd.sh and guard-shell-loop.sh. Each
-# entry below is copied verbatim from permissions.ask, which stays the floor; the harness
-# self-check fails if one is missing there, or if a Bash ask entry is missing here.
+# carries no explanation of its own. A prompt that arrives unannounced, or that offers
+# to save a rule for some trailing plumbing, tells the human nothing. Deny each distinct
+# gated command once per session, and every time it is combined with other commands, so
+# Claude says in its message what it runs, what it changes and why, and runs it on its
+# own; the reissue asks with Claude's reason in the prompt, and the ask rule still
+# prompts if this guard does not run. Modelled on guard-leading-cd.sh and
+# guard-shell-loop.sh. Each entry below is copied verbatim from permissions.ask, which
+# stays the floor; the harness self-check fails if one is missing there, or if a Bash
+# ask entry is missing here.
 GATED=(
   'Bash(gh issue create:*)'
   'Bash(aws:*)'
@@ -178,7 +181,7 @@ deny() {
   }'
 }
 
-WHY="it is on the ask list, so it will stop at a permission prompt that cannot explain itself"
+WHY="it is on the ask list, so it will stop at a permission prompt, which shows your Bash description as the reason"
 SAY="Say in your message the exact command, what it changes, and why now, write the Bash description as that why, then reissue it on its own; it will prompt."
 if [ "$hit" = 'Bash(aws:*)' ]; then
   SAY="For a read, use bash .claude/bin/aws-read.sh <service> <operation> [options] instead: it runs the reads on its list without a prompt, and can be piped. For any other call: $SAY"
@@ -195,3 +198,22 @@ if [ ! -e "$MARK" ]; then
   deny "PERMISSION GATE: ${hit} matches this command, and $WHY. $SAY"
   exit 0
 fi
+
+# What each family of gated commands does. Another guard may ask about the same command,
+# and either prompt may be the one shown, so this one says as much.
+case "$hit" in
+  *'gh issue create'*) what="This files a new issue on GitHub." ;;
+  *deploy_to_aws*) what="This runs the deploy script, which deploys the site to staging or production unless it is a dry run." ;;
+  'Bash(aws:'*|'Bash(terraform:'*) what="This can reach or change AWS." ;;
+  *smoke*|*test:deployed*) what="This runs checks against live staging or production services." ;;
+  *run_dev.sh*) what="This names a run_dev.sh mode that wipes and rebuilds the local database." ;;
+  *run_all_tests*|*test:quick*) what="This runs the full test gate, which can load this machine heavily. With --staging it also reaches the staging site and AWS." ;;
+  *'npm test'*|*'npm run test'*|*vitest*) what="This runs a large set of tests, which can load this machine heavily." ;;
+  *chmod*|*chown*|*chgrp*) what="This changes the permissions or owner of a whole folder." ;;
+  'Bash(mv:'*|*'cp -'*|*'ln -'*|*truncate*) what="This moves, overwrites or empties files." ;;
+  *systemctl*) what="This starts, stops or reconfigures a service on this host." ;;
+  *'docker compose'*) what="This starts, stops or rebuilds Docker Compose containers." ;;
+  *apt*|*dpkg*|*pip*|*npm*|*gem*|*cargo*|*'go install'*|*brew*) what="This installs, updates or removes software packages." ;;
+  *) what="This command is on your ask list." ;;
+esac
+ask_with_reason "APPROVE A COMMAND ON YOUR ASK LIST" "$what Approve only if you want it to run now."

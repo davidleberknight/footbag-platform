@@ -37,6 +37,8 @@ With no mode or any other mode the script prints its usage and exits 2.
 
 ## Correcting canonical data
 1. Edit the CSVs in `event_results/canonical_input/` by hand (`wc -l` before and after).
+   Leave `event_count` and `placement_count` in `persons.csv` alone: the load counts both from the
+   linked results and ignores the file.
 2. `./run_pipeline.sh csv_only`
 3. `git diff --stat event_results/canonical_input/` shows only the intended rows.
 4. Commit only if QC STATUS: PASS.

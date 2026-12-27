@@ -738,6 +738,8 @@ section { margin-top: var(--space-2xl); }
   gap: var(--space-sm);
   padding: var(--space-sm) 0;
   border-bottom: 1px solid var(--border);
+  /* A hashtag has no space to break at. */
+  overflow-wrap: anywhere;
 }
 .search-box-result a {
   font-weight: 400;
@@ -3323,10 +3325,10 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 }
 .admin-goto-group li { margin-bottom: var(--space-xs); font-size: 0.9rem; }
 
-/* ── Admin: archived broadcast body ──────────────────────────── */
-/* The message exactly as it went out. Plain text, so the line breaks the
-   sender typed are the ones a reader must see, and a long line wraps rather
-   than pushing the page sideways. */
+/* ── Text shown as it was typed ──────────────────────────────── */
+/* An email, or words a person typed into a form. Plain text, so the line
+   breaks the writer typed are the ones a reader must see, and a long line
+   wraps rather than pushing the page sideways. */
 .broadcast-body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -7159,11 +7161,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
   font-size: 0.9rem;
   color: var(--secondary);
   margin-left: var(--space-xs);
-}
-.set-detail-component-note {
-  font-size: 0.9rem;
-  margin: var(--space-sm) 0 0;
-  line-height: 1.4;
 }
 /* Sibling navigation within a set's subtype: a compact strip at the end of the
    page. Prev anchor flush-left, next anchor flush-right; either side may be

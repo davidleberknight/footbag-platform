@@ -813,8 +813,9 @@ export const adminFreestyleController = {
   },
 
   // Save one record's editable fields. Success redirects back with a saved
-  // indicator; a validation failure re-renders the form (422) with the submitted
-  // values and per-field errors; an unknown record id is a 404.
+  // indicator, and a submit that changed nothing redirects back without one; a
+  // validation failure re-renders the form (422) with the submitted values and
+  // per-field errors; an unknown record id is a 404.
   recordUpdate(req: Request, res: Response, next: NextFunction): void {
     const id = String(req.params.id);
     const parsed = parseFormBody(recordForm, req.body);
@@ -833,8 +834,10 @@ export const adminFreestyleController = {
         return;
       }
       refuseShape(parsed);
-      freestyleRecordCurationService.updateRecord(id, input, req.user!.userId);
-      redirectSaved(req, res, `/admin/freestyle/records/${id}/edit`);
+      const result = freestyleRecordCurationService.updateRecord(id, input, req.user!.userId);
+      const editPath = `/admin/freestyle/records/${id}/edit`;
+      if (result.status === 'saved') redirectSaved(req, res, editPath);
+      else res.redirect(303, editPath);
     } catch (err) {
       if (err instanceof ValidationError) {
         const vm = freestyleRecordCurationService.getRecordEditPage(id, {
@@ -922,9 +925,9 @@ export const adminFreestyleController = {
     }
   },
 
-  // Save one consecutive-kicks row. Success redirects back with a saved indicator;
-  // a validation failure re-renders the form (422) with the submitted values and
-  // per-field errors; an unknown id is a 404.
+  // Save one consecutive-kicks row. Success redirects back with a saved indicator,
+  // and a submit that changed nothing redirects back without one; a validation
+  // failure re-renders the form (422) with the submitted values and per-field errors; an unknown id is a 404.
   consecutiveUpdate(req: Request, res: Response, next: NextFunction): void {
     const id = String(req.params.id);
     const parsed = parseFormBody(consecutiveForm, req.body);
@@ -932,8 +935,10 @@ export const adminFreestyleController = {
 
     try {
       refuseShape(parsed);
-      consecutiveKicksCurationService.updateRow(id, input, req.user!.userId);
-      redirectSaved(req, res, `/admin/freestyle/consecutive-records/${id}/edit`);
+      const result = consecutiveKicksCurationService.updateRow(id, input, req.user!.userId);
+      const editPath = `/admin/freestyle/consecutive-records/${id}/edit`;
+      if (result.status === 'saved') redirectSaved(req, res, editPath);
+      else res.redirect(303, editPath);
     } catch (err) {
       if (err instanceof ValidationError) {
         const vm = consecutiveKicksCurationService.getEditPage(id, {

@@ -79,8 +79,8 @@
  *   - Photo upload uses Sharp (aspect-preserving thumb, 800px-wide display, EXIF/ICC
  *     stripped); video upload uses ffmpeg curator transcode.
  *   - Magic-byte rejection for unsupported formats.
- *   - A video link's clip must end after it starts, checked on add and on edit
- *     before any file is written.
+ *   - A video link's clip starts and ends at a whole number of seconds and must
+ *     end after it starts, checked on add and on edit before any file is written.
  *   - A shared photo, member or curated, is refused outside 1.91:1 landscape to
  *     3:4 portrait, judged on its upright dimensions and before anything is
  *     stored; avatars and video posters keep the wider 4:1 limit.
@@ -2463,7 +2463,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       input = { ...input, tags: checkedMediaTags(input.tags) };
       const normalizedExternalUrl = await normalizeExternalUrlOrThrow(input.externalUrl);
       assertKnownSourceId(input.sourceId);
-      assertClipOrder(input.startSeconds, input.endSeconds);
+      assertClipRange(input.startSeconds, input.endSeconds);
 
       if (!isVideoLinkPlatform(input.videoPlatform)) {
         throw new ValidationError('Choose YouTube, Vimeo, TikTok or Instagram for the video platform.');
@@ -2664,7 +2664,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       }
       // The pair the row would end up with, an untouched bound read from the row,
       // judged before any file is written.
-      assertClipOrder(
+      assertClipRange(
         input.startSeconds !== undefined ? input.startSeconds : (row.start_seconds ?? null),
         input.endSeconds !== undefined ? input.endSeconds : (row.end_seconds ?? null),
       );
@@ -5496,17 +5496,36 @@ function clipEndsTooSoon(start: number | null, end: number | null): boolean {
   return start !== null && end !== null && end <= start;
 }
 
-function assertClipOrder(start: number | null, end: number | null): void {
+const CLIP_SECONDS_REFUSAL = 'A clip starts and ends at a whole number of seconds.';
+
+/** Refuses a clip range the stored row could not hold: a bound that is not a
+ *  whole number of seconds from zero up, named on its own field, or an end that
+ *  does not come after the start. */
+function assertClipRange(start: number | null, end: number | null): void {
+  const fieldErrors: Record<string, string> = {};
+  for (const [field, seconds] of [['startSeconds', start], ['endSeconds', end]] as const) {
+    if (seconds !== null && !(Number.isSafeInteger(seconds) && seconds >= 0)) fieldErrors[field] = CLIP_SECONDS_REFUSAL;
+  }
+  if (Object.keys(fieldErrors).length > 0) throw new ValidationError(CLIP_SECONDS_REFUSAL, { fieldErrors });
   if (clipEndsTooSoon(start, end)) {
     throw new ValidationError(CLIP_ORDER_REFUSAL, { fieldErrors: { endSeconds: CLIP_ORDER_REFUSAL } });
   }
 }
 
-/** A whole number of seconds typed into a clip field; null when left empty. */
+/** A whole number of seconds typed into a clip field, short enough to be held
+ *  exactly; null when left empty. */
 function clipSeconds(raw: string): number | null | 'invalid' {
   const t = raw.trim();
   if (t === '') return null;
-  return /^\d+$/.test(t) ? Number(t) : 'invalid';
+  return /^\d+$/.test(t) && Number.isSafeInteger(Number(t)) ? Number(t) : 'invalid';
+}
+
+/** A clip field typed on the edit form, for `editMedia`: null when left empty,
+ *  which clears the bound, and NaN for text that is not a whole number, which
+ *  `editMedia` refuses on that field. */
+export function typedClipBound(raw: string): number | null {
+  const seconds = clipSeconds(raw);
+  return seconds === 'invalid' ? Number.NaN : seconds;
 }
 
 /**
@@ -5565,7 +5584,8 @@ export async function shareCuratorMedia(
     if (!videoPlatform) return refuse(VIDEO_LINK_REFUSAL, 'videoUrl');
     const start = clipSeconds(input.startSeconds);
     const end = clipSeconds(input.endSeconds);
-    if (start === 'invalid' || end === 'invalid') return refuse('A clip starts and ends at a whole number of seconds.', 'startSeconds');
+    if (start === 'invalid') return refuse(CLIP_SECONDS_REFUSAL, 'startSeconds');
+    if (end === 'invalid') return refuse(CLIP_SECONDS_REFUSAL, 'endSeconds');
     if (clipEndsTooSoon(start, end)) return refuse(CLIP_ORDER_REFUSAL, 'endSeconds');
     startSeconds = start;
     endSeconds = end;

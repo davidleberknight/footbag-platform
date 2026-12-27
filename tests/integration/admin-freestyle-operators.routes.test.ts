@@ -18,7 +18,9 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, insertFreestyleTrickModifier, createTestSessionJwt } from '../fixtures/factories';
+import {
+  insertMember, insertFreestyleTrick, insertFreestyleTrickAlias, insertFreestyleTrickModifier, createTestSessionJwt,
+} from '../fixtures/factories';
 import { seedStagedOperators, stagedOperator } from '../fixtures/stagedOperators';
 import { STAGED_OPERATORS } from '../../freestyle/inputs/curator_content/freestyleOperators';
 import { expectLoggedError } from '../setup-env';
@@ -99,6 +101,9 @@ beforeAll(async () => {
   // The registry rows the core operators describe, so their modifier pages resolve.
   insertFreestyleTrickModifier(db, { slug: 'paradox', modifier_name: 'paradox', modifier_type: 'body' });
   insertFreestyleTrickModifier(db, { slug: 'spinning', modifier_name: 'spinning', modifier_type: 'body' });
+  insertFreestyleTrickModifier(db, { slug: 'zz_registered', modifier_name: 'zz registered', modifier_type: 'body' });
+  insertFreestyleTrick(db, { slug: 'zz_aliased_trick', canonical_name: 'zz aliased trick', adds: '3' });
+  insertFreestyleTrickAlias(db, 'zz_taken_alias', 'zz_aliased_trick', 'zz taken alias');
   db.close();
   createApp = await importApp();
   adapterModule = await import('../../src/adapters/curatedAuthoringAdapter');
@@ -235,6 +240,21 @@ describe('adding an operator', () => {
     expect(operatorCount()).toBe(before);
     expect(operatorRow('gyro')).toEqual(gyro);
     if (overrides.slug && overrides.slug !== 'gyro') expect(fs.existsSync(saveFile(overrides.slug))).toBe(false);
+  });
+
+  // Defect caught: an operator takes an address that already leads to a trick, so
+  // one name means two things; or the refusal also stops an operator describing a
+  // registered modifier, which shares its slug by design.
+  it('refuses a slug that is already an alias of a trick, and accepts one that names a registered modifier', async () => {
+    const refused = await postNew(newForm({ slug: 'zz_taken_alias', name: 'Zz Taken Alias' }));
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('&quot;zz_taken_alias&quot; is already an alias of another trick.');
+    expect(operatorRow('zz_taken_alias')).toBeUndefined();
+    expect(audits('zz_taken_alias', 'freestyle.operator.created')).toBe(0);
+    expect(fs.existsSync(saveFile('zz_taken_alias'))).toBe(false);
+
+    expect((await postNew(newForm({ slug: 'zz_registered', name: 'Zz Registered' }))).status).toBe(303);
+    expect(operatorRow('zz_registered')).toBeDefined();
   });
 
   // Defect caught: a refused add offers no way forward; the one correction a

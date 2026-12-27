@@ -543,10 +543,12 @@ local_sequence() {
   # lockfile and re-runs the suite, so it is the longest gate, and it also runs
   # the coverage thresholds and the legacy-data pytest suite as the push gate
   # runs them.
+  # The room looks like a runner to everything inside it, and a runner takes no
+  # heavy-job slot, so the slot is taken here for the whole room.
   if in_mode clean-room; then
     local room_args=()
     (( SKIP_PY == 1 )) && room_args+=(--skip-py)
-    run_gate clean-room bash scripts/ci/run_clean_room.sh --results "$CLEAN_ROOM_RESULTS" ${room_args[@]+"${room_args[@]}"}
+    run_gate clean-room env FOOTBAG_HEAVY_JOB_LIMIT=14400 bash scripts/lib/heavy-job.sh bash scripts/ci/run_clean_room.sh --results "$CLEAN_ROOM_RESULTS" ${room_args[@]+"${room_args[@]}"}
   fi
 }
 

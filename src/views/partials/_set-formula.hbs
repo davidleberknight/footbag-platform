@@ -1,14 +1,9 @@
-{{! The set's formula.
-
-    Where a set has no formula, the section says so rather than showing an empty
-    code block: the launch mechanics can be settled while the bracket-grammar form
-    is not yet authored, and those are different states. }}
+{{! The set's formula, with the teaching guide's sentence about it. A set with no
+    formula has no Formula section; the page shows the sentence under What It Is. }}
+{{#if content.formula}}
 <section class="content-section" aria-label="Formula">
   <div class="section-heading"><h2>Formula</h2></div>
-  {{#if content.formula}}
   <code class="set-detail-formula">{{content.formula}}</code>
   {{#if content.formulaNote}}<p>{{content.formulaNote}}</p>{{/if}}
-  {{else}}
-  <p class="set-detail-component-note">Canonical JOB notation is pending: the launch mechanics are defined, but the bracket-grammar form is not yet authored.</p>
-  {{/if}}
 </section>
+{{/if}}

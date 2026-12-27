@@ -437,6 +437,8 @@ describe('admin gate — POST (every state-changing admin route sits behind the 
     '/admin/mailing-lists/ph/archive',
     '/admin/mailing-lists/ph/subscriptions/adjust',
     '/admin/mailing-lists/ph/compose',
+    '/admin/mailing-lists/ph/compose/edit',
+    '/admin/mailing-lists/ph/compose/send',
     '/admin/system-parameters',
     '/admin/system-parameters/pricing',
     '/admin/media-flags/flags/ph/clear',

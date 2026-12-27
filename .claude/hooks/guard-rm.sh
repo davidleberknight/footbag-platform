@@ -17,18 +17,14 @@ INPUT="$(cat)"
 COMMAND="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')"
 [ -n "$COMMAND" ] || exit 0
 
+. "$(dirname "${BASH_SOURCE[0]}")/lib/ask-human.sh" || exit 2
+
 # Act only when rm is invoked at a command position (start, or after a separator); a mere
 # mention of "rm" as an argument to another command is ignored.
 printf '%s' "$COMMAND" | grep -Eq '(^|[;&|`({]|&&|\|\|)[[:space:]]*rm([[:space:]]|$)' || exit 0
 
 ask() {
-  jq -n --arg cmd "$COMMAND" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "ask",
-      permissionDecisionReason: ("APPROVE DELETE: " + $cmd + " removes files outside the session scratchpad. Approve only if these files should go.")
-    }
-  }'
+  ask_human "APPROVE DELETE" "This deletes files, and the guard could not confirm that all of them are in the session scratchpad. Approve only if these files should go."
   exit 0
 }
 

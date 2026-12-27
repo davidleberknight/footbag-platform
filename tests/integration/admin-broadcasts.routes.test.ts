@@ -3,6 +3,9 @@
  *
  * Contract verified:
  *   - the compose form and the archive sit behind the admin gate
+ *   - the compose form leads to a check page that shows the email as recipients
+ *     get it and sends nothing; the send is refused until all three of its
+ *     boxes are ticked, and going back to edit keeps the text
  *   - a send hands the audience to the one enqueue path: one outbox row per
  *     deliverable subscriber, carrying the bulk stream and the list's own
  *     from-address, and the composer enumerates nobody itself
@@ -136,6 +139,9 @@ function footerOf(listName: string): string {
   return `\n\n--\nYou received this because you subscribe to ${listName}. To change which emails you receive, log in to footbag.org and open Email Preferences from your profile.`;
 }
 
+/** The check page's three boxes, all ticked. */
+const CHECKED = { checkedAudience: '1', checkedText: '1', checkedDetails: '1' };
+
 /** The send token the rendered compose form carries. */
 function tokenFrom(html: string): string {
   const m = html.match(/name="sendToken" value="([^"]+)"/);
@@ -228,6 +234,173 @@ describe('the compose form', () => {
   });
 });
 
+/** The values a form on the page would post, read from its hidden inputs. */
+function hiddenFieldsOf(html: string, action: string): Record<string, string> {
+  const form = html.split('<form').find((f) => f.includes(`action="${action}"`));
+  if (!form) throw new Error(`no form posts to ${action}`);
+  const decode = (s: string) => s
+    .replace(/&#(\d+);/g, (_m, n: string) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, n: string) => String.fromCharCode(parseInt(n, 16)))
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  const fields: Record<string, string> = {};
+  for (const m of form.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)) {
+    fields[m[1]!] = decode(m[2]!);
+  }
+  return fields;
+}
+
+describe('checking the email before it is sent', () => {
+  const compose = (slug: string, fields: Record<string, string>, step = '') => request(createApp())
+    .post(`/admin/mailing-lists/${slug}/compose${step}`)
+    .set('Cookie', adminCookie()).type('form').send(fields);
+
+  function nothingSent(slug: string): void {
+    expect(outboxRows()).toHaveLength(0);
+    expect(archiveRows()).toHaveLength(0);
+    expect(sendAuditCount(slug)).toBe(0);
+  }
+
+  // Defect caught: pressing the compose button still mails the whole list with
+  // nothing shown back, or the check page shows something other than what
+  // recipients get (no prefix, no footer, lines run together, a count that
+  // includes a subscriber the send leaves out).
+  it('shows the email as recipients will get it, and sends nothing', async () => {
+    seedListWithSubscribers('check-list', {
+      name: 'Check List', from_identity: 'news@footbag.org', subject_prefix: 'IFPA',
+    });
+    // Subscribed, but the send leaves out an address nobody has verified.
+    withDb((db) => {
+      insertMember(db, {
+        id: 'bc_unverified', slug: 'bc_unverified', login_email: 'bc-unverified@example.com', email_verified_at: null,
+      });
+      insertMailingListSubscription(db, { member_id: 'bc_unverified', list_slug: 'check-list', status: 'subscribed' });
+    });
+
+    const res = await compose('check-list', {
+      subject: 'Spring news', bodyText: 'Friday: warm-up\nSaturday: finals <script>', sendToken: 'tok-check',
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('Check List');
+    expect(res.text).toContain('news@footbag.org');
+    expect(res.text).toContain('<dd>[IFPA] Spring news</dd>');
+    expect(res.text).toContain('Friday: warm-up\nSaturday: finals &lt;script&gt;');
+    expect(res.text).toContain('You received this because you subscribe to Check List.');
+    expect(res.text).toMatch(/data-recipient-count>2</);
+    for (const box of Object.keys(CHECKED)) {
+      expect(res.text, box).toMatch(new RegExp(`type="checkbox" name="${box}" value="1"`));
+    }
+    nothingSent('check-list');
+  });
+
+  // Defect caught: an unticked box is only a browser hint, so a send goes out
+  // to everyone with the email unread.
+  it('refuses the send until every box is ticked, keeping the ticks, then sends the page as rendered', async () => {
+    seedListWithSubscribers('tick-list', { name: 'Tick List' });
+    const action = '/admin/mailing-lists/tick-list/compose/send';
+    const page = await compose('tick-list', {
+      subject: 'Tick "it"', bodyText: 'Line one\nLine two & more', sendToken: 'tok-tick',
+    });
+    const fields = hiddenFieldsOf(page.text, action);
+
+    expect((await compose('tick-list', fields, '/send')).status).toBe(422);
+    for (const missing of Object.keys(CHECKED)) {
+      const ticks: Record<string, string> = { ...CHECKED };
+      delete ticks[missing];
+      const refused = await compose('tick-list', { ...fields, ...ticks }, '/send');
+      expect(refused.status, missing).toBe(422);
+      expect(refused.text, missing).toContain('Tick every box to confirm');
+      for (const box of Object.keys(CHECKED)) {
+        const checked = new RegExp(`name="${box}" value="1"[^>]* checked`).test(refused.text);
+        expect(checked, `${box} with ${missing} missing`).toBe(box !== missing);
+      }
+    }
+    nothingSent('tick-list');
+
+    const sent = await compose('tick-list', { ...fields, ...CHECKED }, '/send');
+    expect(sent.status).toBe(303);
+    expect(outboxRows().map((r) => [r.subject, r.body_text])).toEqual(
+      [1, 2].map(() => ['Tick "it"', `Line one\nLine two & more${footerOf('Tick List')}`]),
+    );
+    expect(archiveRows()).toHaveLength(1);
+  });
+
+  // Defect caught: spotting a mistake on the check page costs the administrator
+  // the whole message, or the corrected one is refused as already sent.
+  it('goes back to the compose form with the text and token kept, and sends nothing', async () => {
+    seedListWithSubscribers('edit-list', { name: 'Edit List' });
+    const page = await compose('edit-list', { subject: 'Wrnog', bodyText: 'Kept text', sendToken: 'tok-edit' });
+    const back = await compose(
+      'edit-list', hiddenFieldsOf(page.text, '/admin/mailing-lists/edit-list/compose/edit'), '/edit',
+    );
+
+    expect(back.status).toBe(200);
+    expect(back.text).toContain('value="Wrnog"');
+    expect(back.text).toContain('>Kept text</textarea>');
+    expect(tokenFrom(back.text)).toBe('tok-edit');
+    nothingSent('edit-list');
+  });
+
+  // Defect caught: text whose cleaning exposes something more to clean is cleaned
+  // again on the way out, so members get other words than the ones ticked off.
+  it('sends the very words the page showed, whatever the typed text cleans to', async () => {
+    seedListWithSubscribers('same-list', { name: 'Same List' });
+    const page = await compose('same-list', {
+      subject: 'Rock &am&lt;p; roll', bodyText: 'Doors open at nine', sendToken: 'tok-same',
+    });
+    expect(page.status).toBe(200);
+    const shown = (html: string, pattern: RegExp) => html.match(pattern)![1]!
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    const subject = shown(page.text, /<dt>Subject<\/dt><dd>([^<]*)<\/dd>/);
+    const message = shown(page.text, /<pre class="broadcast-body">([^<]*)<\/pre>/);
+
+    const fields = hiddenFieldsOf(page.text, '/admin/mailing-lists/same-list/compose/send');
+    expect((await compose('same-list', { ...fields, ...CHECKED }, '/send')).status).toBe(303);
+    expect(outboxRows().map((r) => [r.subject, r.body_text])).toEqual([1, 2].map(() => [subject, message]));
+  });
+
+  // Defect caught: a form that already sent one email offers another to
+  // proofread and tick off, and only then says it cannot go out.
+  it('refuses a changed email on a form already sent, before it is proofread', async () => {
+    seedListWithSubscribers('spent-list', { name: 'Spent List' });
+    const first = { subject: 'First', bodyText: 'As sent', sendToken: 'tok-spent' };
+    expect((await compose('spent-list', { ...first, ...CHECKED }, '/send')).status).toBe(303);
+
+    const changed = await compose('spent-list', { ...first, bodyText: 'Changed afterwards' });
+    expect(changed.status).toBe(422);
+    expect(changed.text).toContain('>Changed afterwards</textarea>');
+    expect((await compose('spent-list', first)).status).toBe(200);
+    expect(outboxRows()).toHaveLength(2);
+
+    // The form as it came back is a way forward: checked again, it is a new email.
+    const again = await compose('spent-list', {
+      subject: 'First', bodyText: 'Changed afterwards', sendToken: tokenFrom(changed.text),
+    });
+    expect(again.status).toBe(200);
+    const fields = hiddenFieldsOf(again.text, '/admin/mailing-lists/spent-list/compose/send');
+    expect((await compose('spent-list', { ...fields, ...CHECKED }, '/send')).status).toBe(303);
+    expect(outboxRows()).toHaveLength(4);
+  });
+
+  // Defect caught: the administrator reads and ticks off an email that can
+  // reach nobody, or one with no subject.
+  it('stays on the compose form when the email could not be sent', async () => {
+    withDb((db) => insertMailingList(db, { slug: 'void-list', name: 'Void List' }));
+    seedListWithSubscribers('blank-list', { name: 'Blank List' });
+    seedListWithSubscribers('gone-list', { name: 'Gone List', status: 'archived' });
+
+    for (const [slug, subject] of [['void-list', 'Hello'], ['blank-list', ''], ['gone-list', 'Hello']]) {
+      const res = await compose(slug!, { subject: subject!, bodyText: 'Kept text', sendToken: `tok-${slug}` });
+      expect(res.status, slug).toBe(422);
+      expect(res.text, slug).toContain('>Kept text</textarea>');
+      expect(res.text, slug).toContain('role="alert"');
+      nothingSent(slug!);
+    }
+    expect((await compose('no-such-list', { subject: 'a', bodyText: 'b', sendToken: 't' })).status).toBe(404);
+    expect((await compose('no-such-list', { subject: 'a', bodyText: 'b', sendToken: 't' }, '/edit')).status).toBe(404);
+  });
+});
+
 describe('sending to a list', () => {
   it('queues one message per deliverable subscriber and records the send', async () => {
     seedListWithSubscribers('send-list', { name: 'Send List', from_identity: 'news@footbag.org' });
@@ -235,10 +408,10 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/send-list/compose').set('Cookie', adminCookie());
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/send-list/compose')
+      .post('/admin/mailing-lists/send-list/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'Spring news', bodyText: 'The season opens.', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'Spring news', bodyText: 'The season opens.', sendToken: tokenFrom(form.text) });
 
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/admin/mailing-lists/send-list');
@@ -282,9 +455,9 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/alert-list/compose').set('Cookie', adminCookie());
 
     await request(createApp())
-      .post('/admin/mailing-lists/alert-list/compose')
+      .post('/admin/mailing-lists/alert-list/compose/send')
       .set('Cookie', adminCookie()).type('form')
-      .send({ subject: 'Alert', bodyText: 'Look at the queue.', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'Alert', bodyText: 'Look at the queue.', sendToken: tokenFrom(form.text) });
 
     expect(outboxRows().map((r) => r.body_text)).toEqual(['Look at the queue.', 'Look at the queue.']);
     expect(archiveRows().map((r) => r.body_text)).toEqual(['Look at the queue.']);
@@ -301,9 +474,9 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/announce/compose').set('Cookie', adminCookie());
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/announce/compose')
+      .post('/admin/mailing-lists/announce/compose/send')
       .set('Cookie', adminCookie()).type('form')
-      .send({ subject: 'From IFPA', bodyText: 'Body', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'From IFPA', bodyText: 'Body', sendToken: tokenFrom(form.text) });
 
     expect(res.status).toBe(303);
     expect(outboxRows().map((r) => r.from_identity)).toEqual(['announce@footbag.org']);
@@ -315,10 +488,10 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/bulk-list/compose').set('Cookie', adminCookie());
 
     await request(createApp())
-      .post('/admin/mailing-lists/bulk-list/compose')
+      .post('/admin/mailing-lists/bulk-list/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'Bulk', bodyText: 'Body', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'Bulk', bodyText: 'Body', sendToken: tokenFrom(form.text) });
 
     expect(outboxRows()[0]!.stream).toBe('bulk');
   });
@@ -329,10 +502,10 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/pref-send/compose').set('Cookie', adminCookie());
 
     await request(createApp())
-      .post('/admin/mailing-lists/pref-send/compose')
+      .post('/admin/mailing-lists/pref-send/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'Board notes', bodyText: 'Body', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'Board notes', bodyText: 'Body', sendToken: tokenFrom(form.text) });
 
     expect(outboxRows()[0]!.subject).toBe('[IFPA] Board notes');
     expect(archiveRows()[0]!.subject).toBe('[IFPA] Board notes');
@@ -343,13 +516,13 @@ describe('sending to a list', () => {
     const form = await request(createApp())
       .get('/admin/mailing-lists/twice-list/compose').set('Cookie', adminCookie());
     const token = tokenFrom(form.text);
-    const body = { subject: 'Once only', bodyText: 'Body', sendToken: token };
+    const body = { ...CHECKED, subject: 'Once only', bodyText: 'Body', sendToken: token };
 
     const first = await request(createApp())
-      .post('/admin/mailing-lists/twice-list/compose')
+      .post('/admin/mailing-lists/twice-list/compose/send')
       .set('Cookie', adminCookie()).type('form').send(body);
     const second = await request(createApp())
-      .post('/admin/mailing-lists/twice-list/compose')
+      .post('/admin/mailing-lists/twice-list/compose/send')
       .set('Cookie', adminCookie()).type('form').send(body);
 
     expect(second.headers.location).toBe(first.headers.location);
@@ -390,9 +563,9 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/edited-list/compose').set('Cookie', adminCookie());
     const token = tokenFrom(form.text);
     const post = (bodyText: string) => request(createApp())
-      .post('/admin/mailing-lists/edited-list/compose')
+      .post('/admin/mailing-lists/edited-list/compose/send')
       .set('Cookie', adminCookie()).type('form')
-      .send({ subject: 'Edited', bodyText, sendToken: token });
+      .send({ ...CHECKED, subject: 'Edited', bodyText, sendToken: token });
 
     expect((await post('Before the edit')).status).toBe(303);
     const edited = await post('After the edit');
@@ -412,10 +585,10 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/clean-list/compose').set('Cookie', adminCookie());
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/clean-list/compose')
+      .post('/admin/mailing-lists/clean-list/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: DIRTY_SINGLE_LINE, bodyText: DIRTY_MULTI_LINE, sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: DIRTY_SINGLE_LINE, bodyText: DIRTY_MULTI_LINE, sendToken: tokenFrom(form.text) });
 
     expect(res.status).toBe(303);
     const rows = outboxRows();
@@ -439,9 +612,9 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/markup-list/compose').set('Cookie', adminCookie());
     const token = tokenFrom(form.text);
     const post = (subject: string, bodyText: string) => request(createApp())
-      .post('/admin/mailing-lists/markup-list/compose')
+      .post('/admin/mailing-lists/markup-list/compose/send')
       .set('Cookie', adminCookie()).type('form')
-      .send({ subject, bodyText, sendToken: token });
+      .send({ ...CHECKED, subject, bodyText, sendToken: token });
 
     const noSubject = await post('<b> </b>', 'Body');
     expect(noSubject.status).toBe(422);
@@ -463,9 +636,9 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/encoding-list/compose').set('Cookie', adminCookie());
     const token = tokenFrom(form.text);
     const post = (subject: string, bodyText: string) => request(createApp())
-      .post('/admin/mailing-lists/encoding-list/compose')
+      .post('/admin/mailing-lists/encoding-list/compose/send')
       .set('Cookie', adminCookie()).type('form')
-      .send({ subject, bodyText, sendToken: token });
+      .send({ ...CHECKED, subject, bodyText, sendToken: token });
 
     for (const [subject, bodyText] of [['Bad � subject', 'Body'], ['Subject', 'Bad � body']]) {
       const res = await post(subject!, bodyText!);
@@ -485,9 +658,9 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/reclean-list/compose').set('Cookie', adminCookie());
     const token = tokenFrom(form.text);
     const post = (subject: string, bodyText: string) => request(createApp())
-      .post('/admin/mailing-lists/reclean-list/compose')
+      .post('/admin/mailing-lists/reclean-list/compose/send')
       .set('Cookie', adminCookie()).type('form')
-      .send({ subject, bodyText, sendToken: token });
+      .send({ ...CHECKED, subject, bodyText, sendToken: token });
 
     const first = await post(DIRTY_SINGLE_LINE, DIRTY_MULTI_LINE);
     expect(first.status).toBe(303);
@@ -509,10 +682,10 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/empty-send/compose').set('Cookie', adminCookie());
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/empty-send/compose')
+      .post('/admin/mailing-lists/empty-send/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'Into the void', bodyText: 'Body', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'Into the void', bodyText: 'Body', sendToken: tokenFrom(form.text) });
 
     expect(res.headers.location).toBe('/admin/mailing-lists/empty-send');
     expect(flashValueOf(res)).toBe('mailing_list_result:no_recipients');
@@ -528,10 +701,10 @@ describe('sending to a list', () => {
     const token = tokenFrom(form.text);
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/needs-subject/compose')
+      .post('/admin/mailing-lists/needs-subject/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: '', bodyText: 'Kept across the failure', sendToken: token });
+      .send({ ...CHECKED, subject: '', bodyText: 'Kept across the failure', sendToken: token });
 
     expect(res.status).toBe(422);
     expect(res.text).toMatch(/Subject: required/);
@@ -546,10 +719,10 @@ describe('sending to a list', () => {
       .get('/admin/mailing-lists/needs-body/compose').set('Cookie', adminCookie());
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/needs-body/compose')
+      .post('/admin/mailing-lists/needs-body/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'No body', bodyText: '   ', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'No body', bodyText: '   ', sendToken: tokenFrom(form.text) });
 
     expect(res.status).toBe(422);
     expect(res.text).toMatch(/Message: required/);
@@ -560,10 +733,10 @@ describe('sending to a list', () => {
     seedListWithSubscribers('no-token', { name: 'No Token' });
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/no-token/compose')
+      .post('/admin/mailing-lists/no-token/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'Untokened', bodyText: 'Body' });
+      .send({ ...CHECKED, subject: 'Untokened', bodyText: 'Body' });
 
     expect(res.status).toBe(422);
     expect(outboxRows()).toHaveLength(0);
@@ -573,10 +746,10 @@ describe('sending to a list', () => {
     seedListWithSubscribers('closed-list', { name: 'Closed List', status: 'archived' });
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/closed-list/compose')
+      .post('/admin/mailing-lists/closed-list/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'Too late', bodyText: 'Body', sendToken: 'tok-archived' });
+      .send({ ...CHECKED, subject: 'Too late', bodyText: 'Body', sendToken: 'tok-archived' });
 
     expect(res.status).toBe(422);
     expect(res.text).toMatch(/archived/);
@@ -590,10 +763,10 @@ describe('sending to a list', () => {
     }));
 
     const res = await request(createApp())
-      .post('/admin/mailing-lists/committee-send/compose')
+      .post('/admin/mailing-lists/committee-send/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'To the group', bodyText: 'Body', sendToken: 'tok-group' });
+      .send({ ...CHECKED, subject: 'To the group', bodyText: 'Body', sendToken: 'tok-group' });
 
     expect(res.status).toBe(422);
     expect(res.text).toMatch(/group roster/);
@@ -602,10 +775,10 @@ describe('sending to a list', () => {
 
   it('404s an unknown list', async () => {
     const res = await request(createApp())
-      .post('/admin/mailing-lists/no-such-list/compose')
+      .post('/admin/mailing-lists/no-such-list/compose/send')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ subject: 'Nowhere', bodyText: 'Body', sendToken: 'tok-missing' });
+      .send({ ...CHECKED, subject: 'Nowhere', bodyText: 'Body', sendToken: 'tok-missing' });
     expect(res.status).toBe(404);
   });
 
@@ -649,9 +822,9 @@ describe('the broadcast archive', () => {
     const form = await request(createApp())
       .get('/admin/mailing-lists/archived-send/compose').set('Cookie', adminCookie());
     await request(createApp())
-      .post('/admin/mailing-lists/archived-send/compose')
+      .post('/admin/mailing-lists/archived-send/compose/send')
       .set('Cookie', adminCookie()).type('form')
-      .send({ subject: 'Listed subject', bodyText: 'Body', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'Listed subject', bodyText: 'Body', sendToken: tokenFrom(form.text) });
 
     const res = await request(createApp()).get('/admin/broadcasts').set('Cookie', adminCookie());
 
@@ -667,9 +840,9 @@ describe('the broadcast archive', () => {
     const form = await request(createApp())
       .get('/admin/mailing-lists/detail-send/compose').set('Cookie', adminCookie());
     await request(createApp())
-      .post('/admin/mailing-lists/detail-send/compose')
+      .post('/admin/mailing-lists/detail-send/compose/send')
       .set('Cookie', adminCookie()).type('form')
-      .send({ subject: 'Detail subject', bodyText: 'First line.\nSecond line.', sendToken: tokenFrom(form.text) });
+      .send({ ...CHECKED, subject: 'Detail subject', bodyText: 'First line.\nSecond line.', sendToken: tokenFrom(form.text) });
 
     const id = archiveRows()[0]!.id;
     const res = await request(createApp()).get(`/admin/broadcasts/${id}`).set('Cookie', adminCookie());
@@ -762,8 +935,8 @@ describe('who sent a message, for which event, and how delivery went', () => {
     const form = await request(createApp())
       .get('/admin/mailing-lists/outcome-list/compose').set('Cookie', adminCookie());
     const res = await request(createApp())
-      .post('/admin/mailing-lists/outcome-list/compose').set('Cookie', adminCookie()).type('form')
-      .send({ subject, bodyText: 'Body', sendToken: tokenFrom(form.text) });
+      .post('/admin/mailing-lists/outcome-list/compose/send').set('Cookie', adminCookie()).type('form')
+      .send({ ...CHECKED, subject, bodyText: 'Body', sendToken: tokenFrom(form.text) });
     expect(res.status).toBe(303);
   }
 
@@ -797,7 +970,7 @@ describe('who sent a message, for which event, and how delivery went', () => {
     });
     const res = await request(createApp()).post(`${base}/email`)
       .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: ORGANIZER })}`).type('form')
-      .send({ subject, body_text: 'Body', send_token: 'tok-outcome-event', step: 'send' });
+      .send({ ...CHECKED, subject, body_text: 'Body', send_token: 'tok-outcome-event', step: 'send' });
     expect(res.status).toBe(303);
   }
 

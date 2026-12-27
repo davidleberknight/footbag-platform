@@ -223,7 +223,7 @@ export const adminEventService = {
     const q = query.trim();
     const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     // Like the club lookup, the page lists only what a search finds.
-    const rows = (q ? eventWrites.searchForAdmin.all(like, like, q, LOOKUP_LIMIT) : []) as Array<{
+    const rows = (q ? eventWrites.searchForAdmin.all(q, like, q, LOOKUP_LIMIT) : []) as Array<{
       id: string; title: string; start_date: string; city: string; country: string; status: string; tag_normalized: string;
     }>;
     return {

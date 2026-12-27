@@ -278,6 +278,8 @@ Default values and source of truth: Unless explicitly labeled as Example, the nu
 
 All UI labels and system-generated messages are English-only at launch. User-entered club and event descriptions and other club or event details may be authored in any language. News items and blog posts are meant to be in English, but the platform never checks the language of any text; it refuses only letters that a web address, slug or hashtag cannot hold. An item the platform writes from an event carries the event's own wording.
 
+Name searches: every search by name (members, players, clubs, events, the hashtag suggestions and the administrators' lookups) ignores accents, special letters and apostrophes, so "zurich" and "Zürich" each find both spellings, "lodz" finds "Łódź" and "Mueller" finds "Müller"; a name in any other script is matched as typed, and names spelled as typed are listed first.
+
 Reporting scope: Any dashboards/metrics described here are operational metrics (health, payment volume, job success/failure), not advanced BI or custom analytics.
 
 Times: every timestamp the platform records is stored and displayed in UTC, and every page or email that shows one names the zone on the face of the figure (for example `2026-08-20 15:21:21 UTC`). An event's published dates and times, and the times a club says it kicks, are local to the place; each such time of day names its time zone (for example NZT for New Zealand) and shows its UTC time beside it, with the UTC date where that differs from the local one. The platform holds no per-member time zone and does not convert to a viewer's local clock: an admin reconstructing an incident, or reconciling against a payment provider's dashboard, must be able to read a time without knowing which clock produced it.
@@ -702,7 +704,7 @@ Success Criteria:
 
 ## 2.2 Freestyle Encyclopedia
 
-The freestyle encyclopedia is the public, read-only projection of the curated freestyle corpus: the trick dictionary, its reference and learning layers, sets, families, records, emerging vocabulary, and media. Every surface is public with no authentication; depth is controlled by page structure (views, disclosure, deep links), never by login or role. Content curation happens through the admin stories (A_Browse_Freestyle_Content, A_Edit_Freestyle_Trick, and their siblings). Hashtag and media-link semantics shared across the site are defined in V_View_Trick_Reference_Videos and are not restated per story.
+The freestyle encyclopedia is the public, read-only projection of the curated freestyle corpus: the trick dictionary, its reference and learning layers, sets, families, records, emerging vocabulary, and media. Every surface is public with no authentication; depth is controlled by page structure (views, disclosure, deep links), never by login or role, except that an administrator's trick page adds a panel showing the trick's recorded base and modifiers. Content curation happens through the admin stories (A_Browse_Freestyle_Content, A_Edit_Freestyle_Trick, and their siblings). Hashtag and media-link semantics shared across the site are defined in V_View_Trick_Reference_Videos and are not restated per story.
 
 ### V_Browse_Trick_Dictionary
 
@@ -780,7 +782,7 @@ Success Criteria:
 - `/freestyle/operators` presents the operator and modifier reference: what each operator is, from the operator registry, and each ADD value, from the modifier registry.
 - `/freestyle/modifier/{slug}` renders a modifier's detail page: a visitor can open it to read its definition, scoring and structural role, and related examples.
 - `/freestyle/notation-article` presents Ben Job's notation in the site's standard page format and credits his original message once, at the end.
-- `/freestyle/add-analysis` walks worked examples of difficulty scoring against the live dictionary. Every trick reference links to an active canonical page, resolves through an alias to the canonical page when the referenced name is superseded, or renders as plain text; it never links to a page that would 404.
+- `/freestyle/add-analysis` walks hand-written worked examples of difficulty scoring, whose trick links resolve against the live dictionary. Every trick reference links to an active canonical page, resolves through an alias to the canonical page when the referenced name is superseded, or renders as plain text; it never links to a page that would 404.
 - `/freestyle/combo-analysis` (Combos and Strings) defines terms for strings, runs and run quality and presents illustrative combos with their ADD totals, clearly distinguishing them from recorded runs; `/freestyle/by-the-numbers` presents corpus statistics computed from the live dictionary, so counts reflect the loaded data rather than hand-maintained numbers.
 
 ### V_View_Set_Encyclopedia
@@ -821,9 +823,8 @@ Success Criteria:
 - `/freestyle/emerging-vocabulary` lists externally observed, not-yet-canonical vocabulary. `/freestyle/observational` redirects to it permanently.
 - The page frames tracking honestly: tracked entries are observations, not official tricks, and tracking is not canonization.
 - Emerging entries are excluded from canonical browse views and from search.
-- Each entry presents its distance to the canonical vocabulary: whether it matches, extends, or stands apart from existing canonical structure, and what would be needed for curation.
 - Open work is listed as investigations: each open question or decision appears once, with the names waiting on it, and the section counts investigations, not names. The page explains the decision-making and recording roles once. An investigation adds a next step where it has one of its own.
-- Every recorded name is kept in a Name Archive, collapsed by default and searchable by name or source and by outcome. Each name carries one outcome (another name for a Dictionary trick, a set or term, a community name on record, under investigation, or set aside after review), and a name that maps to a live Dictionary trick links to it.
+- Every recorded name is kept in a Name Archive, collapsed by default and searchable by name or source and by outcome. Each name carries one outcome (another name for a Dictionary trick, a set or term, a community name on record, under investigation, or set aside after review), and a name that maps to a live Dictionary trick links to it. A name still being checked against the Dictionary is not shown until that check is done, and another name the Dictionary keeps for search only is not listed.
 - The dictionary's `?view=emerging` parameter redirects here, so the vocabulary is reachable but never mixed into canonical browse.
 
 ### V_View_Freestyle_Media_Hub
@@ -2290,7 +2291,7 @@ Success Criteria:
 - Editing an entry changes its divisions and its doubles partner, both chosen the same way. A partner must be a member.
 - A fee the organizer collects at the table is recorded as paid at the event, with no amount; such a registration is never charged online.
 - Removing an entry follows `EO_Cancel_Registration`.
-- A doubles entry is flagged on the participant list when it has no partner, when the partner has not named it back, or when the partner named someone else. The results preview flags such an entry too, and the organizer corrects it or accepts the row; accepting it keeps each registered player's link to their result (`EO_Upload_Results`).
+- Until its division's results are uploaded, a doubles entry is flagged on the participant list when it has no partner, when the partner has not named it back, or when the partner named someone else. The results preview flags such an entry too, and the organizer corrects it or accepts the row; accepting it keeps each registered player's link to their result (`EO_Upload_Results`).
 - Each save returns to the participant list with a one-line message naming what changed and an Edit link back to that entry.
 - Each correction is audit-logged with the organizer who made it, and the member is emailed what changed.
 
@@ -3528,7 +3529,7 @@ Success Criteria:
 - A decision's coverage includes both names observed in the corpus and names already adjudicated outside the platform, counted together so the size of the decision is visible at a glance.
 - Decisions with no remaining names are omitted, so the packet shows only what is still open.
 - Alongside the packet, the full observed vocabulary lists as a table, filterable by one dimension at a time: object type, evidence state, blocking decision, owner, publication state, public section, and source. An unrecognized dimension shows the unfiltered table.
-- Curation diagnostics appear only here: parser confidence, failure class, and the provenance of a prior ruling. The public observational page shows none of them.
+- Curation diagnostics for observed names appear only here: parser confidence, failure class, and the provenance of a prior ruling. The public observational page shows none of them.
 - A name already in the dictionary, as a trick or an alias, is excluded from the packet, so the workbench shows only what still needs a decision.
 - This surface is read-only. It performs no writes and records no audit entry. A ruling is resolved by publishing its trick, from its draft (A_Publish_Freestyle_Trick_From_Draft) or from the trick editor when the trick is held (A_Edit_Freestyle_Trick), not here.
 - << V2 SCOPE >> An admin records any other Emerging Vocabulary ruling in the app, with an audit entry.
@@ -3558,7 +3559,7 @@ Success Criteria:
 
 - The publication form shows the draft's notation and provenance and does not ask for them again. The curator supplies the canonical name, ADD, base trick, category, an optional family override, description, aliases, source link and modifier links.
 - Publication is refused, with the reason stated and no form offered, when the ruling is already resolved, has no authored notation, is not about a complete trick, is held on an identity or open doctrine question, or is held pending recovery of its source.
-- A save is refused, writing nothing, when the ADD is not a whole number or disagrees with the scoring-bracket count; the name or its slug is already a trick or an alias; the name is written as a slug; the base, category or family override is not in the dictionary; an alias collides with a canonical slug or repeats the trick's name; a source is missing where the notation rests on one; the source's own notation is missing for a source-notation basis; or a modifier is unregistered.
+- A save is refused, writing nothing, when the ADD is not a whole number or disagrees with the scoring-bracket count; the name or its slug is already a trick or an alias; the name is written as a slug; the base, category or family override is not in the dictionary; an alias collides with a canonical slug, repeats the trick's name or is longer than 200 characters; a source is missing where the notation rests on one; the source's own notation is missing for a source-notation basis; or a modifier is unregistered.
 - A published trick is active and curated, carries the draft's notation as its execution notation, with its provenance, takes its family from its base unless overridden, sorts after the existing dictionary, and gets the aliases, source link and modifier links it was given. Its movement notation is added afterwards in the trick editor (A_Edit_Freestyle_Trick).
 - The ruling resolves to the new trick in the same transaction and stays as history; a ruling cannot be published twice, and a ruling already recorded against a different trick is refused. A published trick's slug is permanent: the trick editor can hide it but never delete it, and hiding it does not reopen the ruling.
 - Audit: one `freestyle.trick.published` row names the new slug, the ruling and the curator's choices, in the same transaction as the writes.
@@ -3632,7 +3633,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every create and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.modifier.created` or `freestyle.modifier.updated`), the modifier slug and each changed field's value before and after.
+- Every create and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.modifier.created` or `freestyle.modifier.updated`), the modifier slug and, on an edit, each changed field's value before and after.
 
 ### A_Edit_Freestyle_Operator
 
@@ -3649,7 +3650,7 @@ Success Criteria, Fields:
 
 Success Criteria, Validation (a save that fails any check is rejected with a clear message and the submitted values preserved):
 
-- The slug is lowercase letters, digits and underscores, and is not already an operator.
+- The slug is lowercase letters, digits and underscores, and is not already an operator or alias slug.
 - The name and the definition are present, and the kind and the group are ones the editor offers.
 
 Success Criteria, Durability:
@@ -3658,7 +3659,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every add and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.operator.created` or `freestyle.operator.updated`), the operator slug and each changed field's value before and after.
+- Every add and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.operator.created` or `freestyle.operator.updated`), the operator slug and, on an edit, each changed field's value before and after.
 
 ### A_Edit_Freestyle_Family
 
@@ -3701,7 +3702,7 @@ Story: As an admin, I can create a freestyle set and edit an existing one, with 
 Success Criteria, Fields:
 
 - Create takes the slug, the display name, the set group, the formula, the plain-language explanation and the related sets, each with an optional link label (an empty label shows the related set's name); edit changes every field but the slug.
-- The formula may be empty; the set page then says its notation is pending.
+- The formula may be empty; the set page then shows no formula.
 - A set can be held off the encyclopedia list while its status is undecided; its page still resolves.
 
 Success Criteria, Validation (a save that fails any check is rejected with a clear message and the submitted values preserved):
@@ -3719,7 +3720,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every create and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.set.created` or `freestyle.set.updated`), the set slug and each changed field's value before and after.
+- Every create and edit appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.set.created` or `freestyle.set.updated`), the set slug and, on an edit, each changed field's value before and after.
 
 ### A_Edit_Freestyle_Glossary
 
@@ -3746,7 +3747,7 @@ Success Criteria, Durability:
 
 Audit:
 
-- Every add, edit and removal appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.glossary_term.created`, `.updated` or `.removed`), the term slug and each changed field's value before and after.
+- Every add, edit and removal appends one audit_entries row recording the admin actor, timestamp, a freestyle-namespaced action type (`freestyle.glossary_term.created`, `.updated` or `.removed`), the term slug and, on an edit, each changed field's value before and after, or on a removal what was removed.
 
 ### A_Register_Freestyle_Source
 
@@ -3787,7 +3788,7 @@ Success Criteria, Validation (enforced at the write; a save that fails any check
 - The date precision is one of day, month, year, or approximate, and the achieved date is consistent with it.
 - The confidence rating is one of verified, probable, provisional, or disputed.
 - The adds count and the numeric value are each empty or a number.
-- The superseded-by pointer, when set, references an existing record other than the row itself.
+- The superseded-by pointer, when set, references an existing record other than the row itself, and not one this record already superseded.
 
 Success Criteria, Superseding and status (no ordinary delete):
 
@@ -3815,7 +3816,7 @@ Success Criteria, Row fields:
 
 Success Criteria, Validation (enforced at the write; a save that fails any check is rejected with a clear message and the submitted values preserved):
 
-- The section, subsection, and record type are non-empty.
+- The section, subsection, and record type are non-empty. The section is one of the four the public page shows, and a row has a score or a note.
 - The score and the rank are each empty or a whole number.
 - The display position is a unique whole number.
 
@@ -3973,7 +3974,8 @@ Success Criteria:
 - Each mailing list has a configurable outbound alias/from-identity (e.g., announce@footbag.org), or the no-reply sender. Whichever is set, it sends without accepting replies.
 - Each sent mailing list email is archived (subject/body/sender/list/timestamp/recipient count) and browseable by admins.
 - Email body is plain text (no HTML).
-- An administrator's own send needs no approval; its controls are permissions, audit logging, the one-click unsubscribe headers, and rate limits where applicable.
+- Before anything is sent, a check page shows the email exactly as recipients will receive it, with its sender, subject, list and number of recipients. The administrator confirms three things there: the list and number are right, the subject and message are proofread, and the names, dates, times, places and web addresses are checked. The send is refused until all three are confirmed, and the administrator can go back and edit with the text kept.
+- An administrator's own send needs no approval from anyone else; its controls are the check page, permissions, audit logging, the one-click unsubscribe headers, and rate limits where applicable.
 
 ### A_Manage_Mailing_Lists
 

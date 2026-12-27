@@ -1524,7 +1524,7 @@ export const CANONICAL_PERSONAS: PersonaSpec[] = [
     tier: 'tier2',
     dimension: 'Event roles (authorization)',
     purpose: 'Organizes an event under way today: it started yesterday, its deadline has passed and he closed registration for good.',
-    testingUsage: 'Open /events: Lone Star Footbag Championships is listed with registration closed while it runs. As this persona, the participants page still offers Add Entrant, since corrections stay open until results are uploaded.',
+    testingUsage: 'Open /events: Lone Star Footbag Championships is listed with registration closed while it runs. As this persona, the participants page still offers Add Entrant, since corrections to each competition stay open until its results are uploaded.',
     profile: { city: 'Austin', region: 'TX' },
     stories: ['EO_Close_Registration', 'EO_Correct_Registrations'],
     coverageNotes: ['event under way', 'registration closed', 'deadline passed'],

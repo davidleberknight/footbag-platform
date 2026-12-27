@@ -110,9 +110,12 @@ scrolling back or decoding a label. Before any message containing "?":
    multi-question pass, head each question with a short bold title. A queued batch of candidate
    questions is taken one item per message, each through Resolve before asking: settled items go
    on that message's Settled line with their source, never settled in bulk outside it.
-5. Explain before any approval prompt. Before a command that an ask rule or an ask-returning hook
-   gates, say in the message what it runs and why, write the Bash description as that why, and
-   run it as its own call with no trailing plumbing. Before editing user-facing text in any medium
+5. Explain before any approval prompt. Before any call that can stop at one (a gated command,
+   an edit under `.claude/`, a web page or tool with no allow rule), say in the message, in plain
+   English, what it does, what it affects and why now, as the last text before the call. It must be
+   enough to decide on alone: a phone shows that message above the prompt and folds everything in
+   the prompt behind a tap. Write a command's Bash description as that why, and run a gated
+   command as its own call with no trailing plumbing. Before editing user-facing text in any medium
    that "What needs approval" puts to the human, show the literal BEFORE/AFTER in the
    message or in a plan the human approves, and ask for a yes; the session pre-approval of UI
    wording may stand in for that yes, and Claude still shows each change.

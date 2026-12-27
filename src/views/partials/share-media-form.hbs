@@ -63,7 +63,7 @@
           <textarea id="share-video-caption" name="videoCaption" maxlength="500" rows="3">{{c.formValues.videoCaption}}</textarea>
         </div>
         {{#if c.curator}}
-        <details class="gallery-advanced"{{#if (or c.fieldErrors.startSeconds c.fieldErrors.primarySlug)}} open{{/if}}>
+        <details class="gallery-advanced"{{#if (or c.fieldErrors.startSeconds (or c.fieldErrors.endSeconds c.fieldErrors.primarySlug))}} open{{/if}}>
           <summary>Advanced: source and clip</summary>
           <div class="form-field">
             <label for="share-source-id">Source (optional):</label>
@@ -80,6 +80,9 @@
           <div class="form-field">
             <label for="share-end-seconds">Clip end, in seconds (optional):</label>
             <input type="number" id="share-end-seconds" name="endSeconds" min="0" value="{{c.formValues.endSeconds}}">
+            {{#if c.fieldErrors.endSeconds}}
+            <p class="form-field-error" role="alert">{{c.fieldErrors.endSeconds}}</p>
+            {{/if}}
           </div>
           {{#if c.curator.sidecarWritesEnabled}}
           <div class="form-field">

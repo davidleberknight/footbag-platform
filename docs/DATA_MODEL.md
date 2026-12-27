@@ -1017,7 +1017,7 @@ Possible row combinations (all legitimate):
 - `legacy_members` + `historical_persons`; imported legacy account linked to an archival record, not yet claimed.
 - All three; member who claimed a legacy account that was already linked to a historical person.
 
-**Governance note:** Imported `historical_persons` rows are public historical record surfaces only. They do not confer member-account status, searchability, or contactability. The imported aggregate fields (`event_count`, `placement_count`, freestyle metrics, etc.) are migration-era metadata; not automatic public statistics. Any aggregate field shown publicly must satisfy the historian-value and completeness/caveat requirements in `docs/DATA_GOVERNANCE.md`. When `members.historical_person_id` links a current member to a historical person, the historical public pages must continue to show only historical-record data; the link does not escalate the historical identity into a searchable or contactable current-member account.
+**Governance note:** Imported `historical_persons` rows are public historical record surfaces only. They do not confer member-account status, searchability, or contactability. The aggregate fields (`event_count` and `placement_count`, which the results load counts from the linked results, and the imported freestyle metrics) are migration-era metadata; not automatic public statistics. Any aggregate field shown publicly must satisfy the historian-value and completeness/caveat requirements in `docs/DATA_GOVERNANCE.md`. When `members.historical_person_id` links a current member to a historical person, the historical public pages must continue to show only historical-record data; the link does not escalate the historical identity into a searchable or contactable current-member account.
 
 #### Results
 `event_result_entries.discipline_id` is nullable (NULL = tied to no `event_disciplines` row / general ranking). Placement is deliberately not unique within a division: the IFPA competition rules place tied competitors at the same, lower place and skip the next one, so two entries legitimately share a placement. Well-formedness is enforced where the results are entered, in the upload preview, which accepts a repeated placement only as a declared tie and rejects an accidental duplicate.
@@ -1089,7 +1089,7 @@ Beyond the curator-specific columns, `media_items.external_url TEXT NULL` plus `
 
 **Table:** `media_sources`, provenance lookup. Columns: `source_id` (PK), `source_name`, `source_type` (e.g. `'dvd'`, `'website'`, `'youtube'`, `'vimeo'`), `url`, `creator`. `media_items.source_id ON DELETE NO ACTION` (sources are reference data, not deleted in normal flow).
 
-Entity association is hashtag-driven via `media_tags`. An asset tagged `#curated #freestyle #trick #ripwalk` is the canonical trick reference media for the ripwalk trick. The trick page renders a gallery of all videos tagged with the trick (curator-published and member-uploaded), with a content-gated editable filter to narrow (for example to `#curated` only).
+Entity association is hashtag-driven via `media_tags`. An asset tagged `#curated #freestyle #trick #ripwalk` is the canonical trick reference media for the ripwalk trick. The trick page links to a gallery of all videos tagged with the trick (curator-published and member-uploaded), where an editable filter narrows them (for example to `#curated` only).
 
 #### Named-gallery URL bookmarks (`member_gallery_tags`, `member_gallery_exclude_tags`)
 

@@ -11,7 +11,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
-import { insertEmailTemplate, insertMember } from '../fixtures/factories';
+import {
+  insertEmailTemplate, insertMailingList, insertMailingListSubscription, insertMember,
+} from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3187');
 
@@ -131,6 +133,46 @@ describe('emailService render-from-DB contract', () => {
     expect(result.status).toBe('enqueued');
     const row = outboxRows().find((r) => r.template_key === 'club_volunteer_leadership');
     expect(row!.body_text).toContain('Stray: {notARealField}.');
+  });
+
+  // Defect caught: an administrator gives a list a sender or a subject prefix
+  // and the platform's own mail to that list ignores it, while an ordinary
+  // message picks up a list's settings or a list with none sends "[] Subject".
+  it("sends a list's mail from the list's sender with its prefix, and leaves other mail alone", () => {
+    const db = new BetterSqlite3(dbPath);
+    insertMailingList(db, { slug: 'dressed', name: 'Dressed', from_identity: 'announce@footbag.org', subject_prefix: 'Ops' });
+    insertMailingList(db, { slug: 'plain', name: 'Plain' });
+    for (const slug of ['dressed', 'plain']) {
+      insertMailingListSubscription(db, { member_id: RECIPIENT_ID, list_slug: slug, status: 'subscribed' });
+    }
+    insertEmailTemplate(db, { template_key: 'admin_loss_recruitment', subject_template: 'Alert', body_template: '{itemUrl}' });
+    db.close();
+    const message = { template: 'admin_loss_recruitment' as const, params: { itemUrl: 'https://x/item' } };
+    const one = { ...message, recipientEmail: 'render-recipient@example.com', recipientMemberId: RECIPIENT_ID };
+
+    for (const slug of ['dressed', 'plain']) {
+      email.emailService.sendToMailingList({ ...message, mailingListSlug: slug, idempotencyKeyPrefix: `fan-${slug}` });
+      email.emailService.send({ ...one, mailingListId: slug, idempotencyKey: `one-${slug}` });
+    }
+    email.emailService.send({ ...one, idempotencyKey: 'one-none' });
+
+    const read = new BetterSqlite3(dbPath, { readonly: true });
+    const rows = read.prepare(`
+      SELECT idempotency_key AS k, subject, from_identity FROM outbox_emails
+      WHERE idempotency_key LIKE 'fan-%' OR idempotency_key LIKE 'one-%'
+    `).all() as Array<{ k: string; subject: string; from_identity: string | null }>;
+    read.close();
+    const sent = Object.fromEntries(rows.map((r) => [r.k, [r.subject, r.from_identity]]));
+    const ordinary = sent['one-none']!;
+    expect(ordinary[0]).toBe('Alert');
+    expect(ordinary[1]).not.toBe('announce@footbag.org');
+    expect(sent).toEqual({
+      [`fan-dressed:${RECIPIENT_ID}`]: ['[Ops] Alert', 'announce@footbag.org'],
+      'one-dressed': ['[Ops] Alert', 'announce@footbag.org'],
+      [`fan-plain:${RECIPIENT_ID}`]: ordinary,
+      'one-plain': ordinary,
+      'one-none': ordinary,
+    });
   });
 
   it('effective classification reads the row override, falling back to the registry default', () => {

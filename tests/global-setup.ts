@@ -29,6 +29,14 @@
 import { readdirSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { TestProject } from 'vitest/node';
+import { assertWorkerLimit, takeHeavyJobSlot } from './fixtures/heavyJobSlot';
+
+declare module 'vitest' {
+  interface ProvidedContext {
+    workerLimit: number | null;
+  }
+}
 
 // Enumerated rather than "anything the project named", because a sweep that
 // owned the whole `footbag-` namespace in a shared directory would reach files
@@ -83,5 +91,17 @@ export function sweepFootbagTransientArtifacts(): void {
   }
 }
 
-export const setup = sweepFootbagTransientArtifacts;
-export const teardown = sweepFootbagTransientArtifacts;
+let releaseSlot: () => void = () => {};
+
+/** Takes the machine's one heavy-job slot, then sweeps. A watch run takes none: it
+ *  would hold the slot for as long as somebody leaves it open. */
+export async function setup(project: TestProject): Promise<void> {
+  assertWorkerLimit(Number(project.globalConfig.maxWorkers), project.config.provide.workerLimit ?? null);
+  if (!project.globalConfig.watch) releaseSlot = await takeHeavyJobSlot();
+  sweepFootbagTransientArtifacts();
+}
+
+export function teardown(): void {
+  sweepFootbagTransientArtifacts();
+  releaseSlot();
+}

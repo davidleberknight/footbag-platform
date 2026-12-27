@@ -76,6 +76,7 @@ import {
 } from '../services/eventVisibility';
 import { PUBLIC_FREESTYLE_RECORD_CONFIDENCES } from '../services/freestyleRecordVisibility';
 import { descriptionMentionsIndividuals } from '../lib/clubDescriptionPrivacy';
+import { nameMatchRank } from '../lib/nameSearch';
 import {
   NEVER_VERIFYING_PASSWORD_HASH,
   PRODUCTION_COPY_CONFIG_KEY,
@@ -384,11 +385,19 @@ export interface PublicClubMemberRow {
 
 export const db: SqliteDatabase = openDatabase(DB_FILENAME);
 
-// SQLite's own LOWER and LIKE fold only A to Z, so a name opening with an
+// SQLite's own LOWER and LIKE fold only A to Z, so a username holding an
 // accented capital never matches a lowered query. This folds as the services
-// fold what a person types, and as a member's stored search name was folded.
+// fold what a person types.
 db.function('lower_unicode', { deterministic: true }, (text: unknown) =>
   text === null ? null : String(text).toLowerCase());
+
+// The one comparison every search by name uses: name_match(name, typed text) is
+// 2 where the name holds the text as typed, 1 where it does only once accents and
+// special letters are converted, 0 where it does not. The text is passed as typed,
+// never escaped. A search orders by `match_rank = 1` first, so names found only by
+// converting come after every other match.
+db.function('name_match', { deterministic: true }, (name: unknown, typed: unknown) =>
+  nameMatchRank(name === null ? null : String(name), String(typed ?? '')));
 
 // Graceful-shutdown hook: fold the WAL back into the main file and close the
 // connection, so the database file on disk stands on its own once the container
@@ -640,6 +649,7 @@ export const publicEvents = {
 };
 
 export interface HistoricalPersonSearchRow {
+  match_rank: number;
   person_id: string;
   person_name: string;
   country: string | null;
@@ -655,9 +665,10 @@ export interface HistoricalPersonSearchRow {
 }
 
 export const publicPlayers = {
-  // Params: escaped lowered query; limit.
+  // Params: the name as typed; limit.
   get searchByName() { return db.prepare(`
     SELECT
+      name_match(hp.person_name, ?) AS match_rank,
       hp.person_id,
       hp.person_name,
       hp.country,
@@ -673,9 +684,9 @@ export const publicPlayers = {
     LEFT JOIN members_searchable AS m ON m.historical_person_id = hp.person_id
     LEFT JOIN member_membership_status_current AS s ON s.member_id = m.id
     WHERE hp.source_scope = 'CANONICAL'
-      AND lower_unicode(hp.person_name) LIKE '%' || ? || '%' ESCAPE '\\'
+      AND match_rank > 0
       AND ${historyPageSql('hp')}
-    ORDER BY hp.person_name COLLATE NOCASE
+    ORDER BY match_rank = 1, hp.person_name COLLATE NOCASE, hp.person_id
     LIMIT ?
   `); },
 
@@ -822,15 +833,15 @@ export const clubs = {
   // details are wrong. The hashtag is matched whole, in its stored '#club_x'
   // form, so an administrator who pastes a club's address lands on that club
   // instead of on every club whose name happens to contain the same letters.
+  // Params: the text as typed, twice (name, city); exact id; hashtag; limit.
   get findClubIdsForAdminSearch() { return db.prepare(`
-    SELECT c.id
+    SELECT c.id, MAX(name_match(c.name, ?), name_match(c.city, ?)) AS match_rank
       FROM clubs_all AS c
       INNER JOIN tags AS t ON t.id = c.hashtag_tag_id
-     WHERE c.id = ?
+     WHERE match_rank > 0
+        OR c.id = ?
         OR t.tag_normalized = ?
-        OR LOWER(c.name) LIKE '%' || ? || '%' ESCAPE '\\'
-        OR LOWER(c.city) LIKE '%' || ? || '%' ESCAPE '\\'
-     ORDER BY c.name COLLATE NOCASE, c.id
+     ORDER BY match_rank = 1, c.name COLLATE NOCASE, c.id
      LIMIT ?
   `); },
 
@@ -1293,16 +1304,16 @@ export const legacyClubCandidates = {
   `); },
 
   // The administrator's search for a record to combine, by name or city.
-  // Params: escaped lowered query, twice; limit.
+  // Params: the text as typed, twice (name, city); limit.
   get searchOpenRecords() { return db.prepare(`
-    SELECT id, display_name, city, region, country
+    SELECT id, display_name, city, region, country,
+           MAX(name_match(display_name, ?), name_match(city, ?)) AS match_rank
       FROM legacy_club_candidates
      WHERE classification IN ('onboarding_visible', 'dormant')
        AND mapped_club_id IS NULL
        AND lifecycle_state IS NULL
-       AND (LOWER(display_name) LIKE '%' || ? || '%' ESCAPE '\\'
-         OR LOWER(city) LIKE '%' || ? || '%' ESCAPE '\\')
-     ORDER BY display_name COLLATE NOCASE, id
+       AND match_rank > 0
+     ORDER BY match_rank = 1, display_name COLLATE NOCASE, id
      LIMIT ?
   `); },
 
@@ -2582,7 +2593,9 @@ export interface FreestyleRecordRow {
   trick_name: string | null;
   sort_name: string | null;
   adds_count: number | null;
-  value_numeric: number;
+  // A record's value is a number or, where it has none, a text.
+  value_numeric: number | null;
+  value_text: string | null;
   achieved_date: string | null;
   date_precision: string;
   confidence: string;
@@ -2606,6 +2619,7 @@ export const freestyleRecords = {
       fr.sort_name,
       fr.adds_count,
       fr.value_numeric,
+      fr.value_text,
       fr.achieved_date,
       fr.date_precision,
       fr.confidence,
@@ -2648,6 +2662,7 @@ export const freestyleRecords = {
       fr.sort_name,
       fr.adds_count,
       fr.value_numeric,
+      fr.value_text,
       fr.achieved_date,
       fr.date_precision,
       fr.confidence,
@@ -2706,6 +2721,7 @@ export const freestyleRecords = {
       fr.sort_name,
       fr.adds_count,
       fr.value_numeric,
+      fr.value_text,
       fr.achieved_date,
       fr.date_precision,
       fr.confidence,
@@ -2740,6 +2756,7 @@ export const freestyleRecords = {
       fr.sort_name,
       fr.adds_count,
       fr.value_numeric,
+      fr.value_text,
       fr.achieved_date,
       fr.date_precision,
       fr.confidence,
@@ -2771,6 +2788,7 @@ export const freestyleRecords = {
       fr.sort_name,
       fr.adds_count,
       fr.value_numeric,
+      fr.value_text,
       fr.achieved_date,
       fr.date_precision,
       fr.confidence,
@@ -2806,6 +2824,7 @@ export const freestyleRecords = {
       fr.sort_name,
       fr.adds_count,
       fr.value_numeric,
+      fr.value_text,
       fr.achieved_date,
       fr.date_precision,
       fr.confidence,
@@ -2836,6 +2855,7 @@ export const freestyleRecords = {
       fr.sort_name,
       fr.adds_count,
       fr.value_numeric,
+      fr.value_text,
       fr.achieved_date,
       fr.date_precision,
       fr.confidence,
@@ -3108,14 +3128,14 @@ export const freestyleTricks = {
   `); },
 
   // External / unadjudicated placeholders only (is_active = 0,
-  // review_status = 'pending'), excluding modifier-category rows. These are kept
-  // out of the canonical dictionary browse and surfaced on the Emerging
-  // Vocabulary page instead.
+  // review_status = 'pending'), excluding modifier-category rows and keeping a row
+  // with no category. These are kept out of the canonical dictionary browse and
+  // surfaced on the Emerging Vocabulary page instead.
   get listExternalPending() { return db.prepare(`
     SELECT slug, canonical_name, adds, base_trick, trick_family, category
     FROM freestyle_tricks
     WHERE is_active = 0 AND review_status = 'pending'
-      AND category <> 'modifier'
+      AND category IS NOT 'modifier'
     ORDER BY trick_family ASC, canonical_name ASC
   `); },
 
@@ -3456,17 +3476,25 @@ export interface FreestyleTrickSearchRow {
 // search-only alias — a misspelling, an internal abbreviation — still returns
 // the trick but carries no alias text, so a misspelled or internal form is never
 // shown back to the visitor as an alternate name.
+//
+// `exactFirst` is for a short list, which could cut off the very trick a visitor
+// named in full: the trick whose name or slug is the whole query leads, then one
+// with an alias that is, and the rest keep their order.
 export function searchFreestyleTricksByText(
   query: string,
   slugQuery: string,
   limit: number,
+  exactFirst = false,
 ): FreestyleTrickSearchRow[] {
   const escapeLike = (s: string) => s.replace(/[%_\\]/g, c => '\\' + c);
   const like = `%${escapeLike(query)}%`;
   const slugLike = `%${escapeLike(slugQuery)}%`;
+  const exact = exactFirst ? query.toLowerCase() : null;
+  const exactSlug = exactFirst ? slugQuery : null;
   return db.prepare(`
     SELECT slug, canonical_name, adds, category, aliases_json,
-           NULL AS matched_alias, sort_order, 0 AS match_rank
+           NULL AS matched_alias, sort_order, 0 AS match_rank,
+           CASE WHEN lower_unicode(canonical_name) = ? OR slug = ? THEN 0 ELSE 2 END AS exact_rank
       FROM freestyle_tricks
      WHERE is_active = 1
        AND (category IS NULL OR category NOT IN ('modifier', 'operator'))
@@ -3474,14 +3502,15 @@ export function searchFreestyleTricksByText(
     UNION ALL
     SELECT t.slug, t.canonical_name, t.adds, t.category, t.aliases_json,
            CASE WHEN a.alias_display = 1 THEN a.alias_text ELSE NULL END AS matched_alias,
-           t.sort_order, 1 AS match_rank
+           t.sort_order, 1 AS match_rank,
+           CASE WHEN lower_unicode(a.alias_text) = ? OR a.alias_slug = ? THEN 1 ELSE 2 END AS exact_rank
       FROM freestyle_trick_aliases a
       JOIN freestyle_tricks t ON t.slug = a.trick_slug AND t.is_active = 1
      WHERE (t.category IS NULL OR t.category NOT IN ('modifier', 'operator'))
        AND a.alias_text LIKE ? ESCAPE '\\'
-     ORDER BY match_rank ASC, sort_order ASC
+     ORDER BY exact_rank ASC, match_rank ASC, sort_order ASC
      LIMIT ?
-  `).all(like, slugLike, like, limit) as FreestyleTrickSearchRow[];
+  `).all(exact, exactSlug, like, slugLike, exact, exactSlug, like, limit) as FreestyleTrickSearchRow[];
 }
 
 export const freestyleTrickAliases = {
@@ -4047,9 +4076,10 @@ export const freestyleTrickModifiers = {
   `); },
 
   // Active canonical tricks that carry ONE modifier, lowest ADD first. Drives
-  // the "common tricks" list on the data-driven modifier detail (stub) page.
+  // the "common tricks" list on the data-driven modifier detail (stub) page. A
+  // trick may link one modifier at several apply orders and is still one example.
   get listActiveTricksByModifierSlug() { return db.prepare(`
-    SELECT t.slug, t.canonical_name, t.adds, t.trick_family
+    SELECT DISTINCT t.slug, t.canonical_name, t.adds, t.trick_family
     FROM freestyle_trick_modifier_links l
     INNER JOIN freestyle_tricks t ON t.slug = l.trick_slug
     WHERE l.modifier_slug = ?
@@ -4086,6 +4116,42 @@ export const freestyleTrickModifierLinks = {
   `); },
 };
 
+// One row per player credited in a freestyle result on an event whose results page
+// is public, aggregate standings left out. A result names a player by historical
+// record, by member account or by both, so a player is the record where one is
+// known, directly or through the account's own link, and the account otherwise.
+// Deleted and still-onboarding accounts resolve to nothing, so such a player keeps
+// only the name the result recorded, as on the event's page. An account-only
+// player has no person_id and no country: neither is public. That player's name is
+// the one on the latest result, which keeps two spellings one player.
+const FREESTYLE_CREDITED_PLAYERS_SQL = `
+    SELECT
+      ere.id AS result_entry_id, ere.placement, erp.participant_order,
+      e.title AS event_title, e.start_date, ed.division_class,
+      COALESCE(hp.person_id, 'member:' || erp.member_id) AS player_key,
+      hp.person_id,
+      COALESCE(hp.person_name, FIRST_VALUE(erp.display_name) OVER (
+        PARTITION BY hp.person_id, erp.member_id ORDER BY e.start_date DESC, erp.id DESC
+      )) AS player_name,
+      hp.country,
+      COALESCE(m_via_hp.slug, m_linked.slug) AS member_slug
+    FROM event_result_entry_participants AS erp
+    JOIN event_result_entries AS ere ON ere.id = erp.result_entry_id
+    JOIN events AS e ON e.id = ere.event_id
+    JOIN event_disciplines AS ed ON ed.id = ere.discipline_id
+    LEFT JOIN members_onboarded AS m_linked
+      ON m_linked.id = erp.member_id
+      AND m_linked.deleted_at IS NULL
+    LEFT JOIN historical_persons AS hp
+      ON hp.person_id = COALESCE(erp.historical_person_id, m_linked.historical_person_id)
+    LEFT JOIN members_onboarded AS m_via_hp
+      ON m_via_hp.historical_person_id = hp.person_id
+      AND m_via_hp.deleted_at IS NULL
+    WHERE (erp.historical_person_id IS NOT NULL OR erp.member_id IS NOT NULL)
+      AND e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL})
+      AND ed.discipline_category = 'freestyle'
+      AND ed.is_aggregate_standing = 0`;
+
 // ---------------------------------------------------------------------------
 // freestylePartnerships
 //
@@ -4095,11 +4161,12 @@ export const freestyleTrickModifierLinks = {
 // ---------------------------------------------------------------------------
 
 export interface FreestylePartnershipRow {
-  person_id_a:      string;
+  /** Null for a player known only by a member account. */
+  person_id_a:      string | null;
   person_name_a:    string;
   country_a:        string | null;
   member_slug_a:    string | null;
-  person_id_b:      string;
+  person_id_b:      string | null;
   person_name_b:    string;
   country_b:        string | null;
   member_slug_b:    string | null;
@@ -4114,36 +4181,8 @@ export const freestylePartnerships = {
   /** Every freestyle doubles pair with two or more appearances, most first.
    *  Excludes aggregate standings, trick/shred/circle contests and Unknown placeholders. */
   get listTopPartnerships() { return db.prepare(`
-    SELECT
-      CASE WHEN pa.person_id < pb.person_id THEN pa.person_id ELSE pb.person_id END AS person_id_a,
-      CASE WHEN pa.person_id < pb.person_id THEN pa.person_name ELSE pb.person_name END AS person_name_a,
-      CASE WHEN pa.person_id < pb.person_id THEN pa.country ELSE pb.country END AS country_a,
-      CASE WHEN pa.person_id < pb.person_id THEN ma.slug ELSE mb.slug END AS member_slug_a,
-      CASE WHEN pa.person_id < pb.person_id THEN pb.person_id ELSE pa.person_id END AS person_id_b,
-      CASE WHEN pa.person_id < pb.person_id THEN pb.person_name ELSE pa.person_name END AS person_name_b,
-      CASE WHEN pa.person_id < pb.person_id THEN pb.country ELSE pa.country END AS country_b,
-      CASE WHEN pa.person_id < pb.person_id THEN mb.slug ELSE ma.slug END AS member_slug_b,
-      COUNT(*)                                              AS appearance_count,
-      SUM(CASE WHEN re.placement = 1 THEN 1 ELSE 0 END)   AS win_count,
-      SUM(CASE WHEN re.placement <= 3 THEN 1 ELSE 0 END)  AS podium_count,
-      MIN(CAST(SUBSTR(e.start_date, 1, 4) AS INTEGER))     AS first_year,
-      MAX(CAST(SUBSTR(e.start_date, 1, 4) AS INTEGER))     AS last_year
-    FROM event_result_entries re
-    JOIN event_disciplines ed ON ed.id = re.discipline_id
-    JOIN events e ON e.id = re.event_id
-    JOIN event_result_entry_participants p1 ON p1.result_entry_id = re.id AND p1.participant_order = 1
-    JOIN event_result_entry_participants p2 ON p2.result_entry_id = re.id AND p2.participant_order = 2
-    JOIN historical_persons pa ON pa.person_id = p1.historical_person_id
-    JOIN historical_persons pb ON pb.person_id = p2.historical_person_id
-    LEFT JOIN members_onboarded ma
-      ON ma.historical_person_id = pa.person_id
-      AND ma.deleted_at IS NULL
-    LEFT JOIN members_onboarded mb
-      ON mb.historical_person_id = pb.person_id
-      AND mb.deleted_at IS NULL
-    WHERE ed.discipline_category = 'freestyle'
+    WITH credited AS MATERIALIZED (${FREESTYLE_CREDITED_PLAYERS_SQL}
       AND ed.team_type = 'doubles'
-      AND ed.is_aggregate_standing = 0
       AND LOWER(ed.name) NOT LIKE '%sick%'
       AND LOWER(ed.name) NOT LIKE '%big trick%'
       AND LOWER(ed.name) NOT LIKE '%huge%'
@@ -4156,12 +4195,30 @@ export const freestylePartnerships = {
       AND LOWER(ed.name) NOT LIKE '%30 second%'
       AND LOWER(ed.name) NOT LIKE '%timed consecutive%'
       AND LOWER(ed.name) NOT LIKE '%5-minute%'
-      AND pa.person_name != 'Unknown'
-      AND pb.person_name != 'Unknown'
-      AND pa.person_id != pb.person_id
-    GROUP BY person_id_a, person_id_b
+    )
+    SELECT
+      a.person_id        AS person_id_a,
+      a.player_name      AS person_name_a,
+      a.country          AS country_a,
+      MAX(a.member_slug) AS member_slug_a,
+      b.person_id        AS person_id_b,
+      b.player_name      AS person_name_b,
+      b.country          AS country_b,
+      MAX(b.member_slug) AS member_slug_b,
+      COUNT(*)                                             AS appearance_count,
+      SUM(CASE WHEN a.placement = 1 THEN 1 ELSE 0 END)     AS win_count,
+      SUM(CASE WHEN a.placement <= 3 THEN 1 ELSE 0 END)    AS podium_count,
+      MIN(CAST(SUBSTR(a.start_date, 1, 4) AS INTEGER))     AS first_year,
+      MAX(CAST(SUBSTR(a.start_date, 1, 4) AS INTEGER))     AS last_year
+    FROM credited AS a
+    JOIN credited AS b ON b.result_entry_id = a.result_entry_id AND b.player_key > a.player_key
+    WHERE a.participant_order IN (1, 2)
+      AND b.participant_order IN (1, 2)
+      AND a.player_name != 'Unknown'
+      AND b.player_name != 'Unknown'
+    GROUP BY a.player_key, b.player_key
     HAVING COUNT(*) >= 2
-    ORDER BY appearance_count DESC, win_count DESC, last_year DESC
+    ORDER BY appearance_count DESC, win_count DESC, last_year DESC, a.player_key, b.player_key
   `); },
 };
 
@@ -4180,7 +4237,8 @@ export const freestylePartnerships = {
 // placement records, not enrichment data.
 // ---------------------------------------------------------------------------
 export interface FreestyleWorldChampionRow {
-  person_id:    string;
+  /** Null for a player known only by a member account. */
+  person_id:    string | null;
   person_name:  string;
   country:      string | null;
   member_slug:  string | null;
@@ -4192,26 +4250,21 @@ export const freestyleCompetition = {
   // must name a championship, so an event that only mentions the Worlds (a warm-up
   // held beside them) does not count.
   get listWorldChampions() { return db.prepare(`
-    SELECT
-      hp.person_id,
-      hp.person_name,
-      hp.country,
-      MAX(m.slug)   AS member_slug,
-      COUNT(*)      AS world_titles
-    FROM event_result_entries ere
-    JOIN event_disciplines ed ON ed.id = ere.discipline_id
-    JOIN events e ON e.id = ere.event_id
-    JOIN event_result_entry_participants erep ON erep.result_entry_id = ere.id
-    JOIN historical_persons hp ON hp.person_id = erep.historical_person_id
-    LEFT JOIN members_onboarded m ON m.historical_person_id = hp.person_id AND m.deleted_at IS NULL
-    WHERE ed.discipline_category = 'freestyle'
+    WITH credited AS (${FREESTYLE_CREDITED_PLAYERS_SQL}
       AND ed.team_type = 'singles'
-      AND ed.is_aggregate_standing = 0
-      AND COALESCE(ed.division_class, 'open') NOT IN ('intermediate', 'novice')
-      AND ere.placement = 1
-      AND lower(e.title) LIKE '%world%championship%'
-    GROUP BY hp.person_id
-    ORDER BY world_titles DESC, hp.person_name ASC
+    )
+    SELECT
+      person_id,
+      player_name       AS person_name,
+      country,
+      MAX(member_slug)  AS member_slug,
+      COUNT(DISTINCT result_entry_id) AS world_titles
+    FROM credited
+    WHERE COALESCE(division_class, 'open') NOT IN ('intermediate', 'novice')
+      AND placement = 1
+      AND lower(event_title) LIKE '%world%championship%'
+    GROUP BY player_key
+    ORDER BY world_titles DESC, player_name ASC, player_key ASC
     LIMIT 10
   `); },
 };
@@ -4220,9 +4273,17 @@ export const freestyleCompetition = {
 // consecutiveKicksRecords
 //
 // Consecutive kicks records loaded from the curated CSV.
-// Four sections: Official World Records, Highest Official Scores,
-// World Record Progression, Milestone Firsts.
 // ---------------------------------------------------------------------------
+
+/** The four sections the public page reads, in the order it shows them. The admin
+ *  editor accepts exactly these, so no saved record can fall outside the page. */
+export const CONSECUTIVE_KICKS_SECTIONS = {
+  worldRecords:  'Official World Records',
+  highestScores: 'Highest Official Scores',
+  progression:   'World Record Progression',
+  milestones:    'Milestone Firsts',
+} as const;
+
 export interface ConsecutiveKicksRow {
   sort_order: number;
   section: string;
@@ -4251,7 +4312,7 @@ export const consecutiveKicksRecords = {
     SELECT sort_order, section, subsection, discipline, year, rank,
            player_1, player_2, score, note, event_date, event_name, location
     FROM consecutive_kicks_records
-    WHERE section = 'Official World Records'
+    WHERE section = '${CONSECUTIVE_KICKS_SECTIONS.worldRecords}'
     ORDER BY sort_order ASC
   `); },
 
@@ -4259,7 +4320,7 @@ export const consecutiveKicksRecords = {
     SELECT sort_order, section, subsection, discipline, year, rank,
            player_1, player_2, score, note, event_date, event_name, location
     FROM consecutive_kicks_records
-    WHERE section = 'Highest Official Scores'
+    WHERE section = '${CONSECUTIVE_KICKS_SECTIONS.highestScores}'
     ORDER BY sort_order ASC
   `); },
 
@@ -4267,7 +4328,7 @@ export const consecutiveKicksRecords = {
     SELECT sort_order, section, subsection, discipline, year, rank,
            player_1, player_2, score, note, event_date, event_name, location
     FROM consecutive_kicks_records
-    WHERE section = 'World Record Progression'
+    WHERE section = '${CONSECUTIVE_KICKS_SECTIONS.progression}'
     ORDER BY sort_order ASC
   `); },
 
@@ -4275,7 +4336,7 @@ export const consecutiveKicksRecords = {
     SELECT sort_order, section, subsection, discipline, year, rank,
            player_1, player_2, score, note, event_date, event_name, location
     FROM consecutive_kicks_records
-    WHERE section = 'Milestone Firsts'
+    WHERE section = '${CONSECUTIVE_KICKS_SECTIONS.milestones}'
     ORDER BY sort_order ASC
   `); },
 
@@ -4433,6 +4494,7 @@ export interface MemberResultRow {
 }
 
 export interface MemberSearchRow {
+  match_rank: number;
   id: string;
   slug: string;
   display_name: string;
@@ -4714,15 +4776,15 @@ export const account = {
   // search: an exact id, slug, or login email, or a display-name fragment. Reads
   // the full members table rather than a visibility view because it is an
   // admin-only surface and a payment can belong to a since-departed member.
-  // Params: (idOrSlug, idOrSlug, normalizedEmail, escapedNameFragment, limit).
+  // Params: (nameAsTyped, id, slug, normalizedEmail, limit).
   get findMemberIdsForAdminSearch() { return db.prepare(`
-    SELECT id FROM members AS m
-    WHERE (id = ?
+    SELECT id, name_match(display_name_normalized, ?) AS match_rank FROM members AS m
+    WHERE (match_rank > 0
+       OR id = ?
        OR slug = ?
-       OR login_email_normalized = ?
-       OR display_name_normalized LIKE '%' || ? || '%' ESCAPE '\\')
+       OR login_email_normalized = ?)
       AND ${notPendingSql('m')}
-    ORDER BY display_name_normalized
+    ORDER BY match_rank = 1, display_name_normalized, id
     LIMIT ?
   `); },
 
@@ -4900,14 +4962,16 @@ export const account = {
       erp_co.participant_order ASC
   `); },
 
+  // Params: the name as typed; limit.
   get searchMembers() { return db.prepare(`
-    SELECT m.id, m.slug, m.display_name, m.city, m.region, m.country, m.is_hof, m.is_bap, m.is_board,
+    SELECT name_match(m.display_name_normalized, ?) AS match_rank,
+           m.id, m.slug, m.display_name, m.city, m.region, m.country, m.is_hof, m.is_bap, m.is_board,
            m.gender, m.show_gender,
            s.tier_status, s.is_active_player
     FROM members_searchable m
     LEFT JOIN member_membership_status_current s ON s.member_id = m.id
-    WHERE m.display_name_normalized LIKE '%' || ? || '%' ESCAPE '\\'
-    ORDER BY m.display_name_normalized
+    WHERE match_rank > 0
+    ORDER BY match_rank = 1, m.display_name_normalized, m.id
     LIMIT ?
   `); },
 
@@ -8238,34 +8302,39 @@ export const tagStats = {
   // with its kind and real name, so typing "worlds" offers the event's
   // hashtag labelled with the event. The words of the hashtag itself match too,
   // so a short hashtag whose words are not in the name ("worlds" in
-  // #event_2026_worlds_japan) is still found. Parameters: the word as a LIKE
-  // pattern (`%word%`, `_` and `%` escaped), the word as typed for the year
-  // match, the hashtag pattern (the words joined by an escaped underscore), the
-  // name pattern twice more for club name and city, the hashtag pattern again,
-  // the row limit. A retired tag is never offered. Ordered by kind, then name,
+  // #event_2026_worlds_japan) is still found. A name is compared with the
+  // text as typed and with its converted words, and a match on the words alone
+  // counts as a converted one. Parameters: for the event title, the text as typed
+  // and its words; the words for the year match; the hashtag pattern (the words
+  // joined by an escaped underscore, or null to match no hashtag); then for the
+  // club name, and again for its city, the text as typed and its words; the
+  // hashtag pattern again; the row limit. A retired tag is never offered. Names
+  // found only by converting come last; within that, ordered by kind, then name,
   // then the row's own id.
   get matchStandardTagsByWord() { return db.prepare(`
     SELECT kind, real_name, tag_normalized, tag_display, usage_count, row_id FROM (
       SELECT 'event' AS kind, e.title AS real_name, t.tag_normalized, t.tag_display,
-             ts.usage_count, e.id AS row_id
+             ts.usage_count, e.id AS row_id,
+             MAX(name_match(e.title, ?), MIN(1, name_match(e.title, ?))) AS match_rank
       FROM events e
       JOIN tags t ON t.id = e.hashtag_tag_id
       LEFT JOIN tag_stats ts ON ts.tag_id = t.id
       WHERE e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL})
         AND t.is_standard = 1 AND t.standard_type = 'event' AND t.retired_at IS NULL
-        AND (lower(e.title) LIKE ? ESCAPE '\\' OR substr(e.start_date, 1, 4) = ?
+        AND (match_rank > 0 OR substr(e.start_date, 1, 4) = ?
              OR t.tag_normalized LIKE ? ESCAPE '\\')
       UNION ALL
       SELECT 'club' AS kind, c.name AS real_name, t.tag_normalized, t.tag_display,
-             ts.usage_count, c.id AS row_id
+             ts.usage_count, c.id AS row_id,
+             MAX(name_match(c.name, ?), MIN(1, name_match(c.name, ?)),
+                 name_match(c.city, ?), MIN(1, name_match(c.city, ?))) AS match_rank
       FROM clubs_open c
       JOIN tags t ON t.id = c.hashtag_tag_id
       LEFT JOIN tag_stats ts ON ts.tag_id = t.id
       WHERE t.retired_at IS NULL
-        AND (lower(c.name) LIKE ? ESCAPE '\\' OR lower(c.city) LIKE ? ESCAPE '\\'
-             OR t.tag_normalized LIKE ? ESCAPE '\\')
+        AND (match_rank > 0 OR t.tag_normalized LIKE ? ESCAPE '\\')
     )
-    ORDER BY kind ASC, real_name ASC, row_id ASC
+    ORDER BY match_rank = 1, kind ASC, real_name ASC, row_id ASC
     LIMIT ?
   `); },
 
@@ -9319,47 +9388,50 @@ export const legacyMembers = {
   //
   // Admin-only, and read behind the admin route gate: identity resolution is
   // internal, and these rows carry a person's legal name and date of birth.
+  // Params: the name as typed, twice (real name, display name); exact id;
+  // lowered username; lowered email, three times; limit.
   get searchUnclaimedForAdmin() { return db.prepare(`
     SELECT legacy_member_id, legacy_user_id, real_name, display_name,
            birth_date, city, region, country,
-           ifpa_join_date, first_competition_year, is_hof, is_bap
+           ifpa_join_date, first_competition_year, is_hof, is_bap,
+           MAX(name_match(real_name, ?), name_match(display_name, ?)) AS match_rank
     FROM legacy_members
     WHERE claimed_by_member_id IS NULL
       AND (
-        legacy_member_id = ?
+        match_rank > 0
+        OR legacy_member_id = ?
         OR lower_unicode(legacy_user_id) = ?
-        OR lower_unicode(real_name) LIKE '%' || ? || '%' ESCAPE '\\'
-        OR lower_unicode(display_name) LIKE '%' || ? || '%' ESCAPE '\\'
         OR LOWER(COALESCE(legacy_email, '')) = ?
         OR LOWER(COALESCE(legacy_email2, '')) = ?
         OR LOWER(COALESCE(legacy_email3, '')) = ?
       )
     -- legacy_members has no id column; legacy_member_id is its primary key, so
     -- it is the tiebreaker that keeps same-named accounts in a stable order.
-    ORDER BY COALESCE(display_name, real_name) COLLATE NOCASE, legacy_member_id
+    ORDER BY match_rank = 1, COALESCE(display_name, real_name) COLLATE NOCASE, legacy_member_id
     LIMIT ?
   `); },
 
   // The administrator's find over every old account, claimed or not, matched
-  // as the unclaimed search above matches, with the member who holds it.
+  // as the unclaimed search above matches, with the member who holds it. The
+  // params are that search's.
   get searchAllForAdmin() { return db.prepare(`
-    SELECT lm.legacy_member_id, lm.legacy_user_id, lm.real_name, lm.display_name,
+    SELECT MAX(name_match(lm.real_name, ?), name_match(lm.display_name, ?)) AS match_rank,
+           lm.legacy_member_id, lm.legacy_user_id, lm.real_name, lm.display_name,
            lm.city, lm.region, lm.country,
            m.id AS claimed_by_member_id, m.display_name AS claimed_by_display_name,
            ${notPendingSql('m')} AS claimed_by_is_nameable
     FROM legacy_members AS lm
     LEFT JOIN members AS m
       ON m.id = lm.claimed_by_member_id
-    WHERE lm.legacy_member_id = ?
+    WHERE match_rank > 0
+       OR lm.legacy_member_id = ?
        OR lower_unicode(lm.legacy_user_id) = ?
-       OR lower_unicode(lm.real_name) LIKE '%' || ? || '%' ESCAPE '\\'
-       OR lower_unicode(lm.display_name) LIKE '%' || ? || '%' ESCAPE '\\'
        OR LOWER(COALESCE(lm.legacy_email, '')) = ?
        OR LOWER(COALESCE(lm.legacy_email2, '')) = ?
        OR LOWER(COALESCE(lm.legacy_email3, '')) = ?
     -- legacy_members has no id column; legacy_member_id is its primary key and
     -- the tiebreaker that keeps same-named accounts in a stable order.
-    ORDER BY COALESCE(lm.display_name, lm.real_name) COLLATE NOCASE, lm.legacy_member_id
+    ORDER BY match_rank = 1, COALESCE(lm.display_name, lm.real_name) COLLATE NOCASE, lm.legacy_member_id
     LIMIT ?
   `); },
 
@@ -11967,19 +12039,20 @@ export const deceasedMarking = {
   // soft-deleted claimant still counts as holding the record: their row keeps
   // the link until an administrator undoes the claim or the account is erased,
   // so the record is not free to be marked independently of them.
-  // Params: (personId, escapedNameFragment, limit).
+  // Params: (nameAsTyped, personId, oldAccountId, limit).
   get searchHistoricalPersons() { return db.prepare(`
-    SELECT hp.person_id, hp.person_name, hp.country, hp.first_year, hp.last_year,
+    SELECT name_match(hp.person_name, ?) AS match_rank,
+           hp.person_id, hp.person_name, hp.country, hp.first_year, hp.last_year,
            hp.is_deceased,
            m.id AS claimed_by_member_id, m.display_name AS claimed_by_display_name,
            ${notPendingSql('m')} AS claimed_by_is_nameable
     FROM historical_persons AS hp
     LEFT JOIN members AS m
       ON m.historical_person_id = hp.person_id
-    WHERE hp.person_id = ?
+    WHERE match_rank > 0
+       OR hp.person_id = ?
        OR hp.legacy_member_id = ?
-       OR lower_unicode(hp.person_name) LIKE '%' || ? || '%' ESCAPE '\\'
-    ORDER BY hp.person_name COLLATE NOCASE, hp.person_id
+    ORDER BY match_rank = 1, hp.person_name COLLATE NOCASE, hp.person_id
     LIMIT ?
   `); },
 
@@ -12136,15 +12209,17 @@ export interface EventResultDisciplineRow {
 
 export const eventResultCorrection = {
   // Events with public results whose title contains the text, or that started
-  // in the given year. Newest first.
+  // in the given year. Newest first, titles found only by converting last.
+  // Params: (titleAsTyped, year, limit).
   get searchEvents() { return db.prepare(`
-    SELECT e.id AS event_id, e.title, e.start_date, e.city, e.country,
+    SELECT name_match(e.title, ?) AS match_rank,
+           e.id AS event_id, e.title, e.start_date, e.city, e.country,
            (SELECT COUNT(*) FROM event_result_entries AS ere WHERE ere.event_id = e.id) AS entry_count
     FROM events AS e
     WHERE e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL})
       AND EXISTS (SELECT 1 FROM event_result_entries AS ere WHERE ere.event_id = e.id)
-      AND (LOWER(e.title) LIKE '%' || ? || '%' ESCAPE '\\' OR substr(e.start_date, 1, 4) = ?)
-    ORDER BY e.start_date DESC, e.id DESC
+      AND (match_rank > 0 OR substr(e.start_date, 1, 4) = ?)
+    ORDER BY match_rank = 1, e.start_date DESC, e.id DESC
     LIMIT ?
   `); },
 
@@ -13437,14 +13512,16 @@ export const eventWrites = {
      WHERE id = ?
   `); },
 
-  // Events an administrator can open for correction, any status, newest first.
-  // Params: (likePattern, likePattern, exactId, limit).
+  // Events an administrator can open for correction, any status, newest first,
+  // titles found only by converting last.
+  // Params: (titleAsTyped, hashtagLikePattern, exactId, limit).
   get searchForAdmin() { return db.prepare(`
-    SELECT e.id, e.title, e.start_date, e.end_date, e.city, e.country, e.status, t.tag_normalized
+    SELECT e.id, e.title, e.start_date, e.end_date, e.city, e.country, e.status, t.tag_normalized,
+           name_match(e.title, ?) AS match_rank
     FROM events AS e
     INNER JOIN tags AS t ON t.id = e.hashtag_tag_id
-    WHERE e.title LIKE ? ESCAPE '\\' OR t.tag_normalized LIKE ? ESCAPE '\\' OR e.id = ?
-    ORDER BY e.start_date DESC, e.id DESC
+    WHERE match_rank > 0 OR t.tag_normalized LIKE ? ESCAPE '\\' OR e.id = ?
+    ORDER BY match_rank = 1, e.start_date DESC, e.id DESC
     LIMIT ?
   `); },
 
@@ -13840,24 +13917,6 @@ export const eventRegistrations = {
     LEFT JOIN payments AS p ON p.id = r.payment_id
     WHERE r.event_id = ? AND r.status = 'confirmed'
     ORDER BY ed.sort_order, ed.name COLLATE NOCASE, ed.id, m.display_name COLLATE NOCASE, r.id
-  `); },
-
-  // The doubles entries of an event's confirmed registrations that are not a
-  // pair: naming no partner, or a partner whose own confirmed registration
-  // does not name this entrant in the same division. A results upload refuses
-  // to place them.
-  get listUnmatchedDoublesEntries() { return db.prepare(`
-    SELECT rds.registration_id, rds.discipline_id
-    FROM registration_discipline_selections AS rds
-    INNER JOIN registrations AS r ON r.id = rds.registration_id
-    INNER JOIN event_disciplines AS ed ON ed.id = rds.discipline_id
-    LEFT JOIN registrations AS pr
-      ON pr.event_id = r.event_id AND pr.member_id = rds.partner_member_id AND pr.status = 'confirmed'
-    LEFT JOIN registration_discipline_selections AS back
-      ON back.registration_id = pr.id AND back.discipline_id = rds.discipline_id
-     AND back.partner_member_id = r.member_id
-    WHERE r.event_id = ? AND r.status = 'confirmed'
-      AND ed.team_type = 'doubles' AND back.id IS NULL
   `); },
 
   // Every doubles entry of an event's standing registrations, with what the

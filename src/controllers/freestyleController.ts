@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { freestyleService } from '../services/freestyleService';
+import { freestyleService, NO_ADD_TIER } from '../services/freestyleService';
 import { NotFoundError } from '../services/serviceErrors';
 import { handleControllerError, renderNotFound } from '../lib/controllerErrors';
 
@@ -135,8 +135,9 @@ export const freestyleController = {
    * Renders the dictionary landing surface when no ?view= and no ?family=
    * parameter is supplied. Otherwise renders the browse-view chain
    * (?view=add, ?view=family, ?view=set, ?view=modifier), where ?family=,
-   * ?set= and ?modifier= name the one group a view shows. ?view=emerging
-   * redirects permanently to /freestyle/emerging-vocabulary, and any other value
+   * ?set= and ?modifier= name the one group a view shows. ?view=add&add=none is
+   * the address of the last ADD level, which has no number; any other ?add= is
+   * ignored. ?view=emerging redirects permanently to /freestyle/emerging-vocabulary, and any other value
    * renders the default ADD view.
    */
   tricksIndex(req: Request, res: Response, next: NextFunction): void {
@@ -150,7 +151,8 @@ export const freestyleController = {
         res.redirect(301, redirectTo);
         return;
       }
-      const vm = freestyleService.getFreestyleTricksIndexPage(family, view, undefined, set, modifier);
+      const addTier = view === 'add' && !family && req.query['add'] === NO_ADD_TIER ? NO_ADD_TIER : undefined;
+      const vm = freestyleService.getFreestyleTricksIndexPage(family, view, addTier, set, modifier);
       res.render('freestyle/tricks', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'freestyle controller');

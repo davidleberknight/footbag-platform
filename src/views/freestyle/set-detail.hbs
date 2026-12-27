@@ -30,12 +30,13 @@
   {{/if}}
 
   {{!-- Every set page has the same sections, in this order: what it is, the
-        formula, a worked example (only where the set's teaching guide supplies
-        one), example tricks, and related sets. How sets are built in general
+        formula (only where the set has one), a worked example (only where the
+        set's teaching guide supplies one), example tricks, and related sets. How sets are built in general
         lives on the Set Encyclopedia, so a set page explains only its own set. --}}
   <section class="content-section" aria-label="What it is">
     <div class="section-heading"><h2>What It Is</h2></div>
     <p>{{content.whatItIs}}</p>
+    {{#unless content.formula}}{{#if content.formulaNote}}<p>{{content.formulaNote}}</p>{{/if}}{{/unless}}
     <p class="detail-muted">Set type: {{content.subtypeLabel}}</p>
   </section>
 

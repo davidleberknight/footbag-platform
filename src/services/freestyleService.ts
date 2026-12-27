@@ -75,7 +75,7 @@ import { PUBLIC_FREESTYLE_RECORD_CONFIDENCES } from './freestyleRecordVisibility
 /** The record whose progression the records page shows, by the maintainer's ruling. */
 const FEARLESS_RECORD_NAME = 'Unique Fearless';
 import { personHref } from './personLink';
-import { PLAYER_TAG_PREFIX } from './slugify';
+import { PLAYER_TAG_PREFIX, slugifyForTag } from './slugify';
 import { SPORT_MEDIA_HASHTAGS } from './sportCategories';
 import { VideoMedia, expandVideoFromMediaItem } from './videoMedia';
 import { shapePartnershipPair } from './playerShaping';
@@ -86,6 +86,7 @@ import {
   stripDisplaySideQualifier,
   trickNameToSlug,
   recordTrickNameToSlug,
+  recordCountValue,
   slugToHashtag,
 } from './freestyleRecordShaping';
 import { trickDisplayName } from '../lib/trickDisplayName';
@@ -356,7 +357,7 @@ export type FreestyleTrickRecordRowViewModel = FreestyleRecordViewModel & { stat
 
 /** One step in a record's progression, oldest first, labelled by its status. */
 export interface FreestyleRecordProgressionStep {
-  value: number;
+  value: number | string | null;
   holderName: string;
   holderHref: string | null;
   year: string | null;
@@ -477,7 +478,7 @@ function searchPublicFamilies(query: string, limit: number): FreestyleFamilySear
     }));
 }
 
-function runTrickSearch(query: string, limit: number): FreestyleTrickSearchResult[] {
+function runTrickSearch(query: string, limit: number, exactFirst = false): FreestyleTrickSearchResult[] {
   const q = query.trim();
   // The length gate reads the folded form, so a query made only of separators is
   // rejected here rather than reaching the slug arm as an empty pattern, which
@@ -485,7 +486,7 @@ function runTrickSearch(query: string, limit: number): FreestyleTrickSearchResul
   const slugQ = foldQueryToSlugForm(query);
   if (slugQ.length < TRICK_SEARCH_MIN_LENGTH) return [];
   return runSqliteRead('freestyleTricks.search', () => {
-    const rows = searchFreestyleTricksByText(q, slugQ, limit * 4);
+    const rows = searchFreestyleTricksByText(q, slugQ, limit * 4, exactFirst);
     const seen = new Set<string>();
     const out: FreestyleTrickSearchResult[] = [];
     for (const r of rows) {
@@ -686,9 +687,13 @@ function buildFreestyleByNumbers(
   }
 
   const unknownDex = dex.get('Unknown') ?? 0;
+  // Every numeric ADD the tricks hold, so no scored trick is missing from the chart.
+  const addLevels = [...add.keys()]
+    .filter(k => parseAddNumeric(k) !== null)
+    .sort((a, b) => Number(a) - Number(b));
   const cards: FreestyleByNumbersCard[] = [
     { key: 'difficulty', eyebrow: 'How many scoring elements do tricks have?', title: 'ADD',
-      href: '/freestyle/tricks?view=add', browseLabel: 'Browse by ADD', footnote: null, bars: ordered(add, ['1', '2', '3', '4', '5', '6', '7', '8']) },
+      href: '/freestyle/tricks?view=add', browseLabel: 'Browse by ADD', footnote: null, bars: ordered(add, addLevels) },
     // Summary-only: no dictionary view groups tricks by dex count, so this card
     // carries no link. No "Unknown" bar: a trick with no notation has no
     // countable dex, and the page note carries the pending-notation count. The
@@ -979,7 +984,7 @@ function observationalSlugKey(slug: string): string {
 // Every db-tracked trick name (any status) and every registered alias, as a set
 // of comparison keys. The Emerging Vocabulary surface filters its observational
 // candidates against this at request time, so a candidate that becomes a
-// published, held, or aliased database row drops off the surface immediately.
+// published, held, or aliased database row stops being open work immediately.
 // The generated observational universe is a pure CSV artifact and carries such
 // names until this gate removes them; after cutover the live database owns
 // publication state, and a build-time gate could not see in-app edits.
@@ -996,19 +1001,56 @@ function observationalPublishedSlugKeys(): Set<string> {
   return keys;
 }
 
-// The single public-facing view of the observational universe. Two exclusions,
-// applied at this service boundary so every PUBLIC consumer (the observational
-// page, the dictionary Emerging Vocabulary tile count, and any future one) gets the
+// A name still under synonym / historical-vocabulary reconciliation, which no
+// public page shows until that check is done.
+function isHeldForReview(r: ObservationalUniverseRow): boolean {
+  return EV_REVIEW_HELD_NAMES.has(r.name.trim().toLowerCase());
+}
+
+// The public view of the observational names the database has not settled. Two
+// exclusions, applied at this service boundary so every PUBLIC consumer gets the
 // same gated payload rather than each route re-filtering: a name already published
-// or aliased in the database drops out, and a name still under synonym /
-// historical-vocabulary reconciliation (the publication hold) is suppressed. The
-// internal workbench does NOT call this — it shows the full universe with provenance.
+// or aliased in the database drops out, and a name held for review is suppressed.
+// The internal workbench does NOT call this — it shows the full universe with
+// provenance.
 function publicObservationalUniverse(): ObservationalUniverseRow[] {
   const publishedKeys = observationalPublishedSlugKeys();
   return OBSERVATIONAL_UNIVERSE.filter(
-    r => !publishedKeys.has(observationalSlugKey(r.slug))
-      && !EV_REVIEW_HELD_NAMES.has(r.name.trim().toLowerCase()),
+    r => !publishedKeys.has(observationalSlugKey(r.slug)) && !isHeldForReview(r),
   );
+}
+
+// The observational names the open list has dropped that an active trick's own page
+// shows as another name for it, each with that trick. They are settled, so they
+// belong to the Name Archive and to no open work. The archive says nothing the
+// trick page does not: a name a curator keeps for search only stays unlisted, and
+// so does one that is some trick's own name, one that only inactive tricks carry,
+// and one shown on two tricks.
+function namesShownOnTheirTrick(
+  isActiveTrick: (slug: string) => boolean,
+): { row: ObservationalUniverseRow; trickSlug: string }[] {
+  const trickSlugs = runSqliteRead('freestyleTricks.listAllSlugs', () =>
+    freestyleTricks.listAllSlugs.all() as { slug: string }[],
+  );
+  const ownNames = new Set(trickSlugs.map(t => observationalSlugKey(t.slug)));
+  const shownAliases = runSqliteRead('freestyleTrickAliases.listAll', () =>
+    freestyleTrickAliases.listAll.all() as { alias_text: string; trick_slug: string }[],
+  );
+  const tricksByName = new Map<string, Set<string>>();
+  for (const { alias_text, trick_slug } of shownAliases) {
+    if (!isActiveTrick(trick_slug)) continue;
+    const name = observationalSlugKey(alias_text);
+    tricksByName.set(name, (tricksByName.get(name) ?? new Set<string>()).add(trick_slug));
+  }
+  const droppedKeys = observationalPublishedSlugKeys();
+  return OBSERVATIONAL_UNIVERSE.flatMap(row => {
+    const key = observationalSlugKey(row.slug);
+    if (!row.groupPrimary || !droppedKeys.has(key) || ownNames.has(key) || isHeldForReview(row)) return [];
+    // Matched on the whole name. The candidate slug can drop a side or a
+    // direction, and the shorter form may name a different trick.
+    const [trickSlug, another] = [...(tricksByName.get(observationalSlugKey(row.name)) ?? [])];
+    return trickSlug !== undefined && another === undefined ? [{ row, trickSlug }] : [];
+  });
 }
 
 // One set's own page in the dictionary's set view, and one modifier's in the
@@ -1027,10 +1069,11 @@ function setReferenceHref(slug: string): string | null {
 
 // A modifier's entry on the Operators & Modifiers reference page, or null when
 // the page does not list it. The page lists an operator under its stored page
-// group, one entry per slug, anchored at operator-{slug}.
+// group, one entry per slug, anchored at operator-{slug}, and leaves out the
+// provisional group, whose operators therefore have no entry there.
 function operatorReferenceHref(slug: string): string | null {
   const group = operatorPageGroupOf(slug);
-  return group && OPERATOR_INDEX_AXES.some(a => a.axisKey === group)
+  return group && OPERATOR_INDEX_AXES.some(a => a.axisKey === group && !a.provisional)
     ? `/freestyle/operators#operator-${slug}`
     : null;
 }
@@ -1052,12 +1095,13 @@ function modifierBrowseHref(
 }
 
 // The modifiers at least one active trick carries: the ones whose section the
-// set and modifier views render.
+// set and modifier views render. A set's, operator's or modifier's own row is not
+// a trick, there or here.
 function modifiersCarriedByActiveTricks(): ReadonlySet<string> {
   const allRows = runSqliteRead('freestyleTricks.listAllWithPending', () =>
     freestyleTricks.listAllWithPending.all() as FreestyleTrickRowWithStatus[],
   );
-  const active = new Set(allRows.filter(r => r.is_active === 1).map(r => r.slug));
+  const active = new Set(allRows.filter(r => r.is_active === 1 && trickKindOf(r) === 'trick').map(r => r.slug));
   const linkRows = runSqliteRead('freestyleTrickModifiers.listTricksByModifier', () =>
     freestyleTrickModifiers.listTricksByModifier.all() as FreestyleTrickModifierLinkRow[],
   );
@@ -1134,7 +1178,7 @@ export interface FreestyleTrickContent {
   // (superseded) ones, each of those labelled "Earlier record".
   records: FreestyleTrickRecordRowViewModel[];
   recordCount: number;                      // current holders only (superseded_by IS NULL)
-  topValue: number;
+  topValue: number | string | null;
   // Dictionary info, null when trick has no dictionary entry
   dictEntry: FreestyleTrickDictEntry | null;
   // Hero family chip — parent-resolved family; null when the trick's family is
@@ -1733,10 +1777,20 @@ export interface FreestyleTrickIndexRow {
   placeholderNote: string | null; // pre-shaped note rendered under the row when isExternalOnly = true
 }
 
-// ADD-grouped bucket for the beginner/default view: one integer ADD level.
-// A trick row with no numeric ADD belongs to no level and no ADD bucket.
+// The level of the ADD view that holds the active tricks whose ADD is not set.
+export const NO_ADD_TIER = 'none';
+export type DictionaryAddTier = number | typeof NO_ADD_TIER;
+
+// A level's own address. The last level has no number for the per-tier path, so it
+// is named in the query, as the family, set and modifier views name their groups.
+function addTierHref(tier: DictionaryAddTier): string {
+  return tier === NO_ADD_TIER ? `/freestyle/tricks?view=add&add=${NO_ADD_TIER}` : `/freestyle/tricks/${tier}`;
+}
+
+// ADD-grouped bucket for the beginner/default view: one integer ADD level, or the
+// level for tricks whose ADD is not set.
 export interface FreestyleTrickAddGroup {
-  addNumeric: number;
+  tier: DictionaryAddTier;
   addLabel: string;            // pre-shaped: '1 ADD', '2 ADD', '0 ADD'
   countLabel: string;          // pre-shaped '39 tricks' / '1 trick'; a bare number beside the heading says nothing about what it counts
   anchorId: string;            // pre-shaped section anchor: 'add-0'..'add-N'. Avoids the 0-is-falsy template footgun and stays correct for future 8/9 ADD buckets.
@@ -1863,11 +1917,11 @@ export interface FreestyleSetDetailContent {
   subtype:              SetSubtypeKey;
   subtypeLabel:         string;
   formula:              string;
-  /** What it is: the teaching guide's definition where the set has a guide,
-   *  otherwise the set's plain explanation. */
+  /** What it is: the set's stored plain explanation, the one an administrator
+   *  edits, on every set. */
   whatItIs:             string;
-  /** The guide's notation sentence stating the +N, shown under the formula;
-   *  empty where the set has no guide. */
+  /** The guide's notation sentence stating the +N, shown under the formula, or
+   *  under What It Is where the set has none; empty where the set has no guide. */
   formulaNote:          string;
   /** The trick pages' review notice, for a set whose stored formula is under
    *  review; null on every settled set. */
@@ -1962,7 +2016,7 @@ export interface FreestyleTricksIndexContent {
   // Default beginner/ADD view (always shaped; rendering controlled by activeView).
   addGroups: FreestyleTrickAddGroup[];
   // ADD level selector: one chip per documented level, each linking to the
-  // level's canonical /freestyle/tricks/:add URL; the level on screen is the
+  // level's own canonical URL (addTierHref); the level on screen is the
   // current chip. Rendered only on the ADD view.
   addJumpChips: { label: string; href: string; isCurrent: boolean }[];
   // Size of the subset a reader is looking at, under the hero: the
@@ -2164,10 +2218,10 @@ export interface FreestyleCompetitionContent {
 // ---------------------------------------------------------------------------
 
 export interface FreestylePartnershipViewModel {
-  personIdA:       string;
+  personIdA:       string | null;
   personNameA:     string;
   hrefA:           string | null;
-  personIdB:       string;
+  personIdB:       string | null;
   personNameB:     string;
   hrefB:           string | null;
   appearanceCount: number;
@@ -2431,9 +2485,12 @@ export function shapeGlossaryLetterGroups(
   lines.sort(compareGlossaryLines);
   const groups: FreestyleGlossaryLetterGroup[] = [];
   for (const line of lines) {
-    const letter = line.term.charAt(0).toUpperCase();
-    const last = groups[groups.length - 1];
-    if (last && last.letter === letter) last.entries.push(line.entry);
+    // An accented first letter files under its plain one. Each letter has one
+    // group, even where the sort puts another letter's term between two of its own.
+    const first = line.term.charAt(0);
+    const letter = (slugifyForTag(first).charAt(0) || first).toUpperCase();
+    const group = groups.find(g => g.letter === letter);
+    if (group) group.entries.push(line.entry);
     else groups.push({ letter, entries: [line.entry] });
   }
   return groups;
@@ -4662,7 +4719,8 @@ function buildHeroFormula(
 // wrapper (preserves canonical IFPA reading order: leftmost modifier = applied
 // last / outermost in the visual stack). Returns null otherwise (atoms,
 // 1-modifier or 2-modifier compounds, modifier-only rows, no base trick, no
-// numeric adds).
+// numeric adds). The stack ends in the trick's ADD as its total, so it is also
+// null where the base and the modifiers do not add up to that figure.
 function buildModifierLayering(
   modifierLinks: FreestyleTrickModifierLinkDetailRow[],
   baseTrick: string | null,
@@ -4676,6 +4734,10 @@ function buildModifierLayering(
   if (!baseTrick || !baseTrick.trim()) return null;
   const numericAdds = tricksAdds && /^\d+$/.test(tricksAdds) ? tricksAdds : null;
   if (numericAdds === null) return null;
+  const numericBase = parseAddNumeric(baseAdds);
+  if (numericBase === null) return null;
+  const partsTotal = modifierLinks.reduce((sum, link) => sum + link.add_bonus, numericBase);
+  if (partsTotal !== Number(numericAdds)) return null;
 
   // Innermost = base trick. Display name, never the raw base_trick slug
   // (compound bases are underscore slugs and the layer names render as prose).
@@ -5153,7 +5215,7 @@ export const freestyleService = {
       const standing = row.superseded_by == null
         && (PUBLIC_FREESTYLE_RECORD_CONFIDENCES as readonly string[]).includes(row.confidence);
       return {
-        value:       shaped.valueNumeric,
+        value:       shaped.countValue,
         holderName:  shaped.holderName,
         holderHref:  shaped.holderHref,
         year:        shaped.achievedDate ? shaped.achievedDate.slice(0, 4) : null,
@@ -5199,12 +5261,13 @@ export const freestyleService = {
   /**
    * Combined typeahead suggestions: up to three family pages first (the broader
    * hub destinations, never many), then tricks filling the remainder of the
-   * limit. Family items carry `typeLabel`; trick items keep their exact shape,
-   * so the JSON change is purely additive for the client.
+   * limit, the trick the query names in full ahead of the rest. Family items carry
+   * `typeLabel`; trick items keep their exact shape, so the JSON change is purely
+   * additive for the client.
    */
   getSearchSuggestions(query: string, limit = 10): Array<FreestyleFamilySearchResult | FreestyleTrickSearchResult> {
     const families = searchPublicFamilies(query, 3);
-    const tricks = runTrickSearch(query, Math.max(limit - families.length, 1));
+    const tricks = runTrickSearch(query, Math.max(limit - families.length, 1), true);
     return [...families, ...tricks];
   },
 
@@ -5348,8 +5411,9 @@ export const freestyleService = {
         trickRecordsById.set(r.id, r);
       }
     }
+    // Highest count first; a record whose value is a text follows the counted ones.
     const allTrickRows = [...trickRecordsById.values()]
-      .sort((a, b) => b.value_numeric - a.value_numeric);
+      .sort((a, b) => (b.value_numeric ?? -1) - (a.value_numeric ?? -1));
 
     const currentRows = allTrickRows.filter(r => !r.superseded_by);
     // Every record here resolves to this trick, by its slug or an alias, so its
@@ -5364,7 +5428,7 @@ export const freestyleService = {
       ...earlierRows.map(r => ({ ...shapeFreestyleRecord(r, undefined, pageTrickAdds), statusLabel: 'Earlier record' })),
     ];
 
-    const topValue = currentRows[0]?.value_numeric ?? 0;
+    const topValue = currentRows[0] ? recordCountValue(currentRows[0]) : null;
 
     // Load all tricks and all modifiers for composition computation in shapeDictEntry
     const allDictRows = runSqliteRead('freestyleTricks.listAll', () =>
@@ -5411,8 +5475,11 @@ export const freestyleService = {
         : 'Freestyle footbag trick reference.';
     // The meta description names the trick as the heading does: a matched
     // record's folk or variant name (Infinity on butterfly) never retitles it.
+    const topValueSentence = topValue === null
+      ? ''
+      : ` Current record: ${topValue}${typeof topValue === 'number' ? ' kicks' : ''}.`;
     const seoDescription   = hasRecords
-      ? `Freestyle footbag passback records for ${displayTrickName}. Current record: ${topValue} kicks.`
+      ? `Freestyle footbag passback records for ${displayTrickName}.${topValueSentence}`
       : `${displayTrickName}: ${seoDescriptionBody}`;
 
     return {
@@ -6118,13 +6185,14 @@ export const freestyleService = {
    * The ADD view shows one level at a time, each level alphabetical. `addTier` (the numeric
    * /freestyle/tricks/:add path segment) names the level, and that numeric
    * path is the canonical public URL for it; without one, the ADD view opens
-   * on the lowest documented level. A tier with no documented tricks throws
-   * NotFoundError, like an unknown trick slug.
+   * on the lowest documented level. NO_ADD_TIER names the last level, the tricks
+   * whose ADD is not set. A tier with no documented tricks throws NotFoundError,
+   * like an unknown trick slug.
    */
   getFreestyleTricksIndexPage(
     family?: string,
     view?: string,
-    addTier?: number,
+    addTier?: DictionaryAddTier,
     set?: string,
     modifier?: string,
   ): PageViewModel<FreestyleTricksIndexContent> {
@@ -6202,43 +6270,43 @@ export const freestyleService = {
     // + review_status='pending', the "External source, not yet adjudicated" rows);
     // those belong to Emerging Vocabulary, not the dictionary. Canonical-but-
     // incomplete tricks (adjudicated, JOB not yet authored) stay visible, with
-    // nothing marking them. Modifiers are excluded. Empty /
-    // non-numeric ADD lands in 'Unrated / unresolved'.
+    // nothing marking them. Modifiers are excluded. A trick whose ADD is empty or
+    // not a number lands in a last group of its own, present only while one exists.
     //
     // Builds the dictionary-trick-card view-model alongside
     // the legacy `tricks` shape. The By ADD template branch renders the
     // `cards` array via the shared partial; other views remain on `tricks`.
     interface AddBucketEntry { row: FreestyleTrickRowWithStatus; indexRow: FreestyleTrickIndexRow; }
-    const addBuckets = new Map<number, AddBucketEntry[]>();
+    const addBuckets = new Map<DictionaryAddTier, AddBucketEntry[]>();
     for (const row of allRows) {
       if (!isTrickRow(row)) continue;
       const indexRow = shapeTrickIndexRow(row, ctx);
       if (indexRow.isExternalOnly) continue;
-      const numeric = parseAddNumeric(row.adds);
-      if (numeric === null) continue;
-      const bucket = addBuckets.get(numeric) ?? [];
+      const tier = parseAddNumeric(row.adds) ?? NO_ADD_TIER;
+      const bucket = addBuckets.get(tier) ?? [];
       bucket.push({ row, indexRow });
-      addBuckets.set(numeric, bucket);
+      addBuckets.set(tier, bucket);
     }
+    const tierLabel = (tier: DictionaryAddTier): string =>
+      tier === NO_ADD_TIER ? 'Tricks Without an ADD' : `${tier} ADD`;
     const addGroups: FreestyleTrickAddGroup[] = [];
-    const buildGroup = (
-      addNumeric: number,
-      addLabel: string,
-      entries: AddBucketEntry[],
-    ): FreestyleTrickAddGroup => {
+    const buildGroup = (tier: DictionaryAddTier, entries: AddBucketEntry[]): FreestyleTrickAddGroup => {
       // A level lists its tricks alphabetically by canonical name.
       const sorted = entries.slice().sort((a, b) => byCanonicalNameAlpha(a.indexRow, b.indexRow));
       return {
-        addNumeric,
-        addLabel,
+        tier,
+        addLabel: tierLabel(tier),
         countLabel: `${sorted.length} ${sorted.length === 1 ? 'trick' : 'tricks'}`,
-        anchorId: `add-${addNumeric}`,
+        anchorId: `add-${tier}`,
         cards:  sorted.map(e => shapeDictionaryTrickCard(e.row, e.indexRow)),
       };
     };
-    const numericKeys = [...addBuckets.keys()].sort((a, b) => a - b);
-    for (const k of numericKeys) {
-      addGroups.push(buildGroup(k, `${k} ADD`, addBuckets.get(k) ?? []));
+    const tiers: DictionaryAddTier[] = [...addBuckets.keys()]
+      .filter((t): t is number => t !== NO_ADD_TIER)
+      .sort((a, b) => a - b);
+    if (addBuckets.has(NO_ADD_TIER)) tiers.push(NO_ADD_TIER);
+    for (const tier of tiers) {
+      addGroups.push(buildGroup(tier, addBuckets.get(tier) ?? []));
     }
 
     // The family view shows one family at a time, like the ADD view's levels.
@@ -6267,12 +6335,12 @@ export const freestyleService = {
     // unfiltered ADD view opens on the lowest documented level (1 ADD on the
     // live dictionary), so the page never carries the whole corpus.
     const shownTier = addTier
-      ?? (activeView === 'add' && !activeFamily ? numericKeys[0] ?? null : null);
+      ?? (activeView === 'add' && !activeFamily ? tiers[0] ?? null : null);
     const tierGroup = shownTier != null
-      ? addGroups.find(grp => grp.addNumeric === shownTier) ?? null
+      ? addGroups.find(grp => grp.tier === shownTier) ?? null
       : null;
     if (addTier != null && !tierGroup) {
-      throw new NotFoundError(`No freestyle tricks at ${addTier} ADD`);
+      throw new NotFoundError(`No freestyle tricks at ADD level ${addTier}`);
     }
 
     // ADD level selector: one chip per documented level. Inside a family the
@@ -6281,11 +6349,11 @@ export const freestyleService = {
     // Otherwise each chip links to that level's canonical URL, so a selection
     // survives reload and the back/forward buttons. The level on screen is the
     // current chip.
-    const addJumpChips: { label: string; href: string; isCurrent: boolean }[] = numericKeys
-      .map(n => ({
-        label: `${n} ADD`,
-        href: activeFamily ? `#add-${n}` : `/freestyle/tricks/${n}`,
-        isCurrent: n === shownTier,
+    const addJumpChips: { label: string; href: string; isCurrent: boolean }[] = tiers
+      .map(tier => ({
+        label: tierLabel(tier),
+        href: activeFamily ? `#add-${tier}` : addTierHref(tier),
+        isCurrent: tier === shownTier,
       }));
 
     // Trick count drives the totalTricks view-model field (used for
@@ -6300,7 +6368,7 @@ export const freestyleService = {
     ).length;
     const tierCardCount = tierGroup ? tierGroup.cards.length : 0;
     const headerCount = addTier != null
-      ? `${addTier} ADD · ${tierCardCount} ${tierCardCount === 1 ? 'trick' : 'tricks'}`
+      ? `${tierLabel(addTier)} · ${tierCardCount} ${tierCardCount === 1 ? 'trick' : 'tricks'}`
       : activeFamily
         ? `${canonicalCount} of ${canonicalCountUnfiltered} tricks`
         : null;
@@ -6311,12 +6379,13 @@ export const freestyleService = {
     const modifiers = modifierRows.map(shapeModifierEntry);
 
     // ---- Modifier groups (?view=modifier projection) -------------------
-    // Group active dictionary tricks by which modifier(s) they use via the
+    // Group active dictionary tricks (tricks only, like every browse view) by
+    // which modifier(s) they use via the
     // freestyle_trick_modifier_links table. Each modifier becomes a section;
     // tricks within a section are alphabetical. Modifiers with zero matched
     // tricks are skipped (table-driven, not enumerated). Sets-type
     // modifiers are surfaced before body-type modifiers via the SQL ORDER BY.
-    const allActiveTrickRows = allRows.filter(r => r.is_active === 1);
+    const allActiveTrickRows = allRows.filter(r => r.is_active === 1 && isTrickRow(r));
     const allActiveTrickRowsBySlug = new Map<string, FreestyleTrickRowWithStatus>();
     for (const r of allActiveTrickRows) allActiveTrickRowsBySlug.set(r.slug, r);
 
@@ -6512,9 +6581,9 @@ export const freestyleService = {
     return {
       seo: {
         title: addTier != null
-          ? `Freestyle Trick Dictionary · ${addTier} ADD`
+          ? `Freestyle Trick Dictionary · ${tierLabel(addTier)}`
           : 'Freestyle Trick Dictionary',
-        description: addTier != null
+        description: typeof addTier === 'number'
           ? `${addTier}-ADD tricks in the freestyle footbag Trick Dictionary: ` +
             `${tierCardCount} documented at this ADD level.`
           : `The freestyle footbag Trick Dictionary: ${canonicalCount} named tricks, ` +
@@ -6531,7 +6600,7 @@ export const freestyleService = {
           ? [
               { label: 'Freestyle', href: '/freestyle' },
               { label: 'Trick Dictionary', href: '/freestyle/tricks' },
-              { label: `${addTier} ADD` },
+              { label: tierLabel(addTier) },
             ]
           : undefined,
         contextLinks: addTier != null ? undefined : [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -6872,7 +6941,8 @@ export const freestyleService = {
     // name, including ones now published, held, or aliased in the database; that
     // db-tracked-and-alias exclusion is applied at request time
     // (publicObservationalUniverse), so an in-app publish / hold / alias edit
-    // takes effect immediately. The lifecycle classification (object type,
+    // takes effect immediately. A name a trick's own page shows returns in the Name
+    // Archive alone (namesShownOnTheirTrick). The lifecycle classification (object type,
     // evidence, blocker, owner, section) is never re-derived at request time.
     // Duplicate identities render once (groupPrimary). Rejected rows appear only
     // in the Name Archive, set aside; the generator has already folded junk
@@ -6897,6 +6967,8 @@ export const freestyleService = {
         .filter(a => activeNames.has(a.trick_slug))
         .map(a => [a.alias_slug, a.trick_slug] as const),
     ));
+    const liveTrick = (slug: string): { href: string; name: string } =>
+      ({ href: `/freestyle/tricks/${slug}`, name: trickDisplayName(activeNames.get(slug) ?? slug) });
     const liveTrickFor = (resolvedTarget: string): { href: string; name: string } | null => {
       const slugs = new Set<string>();
       for (const part of resolvedTarget.split(';')) {
@@ -6906,7 +6978,7 @@ export const freestyleService = {
       }
       if (slugs.size !== 1) return null;
       const [slug] = [...slugs] as [string];
-      return { href: `/freestyle/tricks/${slug}`, name: trickDisplayName(activeNames.get(slug) ?? slug) };
+      return liveTrick(slug);
     };
 
     // External / unadjudicated rows tracked in the database (is_active=0 +
@@ -6918,7 +6990,7 @@ export const freestyleService = {
     const externalRows = runSqliteRead('freestyleTricks.listExternalPending', () =>
       freestyleTricks.listExternalPending.all() as {
         slug: string; canonical_name: string; adds: string | null;
-        base_trick: string | null; trick_family: string | null; category: string;
+        base_trick: string | null; trick_family: string | null; category: string | null;
       }[],
     );
     const externalBySection = new Map<string, { name: string; source: string; blockerId: string }[]>();
@@ -7086,14 +7158,22 @@ export const freestyleService = {
 
     // The Name Archive: every name the page records, each with exactly one
     // outcome. The settled names come from the archive section, rejected rows
-    // included (set aside after review); the names under investigation were
-    // collected above as each investigation was shaped.
+    // included (set aside after review), and the names an alias has settled since;
+    // the names under investigation were collected above as each investigation was
+    // shaped.
     for (const r of primaries.filter(p => p.publicSection === 'archive')) {
       const outcome = archiveOutcomeFor(r.publicationState, false);
       const trick = outcome === 'represented' ? liveTrickFor(r.resolvedTarget) : null;
       archiveEntries.push({
         name: r.name, source: publicSourceLabel(r.source), outcome, outcomeLabel: '',
         investigationHref: null, trickHref: trick?.href ?? null, trickName: trick?.name ?? null,
+      });
+    }
+    for (const { row, trickSlug } of namesShownOnTheirTrick(slug => activeNames.has(slug))) {
+      const trick = liveTrick(trickSlug);
+      archiveEntries.push({
+        name: row.name, source: publicSourceLabel(row.source), outcome: 'represented', outcomeLabel: '',
+        investigationHref: null, trickHref: trick.href, trickName: trick.name,
       });
     }
     const outcomeLabel = new Map(ARCHIVE_OUTCOME_LABELS);
@@ -7178,11 +7258,17 @@ export const freestyleService = {
     const shape = (r: ObservationalUniverseRow) => shapeObservationalCard(r, curatorNotes);
     const rendered = (r: ObservationalUniverseRow) => !publishedKeys.has(observationalSlugKey(r.slug));
 
+    // A held-out name waits for a decision until its trick is published; the
+    // ruling ledger keeps the entry after that.
+    const published = (slug: string) => runSqliteRead('freestyleTricks.getBySlug', () =>
+      freestyleTricks.getBySlug.get(slug) !== undefined,
+    );
+
     const decisionGroups: EmergingDecisionClusterVM[] = EMERGING_DECISION_GROUPS.map((g: EmergingDecisionGroup) => {
       const memberRows = OBSERVATIONAL_UNIVERSE.filter(r => r.groupPrimary && r.blockerId === g.id && rendered(r));
-      const externalNames = Object.values(EXTERNAL_ADJUDICATIONS)
-        .filter(x => x.blockerId === g.id)
-        .map(x => ({ name: x.name, source: 'external' }));
+      const externalNames = Object.entries(EXTERNAL_ADJUDICATIONS)
+        .filter(([slug, x]) => x.blockerId === g.id && !published(slug))
+        .map(([, x]) => ({ name: x.name, source: 'external' }));
       const count = memberRows.length + externalNames.length;
       return {
         id: g.id, title: g.title, question: g.question,
@@ -7373,10 +7459,10 @@ export const freestyleService = {
         continue;
       }
 
-      // An operator slug with no trick row at all (backside, xdex) names a
-      // modifier, not a trick: send it to the page its modifier route settles
-      // on, in one hop.
-      if (!row) {
+      // An operator slug with no trick row at all (backside, xdex), or only an
+      // inactive set row (rooted), names a modifier, not a trick: send it to the
+      // page its modifier route settles on, in one hop.
+      if (!row || row.category === 'set') {
         const modifierRow = runSqliteRead('freestyleTrickModifiers.getBySlug', () =>
           freestyleTrickModifiers.getBySlug.get(current) as FreestyleTrickModifierRow | undefined,
         );
@@ -7754,7 +7840,7 @@ export const freestyleService = {
         subtype:               set.subtype,
         subtypeLabel,
         formula:               set.formula,
-        whatItIs:              education ? education.definition : set.movementExplanation,
+        whatItIs:              set.movementExplanation,
         formulaNote:           education ? education.jobNotation : '',
         reviewNotice:          shapeReviewNotice(SET_REVIEW_ASPECTS[set.slug] ?? null),
         relatedSystems:        set.relatedSystems.map(r => ({

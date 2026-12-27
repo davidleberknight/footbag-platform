@@ -1,0 +1,48 @@
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+  </div>
+</div>
+
+<div class="wrapper">
+  {{> admin-instructions}}
+  <section>
+    {{> outcome-notice lines=content.errorList tone='no'}}
+    <p class="notice notice-warn" role="alert">{{content.caution}}</p>
+
+    <dl class="trick-structural-facts-list">
+      <dt>List</dt><dd>{{content.listName}}</dd>
+      <dt>People who will receive it</dt><dd data-recipient-count>{{content.recipientCount}}</dd>
+      <dt>From</dt><dd>{{content.fromIdentityDisplay}}</dd>
+      <dt>Subject</dt><dd>{{content.subjectAsSent}}</dd>
+    </dl>
+  </section>
+
+  <section>
+    <div class="section-heading"><h2>The Message</h2></div>
+    {{! No space inside the element: its spaces and line breaks are drawn. }}
+    <pre class="broadcast-body">{{content.messageAsSent}}</pre>
+  </section>
+
+  <section>
+    <form method="POST" action="{{content.sendAction}}" class="form-block">
+      <input type="hidden" name="subject" value="{{content.subject}}" />
+      <input type="hidden" name="bodyText" value="{{content.bodyText}}" />
+      <input type="hidden" name="sendToken" value="{{content.sendToken}}" />
+      {{#each content.checks}}
+      <div class="form-field">
+        <label><input type="checkbox" name="{{name}}" value="1" required{{#if isChecked}} checked{{/if}} /> {{label}}</label>
+      </div>
+      {{/each}}
+      <button type="submit" class="btn btn-primary">Send to the List</button>
+    </form>
+
+    {{! Its own form, so going back needs none of the boxes ticked. }}
+    <form method="POST" action="{{content.editAction}}" class="mt-4">
+      <input type="hidden" name="subject" value="{{content.subject}}" />
+      <input type="hidden" name="bodyText" value="{{content.bodyText}}" />
+      <input type="hidden" name="sendToken" value="{{content.sendToken}}" />
+      <button type="submit" class="btn btn-outline">Go Back and Edit</button>
+    </form>
+  </section>
+</div>

@@ -44,6 +44,7 @@ import {
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { auditHistoryHref } from './auditLogService';
 import { cleanUserText } from '../lib/textSanitizer';
+import { typedQuery } from '../lib/nameSearch';
 import {
   kickTimesFormView, kickTimesHiddenFields, type KickTimesFormView, type KickTimesInput,
 } from '../lib/kickTimesForm';
@@ -495,20 +496,18 @@ export const adminClubService = {
     const second = input.second ? readSide(input.second) : null;
     const sides = second ? [first, second] : [first];
     const anyListed = sides.some((s) => s.kind === 'club');
-    const query = input.query.trim();
+    const query = typedQuery(input.query);
 
     let results: AdminClubCombineContent['results'] = [];
     if (!second && query.length >= MIN_LOOKUP_QUERY) {
-      const lowered = query.toLowerCase();
-      const escaped = lowered.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-      const bare = lowered.replace(/^#/, '').replace(/^club_/, '');
+      const bare = query.toLowerCase().replace(/^#/, '').replace(/^club_/, '');
       const listed = (clubs.findClubIdsForAdminSearch.all(
-        query, `#club_${bare}`, escaped, escaped, LOOKUP_LIMIT,
+        query, query, query, `#club_${bare}`, LOOKUP_LIMIT,
       ) as Array<{ id: string }>)
         .map(({ id }) => readClub(id))
         .filter((c) => c.id !== first.id && c.status !== 'archived')
         .map((c) => ({ ...c, kind: 'club' as const }));
-      const old = (legacyClubCandidates.searchOpenRecords.all(escaped, escaped, LOOKUP_LIMIT) as Array<{
+      const old = (legacyClubCandidates.searchOpenRecords.all(query, query, LOOKUP_LIMIT) as Array<{
         id: string; display_name: string; city: string | null; region: string | null; country: string | null;
       }>)
         .filter((r) => r.id !== first.id)
@@ -647,7 +646,7 @@ export const adminClubService = {
 
   /** The club lookup. Searching writes nothing. */
   getClubLookupPage(rawQuery: string): PageViewModel<AdminClubLookupContent> {
-    const query = rawQuery.trim();
+    const query = typedQuery(rawQuery);
     const title = 'Clubs';
     let results: LookupResultView[] = [];
     let hasMore = false;
@@ -656,17 +655,15 @@ export const adminClubService = {
     if (query !== '' && query.length < MIN_LOOKUP_QUERY) {
       errorMessage = `Enter at least ${MIN_LOOKUP_QUERY} characters, or an exact club id or hashtag.`;
     } else if (query !== '') {
-      const lowered = query.toLowerCase();
-      const escaped = lowered.replace(/[\\%_]/g, (ch) => `\\${ch}`);
       // A hashtag is accepted however the administrator writes it: with the
       // leading '#', with the 'club_' the platform owns, or with neither,
       // because all three are what a club's address looks like somewhere on
       // the site.
-      const bare = lowered.replace(/^#/, '').replace(/^club_/, '');
+      const bare = query.toLowerCase().replace(/^#/, '').replace(/^club_/, '');
       // One over the cap, so a full page of results can be told apart from a
       // set that was truncated. The extra row is dropped before rendering.
       const ids = clubs.findClubIdsForAdminSearch.all(
-        query, `#club_${bare}`, escaped, escaped, LOOKUP_LIMIT + 1,
+        query, query, query, `#club_${bare}`, LOOKUP_LIMIT + 1,
       ) as Array<{ id: string }>;
       hasMore = ids.length > LOOKUP_LIMIT;
       results = ids.slice(0, LOOKUP_LIMIT).map(({ id }) => {

@@ -5,13 +5,14 @@
  *
  * The contract: the participant list groups the confirmed entries by
  * division with a count and an Edit Entry link per entry. Corrections are
- * open from the start of registration until results are uploaded, whatever
- * the deadline or the online-registration switch says. Add Entrant registers
+ * open from the start of registration, for each division until that division
+ * has results, whatever the deadline or the online-registration switch says;
+ * an entry in a division with results stays as it was. Add Entrant registers
  * a member chosen from the member search, confirmed at once and never sent to
  * checkout; Edit Entry changes divisions, doubles partners and whether the
  * fee was paid at the event. A partner an entry stops naming keeps their own
- * entry naming nobody, flagged on the list and refused by the results upload
- * until corrected. Each save writes one audit row and one email to the
+ * entry naming nobody, flagged on the list and held by the results upload
+ * until corrected or accepted. Each save writes one audit row and one email to the
  * member, and the same form submitted twice changes nothing more. Only the
  * event's organizers reach the organizer pages; an administrator previews and
  * gives a reason before anything is written.
@@ -93,6 +94,29 @@ function enter(ev: SeededEvent, memberId: string, division: string, partner: str
     insertRegistrationDisciplineSelection(db, reg, division, { partner_member_id: partner });
     return reg;
   });
+}
+
+// A division's results as an upload leaves them: the entry, and the event completed.
+function publish(ev: SeededEvent, division: string): void {
+  withDb((db) => {
+    insertResultEntry(db, ev.id, insertResultsUpload(db, ev.id, olive), division);
+    db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(ev.id);
+  });
+}
+
+// What a browser would send from the entry form as it was rendered: every
+// enabled hidden field and every ticked, enabled box.
+function renderedFields(html: string): Record<string, string[]> {
+  const form = html.match(/<form [^>]*id="participant-(?:add|edit)-form"[\s\S]*?<\/form>/)?.[0] ?? '';
+  const fields: Record<string, string[]> = {};
+  for (const [tag] of form.matchAll(/<input [^>]*>/g)) {
+    const attr = (name: string) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1];
+    const isBox = attr('type') === 'checkbox';
+    if (/ disabled/.test(tag) || (isBox && !/ checked/.test(tag))) continue;
+    const name = attr('name');
+    if (name) (fields[name] ??= []).push(attr('value') ?? '');
+  }
+  return fields;
 }
 
 function post(memberId: string, path: string, body: Record<string, string | string[]> = {}, admin = false) {
@@ -299,12 +323,13 @@ describe('Add Entrant', () => {
     expect(writes(ev.id)).toBe(before);
   });
 
-  it('is refused once results are uploaded, and the list stops offering it', async () => {
+  it('is refused once every division has results, and the list stops offering it', async () => {
     // Defect caught: an entry is added or changed after results were recorded
     // against the registrations, so the two no longer agree.
     const ev = seedEvent();
     const reg = enter(ev, bo, ev.singles);
-    withDb((db) => insertResultEntry(db, ev.id, insertResultsUpload(db, ev.id, olive), ev.singles));
+    publish(ev, ev.singles);
+    publish(ev, ev.doubles);
     const before = writes(ev.id);
     const res = await post(olive, `${ev.base}/participants/add`, { member_id: ada, division: ev.singles });
     expect(res.status).toBe(303);
@@ -588,11 +613,152 @@ describe('Edit Entry', () => {
   });
 });
 
+describe('corrections while only some divisions have results', () => {
+  it('keeps the division still to be played open to the organizer, for a walk-up and an existing entry', async () => {
+    // Defect caught: publishing the singles in the morning locks the organizer
+    // out of the doubles draw in the afternoon.
+    const ev = seedEvent({ startInDays: -1 });
+    const reg = enter(ev, bo, ev.doubles);
+    publish(ev, ev.singles);
+    const list = await get(olive, `${ev.base}/participants`);
+    expect(list.text).toContain(`href="${ev.base}/participants/add"`);
+    expect(list.text).toContain(`/participants/${reg}/edit`);
+    const added = await post(olive, `${ev.base}/participants/add`, {
+      member_id: ada, division: ev.doubles, partner_division: ev.doubles, partner: bo,
+    });
+    expect(added.status).toBe(303);
+    expect(registrationOf(ev.id, ada)?.status).toBe('confirmed');
+    const edited = await post(olive, `${ev.base}/participants/${reg}/edit`, {
+      division: ev.doubles, partner_division: ev.doubles, partner: ada,
+    });
+    expect(edited.status).toBe(303);
+    expect(entriesOf(reg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: ada }]);
+  });
+
+  it('refuses adding, dropping or re-partnering an entry in a division that has results, writing nothing', async () => {
+    // Defect caught: a form opened before the upload, or a hand-made one,
+    // changes an entry the published results already rest on.
+    const ev = seedEvent({ startInDays: -1 });
+    const solo = enter(ev, cy, ev.singles);
+    const paired = enter(ev, bo, ev.doubles, ada);
+    publish(ev, ev.doubles);
+    const before = writes(ev.id);
+    const doublesWith = (partner: string) => ({ partner_division: ev.doubles, partner });
+    const refused = [
+      await post(olive, `${ev.base}/participants/add`, { member_id: dee, division: ev.doubles, ...doublesWith('') }),
+      await post(olive, `${ev.base}/participants/${solo}/edit`, { division: [ev.singles, ev.doubles], ...doublesWith('') }),
+      await post(olive, `${ev.base}/participants/${paired}/edit`, { division: ev.singles }),
+      await post(olive, `${ev.base}/participants/${paired}/edit`, { division: ev.doubles, ...doublesWith(cy) }),
+      await post(adam, `${ev.record}/registrations/${paired}/edit/confirm`, { division: ev.singles, reason: 'Mistake' }, true),
+      await post(adam, `${ev.record}/registrations/add/confirm`, { member_id: dee, division: ev.doubles, reason: 'Mistake' }, true),
+    ];
+    expect(refused.map((r) => r.status)).toEqual([422, 422, 422, 422, 422, 422]);
+    expect(writes(ev.id)).toBe(before);
+    expect(entriesOf(paired)).toEqual([{ discipline_id: ev.doubles, partner_member_id: ada }]);
+  });
+
+  it('flags an unpaired doubles entry on the participant list only while it can still be corrected', async () => {
+    // Defect caught: once results are in, the list still tells the organizer to
+    // fix an entry whose edit form is locked.
+    const ev = seedEvent({ startInDays: -1 });
+    enter(ev, bo, ev.doubles);
+    enter(ev, cy, ev.singles);
+    const flags = async () => (await get(olive, `${ev.base}/participants`)).text
+      .match(/data-no-partner|data-doubles-pairing-help/g) ?? [];
+
+    expect(await flags()).toEqual(['data-no-partner', 'data-doubles-pairing-help']);
+    publish(ev, ev.doubles);
+    expect(await flags()).toEqual([]);
+  });
+
+  it('saves the form as rendered with the open division changed, leaving the closed entry as it was', async () => {
+    // Defect caught: a closed division's disabled box posts nothing, so saving
+    // any other change silently drops the entry or its Amateur mark; or a
+    // partner who has since left the member search blocks the save.
+    const ev = seedEvent({ startInDays: -1 });
+    const gone = makeMember(`corr-gone-${ev.id}`, 'Gone Partner');
+    const reg = enter(ev, bo, ev.doubles, gone);
+    withDb((db) => db.prepare('UPDATE registration_discipline_selections SET enters_as_amateur = 1 WHERE registration_id = ?').run(reg));
+    const amateurInDoubles = () => count(
+      'SELECT COUNT(*) c FROM registration_discipline_selections WHERE registration_id = ? AND discipline_id = ? AND enters_as_amateur = 1', reg, ev.doubles,
+    );
+    publish(ev, ev.doubles);
+    withDb((db) => db.prepare('UPDATE members SET is_deceased = 1 WHERE id = ?').run(gone));
+    const both = [
+      { discipline_id: ev.doubles, partner_member_id: gone }, { discipline_id: ev.singles, partner_member_id: null },
+    ].sort((a, b) => (a.discipline_id < b.discipline_id ? -1 : 1));
+
+    const path = `${ev.base}/participants/${reg}/edit`;
+    const form = await get(olive, path);
+    expect(form.status).toBe(200);
+    const fields = renderedFields(form.text);
+    const saved = await post(olive, path, { ...fields, division: [...(fields.division ?? []), ev.singles] });
+    expect(saved.status).toBe(303);
+    expect(entriesOf(reg)).toEqual(both);
+    expect(amateurInDoubles()).toBe(1);
+
+    // The administrator's preview and confirm carry the closed entry too.
+    const adminPath = `${ev.record}/registrations/${reg}/edit`;
+    const adminFields = renderedFields((await get(adam, adminPath, true)).text);
+    const done = await post(adam, `${adminPath}/confirm`, { ...adminFields, division: [ev.doubles], reason: 'Not in singles' }, true);
+    expect(done.status).toBe(303);
+    expect(entriesOf(reg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: gone }]);
+  });
+
+  it('offers no cancellation on the edit form once the event is completed', async () => {
+    // Defect caught: the form offers a button that is always refused, since a
+    // completed event's registrations are not canceled.
+    const ev = seedEvent({ startInDays: -1 });
+    const reg = enter(ev, bo, ev.doubles);
+    const cancel = `action="${ev.base}/registrations/${reg}/cancel"`;
+    expect((await get(olive, `${ev.base}/participants/${reg}/edit`)).text).toContain(cancel);
+    publish(ev, ev.singles);
+    const after = await get(olive, `${ev.base}/participants/${reg}/edit`);
+    expect(after.status).toBe(200);
+    expect(after.text).not.toContain(cancel);
+  });
+});
+
 describe('results upload against the corrected registrations', () => {
-  it('refuses a doubles row for an entry with no partner, and accepts it once the entry names the partner', async () => {
-    // Defect caught: results are published for a doubles entry the
-    // registrations say has no partner, or the correction made at the event
-    // does not let the same file through.
+  it('publishes a mismatched pair the organizer ticks beside an unregistered name, each player of the pair linked to their member account', async () => {
+    // Defect caught: the organizer cannot publish the pair that really played,
+    // a tick comes ready-made or is lost on the next page, the pair's tick and
+    // the name's tick overwrite each other, or a ticked pair loses its links.
+    const ev = seedEvent({ startInDays: -2 });
+    enter(ev, ada, ev.doubles, cy);
+    enter(ev, bo, ev.doubles, dee);
+    const csv = 'division,category,place,player,partner,score\nOpen Doubles Footbag Net,,1,Ada Walkup,Bo Partner,\n'
+      + 'Open Singles Footbag Net,,1,Zed Stranger,,\n';
+    const boxesOf = (html: string) => [...html.matchAll(/<input type="checkbox" name="(accept:[^"]+)" value="([^"]+)"( checked)?/g)]
+      .map(([, name, value, checked]) => ({ name, value, checked: checked !== undefined }));
+    const send = (fields: Record<string, string>) => {
+      const req = request(createApp()).post(`${ev.base}/results`).set('Cookie', cookieFor(olive))
+        .field('results_text', csv).field('filename', 'results.csv');
+      for (const [name, value] of Object.entries(fields)) req.field(name, value);
+      return req;
+    };
+    const preview = await send({ step: 'check' });
+    expect(preview.status).toBe(200);
+    expect(preview.text).toContain(`href="${ev.base}/participants"`);
+    const boxes = boxesOf(preview.text);
+    expect(boxes.map((b) => b.checked)).toEqual([false, false]);
+    expect(preview.text).not.toContain('value="commit"');
+    const ticked = await send({ step: 'check', ...Object.fromEntries(boxes.map((b) => [b.name, b.value])) });
+    expect(ticked.text).toContain('value="commit"');
+    // Publish exactly what the page then holds ticked, as a browser would.
+    const kept = boxesOf(ticked.text).filter((b) => b.checked);
+    expect((await send({ step: 'commit', ...Object.fromEntries(kept.map((b) => [b.name, b.value])) })).status).toBe(303);
+    const linked = withDb((db) => db.prepare(
+      `SELECT p.member_id FROM event_result_entry_participants p
+        JOIN event_result_entries e ON e.id = p.result_entry_id WHERE e.event_id = ? AND e.discipline_id = ? ORDER BY p.participant_order`,
+    ).all(ev.id, ev.doubles) as Array<{ member_id: string }>);
+    expect(linked.map((r) => r.member_id)).toEqual([ada, bo]);
+  });
+
+  it('holds a doubles row for an entry with no partner, and publishes it once the entry names the partner', async () => {
+    // Defect caught: results are published, with nobody asked, for a doubles
+    // entry the registrations say has no partner, or the correction made at
+    // the event does not let the same file through.
     const ev = seedEvent({ startInDays: -2 });
     const adaReg = enter(ev, ada, ev.doubles);
     enter(ev, bo, ev.doubles, ada);

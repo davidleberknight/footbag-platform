@@ -14,9 +14,12 @@
  * persona guard.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
+import { Browser, theForm, type Form } from '../fixtures/formBrowser';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember, insertConsecutiveKicksRecord, createTestSessionJwt } from '../fixtures/factories';
@@ -74,7 +77,11 @@ beforeAll(async () => {
   // Holds display position 999, so editing another row to 999 collides.
   insertConsecutiveKicksRecord(db, { id: 'ck_other', sort_order: 999, section: 'Highest Official Scores', subsection: 'Singles 20K+', discipline: 'Open Singles', player_1: 'Other Player', score: 20000 });
   // The row the delete test removes.
-  insertConsecutiveKicksRecord(db, { id: 'ck_del', sort_order: 888, section: 'Milestone Firsts', subsection: 'Firsts', discipline: 'Open Singles', player_1: 'Delete Player', score: 15000 });
+  insertConsecutiveKicksRecord(db, {
+    id: 'ck_del', sort_order: 888, section: 'Milestone Firsts', subsection: 'Firsts', discipline: 'Open Singles',
+    year: '1998', rank: 4, player_1: 'Delete Player', player_2: 'Delete Partner', score: 15000,
+    note: 'Delete note', event_date: '1998-07-04', event_name: 'Delete Event', location: 'Deleteville',
+  });
   // The row the Delete control tests show; never deleted.
   insertConsecutiveKicksRecord(db, { id: 'ck_confirm', sort_order: 777, section: 'Milestone Firsts', subsection: 'Firsts', discipline: 'Women Singles', player_1: 'Confirm Player', score: 12000 });
   // Text-cleaning targets: one save row, and one whose note was stored before
@@ -190,7 +197,7 @@ describe('POST /admin/freestyle/consecutive-records/:id/edit — successful save
 
   it('shows the saved banner on the follow-up GET, and only with the save cookie', async () => {
     const save = await post('/admin/freestyle/consecutive-records/ck_save/edit', admin(),
-      bodyFor('101', { player1: 'Save Player Edited', score: '31000' }));
+      bodyFor('101', { player1: 'Save Player Edited', score: '32000' }));
     const res = await get(save.headers.location as string, `${admin()}; ${flashCookieOf(save)}`);
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/class="form-success-banner" role="status">Saved\./);
@@ -198,6 +205,23 @@ describe('POST /admin/freestyle/consecutive-records/:id/edit — successful save
     const bare = await get('/admin/freestyle/consecutive-records/ck_save/edit?saved=1', admin());
     expect(bare.status).toBe(200);
     expect(bare.text).not.toContain('form-success-banner');
+  });
+
+  // Defect caught: a save that changed nothing re-dates the row, adds an audit
+  // entry for an edit nobody made and tells the curator something was saved.
+  it('writes no row and no audit entry and shows no saved message when nothing changed', async () => {
+    const before = storedCk('ck_confirm');
+    const save = await post('/admin/freestyle/consecutive-records/ck_confirm/edit', admin(), bodyFor('777', {
+      section: 'Milestone Firsts', subsection: 'Firsts', discipline: 'Women Singles', year: '', rank: '',
+      player1: 'Confirm Player', score: '12000', eventDate: '', eventName: '', location: '',
+    }));
+    expect(save.status).toBe(303);
+    expect(save.headers.location).toBe('/admin/freestyle/consecutive-records/ck_confirm/edit');
+    expect(ckAudit('ck_confirm')).toHaveLength(0);
+    expect(storedCk('ck_confirm')).toEqual(before);
+    const landed = await get(save.headers.location as string, `${admin()}; ${flashCookieOf(save) ?? ''}`);
+    expect(landed.status).toBe(200);
+    expect(landed.text).not.toContain('form-success-banner');
   });
 });
 
@@ -386,6 +410,146 @@ describe('consecutive-kicks records — add new', () => {
   });
 });
 
+describe('consecutive-kicks records — a saved record appears on the public page', () => {
+  const NEW = '/admin/freestyle/consecutive-records/new';
+  const CREATE = '/admin/freestyle/consecutive-records';
+  const editPath = (id: string) => `/admin/freestyle/consecutive-records/${id}/edit`;
+  const curator = async () => new Browser(await createApp()).signedInAs({ id: ADMIN_ID }, 'admin');
+  const field = (form: Form, name: string) => form.fields.find((f) => f.name === name)!;
+  const rowsAt = (sortOrder: number) =>
+    db.prepare('SELECT COUNT(*) AS n FROM consecutive_kicks_records WHERE sort_order = ?').get(sortOrder);
+
+  // Defect caught: the form offers a section the public page does not read, or
+  // leaves one out, so a record saves with no error and no visitor ever sees it.
+  it('offers the four public sections, and a record saved under each is on the public page', async () => {
+    const browser = await curator();
+    const sections = ['Highest Official Scores', 'Milestone Firsts', 'Official World Records', 'World Record Progression'];
+    const blank = theForm(await browser.visit(NEW), CREATE);
+    expect(field(blank, 'section').value).toBe('');
+    expect(field(blank, 'section').offered.filter((s) => s !== '').sort()).toEqual(sections);
+    for (const [i, section] of sections.entries()) {
+      const saved = await browser.submit(blank, bodyFor(String(3001 + i), { section, player1: `Shown Holder ${i}` }));
+      expect(saved.first.status, section).toBe(303);
+      expect(field(theForm(saved, saved.path), 'section'), section).toMatchObject({ value: section });
+      const page = await get('/consecutives');
+      expect(page.text, section).toContain(`Shown Holder ${i}`);
+    }
+  });
+
+  // Defect caught: a section with a typing slip is stored and the record is on no
+  // public page; or the refused form quietly swaps in another section, so the
+  // curator's next save files the record somewhere they never chose.
+  it('refuses any other section on add and edit, keeps it shown as chosen, and takes a listed one', async () => {
+    const before = storedCk('ck_guard');
+    const typed = 'Official World Record';
+    for (const [target, order] of [[CREATE, '3010'], [editPath('ck_guard'), '102']]) {
+      const res = await post(target, admin(), bodyFor(order, { section: typed, player1: 'Section Slip Holder' }));
+      expect(res.status, target).toBe(422);
+      expect(res.text, target).toMatch(
+        /<p class="form-field-error" role="alert">Choose one of the sections the public page shows\.<\/p>/);
+      const form = theForm({ status: res.status, path: target, html: res.text, first: res, referer: '' }, target);
+      expect(field(form, 'section').value, target).toBe(typed);
+      expect(field(form, 'section').offered, target).toContain('Official World Records');
+      expect(field(form, 'player1').value, target).toBe('Section Slip Holder');
+    }
+    expect(rowsAt(3010)).toEqual({ n: 0 });
+    expect(storedCk('ck_guard')).toEqual(before);
+    expect(ckAudit('ck_guard')).toHaveLength(0);
+
+    const res = await post(CREATE, admin(), bodyFor('3010', { section: typed }));
+    const refused = theForm({ status: 422, path: CREATE, html: res.text, first: res, referer: '' }, CREATE);
+    const corrected = await (await curator()).submit(refused, { section: 'Official World Records' });
+    expect(corrected.first.status).toBe(303);
+    expect(rowsAt(3010)).toEqual({ n: 1 });
+  });
+
+  // Defect caught: a row stored under a section the page does not read opens as if
+  // it were filed under a listed one, hiding from the curator why nobody sees it.
+  it('shows a stored section the public page does not read as it is, beside the four that would publish it', async () => {
+    insertConsecutiveKicksRecord(db, { id: 'ck_unlisted', sort_order: 3020, section: 'Retired Section', player_1: 'Unlisted Holder', score: 100 });
+    const browser = await curator();
+    const form = theForm(await browser.visit(editPath('ck_unlisted')), editPath('ck_unlisted'));
+    expect(field(form, 'section').value).toBe('Retired Section');
+    const saved = await browser.submit(form, { section: 'Milestone Firsts' });
+    expect(saved.first.status).toBe(303);
+    expect(field(theForm(saved, saved.path), 'section').offered).not.toContain('Retired Section');
+    expect((await get('/consecutives')).text).toContain('Unlisted Holder');
+  });
+
+  // Defect caught: a record with neither a score nor a note saves with no error and
+  // the public page drops it. A note made only of markup is stored as no note.
+  it('refuses a row with neither a score nor a note on add and edit, and writes nothing', async () => {
+    const before = storedCk('ck_guard');
+    for (const [target, order, note] of [[CREATE, '3030', ''], [CREATE, '3030', '<b></b>'], [editPath('ck_guard'), '102', '']]) {
+      const res = await post(target, admin(), bodyFor(order, { score: '', note, player1: 'Unscored Holder' }));
+      expect(res.status, target).toBe(422);
+      expect(res.text, target).toMatch(
+        /id="consecutive-score"[^>]*>\s*<p class="form-field-error" role="alert">Enter a score or a note\.<\/p>/);
+      expect(res.text, target).toContain('value="Unscored Holder"');
+    }
+    // A score that is not a number is told about the number, not asked for a score.
+    const notNumber = await post(CREATE, admin(), bodyFor('3030', { score: 'lots', note: '' }));
+    expect(notNumber.status).toBe(422);
+    expect(notNumber.text).toContain('Score must be');
+    expect(notNumber.text).not.toContain('Enter a score or a note.');
+    expect(rowsAt(3030)).toEqual({ n: 0 });
+    expect(storedCk('ck_guard')).toEqual(before);
+  });
+
+  // Defect caught: an edit to one field reads as no change, so the curator is sent
+  // back to the form and what they typed is gone.
+  it('saves an edit to any one field, and audits that field alone', async () => {
+    const id = 'ck_each_field';
+    insertConsecutiveKicksRecord(db, {
+      id, sort_order: 3050, section: 'Official World Records', subsection: 'Each Field Group',
+      discipline: 'Each Field Singles', player_1: 'Each Field Holder', score: 500,
+    });
+    const browser = await curator();
+    const edits: [field: string, column: string, typed: string, stored: string | number][] = [
+      ['sortOrder', 'sort_order', '3051', 3051],
+      ['section', 'section', 'Highest Official Scores', 'Highest Official Scores'],
+      ['subsection', 'subsection', 'Another Group', 'Another Group'],
+      ['discipline', 'discipline', 'Another Singles', 'Another Singles'],
+      ['year', 'year', '1999', '1999'],
+      ['rank', 'rank', '3', 3],
+      ['player1', 'player_1', 'Another Holder', 'Another Holder'],
+      ['player2', 'player_2', 'Another Partner', 'Another Partner'],
+      ['score', 'score', '501', 501],
+      ['note', 'note', 'Another note.', 'Another note.'],
+      ['eventDate', 'event_date', '1 May 1999', '1 May 1999'],
+      ['eventName', 'event_name', 'Another Event', 'Another Event'],
+      ['location', 'location', 'Anothertown', 'Anothertown'],
+    ];
+    for (const [i, [field, column, typed, stored]] of edits.entries()) {
+      const saved = await browser.submit(theForm(await browser.visit(editPath(id)), editPath(id)), { [field]: typed });
+      expect(saved.first.status, field).toBe(303);
+      expect(storedCk(id)[column], field).toBe(stored);
+      const audited = ckAudit(id).map((a) => (JSON.parse(a.metadata_json) as { changedFields: string[] }).changedFields);
+      expect(audited, field).toHaveLength(i + 1);
+      expect(audited.flat().sort(), field).toEqual(edits.slice(0, i + 1).map((e) => e[1]).sort());
+    }
+  });
+
+  // Defect caught: the rule over-reaches and a milestone known only by its note, or
+  // a count of nought, can no longer be saved.
+  it('takes a row with a note alone, or a score of nought alone', async () => {
+    insertConsecutiveKicksRecord(db, {
+      id: 'ck_note_only', sort_order: 3040, section: 'Milestone Firsts', subsection: 'Singles Milestone Firsts',
+      discipline: "Women's Singles", player_1: 'Note Only Holder', score: null, note: 'Reached every singles milestone first',
+    });
+    const browser = await curator();
+    const noted = await browser.submit(
+      theForm(await browser.visit(editPath('ck_note_only')), editPath('ck_note_only')), { location: 'Noteville' });
+    expect(noted.first.status).toBe(303);
+    expect(storedCk('ck_note_only')).toMatchObject({ score: null, location: 'Noteville' });
+    expect((await get('/consecutives')).text).toContain('Reached every singles milestone first.');
+
+    const nought = await browser.submit(theForm(await browser.visit(NEW), CREATE), bodyFor('3041', { score: '0', note: '' }));
+    expect(nought.first.status).toBe(303);
+    expect(rowsAt(3041)).toEqual({ n: 1 });
+  });
+});
+
 describe('the Delete Record control on the edit page', () => {
   // Defect caught: the Delete button sits inside the edit form, so pressing it
   // saves the row instead of deleting it; or the page does not say the deletion
@@ -436,11 +600,21 @@ describe('POST /admin/freestyle/consecutive-records/:id/delete — remove', () =
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/admin/freestyle/consecutive-records');
     expect(ckExists('ck_del')).toBe(false);
+    // Without the recorded removal, the next rebuild brings the row back.
+    const saveFile = path.join(process.env.CURATOR_SAVES_DIR!, 'consecutive_records', 'ck_del.json');
+    expect(JSON.parse(fs.readFileSync(saveFile, 'utf8'))).toEqual({ id: 'ck_del', removed: true });
 
     const audits = ckAuditByAction('ck_del', 'freestyle.consecutive_record.deleted');
     expect(audits).toHaveLength(1);
     expect(audits[0].metadata_json).toContain('Delete Player'); // recoverable metadata
     expect(audits[0].metadata_json).toContain('Milestone Firsts');
     expect(JSON.parse(audits[0].metadata_json).changes.score).toEqual({ before: 15000, after: null });
+    // A field missing here could not be put back by hand once the row is gone.
+    const gone = (before: unknown) => ({ before, after: null });
+    expect(JSON.parse(audits[0].metadata_json).changes).toEqual({
+      sort_order: gone(888), section: gone('Milestone Firsts'), subsection: gone('Firsts'), discipline: gone('Open Singles'),
+      year: gone('1998'), rank: gone(4), player_1: gone('Delete Player'), player_2: gone('Delete Partner'), score: gone(15000),
+      note: gone('Delete note'), event_date: gone('1998-07-04'), event_name: gone('Delete Event'), location: gone('Deleteville'),
+    });
   });
 });

@@ -139,18 +139,21 @@ function shapeRow(r: ConsecutiveKicksRow, links: HolderLinks): ConsecutiveRecord
 }
 
 /**
- * Group rows by subsection. A note column empty in most rows is replaced by
- * sentences under the table: a row with no score is a note rather than a
+ * Group rows by subsection, one group each in the order of its first row, even
+ * where another subsection's rows fall between its own. A note column empty in
+ * most rows is replaced by sentences under the table: a row with no score is a note rather than a
  * record, so its note becomes a sentence and the row is dropped; runs ended on
  * purpose are named together in one sentence.
  */
 function groupBySubsection(rows: ConsecutiveKicksRow[], links: HolderLinks): ConsecutiveGroup[] {
   const groups: ConsecutiveGroup[] = [];
   const endedOnPurpose = new Map<ConsecutiveGroup, string[]>();
-  let current: ConsecutiveGroup | null = null;
+  const bySubsection = new Map<string, ConsecutiveGroup>();
   for (const r of rows) {
-    if (!current || current.subsection !== r.subsection) {
+    let current = bySubsection.get(r.subsection);
+    if (!current) {
       current = { subsection: r.subsection, rows: [], footnotes: [] };
+      bySubsection.set(r.subsection, current);
       groups.push(current);
     }
     if (r.score === null) {

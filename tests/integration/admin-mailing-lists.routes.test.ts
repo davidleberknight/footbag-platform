@@ -450,6 +450,42 @@ describe('editing a list through the surface', () => {
   });
 });
 
+describe('the administrator alerts list stays closed to members', () => {
+  const editPath = '/admin/mailing-lists/admin-alerts/edit';
+  const auditCount = () => withDb((db) => (db.prepare(
+    "SELECT COUNT(*) AS n FROM audit_entries WHERE action_type = 'mailing_list.updated' AND entity_id = 'admin-alerts'",
+  ).get() as { n: number }).n);
+  const post = (body: Record<string, string>) => request(createApp())
+    .post(editPath).set('Cookie', adminCookie()).type('form').send(body);
+
+  // Defect caught: one tick on this form lets every member subscribe to the
+  // platform's urgent alerts, and moves those alerts to the mail a bulk pause
+  // holds back.
+  it('offers no such setting, refuses it when posted, and still saves its other settings', async () => {
+    const box = 'name="isMemberManageable"';
+    withDb((db) => insertMailingList(db, { slug: 'open-list', name: 'Open List' }));
+    const other = await request(createApp()).get('/admin/mailing-lists/open-list/edit').set('Cookie', adminCookie());
+    expect(other.text).toContain(box);
+    const form = await request(createApp()).get(editPath).set('Cookie', adminCookie());
+    expect(form.text).not.toContain(box);
+
+    const before = listRow('admin-alerts')!;
+    const fields = { name: String(before.name), description: String(before.description), fromIdentity: '', subjectPrefix: 'Ops' };
+    const audits = auditCount();
+    const refused = await post({ ...fields, isMemberManageable: '1' });
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('role="alert"');
+    expect(refused.text).not.toContain(box);
+    expect(listRow('admin-alerts')).toEqual(before);
+    expect(auditCount()).toBe(audits);
+
+    expect((await post(fields)).status).toBe(303);
+    expect(listRow('admin-alerts')).toMatchObject({ is_member_manageable: 0, subject_prefix: 'Ops' });
+    // The seeded lists outlive each case, so the prefix goes back.
+    expect((await post({ ...fields, subjectPrefix: String(before.subject_prefix) })).status).toBe(303);
+  });
+});
+
 describe('archiving a list through the surface', () => {
   it('archives it and says so on the page it returns to', async () => {
     withDb((db) => insertMailingList(db, { slug: 'archive-me', name: 'Archive Me' }));
@@ -653,7 +689,10 @@ describe('changing one member\'s subscription through the surface', () => {
     const form = await request(app).get('/admin/mailing-lists/site-leads/compose').set('Cookie', adminCookie());
     const token = /name="sendToken" value="([^"]+)"/.exec(form.text)?.[1];
     expect(token).toBeTruthy();
-    const sent = await post('/admin/mailing-lists/site-leads/compose', { subject: 'Leads', bodyText: 'Meeting on Friday.', sendToken: token! });
+    const sent = await post('/admin/mailing-lists/site-leads/compose/send', {
+      subject: 'Leads', bodyText: 'Meeting on Friday.', sendToken: token!,
+      checkedAudience: '1', checkedText: '1', checkedDetails: '1',
+    });
     expect(sent.status).toBe(303);
     const copies = withDb((db) => db.prepare(
       "SELECT recipient_member_id FROM outbox_emails WHERE mailing_list_id = 'site-leads'",

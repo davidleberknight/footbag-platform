@@ -14,8 +14,9 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, createTestSessionJwt } from '../fixtures/factories';
-import { EMERGING_DECISION_GROUPS } from '../../src/content/freestyleObservationalUniverse';
+import BetterSqlite3 from 'better-sqlite3';
+import { insertFreestyleTrick, insertMember, createTestSessionJwt } from '../fixtures/factories';
+import { EMERGING_DECISION_GROUPS, EXTERNAL_ADJUDICATIONS } from '../../src/content/freestyleObservationalUniverse';
 
 const { dbPath } = setTestEnv('3223');
 let createApp: Awaited<ReturnType<typeof importApp>>;
@@ -82,6 +83,32 @@ describe('workbench content', () => {
     // Both branches are on the page, so the case cannot pass on one alone.
     expect(labels.some((l) => l.n === 1)).toBe(true);
     expect(labels.some((l) => l.n > 1)).toBe(true);
+  });
+
+  // Defect caught: a name the curator has already published stays in the packet as
+  // though it still waited for a decision.
+  it('drops a held-out name from its decision group once its trick is published, and keeps one still held out', async () => {
+    const group = EMERGING_DECISION_GROUPS.find((g) => g.memberCount > 0)!;
+    const held = EXTERNAL_ADJUDICATIONS as Record<string, (typeof EXTERNAL_ADJUDICATIONS)[string]>;
+    const sample = Object.values(held)[0]!;
+    held['zz-published-name'] = { ...sample, name: 'Zz Published Name', blockerId: group.id };
+    held['zz-waiting-name'] = { ...sample, name: 'Zz Waiting Name', blockerId: group.id };
+    const db = new BetterSqlite3(dbPath);
+    insertFreestyleTrick(db, { slug: 'zz-published-name', canonical_name: 'zz published name', adds: '3', review_status: 'curated', is_active: 1 });
+    insertFreestyleTrick(db, { slug: 'zz-waiting-name', canonical_name: 'zz waiting name', adds: '3', review_status: 'pending', is_active: 0 });
+    // The trick editor offers "(None)" as a category, so a name can wait without
+    // one. The factory fills a missing category, so it is cleared here.
+    db.prepare("UPDATE freestyle_tricks SET category = NULL WHERE slug = 'zz-waiting-name'").run();
+    db.close();
+    try {
+      const res = await request(createApp()).get(PATH).set('Cookie', ADMIN_COOKIE);
+      expect(res.status).toBe(200);
+      expect(res.text).toContain('Zz Waiting Name');
+      expect(res.text).not.toContain('Zz Published Name');
+    } finally {
+      delete held['zz-published-name'];
+      delete held['zz-waiting-name'];
+    }
   });
 
   it('links to the notation backlog, the next stage for a released ruling', async () => {

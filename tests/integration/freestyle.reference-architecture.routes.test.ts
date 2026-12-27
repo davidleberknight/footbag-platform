@@ -166,6 +166,43 @@ describe('GET /freestyle/glossary — the A to Z Glossary', () => {
     expect(tie[1]!.entries.map(e => e.anchorId)).toEqual(['term-zeta-a', 'term-zeta-b']);
   });
 
+  // Defect caught: a term that starts with an accented letter gets a heading of
+  // its own, which splits its plain letter into two groups with one anchor.
+  it('files a term under the plain form of an accented first letter', () => {
+    const plain = { definition: 'x', aliases: [], moreHref: null, moreLabel: null };
+    const groups = shapeGlossaryLetterGroups([
+      { term: 'Eagle', slug: 'eagle', ...plain },
+      { term: '\u00c9clair', slug: 'eclair', ...plain },
+      { term: 'Egg', slug: 'egg', ...plain },
+      { term: 'E\u0301lan', slug: 'elan', ...plain },
+      { term: '360', slug: 'three-sixty', ...plain },
+    ]);
+    expect(groups.map(g => [g.letter, g.entries.map(e => e.anchorId)])).toEqual([
+      ['3', ['term-three-sixty']],
+      ['E', ['term-eagle', 'term-eclair', 'term-egg', 'term-elan']],
+    ]);
+  });
+
+  // Defect caught: a letter gets two headings with one anchor, so its jump link
+  // reaches only the first, where the sort places another letter's term between.
+  it('gives each letter one heading where the sorted order returns to it', () => {
+    const plain = { definition: 'x', aliases: [], moreHref: null, moreLabel: null };
+    const groups = shapeGlossaryLetterGroups([
+      { term: '360', slug: 'three-sixty', ...plain },
+      { term: '3D', slug: 'three-d', ...plain },
+      { term: '9 lives', slug: 'nine-lives', ...plain },
+      { term: 'Toe', slug: 'toe', ...plain },
+      { term: 'Zulu', slug: 'zulu', ...plain },
+      { term: '\u00deorn', slug: 'thorn', ...plain },
+    ]);
+    expect(groups.map(g => [g.letter, g.entries.map(e => e.anchorId)])).toEqual([
+      ['3', ['term-three-d', 'term-three-sixty']],
+      ['9', ['term-nine-lives']],
+      ['T', ['term-toe', 'term-thorn']],
+      ['Z', ['term-zulu']],
+    ]);
+  });
+
   it('cross-links to the Trick Dictionary and Freestyle Concepts so a newcomer can tell the three apart', async () => {
     const html = await get('/freestyle/glossary');
     expect(html).toMatch(/<a href="\/freestyle\/tricks">Trick Dictionary<\/a>/);

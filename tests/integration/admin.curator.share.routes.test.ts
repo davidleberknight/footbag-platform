@@ -245,17 +245,57 @@ describe('POST /admin/curator/upload', () => {
   // gallery it names has already been made.
   it('refuses a clip that does not end after it starts, on the end field, writing nothing', async () => {
     const url = 'https://www.youtube.com/watch?v=CLIPBAD0002';
-    for (const [start, end] of [['40', '12'], ['12', '12']]) {
-      const res = await request(createApp()).post('/admin/curator/upload').set('Cookie', adminCookie())
-        .field('mediaType', 'url_reference').field('videoUrl', url)
-        .field('startSeconds', start!).field('endSeconds', end!).field('tags', '#clip_backwards');
+    const galleryMade = () => {
+      const r = db();
+      const row = r.prepare("SELECT id FROM member_galleries WHERE id = 'gallery_clip_backwards'").get();
+      r.close();
+      return row !== undefined;
+    };
+    const share = (start: string, end: string) => request(createApp()).post('/admin/curator/upload').set('Cookie', adminCookie())
+      .field('mediaType', 'url_reference').field('videoUrl', url)
+      .field('startSeconds', start).field('endSeconds', end).field('tags', '#clip_backwards')
+      .field('galleryName', 'Clip Backwards').field('galleryPreview', tokenFor('Clip Backwards', '#clip_backwards'));
+    for (const [start, end] of [['40', '12'], ['12', '12']] as const) {
+      const res = await share(start, end);
       expect(res.status, `${start} to ${end}`).toBe(422);
+      expect(galleryMade(), `${start} to ${end}`).toBe(false);
       expect(res.text).toContain('The clip must end after it starts.');
       expect(res.text).toContain(`value="${end}"`);
+      // The reason stands beside the end field, in a section left open for it.
+      expect(res.text, `${start} to ${end}`).toMatch(
+        /id="share-end-seconds"[^>]*>\s*<p class="form-field-error" role="alert">The clip must end after it starts\./,
+      );
+      const opened = res.text.slice(0, res.text.indexOf('id="share-end-seconds"'));
+      expect(opened.slice(opened.lastIndexOf('<details')), `${start} to ${end}`).toMatch(/^<details[^>]*\sopen/);
     }
     const d = db();
     expect(d.prepare('SELECT id FROM media_items WHERE video_url = ?').get(url)).toBeUndefined();
     d.close();
+    // The same share with the times put right makes the gallery.
+    expect((await share('12', '40')).status).toBe(303);
+    expect(galleryMade()).toBe(true);
+  });
+
+  // Defect caught: a number too long to hold passes the form's check, and the
+  // refusal comes only after the named gallery has been made, leaving it empty.
+  it.each([
+    ['a start too long to hold', '99999999999999999999', '', 'start'],
+    ['an end too long to hold', '', '99999999999999999999', 'end'],
+    ['an end that is not a whole number', '3', '1:30', 'end'],
+  ] as const)('refuses %s on its own field, making no gallery', async (_label, start, end, field) => {
+    const url = 'https://www.youtube.com/watch?v=CLIPBAD0003';
+    const res = await request(createApp()).post('/admin/curator/upload').set('Cookie', adminCookie())
+      .field('mediaType', 'url_reference').field('videoUrl', url)
+      .field('startSeconds', start).field('endSeconds', end).field('tags', '#clip_unheld')
+      .field('galleryName', 'Clip Unheld').field('galleryPreview', tokenFor('Clip Unheld', '#clip_unheld'));
+    const d = db();
+    const gallery = d.prepare("SELECT id FROM member_galleries WHERE id = 'gallery_clip_unheld'").get();
+    const item = d.prepare('SELECT id FROM media_items WHERE video_url = ?').get(url);
+    d.close();
+    expect(res.status).toBe(422);
+    expect(gallery).toBeUndefined();
+    expect(item).toBeUndefined();
+    expect(res.text).toMatch(new RegExp(`id="share-${field}-seconds"[^>]*>\\s*<p class="form-field-error" role="alert">`));
   });
 
   // Defect caught: photos shared with a named gallery do not carry its

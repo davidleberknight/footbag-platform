@@ -18,7 +18,7 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 
 const SCRIPT = join(process.cwd(), 'scripts/test-targets.sh');
 const RUN_NOTE =
-  'start these together, each lane its own background call with its output in the scratchpad: the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish';
+  'start these together, each lane its own background call with its output in the scratchpad (heavy jobs queue for one machine-wide slot): the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish';
 
 function run(args: string[], script = SCRIPT, cwd = process.cwd()) {
   const res = spawnSync('bash', [script, ...args], { cwd, encoding: 'utf8', ...SPAWN_GUARD });

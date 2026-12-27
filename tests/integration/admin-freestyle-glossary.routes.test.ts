@@ -240,6 +240,20 @@ describe('adding a term', () => {
     if (overrides.slug && overrides.slug !== 'fill') expect(fs.existsSync(saveFile(overrides.slug))).toBe(false);
   });
 
+  // Defect caught: a deeper link that a browser opens on another site is stored
+  // and shown on the public glossary. Each case has a term of its own, so only
+  // the link can refuse it.
+  it('refuses every link that leaves the site, saying so, and writes nothing', async () => {
+    const links = ['https://example.com/x', '//example.com/x', '/\\example.com/x', '\\\\example.com/x', 'freestyle/concepts'];
+    for (const [i, moreHref] of links.entries()) {
+      const slug = `zz-leaves-${i}`;
+      const res = await postNew(newForm({ slug, term: `Zz Leaves ${i}`, moreHref }));
+      expect(res.status, moreHref).toBe(422);
+      expect(res.text, moreHref).toContain('The deeper link must be a path on this site');
+      expect(termRow(slug), moreHref).toBeUndefined();
+    }
+  });
+
   // Defect caught: a refused add offers no way forward; the one correction a
   // curator would make saves.
   it('adds the refused term once the one bad field is corrected', async () => {
@@ -375,6 +389,21 @@ describe('removing a term', () => {
 
     expect((await postRemove('fill')).status).toBe(404);
     expect(audits('fill', 'freestyle.glossary_term.removed')).toBe(1);
+  });
+
+  // Defect caught: the record of a removal leaves out a field, so the entry can
+  // never be written back as it was.
+  it('keeps every stored field of the removed term in the audit entry', async () => {
+    expect((await postNew(newForm({ slug: 'zz-removed-whole', term: 'Zz Removed Whole' }))).status).toBe(303);
+    expect((await postRemove('zz-removed-whole')).status).toBe(303);
+    const kept = query<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = 'zz-removed-whole' AND action_type = 'freestyle.glossary_term.removed'")!;
+    const gone = (before: unknown) => ({ before, after: null });
+    expect(JSON.parse(kept.metadata_json).changes).toEqual({
+      term: gone('Zz Removed Whole'), definition: gone('A test term added in the editor.'),
+      aliases: gone(['zz-removed-whole one', 'zz-removed-whole two']),
+      more_href: gone('/freestyle/concepts#section-surfaces'), more_label: gone('Contact Surfaces'),
+    });
   });
 
   // Defect caught: a removal whose file cannot be written reaches the database

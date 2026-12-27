@@ -194,8 +194,7 @@ describe('the held announcement on its item page', () => {
     const res = await request(createApp()).get(`/admin/work-queue/${itemId}`).set('Cookie', cookieFor(ADMIN));
     expect(res.status).toBe(200);
     expect(res.text).toContain('<h3>Spring jam at the park</h3>');
-    expect(res.text).toContain('<p>First paragraph here.</p>');
-    expect(res.text).toContain('<p>Second paragraph here.</p>');
+    expect(res.text).toMatch(/class="broadcast-body"[^>]*>First paragraph here\.\n\nSecond paragraph here\.</);
     expect(res.text).toContain(`href="/members/${AUTHOR_SLUG}"`);
     expect(res.text).toContain(`action="/admin/work-queue/${itemId}/announcement/approve"`);
     expect(res.text).toContain(`action="/admin/work-queue/${itemId}/announcement/send-back"`);

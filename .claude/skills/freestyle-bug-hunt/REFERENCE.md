@@ -51,7 +51,7 @@ row any category flags. Record the selected slugs in the report.
 |---|---|
 | Trick status | active, pending, and any non-published statuses present |
 | Trick kind | base, operator-built, compound, folk-named, record-only reference, modifier stub |
-| Family | each public family, a below-threshold family, unfamilied tricks |
+| Family | each public family, a minor-lineage family, unfamilied tricks |
 | ADD | 1, mid-range, maximum present, NULL (the modifier rows carry NULL `adds` and `category = 'modifier'`) |
 | Notation | operational notation with scoring brackets, with `[KICK]`, `[set]` shorthand, empty |
 | Alias shape | no aliases, and each alias type present (common, historical, structural, technical, typo, suppressed, positional, ambiguous), displayed and not; an alias demoted from a retired row |

@@ -596,11 +596,11 @@ export interface WorkQueueEvidenceView {
   isLinkHelp: boolean;
   /** A member's held community announcement, in their own words. */
   isAnnouncement: boolean;
-  announcement: { subject: string; bodyParagraphs: string[]; placesLine: string; version: number } | null;
+  announcement: { subject: string; bodyText: string; placesLine: string; version: number } | null;
   /** A member's post read after it went up: its words as they now stand, and
    *  what happened to it. */
   isMemberPost: boolean;
-  memberPost: { title: string; bodyParagraphs: string[]; eventLines: string[] } | null;
+  memberPost: { title: string; bodyText: string; eventLines: string[] } | null;
   /** An organizer's sanction request, every answer the administrator decides on. */
   isSanctionRequest: boolean;
   sanctionRequest: SanctionReviewEvidence | null;
@@ -1253,13 +1253,13 @@ function shapeLinkCandidates(memberId: string): LinkCandidatesView {
 }
 
 /**
- * The announcement as the member wrote it: the subject, and the body split
- * into its paragraphs so it reads as written. Null where the row has gone,
- * which leaves the page showing the brief and the actions alone.
+ * The announcement as the member wrote it, its line breaks included. Null where
+ * the row has gone, which leaves the page showing the brief and the actions
+ * alone.
  */
 function shapeAnnouncementEvidence(
   announcementId: string,
-): { subject: string; bodyParagraphs: string[]; placesLine: string; version: number } | null {
+): { subject: string; bodyText: string; placesLine: string; version: number } | null {
   const row = memberAnnouncements.findById.get(announcementId) as
     | {
       subject: string; body_text: string; publish_to: 'list' | 'feed' | 'both' | 'blog' | 'list_blog';
@@ -1269,7 +1269,7 @@ function shapeAnnouncementEvidence(
   if (!row) return null;
   return {
     subject: row.subject,
-    bodyParagraphs: paragraphsOf(row.body_text),
+    bodyText: row.body_text,
     // The places the member chose, which an approval publishes to as chosen.
     placesLine: ANNOUNCEMENT_PLACES_LINE[row.publish_to],
     // The version read here, which the approval carries back.
@@ -1283,20 +1283,15 @@ function postAuthorId(newsItemId: string): string | null {
   return row?.author_member_id ?? null;
 }
 
-/** Member-written text split into its paragraphs, so it reads as written. */
-function paragraphsOf(text: string): string[] {
-  return text.split(/\r?\n\s*\r?\n/).map((p) => p.trim()).filter((p) => p.length > 0);
-}
-
 /**
- * The post as it now stands, and what the item records
+ * The post as it now stands, its line breaks included, and what the item records
  * happened to it: published with no review beforehand, edited after
  * publication, or both. Null where the post has gone.
  */
 function shapeMemberPostEvidence(
   newsItemId: string,
   reasonText: string | null,
-): { title: string; bodyParagraphs: string[]; eventLines: string[] } | null {
+): { title: string; bodyText: string; eventLines: string[] } | null {
   const row = newsItems.getForAdmin.get(newsItemId) as
     | { title: string; body: string }
     | undefined;
@@ -1304,7 +1299,7 @@ function shapeMemberPostEvidence(
   const happened = parseMemberPostReviewPayload(reasonText);
   return {
     title: row.title,
-    bodyParagraphs: paragraphsOf(row.body),
+    bodyText: row.body,
     eventLines: [
       ...(happened.published ? ['Published on the blog without review beforehand.'] : []),
       ...(happened.edited ? ['Edited by its author after publication.'] : []),

@@ -207,10 +207,10 @@ export interface AppConfig {
   // Shared secret for the worker<->web internal-event channel. Always
   // required: the /ipc router that trusts it is always mounted.
   internalEventSecret: string;
-  // Expected publishing topic per SNS feed. A valid signature proves only that
-  // some topic in some AWS account signed the payload, so AWS's own guidance
-  // pairs signature verification with rejecting an unexpected TopicArn. Unset
-  // means the feed refuses every delivery: an unauthenticatable feed is off.
+  // Expected publishing topic per SNS feed. The worker reads the feed from its
+  // queue and refuses a message naming any other topic, so one delivered onto
+  // the same queue by another subscription is not read as this feed's. Unset
+  // means the feed refuses every delivery.
   sesFeedbackTopicArn: string | undefined;
   // The platform-alarm feed accepts more than one topic, because alarms are
   // published to more than one: the environment's main alarm topic and the

@@ -914,7 +914,7 @@ Not every test runs every time. This section defines the named gates, what runs 
 
 The db-load smoke gate runs the loader pipeline against fixed fixtures in every bare local run; it carries no path filter, so a loader regression is caught regardless of which files a change touches. Class-specific gating (running a gate only when the surface it covers has changed) is a pattern the suite may adopt for other gates as tooling permits.
 
-**On a memory-constrained host the unit and integration run needs splitting.** The full run holds the whole unit and integration suite in one process tree, and on a host with many cores relative to its memory the operating system's memory guard can kill it with no output, which reads as a broken suite rather than an exhausted one. Two things make it complete. `VITEST_MAX_FORKS` caps the worker count regardless of core count, and the suite runs in pieces: `npx vitest run tests/unit`, then `npx vitest run tests/integration --shard=1/3` and its two siblings. Four green runs are the same coverage as one.
+**On a memory-constrained host the unit and integration run needs splitting.** The full run holds the whole unit and integration suite in one process tree, and on a host with many cores relative to its memory the operating system's memory guard can kill it with no output, which reads as a broken suite rather than an exhausted one. Two things make it complete. `VITEST_MAX_FORKS` lowers the worker count below the limit the configuration sets from the machine's memory, and never raises it, and the suite runs in pieces: `npx vitest run tests/unit`, then `npx vitest run tests/integration --shard=1/3` and its two siblings. Four green runs are the same coverage as one. Test runs, type checks, builds and browser tests take one machine-wide slot through `scripts/lib/heavy-job.sh`, so jobs from several sessions run one after another.
 
 ### 11.2 Selection mechanisms within a gate
 
@@ -1272,7 +1272,7 @@ A per-story charter names only the cases specific to that story; the cross-cutti
 
 **SYS_Handle_Stripe_Webhooks** (dims 1, 7, 12, 13, 15). Origin-exempt and signature-authenticated; an absent or invalid signature is rejected; replay is idempotent; the transition ledger is append-only.
 
-**A_Acknowledge_Alarm** alarm intake (dims 1, 7, 12, 13, 15). Origin-exempt and signature-authenticated; an absent or invalid signature is rejected even when the URL key is correct; redelivery is idempotent per message identifier; a return to normal clears the newest uncleared alarm of that name.
+**A_Acknowledge_Alarm** alarm intake (dims 1, 7, 12, 13, 15). Read from the alarm queue, with no endpoint; a message naming an unexpected topic is refused; redelivery is idempotent per message identifier; a return to normal clears the newest uncleared alarm of that name.
 
 ### 16.8 Charters: admin
 

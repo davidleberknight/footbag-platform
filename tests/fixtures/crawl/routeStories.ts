@@ -348,6 +348,8 @@ export const ROUTE_STORIES: Readonly<Record<string, RouteStory>> = {
   'GET /admin/mailing-lists/:slug': { stories: ['A_Manage_Mailing_Lists'] },
   'GET /admin/mailing-lists/:slug/compose': { stories: ['A_Send_Mailing_List_Email'] },
   'POST /admin/mailing-lists/:slug/compose': { stories: ['A_Send_Mailing_List_Email'] },
+  'POST /admin/mailing-lists/:slug/compose/edit': { stories: ['A_Send_Mailing_List_Email'] },
+  'POST /admin/mailing-lists/:slug/compose/send': { stories: ['A_Send_Mailing_List_Email'] },
   'GET /admin/mailing-lists/:slug/edit': { stories: ['A_Manage_Mailing_Lists'] },
   'POST /admin/mailing-lists/:slug/edit': { stories: ['A_Manage_Mailing_Lists'] },
   'POST /admin/mailing-lists/:slug/archive': { stories: ['A_Manage_Mailing_Lists'] },

@@ -32,7 +32,9 @@
  *   - An edit that does not carry the restricted-sending setting leaves it as
  *     stored; the edit form does not offer it.
  *   - The administrator alerts list is never archived, because urgent alerts
- *     go to it and nothing else would carry them.
+ *     go to it and nothing else would carry them. Nor can it be opened to
+ *     members: its edit form offers no such setting, and a save carrying it is
+ *     refused.
  *   - The name, description, subject prefix and adjustment reason are cleaned
  *     with the shared write-time sanitizer before validation; the slug derives
  *     from the cleaned name.
@@ -350,6 +352,9 @@ export interface MailingListFormContent {
   formAction: string;
   isNew: boolean;
   fields: MailingListFormFields;
+  /** Why this list is never open to members, shown in place of the setting;
+   *  empty on every list that offers it. */
+  closedToMembersReason: string;
   nameMax: number;
   descriptionMax: number;
   subjectPrefixMax: number;
@@ -525,6 +530,14 @@ const NOT_YET_SUBSCRIBED = 'This member is not on the list yet, so the only stat
 /** The list the platform's internal alerts go to, tied to the administrator role. */
 const ADMIN_ALERTS_LIST_SLUG = 'admin-alerts';
 
+/** Why members can never be allowed to manage a list themselves, or an empty
+ *  string when they can. A refused save gives the same sentence the form shows. */
+function closedToMembersReasonOf(slug: string): string {
+  return slug === ADMIN_ALERTS_LIST_SLUG
+    ? 'Urgent alerts to administrators go to this list, so members cannot be allowed to subscribe to it.'
+    : '';
+}
+
 interface SubscriberRow {
   id: string; display_name: string;
   city: string | null; region: string | null; country: string | null;
@@ -610,6 +623,7 @@ function formPage(
   formAction: string,
   baseFields: MailingListFormFields,
   opts: FormPageOptions,
+  closedToMembersReason = '',
 ): PageViewModel<MailingListFormContent> {
   const fieldErrors = opts.fieldErrors ?? {};
   const errorList = Object.values(fieldErrors);
@@ -631,6 +645,7 @@ function formPage(
       formAction,
       isNew,
       fields: opts.submitted ? fieldsFromInput(opts.submitted) : baseFields,
+      closedToMembersReason,
       nameMax: NAME_MAX,
       descriptionMax: DESCRIPTION_MAX,
       subjectPrefixMax: SUBJECT_PREFIX_MAX,
@@ -709,7 +724,7 @@ export const mailingListService = {
   getEditListPage(slug: string, opts: FormPageOptions = {}): PageViewModel<MailingListFormContent> | null {
     const row = mailingLists.getBySlug.get(slug) as MailingListRow | undefined;
     if (!row) return null;
-    return formPage(false, `/admin/mailing-lists/${slug}/edit`, fieldsFromRow(row), opts);
+    return formPage(false, `/admin/mailing-lists/${slug}/edit`, fieldsFromRow(row), opts, closedToMembersReasonOf(slug));
   },
 
   /**
@@ -855,6 +870,8 @@ export const mailingListService = {
     if (!current) throw new NotFoundError(`No mailing list "${slug}"`);
 
     const fields = validateFields(input);
+    const closedToMembers = closedToMembersReasonOf(slug);
+    if (closedToMembers && fields.isMemberManageable === 1) fields.errors.isMemberManageable = closedToMembers;
     if (Object.keys(fields.errors).length) {
       throw new ValidationError('Some fields need attention.', { fieldErrors: fields.errors });
     }

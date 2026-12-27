@@ -20,7 +20,7 @@
           {{/if}}
         </p>
         {{#if this.summary}}<p class="text-secondary">{{this.summary}}</p>{{/if}}
-        {{#if this.parkReason}}<p>{{this.parkReason}}</p>{{/if}}
+        {{#if this.parkReason}}<p class="broadcast-body">{{this.parkReason}}</p>{{/if}}
         <form method="POST" action="{{this.returnAction}}" class="form-block">
           <input type="hidden" name="from" value="parked" />
           <button type="submit" class="btn btn-outline btn-sm">Return to the Queue</button>

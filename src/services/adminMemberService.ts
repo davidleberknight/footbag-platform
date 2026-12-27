@@ -37,7 +37,8 @@
  * (through AdminHistoricalRecordService), each in a group of its own, so an
  * administrator reaches a person before any modern account exists and never
  * mistakes one kind of row for another. Every group matches a name in each of
- * its curated nickname forms.
+ * its curated nickname forms, with or without its accents, and lists a name
+ * spelled as typed ahead of both.
  *
  * Reading a record writes nothing. The corrections each write one audit row
  * through their owning service.
@@ -77,6 +78,7 @@ import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
 import { cleanUserText } from '../lib/textSanitizer';
 import { slugInProfileAddress } from '../lib/profileAddress';
+import { NAME_MATCH_CONVERTED, convertedLast, typedQuery } from '../lib/nameSearch';
 import { personLocation } from './countryUtils';
 import { nicknameQueryVariants } from './nameVariantsService';
 import { adminLegacyAccountService, type AdminLegacyAccountView } from './adminLegacyAccountService';
@@ -1170,7 +1172,7 @@ export const adminMemberService = {
    * each listed in a group of its own so it is always clear which is which.
    */
   getMemberLookupPage(rawQuery: string): PageViewModel<AdminMemberLookupContent> {
-    const query = rawQuery.trim();
+    const query = typedQuery(rawQuery);
     const title = 'Members';
     let results: LookupResultView[] = [];
     let hasMore = false;
@@ -1189,15 +1191,19 @@ export const adminMemberService = {
       // any capital misses the member entirely. A pasted profile address is
       // searched as the slug it holds.
       const key = slugInProfileAddress(query) ?? query.toLowerCase();
-      const found = new Set<string>();
-      for (const variant of variants) {
-        const escaped = variant.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-        for (const { id } of account.findMemberIdsForAdminSearch.all(
-          query, key, key, escaped, LOOKUP_LIMIT + 1,
-        ) as Array<{ id: string }>) found.add(id);
+      // Each member with how their name matched. A nickname form is not what was
+      // typed, so it ranks with the converted spellings.
+      const found = new Map<string, number>();
+      for (const [i, variant] of variants.entries()) {
+        for (const { id, match_rank: rank } of account.findMemberIdsForAdminSearch.all(
+          variant, query, key, key, LOOKUP_LIMIT + 1,
+        ) as Array<{ id: string; match_rank: number }>) {
+          if (!found.has(id)) found.set(id, i === 0 ? rank : NAME_MATCH_CONVERTED);
+        }
       }
-      const rows = [...found].map((id) => readMember(id)).sort((a, b) =>
-        a.display_name.localeCompare(b.display_name, undefined, { sensitivity: 'base' })
+      const rows = [...found.keys()].map((id) => readMember(id)).sort((a, b) =>
+        convertedLast(found.get(a.id)!, found.get(b.id)!)
+        || a.display_name.localeCompare(b.display_name, undefined, { sensitivity: 'base' })
         || a.id.localeCompare(b.id));
       hasMore = rows.length > LOOKUP_LIMIT;
       results = rows.slice(0, LOOKUP_LIMIT).map((row) => {
@@ -1284,13 +1290,12 @@ export const adminMemberService = {
     rawQuery: string,
     opts: { limit: number; accept: (memberId: string) => boolean },
   ): { tooShort: boolean; hasMore: boolean; results: Array<{ memberId: string; displayName: string; location: string | null }> } {
-    const query = rawQuery.trim();
+    const query = typedQuery(rawQuery);
     if (query.length < MIN_LOOKUP_QUERY) return { tooShort: true, hasMore: false, results: [] };
     const key = slugInProfileAddress(query) ?? query.toLowerCase();
-    const escaped = key.replace(/[\\%_]/g, (ch) => `\\${ch}`);
     // Every match is read, not the first page of them: `accept` turns matches
     // away, and a member sorting after many it turns away is still offered.
-    const matches = account.findMemberIdsForAdminSearch.all(query, key, key, escaped, NO_LIMIT) as Array<{ id: string }>;
+    const matches = account.findMemberIdsForAdminSearch.all(key, query, key, key, NO_LIMIT) as Array<{ id: string }>;
     const ids: string[] = [];
     for (const { id } of matches) {
       if (ids.length > opts.limit) break;

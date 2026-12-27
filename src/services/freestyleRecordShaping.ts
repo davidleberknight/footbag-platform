@@ -25,6 +25,9 @@ const RECORD_TYPE_LABELS: Record<string, string> = {
   trick_consecutive_juggle: 'Consecutive Juggle',
 };
 
+/** Every record type that has a plain name, whether or not a record holds it. */
+export const NAMED_RECORD_TYPES: readonly string[] = Object.keys(RECORD_TYPE_LABELS);
+
 /** A record type's plain name, or the stored code when no name is set. */
 export function recordTypeLabel(recordType: string): string {
   return RECORD_TYPE_LABELS[recordType] ?? recordType;
@@ -95,7 +98,8 @@ export interface FreestyleRecordViewModel {
   trickHref: string | null;
   sortName: string | null;
   addsCount: number | null;
-  valueNumeric: number;
+  /** What Count shows: the record's number, or its text value where it has none. */
+  countValue: number | string | null;
   achievedDate: string | null;
   dateApproximate: boolean;
   videoUrl: string | null;
@@ -203,6 +207,13 @@ function recordTrickNameFor(
   return /\(\s*ss\s*\)\s*$/i.test(name) ? `${pageName} (ss)` : pageName;
 }
 
+/** A record's value as a reader sees it: the number, else the text, else nothing. */
+export function recordCountValue(
+  row: Pick<FreestyleRecordRow, 'value_numeric' | 'value_text'>,
+): number | string | null {
+  return row.value_numeric ?? (row.value_text?.trim() || null);
+}
+
 export function shapeFreestyleRecord(
   row: FreestyleRecordRow,
   resolveActiveSlug?: (slug: string) => string | null,
@@ -221,7 +232,7 @@ export function shapeFreestyleRecord(
     trickHref:       reviewNote ? null : trickHrefFor(row.trick_name, resolveActiveSlug),
     sortName:        row.sort_name,
     addsCount:       recordAddsFor(row, !!reviewNote, resolveActiveSlug, trickAdds),
-    valueNumeric:    row.value_numeric,
+    countValue:      recordCountValue(row),
     achievedDate:    placeholderDate || !row.achieved_date
       ? null
       : achievedDateForPrecision(row.achieved_date, row.date_precision),

@@ -15,7 +15,8 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
-  insertMember, insertWorkQueueItem, insertLegacyMember, insertNewsItem, createTestSessionJwt,
+  insertMember, insertMemberAnnouncement, insertWorkQueueItem, insertLegacyMember, insertNewsItem, createTestSessionJwt,
+  insertEvent, insertDiscipline, insertEventResultsException,
 } from '../fixtures/factories';
 import { WORK_QUEUE_TASK_TYPES } from '../../src/services/workQueueTaskTypes';
 
@@ -440,6 +441,72 @@ describe('the confirm pages cancel back to the item', () => {
   });
 });
 
+describe('text a person typed over several lines', () => {
+  const LINES = 'Friday: warm-up\nSaturday: finals\n\n- bring a bag\n- bring water';
+
+  // Defect caught: a schedule or a list the member typed line by line reads to
+  // the administrator as one run-on sentence, so they decide on words that do
+  // not look like the ones that will be published.
+  it('is drawn with its line breaks, whatever kind of item carries it', async () => {
+    const ids = withDb((db) => {
+      const announcementId = insertMemberAnnouncement(db, { member_id: MEMBER, subject: 'Lines', body_text: LINES });
+      const postId = insertNewsItem(db, {
+        news_type: 'blog_post', title: 'Lines', body: LINES, author_member_id: MEMBER,
+      });
+      const eventId = insertEvent(db, {
+        status: 'pending_approval', sanction_status: 'pending', sanction_requested_by_member_id: MEMBER,
+      });
+      db.prepare('UPDATE events SET sanction_justification = ?, sanction_deviations = ? WHERE id = ?').run(LINES, LINES, eventId);
+      const item = (o: Parameters<typeof insertWorkQueueItem>[1]) => insertWorkQueueItem(db, { created_by: MEMBER, ...o });
+      return {
+        announcement: item({ task_type: 'announcement_review', entity_type: 'member_announcement', entity_id: announcementId }),
+        post: item({
+          task_type: 'member_post_review', entity_type: 'news_item', entity_id: postId,
+          reason_text: JSON.stringify({ published: true, edited: false }),
+        }),
+        message: item({
+          task_type: 'member_contact_request', entity_type: 'member', entity_id: MEMBER, detail_text: LINES,
+          reason_text: `Something else: ${LINES}`,
+        }),
+        linkHelp: item({
+          task_type: 'member_link_help_request', entity_type: 'member', entity_id: MEMBER,
+          reason_text: JSON.stringify({ statement: LINES, is_dispute: false }),
+        }),
+        sanctionRequest: item({ task_type: 'sanction_request', entity_type: 'event', entity_id: eventId }),
+        resultsException: item({
+          task_type: 'results_exception_request', entity_type: 'event', entity_id: eventId,
+          reason_text: insertEventResultsException(db, eventId, insertDiscipline(db, eventId), MEMBER, { request_reason: LINES }),
+        }),
+      };
+    });
+
+    for (const [kind, id] of Object.entries(ids)) {
+      const res = await itemPage(id);
+      expect(res.status, kind).toBe(200);
+      const drawn = [...res.text.matchAll(/<(\w+) class="([^"]*)"[^>]*>([^<]*)<\/\1>/g)]
+        .filter((m) => m[2]!.split(' ').includes('broadcast-body'))
+        .map((m) => m[3]);
+      expect(drawn, kind).toContain(LINES);
+      const copies = res.text.split(LINES).length - 1;
+      expect(drawn.filter((text) => text!.includes(LINES)), `every copy on the ${kind} page`).toHaveLength(copies);
+    }
+  });
+
+  // Defect caught: the steps an administrator listed for whoever returns the
+  // item to the queue read as one run-on sentence.
+  it('keeps the lines of a reason typed when parking an item, on the item and in the parked list', async () => {
+    const id = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_contact_request', entity_type: 'member', entity_id: MEMBER, created_by: MEMBER,
+      parked_at: '2026-01-02T00:00:00.000Z', parked_by_member_id: ADMIN, park_reason: LINES,
+    }));
+    const list = await request(createApp()).get('/admin/work-queue/parked').set('Cookie', cookieFor(ADMIN));
+    for (const [page, html] of [['item', (await itemPage(id)).text], ['list', list.text]] as const) {
+      const holder = [...html.matchAll(/<p class="([^"]*)">([^<]*)<\/p>/g)].find((m) => m[2]!.includes(LINES));
+      expect(holder?.[1]?.split(' '), page).toContain('broadcast-body');
+    }
+  });
+});
+
 describe('a member post read after it went up', () => {
   function seedPostReview(authorId: string, payload: { published: boolean; edited: boolean }): { postId: string; itemId: string } {
     return withDb((db) => {
@@ -462,7 +529,7 @@ describe('a member post read after it went up', () => {
     const res = await itemPage(itemId);
     expect(res.status).toBe(200);
     expect(res.text).toContain(`<h3>Post by ${MEMBER}</h3>`);
-    expect(res.text).toContain('<p>Second paragraph.</p>');
+    expect(res.text).toContain('First paragraph.\n\nSecond paragraph.');
     expect(hrefsOf(res.text)).toContain('/members/wqi_member');
     expect(hrefsOf(res.text)).toContain(`/admin/news/${postId}`);
     expect(res.text.match(/data-member-post-event/g)).toHaveLength(2);

@@ -1479,7 +1479,9 @@ def main() -> None:
 
     body = ["export const OBSERVATIONAL_UNIVERSE: readonly ObservationalUniverseRow[] = ["]
     for r in rows:
-        body.append("  " + json.dumps(r, ensure_ascii=False) + ",")
+        # Three source names hold the six characters of an apostrophe's code. A reader
+        # gets the apostrophe; the slug and identity keys stay as the source has them.
+        body.append("  " + json.dumps(r, ensure_ascii=False).replace("\\\\u2019", "\u2019") + ",")
     body.append("];\n")
     body.append("export const OBSERVATIONAL_UNIVERSE_STATS: ObservationalUniverseStats =")
     body.append("  " + json.dumps(stats, ensure_ascii=False, indent=2).replace("\n", "\n  ") + ";\n")

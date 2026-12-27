@@ -22,16 +22,10 @@ COMMAND="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')"
 
 [ -n "$COMMAND" ] || exit 0
 
-# Every reason opens with what the human is approving and the command it is about, so the
-# prompt stands on its own.
+. "$(dirname "${BASH_SOURCE[0]}")/lib/ask-human.sh" || exit 2
+
 ask() {
-  jq -n --arg reason "APPROVE AWS ACCESS: $COMMAND. $1" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "ask",
-      permissionDecisionReason: $reason
-    }
-  }'
+  ask_human "APPROVE AWS ACCESS" "$1"
   exit 0
 }
 
@@ -310,7 +304,7 @@ scan_script() {
   [ "$depth" -gt 2 ] && return 1
   # The reading is a per-character walk; a script far larger than any written
   # by hand (a generated or embedded payload) could outlast the hook's timeout,
-  # and a timed-out hook lets the call through, so such a script asks instead.
+  # and a timed-out hook blocks the call unexplained, so such a script asks instead.
   [ "$(wc -c < "$path")" -gt 262144 ] && return 0
   body="$(cat "$path" 2>/dev/null || true)"
   [ -n "$body" ] || return 1

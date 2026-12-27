@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
+import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertFreestyleRecord, insertHistoricalPerson } from '../fixtures/factories';
 
@@ -48,5 +49,22 @@ describe('GET /freestyle/records: who holds the most trick records', () => {
     expect(line![1]).toContain('Mel Manyname');
     expect(line![1]).toMatch(/\b3\b/);
     expect(line![1]).not.toContain('Nameonly');
+  });
+
+  // Defect caught: a linked person's records that carry no name, or a blank one,
+  // drop out of their total or count as another holder.
+  it('counts a linked person\'s records that have no name or a blank one', async () => {
+    const db = new BetterSqlite3(dbPath);
+    for (const [id, name] of [['mel-null', null], ['mel-blank', '']] as const) {
+      insertFreestyleRecord(db, { id, person_id: 'person-many-names', trick_name: `Mel ${id}`, value_numeric: 15, confidence: 'probable' });
+      // The factory fills in a name; these two shapes have none.
+      db.prepare('UPDATE freestyle_records SET display_name = ? WHERE id = ?').run(name, id);
+    }
+    db.close();
+    const res = await request(createApp()).get('/freestyle/records');
+    const line = res.text.match(/<p>([^<]*(?:<a [^>]*>[^<]*<\/a>)?[^<]*the most trick records[^<]*)<\/p>/);
+    expect(line, 'the leaders line').not.toBeNull();
+    expect(line![1]).toContain('Mel Manyname');
+    expect(line![1]).toMatch(/\b5\b/);
   });
 });

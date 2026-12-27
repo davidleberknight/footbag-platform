@@ -30,6 +30,7 @@ import {
   type CuratorMediaEditInput,
   parseExternalLinkInputs,
   changedTypedTags,
+  typedClipBound,
 } from '../services/curatorMediaService';
 import { NotFoundError, ValidationError } from '../services/serviceErrors';
 import { z } from 'zod';
@@ -494,16 +495,10 @@ export const adminCuratorController = {
         const t = v.trim();
         return t.length === 0 ? null : t;
       };
-      const parseIntOrNull = (v: string): number | null => {
-        const t = v.trim();
-        if (t.length === 0) return null;
-        const n = parseInt(t, 10);
-        return Number.isFinite(n) ? n : null;
-      };
       if (form.sourceId !== undefined) editInput.sourceId = trimToNull(form.sourceId);
       if (form.thumbnailUrl !== undefined) editInput.thumbnailUrl = trimToNull(form.thumbnailUrl);
-      if (form.startSeconds !== undefined) editInput.startSeconds = parseIntOrNull(form.startSeconds);
-      if (form.endSeconds !== undefined) editInput.endSeconds = parseIntOrNull(form.endSeconds);
+      if (form.startSeconds !== undefined) editInput.startSeconds = typedClipBound(form.startSeconds);
+      if (form.endSeconds !== undefined) editInput.endSeconds = typedClipBound(form.endSeconds);
       if (form.externalUrl !== undefined) editInput.externalUrl = trimToNull(form.externalUrl);
 
       try {

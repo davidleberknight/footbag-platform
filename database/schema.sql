@@ -2993,7 +2993,8 @@ CREATE INDEX idx_result_entries_discipline ON event_result_entries(discipline_id
 
 -- Registry of historical competitive players imported from the legacy dataset.
 -- Populated by the data pipeline (08_load_mvfp_seed_full_to_sqlite.py).
--- event_count IS NULL indicates a minimal stub record auto-assigned by the pipeline.
+-- event_count and placement_count are counted from the linked results when the
+-- results load (0 when none are linked); NULL on a club-only record.
 CREATE TABLE historical_persons (
   person_id            TEXT PRIMARY KEY,
   person_name          TEXT NOT NULL,

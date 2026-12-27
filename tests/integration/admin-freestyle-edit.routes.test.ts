@@ -2002,6 +2002,37 @@ describe('a save that changes nothing', () => {
     expect(changed.status).toBe(303);
     expect(auditByAction('same_alias', 'freestyle.trick_alias.updated')).toHaveLength(1);
   });
+
+  // Defect caught: a save that changes one field alone is taken for a save that
+  // changed nothing, so the curator's change is dropped while the page says saved.
+  it('stores a change to any one field of an alias already maintained here, and audits it once', async () => {
+    const reason = 'Kept beside the name while the ruling is open.';
+    const cases: Array<{ changed: string; seed: Record<string, unknown>; send: Record<string, string>; stored: Record<string, unknown> }> = [
+      { changed: 'class', seed: {}, send: { aliasType: 'structural' }, stored: { alias_type: 'structural' } },
+      { changed: 'source', seed: {}, send: { sourceId: 'src_a' }, stored: { source_id: 'src_a' } },
+      {
+        changed: 'reason', seed: { alias_type: 'historical', display_reason: reason },
+        send: { aliasType: 'historical', divergenceReason: `${reason} Asked again.` }, stored: { display_reason: `${reason} Asked again.` },
+      },
+      // The reason is sent both times, so the box is the one thing that changes in the form.
+      { changed: 'display', seed: {}, send: { aliasDisplay: '', divergenceReason: reason }, stored: { alias_display: 0, display_reason: reason } },
+    ];
+    for (const c of cases) {
+      const slug = `only_${c.changed}`;
+      insertFreestyleTrickAlias(db, slug, 'same_save', `Only ${c.changed}`, {
+        alias_type: 'common', alias_display: 1, provenance_note: 'Heard in a clip.', alias_origin_producer: 'curator-application', ...c.seed,
+      });
+      const before = aliasRow(slug)!;
+      const body: Record<string, string> = {
+        aliasType: 'common', aliasDisplay: 'on', sourceId: '', provenanceNote: 'Heard in a clip.', ...c.send,
+      };
+      if (body.aliasDisplay === '') delete body.aliasDisplay;
+      const res = await post(`/admin/freestyle/tricks/same_save/aliases/${slug}`, admin(), body);
+      expect(res.status, c.changed).toBe(303);
+      expect(aliasRow(slug), c.changed).toEqual({ ...before, ...c.stored });
+      expect(auditByAction(slug, 'freestyle.trick_alias.updated'), c.changed).toHaveLength(1);
+    }
+  });
 });
 
 describe('a repeated add or attach that differs from what is stored', () => {
@@ -2149,6 +2180,49 @@ describe('names and ADD values that belong to the modifier and operator editors'
       const kept = await post(`/admin/freestyle/tricks/${slug}/edit`, admin(), { ...body, adds: '1', pronunciation: 'kynd' });
       expect(kept.status, kind).toBe(303);
     }
+  });
+
+  // Defect caught: a trick filed as a modifier or operator that no registry holds
+  // drops out of every trick list while no modifier or operator page shows it.
+  it('refuses moving a trick into the modifier or operator category unless a registry holds it', async () => {
+    const refusal = 'Only a registered modifier or operator can have this category.';
+    insertFreestyleTrick(db, {
+      slug: 'operator_row', canonical_name: 'operator row', adds: '1', category: 'operator', review_status: 'curated', is_active: 1,
+    });
+    insertFreestyleTrick(db, {
+      slug: 'plain_trick', canonical_name: 'plain trick', adds: '2', trick_family: 'whirl', base_trick: 'whirl',
+      category: 'compound', review_status: 'curated', is_active: 1,
+    });
+    const before = trickRow('plain_trick');
+    for (const category of ['modifier', 'operator']) {
+      const res = await post('/admin/freestyle/tricks/plain_trick/edit', admin(), validBody({ canonicalName: 'plain trick', category }));
+      expect(res.status, category).toBe(422);
+      expect(res.text, category).toContain(refusal);
+    }
+    expect(trickRow('plain_trick')).toEqual(before);
+    expect(auditRows('plain_trick')).toHaveLength(0);
+
+    // Registered in either registry, the change is allowed.
+    for (const [slug, category] of [['reg_modifier', 'modifier'], ['reg_operator', 'operator']] as const) {
+      if (category === 'modifier') insertFreestyleTrickModifier(db, { slug, modifier_name: slug });
+      else insertFreestyleOperator(db, { slug });
+      insertFreestyleTrick(db, {
+        slug, canonical_name: slug.replace('_', ' '), adds: '2', trick_family: 'whirl', base_trick: 'whirl',
+        category: 'compound', review_status: 'curated', is_active: 1,
+      });
+      const res = await post(`/admin/freestyle/tricks/${slug}/edit`, admin(), validBody({
+        canonicalName: slug.replace('_', ' '), category, movementNotation: '', executionNotation: '',
+      }));
+      expect(res.status, slug).toBe(303);
+      expect(trickRow(slug).category, slug).toBe(category);
+    }
+
+    // A row already filed there, in no registry, can still be edited.
+    const kept = await post('/admin/freestyle/tricks/operator_row/edit', admin(), validBody({
+      canonicalName: 'operator row', category: 'operator', adds: '1', movementNotation: '', executionNotation: '', pronunciation: 'op-row',
+    }));
+    expect(kept.status).toBe(303);
+    expect(proseRow('operator_row').pronunciation).toBe('op-row');
   });
 
   // Defect caught: an alias takes a modifier's own address, so a link or a search

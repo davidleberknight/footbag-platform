@@ -30,6 +30,7 @@ Statement-group objects are named after the domain or feature.
 - Positional parameters with `?`; never named `:param`.
 - Catch named SQLite error codes explicitly (`SQLITE_CONSTRAINT_UNIQUE`, `SQLITE_BUSY`, etc.); never silent-ignore.
 - Timestamps use `strftime('%Y-%m-%dT%H:%M:%fZ','now')`, not `datetime('now')`. The space-separated form from `datetime('now')` breaks lexical ordering in views, triggers, and timestamp string comparisons.
+- A search by a person's, club's or event's name compares with `name_match(column, ?)`, never `LIKE`: pass the text as typed (read with `typedQuery` before any length check), unescaped, and order by `match_rank = 1` first, so names found only by converting letters come last. A service that filters rows in memory uses `nameMatchRank` and `matchingRows`. All of these are in `src/lib/nameSearch.ts`.
 - Every ordering bounded by a `LIMIT` ends in the row's own `id`, in the same direction as the column before it. Without it, rows tying on the ordered column come back in whatever order the engine picks, and a tie spanning a page boundary can show one row on two pages while another appears on none. Use `id`, never `rowid`: a table with a text primary key has an implicit row number that a compaction may reassign. Where a table has no `id`, pin whatever column completes its primary key and say so beside the statement. An unpaginated read returns its whole result set either way and needs no tiebreaker.
 
 ## Views over bare tables

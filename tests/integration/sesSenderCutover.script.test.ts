@@ -903,7 +903,7 @@ describe('ses-sender-cutover.sh: the host count of mail by sender, run through t
       "  ('pending', 'x@notfootbag.org'),",
       "  ('pending', 'noreply@footbag.org'), ('pending', 'Announce@Footbag.org'), ('pending', NULL),",
       "  ('pending', 'A Member via IFPA Announcements <announce@footbag.org>'),",
-      "  ('pending', 'x@footbag.org <noreply@footbaghalloffame.net>'),",
+      "  ('pending', 'someone@footbag.org <noreply@footbaghalloffame.net>'),",
       "  ('sent', 'noreply@footbaghalloffame.net'), ('failed', 'noreply@footbaghalloffame.net');",
       "INSERT INTO mailing_lists VALUES ('active', 'noreply@footbaghalloffame.net'),",
       "  ('active', 'announce@footbag.org'), ('active', NULL), ('archived', 'old@example.net');",

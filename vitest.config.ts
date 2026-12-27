@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import os from 'node:os';
+import { workerLimit } from './tests/fixtures/heavyJobSlot';
 
 // Vitest runs ~one worker per CPU, and each worker boots the whole app graph
 // before its first assertion. On a box where cores far outnumber RAM (e.g. WSL2
@@ -32,11 +33,9 @@ const ramBound = memWorkerCap < cpuCount;
 // A VM that is CPU- or disk-slow but RAM-adequate slips past the memory cap and
 // runs full parallelism, so each worker's cold app-graph compile in beforeAll
 // can blow the hook ceiling. VITEST_MAX_FORKS lets such a box throttle workers
-// without editing config.
-const envWorkerCap = process.env.VITEST_MAX_FORKS
-  ? Math.max(1, parseInt(process.env.VITEST_MAX_FORKS, 10))
-  : null;
-const workerCap = envWorkerCap ?? (ramBound ? memWorkerCap : null);
+// without editing config. It only ever lowers the memory limit: a run asking for
+// more than the machine holds takes every other process on it down too.
+const workerCap = workerLimit(ramBound ? memWorkerCap : null, process.env.VITEST_MAX_FORKS);
 
 // File order is an input to the suite, and until now it was an accidental one.
 // Vitest orders files by its cached durations when that cache exists and by file
@@ -85,6 +84,8 @@ export default defineConfig({
     // file sets is visible to the next; with it on, it is not.
     isolate: true,
     ...(workerCap ? { maxWorkers: workerCap } : {}),
+    // Read by tests/global-setup.ts, which refuses a --maxWorkers above it.
+    provide: { workerLimit: workerCap },
     sequence: { shuffle: { files: true, tests: false }, seed },
     // Proof, inside the worker, that this file is the config in force. A run
     // that resolves some other config, or none, silently takes vitest's own

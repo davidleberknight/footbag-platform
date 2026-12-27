@@ -16,6 +16,7 @@ function makeRow(overrides: Partial<FreestyleRecordRow> = {}): FreestyleRecordRo
     sort_name:          'Mirage',
     adds_count:         2,
     value_numeric:      10,
+    value_text:         null,
     achieved_date:      '2015-06-01',
     date_precision:     'day',
     confidence:         'medium',

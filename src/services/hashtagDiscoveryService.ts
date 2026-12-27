@@ -23,7 +23,9 @@
  *     owns the browse page view-model that carries it.
  *   - The /media/browse href for a single tag, shared with mediaService so one
  *     builder fixes every hashtag destination on the site.
- *   - Tag prefix suggest (autocomplete), the did-you-mean offer for a freeform
+ *   - Tag prefix suggest (autocomplete), which also finds events and clubs by
+ *     name with or without accents and answers text in another script by those
+ *     names alone, the did-you-mean offer for a freeform
  *     hashtag, and the check of whether a typed event or club hashtag belongs
  *     to a public event or open club, with the nearest one offered if not
  *   - Member-context tag suggestions (current club affiliations, and the
@@ -56,7 +58,7 @@ import {
   type MemberTagRow,
 } from '../db/db';
 import { runSqliteRead } from './sqliteRetry';
-import { playerTagForMemberSlug, slugifyForTag } from './slugify';
+import { hasUnconvertibleLetters, playerTagForMemberSlug, slugifyForTag } from './slugify';
 
 /**
  * The cap on the landing's Popular Tags block. The list is composed, not ranked
@@ -150,15 +152,21 @@ interface StandardWordMatchRow {
   usage_count: number | null;
 }
 
-// One typed word against public event names and years and open club names and
+// Typed words against public event names and years and open club names and
 // cities. Events and clubs are public, so the public suggest endpoint may carry
-// them; members are never matched here.
-function matchStandardTagsByWord(word: string, limit: number): StandardWordMatchRow[] {
+// them; members are never matched here. `words` is the folded form, which the
+// hashtags and years are compared with; it is empty for text in another script,
+// which no hashtag holds. `typed` is the text itself, so a name in any script is
+// matched as typed and one spelled as typed comes first.
+function matchStandardTagsByWord(words: string, limit: number, typed: string = words): StandardWordMatchRow[] {
   const escape = (s: string) => s.replace(/[%_\\]/g, (c) => `\\${c}`);
-  const pattern = `%${escape(word)}%`;
-  const tagPattern = `%${word.split(' ').filter((w) => w.length > 0).map(escape).join('\\_')}%`;
+  const tagPattern = words === ''
+    ? null
+    : `%${words.split(' ').filter((w) => w.length > 0).map(escape).join('\\_')}%`;
   return tagStats.matchStandardTagsByWord.all(
-    pattern, word, tagPattern, pattern, pattern, tagPattern, limit) as StandardWordMatchRow[];
+    typed, words, words, tagPattern,
+    typed, words, typed, words, tagPattern,
+    limit) as StandardWordMatchRow[];
 }
 
 function wordMatchToSuggestion(r: StandardWordMatchRow): TagSuggestion {
@@ -369,9 +377,8 @@ export const hashtagDiscoveryService = {
     // One extra row is read for an entry field, so leaving one out still fills the list.
     const readLimit = opts.entry ? limit + 1 : limit;
     return runSqliteRead('hashtagDiscoveryService.suggestTags', () => {
-      // Folded by the one rule, so "#Zür" finds what was stored as "#zurich".
-      const normalized = slugifyForTag(trimmed.replace(/^#+/, ''));
-      if (normalized.length === 0) {
+      const typed = trimmed.replace(/^#+/, '').replace(/_/g, ' ').trim().normalize('NFC');
+      if (/^#*$/.test(trimmed)) {
         const popular = tagStats.listPopularPublicTags.all(readLimit) as PopularTagRow[];
         return popular.filter(r => offered(r.tag_normalized)).slice(0, limit).map(r => ({
           normalized: r.tag_normalized,
@@ -379,6 +386,10 @@ export const hashtagDiscoveryService = {
           usageCount: r.usage_count,
         }));
       }
+      // Folded by the one rule, so "#Zür" finds what was stored as "#zurich".
+      // Text holding a letter no hashtag can hold is not folded, which would drop
+      // part of it: it is matched as typed against names alone.
+      const normalized = hasUnconvertibleLetters(typed) ? '' : slugifyForTag(typed);
       // The hashtag that is exactly what was typed leads, so a member who has
       // spelled out a whole hashtag sees it first on any screen. A word of an
       // event's or club's real name follows, labelled with that name; the
@@ -388,11 +399,11 @@ export const hashtagDiscoveryService = {
       // spelling out still shows beside the events and clubs a word names.
       // The word search reads every event and club name, so it waits for a
       // word of three letters, by which point it narrows to a few rows.
-      const byWord = normalized.length >= WORD_MATCH_MIN_LENGTH
-        ? matchStandardTagsByWord(normalized.replace(/_/g, ' '), Math.ceil(limit / 2)).map(wordMatchToSuggestion)
+      const byWord = (normalized || typed).length >= WORD_MATCH_MIN_LENGTH
+        ? matchStandardTagsByWord(normalized.replace(/_/g, ' '), Math.ceil(limit / 2), typed).map(wordMatchToSuggestion)
         : [];
       const seen = new Set(byWord.map((s) => s.normalized));
-      const byPrefix = suggestTagsForTerm(normalized, readLimit)
+      const byPrefix = (normalized === '' ? [] : suggestTagsForTerm(normalized, readLimit))
         .filter((r) => !seen.has(r.tag_normalized))
         .map((r) => ({ normalized: r.tag_normalized, display: r.tag_display, usageCount: r.usage_count ?? 0 }));
       const exact = `#${normalized}`;

@@ -59,6 +59,7 @@ import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { adminHistoricalRecordService } from './adminHistoricalRecordService';
 import { buildRecordPicker, PICKER_LIMIT, type MemberPickerView, type PickIntent } from './memberPicker';
 import { cleanUserText } from '../lib/textSanitizer';
+import { typedQuery } from '../lib/nameSearch';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import type { ActionEnding } from '../lib/actionOutcome';
@@ -527,7 +528,7 @@ const CONFIRM_INSTRUCTIONS_HEADS_UP = 'Nothing is written until you confirm. The
 export const adminEventResultService = {
   /** The finder, by part of an event's title or its start year. */
   getResultsFinderPage(rawQuery: string, opts: { errorMessage?: string } = {}): PageViewModel<AdminEventResultsFinderContent> {
-    const query = rawQuery.trim();
+    const query = typedQuery(rawQuery);
     const title = 'Event Results';
     let results: FinderResultView[] = [];
     let hasMore = false;
@@ -536,9 +537,8 @@ export const adminEventResultService = {
     if (query !== '' && query.length < MIN_LOOKUP_QUERY) {
       errorMessage = `Enter at least ${MIN_LOOKUP_QUERY} characters, or a year.`;
     } else if (query !== '') {
-      const escaped = query.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`);
       const year = /^\d{4}$/.test(query) ? query : null;
-      const rows = eventResultCorrection.searchEvents.all(escaped, year, LOOKUP_LIMIT + 1) as EventResultFinderRow[];
+      const rows = eventResultCorrection.searchEvents.all(query, year, LOOKUP_LIMIT + 1) as EventResultFinderRow[];
       hasMore = rows.length > LOOKUP_LIMIT;
       results = rows.slice(0, LOOKUP_LIMIT).map((r) => ({
         title: r.title,

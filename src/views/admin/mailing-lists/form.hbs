@@ -29,10 +29,14 @@
         <input type="text" id="subjectPrefix" name="subjectPrefix" value="{{content.fields.subjectPrefix}}" maxlength="{{content.subjectPrefixMax}}" />
         <small class="form-hint">Prepended in square brackets to every subject sent to this list. Leave empty for none.</small>
       </div>
+      {{#if content.closedToMembersReason}}
+      <p>{{content.closedToMembersReason}}</p>
+      {{else}}
       <div class="form-field">
         <label><input type="checkbox" name="isMemberManageable" value="1" {{#if content.fields.isMemberManageable}}checked{{/if}} /> Members may subscribe and unsubscribe themselves</label>
         <p class="fs-sm">Leave this off for an operational list administrators must not be able to leave. Only a list members can manage carries an unsubscribe control on its mail.</p>
       </div>
+      {{/if}}
       {{#if content.isNew}}
       <button type="submit" class="btn btn-primary">Create the List</button>
       {{else}}

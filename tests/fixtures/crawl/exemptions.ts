@@ -207,6 +207,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
     'The form is rendered only on the page a valid first submission returns (a confirmation step, a '
     + 'checkout, a registration acknowledgement); the empty-body probe stops at validation.', [
       'POST /admin/admin-roles/grant/confirm', 'POST /admin/admin-roles/:memberId/revoke/confirm',
+      'POST /admin/mailing-lists/:slug/compose/edit', 'POST /admin/mailing-lists/:slug/compose/send',
       'POST /admin/honor-grants/grant/confirm', 'POST /admin/honor-grants/remove/confirm',
       'POST /admin/honor-grants/board/set/confirm', 'POST /admin/honor-grants/board/remove/confirm',
       'POST /admin/members/:memberId/name/confirm', 'POST /admin/members/:memberId/slug/confirm',

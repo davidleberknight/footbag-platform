@@ -38,6 +38,7 @@ import {
   type OfficialRosterRow,
   type OfficialRosterSummaryRow,
 } from '../db/db';
+import { matchingRows, nameMatchRank } from '../lib/nameSearch';
 import { ValidationError } from './serviceErrors';
 import { formatDateDisplay } from './dateFormat';
 import { personLocation } from './countryUtils';
@@ -312,9 +313,8 @@ export function getOfficialRosterPage(
   const all = list(tierFilter ? { tier: tierFilter } : undefined);
 
   const searchTerm = (opts.q ?? '').trim();
-  const needle = searchTerm.toLowerCase();
-  const matched = needle
-    ? all.filter((r) => r.display_name.toLowerCase().includes(needle))
+  const matched = searchTerm
+    ? matchingRows(all, (r) => nameMatchRank(r.display_name, searchTerm))
     : all;
 
   const matchCount = matched.length;

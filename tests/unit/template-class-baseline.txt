@@ -528,7 +528,6 @@ section-desc
 section-heading
 section-intro
 set-detail
-set-detail-component-note
 set-detail-formula
 set-detail-link-list
 set-detail-sibling-nav

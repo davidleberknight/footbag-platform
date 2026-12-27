@@ -140,4 +140,19 @@ describe('curator media with the authoring tree unwritable', () => {
     expect(row.start_seconds).toBe(5);
     expect(row.end_seconds).toBe(45);
   });
+
+  // Defect caught: a caller that does its own reading of the form stores a
+  // fraction of a second, or a negative time fails as a server error.
+  it('refuses a clip bound that is not a whole number of seconds from zero up, on its own field', async () => {
+    const svc = buildService();
+    const before = readRow();
+    const bad = [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY];
+    for (const value of bad) {
+      await expect(svc.editMedia({ adminMemberId: ADMIN_ID, mediaId, startSeconds: value, endSeconds: null }), `start ${value}`)
+        .rejects.toMatchObject({ name: 'ValidationError', fieldErrors: { startSeconds: expect.any(String) } });
+      await expect(svc.editMedia({ adminMemberId: ADMIN_ID, mediaId, startSeconds: null, endSeconds: value }), `end ${value}`)
+        .rejects.toMatchObject({ name: 'ValidationError', fieldErrors: { endSeconds: expect.any(String) } });
+    }
+    expect(readRow()).toEqual(before);
+  });
 });

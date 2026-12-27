@@ -43,7 +43,7 @@ DISC_KEY = "open_doubles_net"
 
 PERSON_FIELDS = [
     "person_id", "person_name", "member_id", "country", "first_year", "last_year",
-    "event_count", "placement_count", "bap_member", "bap_nickname",
+    "bap_member", "bap_nickname",
     "bap_induction_year", "hof_member", "hof_induction_year", "freestyle_sequences",
     "freestyle_max_add", "freestyle_unique_tricks", "freestyle_diversity_ratio",
     "signature_trick_1", "signature_trick_2", "signature_trick_3", "source_scope",
@@ -62,7 +62,7 @@ def person_row(pid: str, name: str, scope: str) -> dict:
     row = {k: "" for k in PERSON_FIELDS}
     row.update({
         "person_id": pid, "person_name": name, "country": "United States",
-        "event_count": "1", "placement_count": "1", "bap_member": "0",
+        "bap_member": "0",
         "hof_member": "0", "source_scope": scope,
     })
     return row

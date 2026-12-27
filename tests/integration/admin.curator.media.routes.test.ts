@@ -635,6 +635,89 @@ describe('admin curator media routes — sidecar-backed (URL reference)', () => 
     }
   });
 
+  function clipPost(mediaId: string, startSeconds: string, endSeconds: string) {
+    return request(createApp())
+      .post(`/admin/curator/media/${mediaId}/edit`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ caption: 'clip caption', tags: '#freestyle', sourceId: 'src_route', startSeconds, endSeconds, externalUrl: '' });
+  }
+
+  function clipRange(mediaId: string): unknown {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    try {
+      return db.prepare('SELECT start_seconds, end_seconds FROM media_items WHERE id = ?').get(mediaId);
+    } finally {
+      db.close();
+    }
+  }
+
+  // Defect caught: a clip time the curator mistyped is a server error, is saved
+  // as a different time, or silently clears the bound that was there.
+  it('refuses a clip time that is negative, fractional or not a number, on its own field, and leaves the item and its file alone', async () => {
+    const slug = `clipt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const { mediaId, sidecarPath } = seedSidecarRow(slug);
+    expect((await clipPost(mediaId, '10', '40')).status).toBe(303);
+    const before = fs.readFileSync(sidecarPath, 'utf-8');
+    const refusal = 'A clip starts and ends at a whole number of seconds.';
+    const fieldError = `<p class="form-field-error" role="alert">${refusal}</p>`;
+    const startField = (html: string) => html.slice(html.indexOf('id="curator-edit-start-seconds"'), html.indexOf('id="curator-edit-end-seconds"'));
+    const endField = (html: string) => html.slice(html.indexOf('id="curator-edit-end-seconds"'), html.indexOf('</fieldset>'));
+
+    for (const bad of ['-5', '12.7', 'abc', '20abc', '1e3', '1:30', '99999999999999999999']) {
+      const start = await clipPost(mediaId, bad, '40');
+      expect(start.status, `start ${bad}`).toBe(422);
+      expect(startField(start.text), `start ${bad}`).toContain(fieldError);
+      expect(endField(start.text), `start ${bad}`).not.toContain('form-field-error');
+      expect(startField(start.text), `start ${bad} typed`).toContain(`value="${bad}"`);
+
+      const end = await clipPost(mediaId, '10', bad);
+      expect(end.status, `end ${bad}`).toBe(422);
+      expect(endField(end.text), `end ${bad}`).toContain(fieldError);
+      expect(startField(end.text), `end ${bad}`).not.toContain('form-field-error');
+    }
+    const both = await clipPost(mediaId, '-1', 'x');
+    expect(startField(both.text)).toContain(fieldError);
+    expect(endField(both.text)).toContain(fieldError);
+
+    expect(clipRange(mediaId)).toEqual({ start_seconds: 10, end_seconds: 40 });
+    expect(fs.readFileSync(sidecarPath, 'utf-8')).toBe(before);
+
+    // Clearing a bound is how the clip runs from the start or to the end.
+    expect((await clipPost(mediaId, '0', '')).status).toBe(303);
+    expect(clipRange(mediaId)).toEqual({ start_seconds: 0, end_seconds: null });
+    expect((await clipPost(mediaId, '', '')).status).toBe(303);
+    expect(clipRange(mediaId)).toEqual({ start_seconds: null, end_seconds: null });
+  });
+
+  // Defect caught: a shared link refused for its clip times has already left its
+  // file in the authoring folder, which a rebuild would load as a clip.
+  it('leaves the authoring folder as it was when a shared link is refused for its clip times', async () => {
+    const svcMod = await import('../../src/services/curatorMediaService');
+    svcMod.setVideoUrlVerifierForTests(async () => ({ ok: true, status: 200, body: { title: 'clip folder' } }));
+    const preview = svcMod.previewNewCuratorGallery('Clip Folder', svcMod.parseTagList('#clip_folder'), '', () => false);
+    if ('refusal' in preview) throw new Error(preview.refusal);
+    const galleryPreview = svcMod.newGalleryPreviewToken(preview);
+    const folder = () => (fs.readdirSync(curatedRoot, { recursive: true }) as string[]).sort();
+    const share = (startSeconds: string, endSeconds: string) => request(createApp()).post('/admin/curator/upload').set('Cookie', adminCookie())
+      .field('mediaType', 'url_reference').field('videoUrl', 'https://www.youtube.com/watch?v=CLIPFOLDER1')
+      .field('startSeconds', startSeconds).field('endSeconds', endSeconds).field('tags', '#clip_folder')
+      .field('category', 'demo').field('primarySlug', 'clip_folder')
+      .field('galleryName', 'Clip Folder').field('galleryPreview', galleryPreview);
+    const before = folder();
+    try {
+      for (const [start, end] of [['40', '12'], ['-5', ''], ['', '1:30']] as const) {
+        expect((await share(start, end)).status, `${start} to ${end}`).toBe(422);
+        expect(folder(), `${start} to ${end}`).toEqual(before);
+      }
+      // The same share with good times does write there, so the folder is the right one.
+      expect((await share('12', '40')).status).toBe(303);
+      expect(folder().length).toBeGreaterThan(before.length);
+    } finally {
+      svcMod.resetVideoUrlVerifierForTests();
+    }
+  });
+
   it('GET edit form for a DB-direct photo does NOT show URL-reference fields', async () => {
     const caption = `GETED_DBDIRECT_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const mediaId = await uploadPhotoViaRoute(caption, []);

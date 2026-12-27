@@ -184,8 +184,10 @@
  *   - Corrections at the event: an organizer adds any member the member search
  *     offers as a competitor, or changes a confirmed competitor entry's
  *     divisions, doubles partners and whether its fee was paid at the event.
- *     They are open from the start of registration until any result is
- *     recorded, whatever the deadline or the online-registration switch says.
+ *     They are open from the start of registration, for each division until that
+ *     division has results, whatever the deadline or the online-registration
+ *     switch says. An entry in a division with results is kept as stored by any
+ *     save, and a form that would add, drop or re-partner it is refused.
  *     Partners and gender eligibility are checked as the member's own
  *     registration checks them; a doubles entry may be left with no partner,
  *     and a partner an entry stops naming keeps their own entry naming nobody,
@@ -204,7 +206,8 @@
  *   - The participant list groups the confirmed entries by division, each with
  *     its count, above the full list of standing registrations. A doubles entry
  *     is flagged when it names no partner, when the partner has not named it
- *     back, or when the partner named someone else.
+ *     back, or when the partner named someone else, until its division has
+ *     results.
  *   - The participant list, its CSV export, the registration summary, the
  *     check-in sheet and participant email are for the event's organizers only.
  *     The export, the sheet and the email reach confirmed registrations only. A
@@ -223,18 +226,20 @@
  *     writes nothing; the preview's text travels in the form, so nothing is held
  *     between the steps, and the commit reads it again with the organizer's
  *     decisions (declared ties, unadvertised divisions confirmed as contested,
- *     unmatched competitors accepted by name only).
+ *     unmatched competitors accepted by name only, doubles pairs accepted though
+ *     their registrations do not name each other).
  *     A malformed file, a cell a spreadsheet would run as a formula, an
- *     undeclared repeated place, a division that already has results, a name
- *     that matches more than one confirmed registration of the event, and a
- *     doubles row placing an entry that is not a pair are refused, naming each
- *     such row. Matching is quality assurance, not a gate: a name that
- *     matches no confirmed registration is flagged, the preview links to the
- *     participant list so the registrations are corrected first, and the
+ *     undeclared repeated place, a division that already has results, and a name
+ *     that matches more than one confirmed registration of the event are
+ *     refused, naming each such row. Matching is quality assurance, not a gate:
+ *     a name that matches no confirmed registration, and a doubles pair whose
+ *     registrations do not name each other, are flagged, the preview links to
+ *     the participant list so the registrations are corrected first, and the
  *     commit is refused until the organizer accepts that row explicitly; the
- *     first preview accepts nothing. An accepted competitor is written with a
- *     null member and historical-person link, touches no profile and marks no
- *     attendance, and the audit row counts how many were accepted. The commit writes the upload, its entries and
+ *     first preview accepts nothing. A competitor accepted by name is written
+ *     with a null member and historical-person link, touches no profile and
+ *     marks no attendance, and the audit row counts how many were accepted. An
+ *     accepted pair keeps both players' links and attendance. The commit writes the upload, its entries and
  *     competitors, any unadvertised division, the event's completion and the
  *     attendance of every placing member with a confirmed registration, in one
  *     transaction. Published results are corrected by an administrator
@@ -1311,14 +1316,14 @@ export interface DivisionEntryRowView {
   entrantName: string;
   entrantHref: string;
   partnerName: string | null;
-  /** A doubles entry naming no partner, which the results upload refuses. */
+  /** A doubles entry naming no partner, which the results preview flags. */
   noPartner: boolean;
-  /** A doubles entry whose partner has not named it back; the upload refuses it too. */
+  /** A doubles entry whose partner has not named it back; the preview flags it too. */
   pairingFlag: string | null;
   /** Which of the two the flag says: the partner has not named it back, or named someone else. */
   pairingKind: 'unconfirmed' | 'named_other' | null;
   paymentLabel: string;
-  /** The entry's edit page while corrections are open; null after. */
+  /** The entry's edit page while any division is open to corrections; null after. */
   editHref: string | null;
 }
 
@@ -1327,6 +1332,8 @@ export interface DivisionGroupView {
   name: string;
   confirmedCount: number;
   isDoubles: boolean;
+  /** Doubles entries that can still be corrected, so an unpaired one is flagged. */
+  pairsOpen: boolean;
   rows: DivisionEntryRowView[];
 }
 
@@ -1344,7 +1351,10 @@ export interface EntryDivisionView {
   id: string;
   name: string;
   checked: boolean;
+  /** The partner search, on an open doubles division; null otherwise. */
   partnerPicker: MemberPickerView | null;
+  /** Set on a division that has results: the entry it holds is shown and cannot change. */
+  closed: { label: string; partnerId: string; partnerText: string | null } | null;
 }
 
 /** The Add Entrant and Edit Entry form, for an organizer or an administrator. */
@@ -1367,7 +1377,7 @@ export interface EntryFormContent {
   /** The held entry's edit page, beside a refusal to add a member already registered. */
   errorLink: { label: string; href: string } | null;
   submitLabel: string;
-  /** Removing the entry goes through the registration's cancellation; organizers only. */
+  /** Removing the entry goes through the registration's cancellation; organizers only, before the event is completed. */
   cancelRegistrationAction: string | null;
 }
 
@@ -1394,7 +1404,7 @@ export interface ParticipantsContent {
   notice: OutcomeNoticeView | null;
   /** The entry the notice reports on, as an Edit Entry link beside it; null otherwise. */
   noticeEditHref: string | null;
-  /** Add Entrant, while corrections are open; null after. */
+  /** Add Entrant, while any division is open to corrections; null after. */
   addEntrantHref: string | null;
   divisionGroups: DivisionGroupView[];
   hasDivisionGroups: boolean;
@@ -1454,8 +1464,11 @@ export interface ResultsPreviewView {
   /** One checkbox per competitor matching no confirmed registration, ticked only from a posted decision. */
   unmatched: Array<{ field: string; value: string; label: string; checked: boolean }>;
   unmatchedIntro: string;
-  /** The participant list, where the registrations are corrected before anyone is accepted by name. */
-  correctRegistrationsHref: string;
+  /** One checkbox per doubles pair whose registrations do not name each other, ticked only from a posted decision. */
+  unpaired: Array<{ field: string; value: string; label: string; checked: boolean }>;
+  unpairedIntro: string;
+  /** The participant list, where a flagged name or pair is corrected before it is accepted; null when none is flagged. */
+  correctRegistrationsHref: string | null;
   missingDivisionsText: string | null;
   /** How many placings the file held and its name, the count agreeing with its noun. */
   rowCountText: string;
@@ -2849,7 +2862,8 @@ function eventBasePath(event: { tag_normalized: string }): string {
 
 const PARTICIPANT_ADD_FORM_ID = 'participant-add-form';
 const PARTICIPANT_EDIT_FORM_ID = 'participant-edit-form';
-const CORRECTIONS_CLOSED = 'Corrections close once results are uploaded.';
+const CORRECTIONS_CLOSED = 'Corrections to a competition close once its results are uploaded.';
+const DIVISION_CLOSED_LABEL = 'Results uploaded';
 const ENTRANT_NEEDED = 'Search for the entrant by name and choose them.';
 const WALK_UP_HINT = 'A walk-up creates a free account on their phone and finishes signing up, then appears here.';
 
@@ -2866,7 +2880,7 @@ interface EntrySnapshot {
 
 interface ResolvedEntry {
   division: DivisionRow;
-  partner: MemberRow | null;
+  partner: { id: string; display_name: string } | null;
   amateur: boolean;
 }
 
@@ -2893,6 +2907,12 @@ function sameSnapshot(a: EntrySnapshot, b: EntrySnapshot): boolean {
   return a.paid_at_event === b.paid_at_event
     && a.division_ids.length === b.division_ids.length
     && a.division_ids.every((id, i) => id === b.division_ids[i] && (a.partners[id] ?? null) === (b.partners[id] ?? null));
+}
+
+// Whether an entry reads the same in one division: entered or not, and with whom.
+function sameInDivision(a: EntrySnapshot | null, b: EntrySnapshot, divisionId: string): boolean {
+  return (a?.division_ids.includes(divisionId) ?? false) === b.division_ids.includes(divisionId)
+    && (a?.partners[divisionId] ?? null) === (b.partners[divisionId] ?? null);
 }
 
 // The entry as the member's own registration summary reads it, for the
@@ -2992,14 +3012,18 @@ function canMarkNotHeld(
     && !results.notHeld;
 }
 
+/** The ids of an event's divisions that carry results. */
+function divisionIdsWithResults(eventId: string): Set<string> {
+  return new Set((eventResults.listDivisionsWithResults.all(eventId) as Array<{ discipline_id: string }>).map((r) => r.discipline_id));
+}
+
 /**
  * A sanctioned event's divisions with no results, each with whether an
  * exception for it is waiting or granted. A granted one is excused and not
  * owed; a waiting one is owed but cannot be asked for again.
  */
 function divisionsWithoutResults(eventId: string): Array<{ id: string; name: string; exception: 'requested' | 'granted' | null }> {
-  const withResults = new Set((eventResults.listDivisionsWithResults.all(eventId) as Array<{ discipline_id: string }>)
-    .map((r) => r.discipline_id));
+  const withResults = divisionIdsWithResults(eventId);
   const live = new Map((eventResultsExceptions.listLiveForEvent.all(eventId) as Array<{ discipline_id: string; status: 'requested' | 'granted' }>)
     .map((r) => [r.discipline_id, r.status]));
   return (eventWrites.listDivisions.all(eventId) as DivisionRow[])
@@ -3041,7 +3065,7 @@ export interface ResultsUploadInput {
   filename: string;
   ties: string[];
   contested: string[];
-  /** Keys of the unmatched competitors the organizer ticked to publish by name only. */
+  /** Keys of the unmatched competitors ticked to publish by name only, and of the ticked doubles pairs. */
   accepted: string[];
 }
 
@@ -3069,6 +3093,10 @@ function toResultsPreviewView(
   const unmatched: ResultsPreviewView['unmatched'] = result.unmatched.map((u, i) => ({
     field: `${ACCEPT_FIELD}:${i}`, value: u.key, checked: u.accepted,
     label: `${u.name}, row ${u.line}: publish as a name only`,
+  }));
+  const unpaired: ResultsPreviewView['unpaired'] = result.unpaired.map((u, i) => ({
+    field: `${ACCEPT_FIELD}:pair-${i}`, value: u.key, checked: u.accepted,
+    label: `${u.names.join(' and ')}, row ${u.line}: publish as a pair`,
   }));
   for (const g of result.groups) {
     for (const r of g.repeatedPlaces) {
@@ -3109,7 +3137,9 @@ function toResultsPreviewView(
     contested,
     unmatched,
     unmatchedIntro: 'A ticked name is published as written, with no link to a member profile, and gives no attendance or Active Player credit. Nothing is ticked for you.',
-    correctRegistrationsHref: `${base}/participants`,
+    unpaired,
+    unpairedIntro: 'A ticked pair is published as a pair, and each player\'s result still links to their member profile. Nothing is ticked for you.',
+    correctRegistrationsHref: unmatched.length + unpaired.length > 0 ? `${base}/participants` : null,
     // Only sanctioning makes every division's results owed, so only a
     // sanctioned event is told so.
     missingDivisionsText: result.missingDivisions.length > 0
@@ -3125,7 +3155,7 @@ function toResultsPreviewView(
 
 /**
  * The form's decision fields back into the organizer's decisions: each tie,
- * each contested division and each competitor accepted by name only posts
+ * each contested division, and each accepted name or pair posts
  * under its own numbered field, because the upload form is multipart and
  * keeps one value per field name.
  */
@@ -5984,9 +6014,9 @@ export class EventService {
   // doors, as cancellation is: an organizer on an event they organize, found
   // by key, who saves at once; and an administrator on any event, found by id,
   // who gives a reason and confirms a preview first. Corrections are open from
-  // the start of registration until results are uploaded, whatever the
-  // deadline or the online-registration switch says. A registration made here
-  // is confirmed at once and never sent to checkout.
+  // the start of registration, for each division until that division has
+  // results, whatever the deadline or the online-registration switch says. A
+  // registration made here is confirmed at once and never sent to checkout.
 
   /** The Add Entrant form: the entrant search open, the divisions, and Paid at the event where a fee applies. */
   getAddEntrantPage(
@@ -6025,7 +6055,10 @@ export class EventService {
       cancelHref: `${base}/participants`,
       submitLabel: 'Save Entry',
       withReason: false,
-      cancelRegistrationAction: `${base}/registrations/${encodeURIComponent(entry.reg.id)}/cancel`,
+      // The first results complete the event, and a completed event's
+      // registrations are no longer canceled.
+      cancelRegistrationAction: event.status === 'completed'
+        ? null : `${base}/registrations/${encodeURIComponent(entry.reg.id)}/cancel`,
     });
     return {
       seo: { title: `Edit Entry: ${event.title}`, noindex: true },
@@ -6093,18 +6126,35 @@ export class EventService {
     );
   }
 
-  /** Whether an event's entries can be corrected now, for the administrator's record page. */
+  /** Whether any of an event's entries can be corrected now, for the administrator's record page. */
   correctionsOpenById(eventId: string): boolean {
     return this.correctionsClosedText(this.requireEventById(eventId)) === null;
   }
 
-  // Why corrections are closed on this event, or null while they are open:
-  // from the start of registration until any result is recorded.
+  // Why corrections are closed on the whole event, or null while some division
+  // is open to them: from the start of registration until every division has
+  // results.
   private correctionsClosedText(event: EventRow): string | null {
     if (event.status === 'draft' || event.status === 'pending_approval') return REGISTRATION_NOT_OPEN;
     if (event.status === 'canceled') return 'This event is canceled, so it can no longer be changed.';
-    if ((eventResults.countEntries.get(event.id) as { n: number }).n > 0) return CORRECTIONS_CLOSED;
+    const hasResults = (eventResults.countEntries.get(event.id) as { n: number }).n > 0;
+    const withResults = divisionIdsWithResults(event.id);
+    if (hasResults && (eventWrites.listDivisions.all(event.id) as DivisionRow[]).every((d) => withResults.has(d.id))) {
+      return CORRECTIONS_CLOSED;
+    }
     return null;
+  }
+
+  // Refuses a correction that adds, drops or re-partners an entry in a
+  // division that already has results, which were matched against it.
+  private assertClosedDivisionsKept(event: EventRow, before: EntrySnapshot | null, after: EntrySnapshot): void {
+    const withResults = divisionIdsWithResults(event.id);
+    const changed = (eventWrites.listDivisions.all(event.id) as DivisionRow[])
+      .filter((d) => withResults.has(d.id) && !sameInDivision(before, after, d.id))
+      .map((d) => d.name);
+    if (changed.length > 0) {
+      throw new ValidationError(`${CORRECTIONS_CLOSED} ${changed.join(', ')} already ${changed.length === 1 ? 'has' : 'have'} results.`);
+    }
   }
 
   private assertCorrectionsOpen(event: EventRow): void {
@@ -6138,15 +6188,27 @@ export class EventService {
   // partner who is a member the search offers, never the entrant, eligible by
   // gender with the entrant. A doubles division may be left with no partner,
   // which the participant list flags. An Amateur choice the entrant made
-  // stays with the divisions they keep.
+  // stays with the divisions they keep. An unchanged entry in a division that
+  // has results is taken as stored, so a partner who can no longer be chosen
+  // does not stop a correction to another division.
   private resolveEntry(event: EventRow, entrant: MemberRow, input: EntryInput, held: readonly SelectionRow[]): ResolvedEntry[] {
     const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
     const chosen = divisions.filter((d) => input.divisionIds.includes(d.id));
     if (chosen.length === 0) throw new ValidationError('Choose at least one competition to enter.');
+    const withResults = divisionIdsWithResults(event.id);
     return chosen.map((division) => {
+      const chosenId = (input.partners.find((p) => p.divisionId === division.id)?.memberId ?? '').trim();
+      const stored = withResults.has(division.id) ? held.find((s) => s.discipline_id === division.id) : undefined;
+      if (stored && (stored.partner_member_id ?? '') === chosenId) {
+        return {
+          division,
+          partner: stored.partner_member_id === null
+            ? null : { id: stored.partner_member_id, display_name: stored.partner_member_name ?? 'A member' },
+          amateur: stored.enters_as_amateur === 1,
+        };
+      }
       let partner: MemberRow | null = null;
       if (division.team_type === 'doubles') {
-        const chosenId = (input.partners.find((p) => p.divisionId === division.id)?.memberId ?? '').trim();
         if (chosenId !== '') {
           if (chosenId === entrant.id) {
             throw new ValidationError(`${entrant.display_name}'s ${division.name} partner has to be someone else.`);
@@ -6238,6 +6300,7 @@ export class EventService {
     const entries = this.resolveEntry(event, entrant, input, []);
     const paid = hasFees(event) && input.paidAtEvent;
     const after = resolvedSnapshot(entries, paid);
+    this.assertClosedDivisionsKept(event, null, after);
     const reason = actor.kind === 'admin' ? requireReason(rawReason) : null;
     if (!confirmed) {
       return {
@@ -6323,6 +6386,7 @@ export class EventService {
       return { branch: 'already_held', memberName: entrant.display_name, registrationId: reg.id, whatChanged: '' };
     }
     this.assertCorrectionsOpen(event);
+    this.assertClosedDivisionsKept(event, before, after);
     const reason = actor.kind === 'admin' ? requireReason(rawReason) : null;
     if (!confirmed) {
       return {
@@ -6417,6 +6481,7 @@ export class EventService {
   // The form both doors share: the entrant (searched for on Add Entrant,
   // named on Edit Entry), every division with a partner picker on each doubles
   // one, Paid at the event where a fee applies, and an administrator's reason.
+  // A division that has results shows the entry as stored, whatever was typed.
   private entryFormContent(
     event: EventRow, actorId: string,
     entry: { reg: EventRegistrationRow; entrant: MemberRow; held: SelectionRow[] } | null,
@@ -6490,6 +6555,25 @@ export class EventService {
     };
 
     const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
+    const withResults = divisionIdsWithResults(event.id);
+    const divisionView = (d: DivisionRow): EntryDivisionView => {
+      if (!withResults.has(d.id)) {
+        return {
+          id: d.id, name: d.name, checked: input.divisionIds.includes(d.id),
+          partnerPicker: d.team_type === 'doubles' ? partnerPicker(d) : null, closed: null,
+        };
+      }
+      const stored = entry?.held.find((s) => s.discipline_id === d.id);
+      const partnerId = stored?.partner_member_id ?? '';
+      return {
+        id: d.id, name: d.name, checked: stored !== undefined, partnerPicker: null,
+        closed: {
+          label: DIVISION_CLOSED_LABEL,
+          partnerId,
+          partnerText: partnerId === '' ? null : `Partner: ${stored?.partner_member_name ?? 'A member'}`,
+        },
+      };
+    };
     return {
       formId: frame.formId,
       formAction: frame.formAction,
@@ -6498,12 +6582,7 @@ export class EventService {
       eventDates: eventDatesPhrase(event.start_date, event.end_date),
       entrantPicker,
       entrantName: entry?.entrant.display_name ?? null,
-      divisions: divisions.map((d) => ({
-        id: d.id,
-        name: d.name,
-        checked: input.divisionIds.includes(d.id),
-        partnerPicker: d.team_type === 'doubles' ? partnerPicker(d) : null,
-      })),
+      divisions: divisions.map(divisionView),
       hasDivisions: divisions.length > 0,
       paidAtEvent: hasFees(event) ? { checked: input.paidAtEvent } : null,
       reasonField: frame.withReason ? { value: form?.reason ?? '' } : null,
@@ -6516,7 +6595,8 @@ export class EventService {
 
   // The participant list's division groups: each division's confirmed
   // entries, with the partner a doubles entry names or its flag for naming
-  // none, and how the entrant paid.
+  // none, and how the entrant paid. Once a division has results its entries
+  // are closed, so nothing in it is flagged for fixing.
   private divisionGroups(event: EventRow, editHref: ((registrationId: string) => string) | null): DivisionGroupView[] {
     const rows = eventRegistrations.listConfirmedEntriesByDivision.all(event.id) as Array<{
       registration_id: string; discipline_id: string; partner_member_id: string | null;
@@ -6525,12 +6605,14 @@ export class EventService {
       partner_member_name: string | null; payment_status: string | null;
     }>;
     const pairings = pairingsForEvent(event.id);
+    const withResults = divisionIdsWithResults(event.id);
     const groups = new Map<string, DivisionGroupView>();
     for (const r of rows) {
-      const pairing = pairings.get(`${r.registration_id}|${r.discipline_id}`);
+      const pairsOpen = r.team_type === 'doubles' && !withResults.has(r.discipline_id);
+      const pairing = pairsOpen ? pairings.get(`${r.registration_id}|${r.discipline_id}`) : undefined;
       let group = groups.get(r.discipline_id);
       if (!group) {
-        group = { name: r.division_name, confirmedCount: 0, isDoubles: r.team_type === 'doubles', rows: [] };
+        group = { name: r.division_name, confirmedCount: 0, isDoubles: r.team_type === 'doubles', pairsOpen, rows: [] };
         groups.set(r.discipline_id, group);
       }
       group.confirmedCount += 1;
@@ -6539,7 +6621,7 @@ export class EventService {
         entrantName: r.display_name,
         entrantHref: `/members/${encodeURIComponent(r.slug)}`,
         partnerName: r.partner_member_name,
-        noPartner: group.isDoubles && r.partner_member_id === null,
+        noPartner: pairsOpen && r.partner_member_id === null,
         pairingFlag: pairing === 'unconfirmed' ? "Partner hasn't confirmed"
           : pairing === 'named_other' ? 'Partner named someone else' : null,
         pairingKind: pairing === 'unconfirmed' || pairing === 'named_other' ? pairing : null,
@@ -7277,19 +7359,18 @@ export class EventService {
   }
 
   private readResults(event: EventRow, input: ResultsUploadInput): ResultsPreview {
-    const withResults = new Set(
-      (eventResults.listDivisionsWithResults.all(event.id) as Array<{ discipline_id: string }>).map((r) => r.discipline_id),
-    );
+    const withResults = divisionIdsWithResults(event.id);
     const divisions = (eventWrites.listDivisions.all(event.id) as DivisionRow[]).map((d) => ({
       id: d.id, name: d.name, teamType: d.team_type, hasResults: withResults.has(d.id),
     }));
-    const partnerless = new Map<string, string[]>();
-    for (const e of eventRegistrations.listUnmatchedDoublesEntries.all(event.id) as Array<{ registration_id: string; discipline_id: string }>) {
-      partnerless.set(e.registration_id, [...(partnerless.get(e.registration_id) ?? []), e.discipline_id]);
+    const partners = new Map<string, Map<string, string | null>>();
+    for (const e of eventRegistrations.listDoublesPairingForEvent.all(event.id) as PairingRow[]) {
+      const named = partners.get(e.registration_id) ?? new Map<string, string | null>();
+      partners.set(e.registration_id, named.set(e.discipline_id, e.partner_member_id));
     }
     const candidates = (eventRegistrations.listConfirmedForAttendance.all(event.id) as AttendanceCandidateRow[]).map((c) => ({
       registrationId: c.id, memberId: c.member_id, displayName: c.display_name, historicalPersonId: c.historical_person_id,
-      partnerlessDivisionIds: partnerless.get(c.id) ?? [],
+      partnerByDivision: partners.get(c.id),
     }));
     return readResultsFile(input.text, divisions, candidates, {
       ties: new Set(input.ties),

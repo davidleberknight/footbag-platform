@@ -21,20 +21,21 @@
  *     there is no hard delete on this surface.
  *
  * Write discipline: updateRecord validates the submitted fields (record type one of
- * the existing types, source required, at least one of a linked person id or a free
+ * the named types or a type some record holds, source required, at least one of a linked person id or a free
  * text name present, a linked person id references a real historical person, date
  * precision and confidence within the column's allowed values, achieved date empty or
  * a real calendar day in 1970 or later that claims no more than its precision (the
  * first of the month for month precision, the first of January for year precision),
  * adds count an integer or empty, numeric value a number or empty, and a
- * superseded-by that references a real record other than the row itself). Every
+ * superseded-by that references a real record other than the row itself and not one
+ * the row already superseded). Every
  * free-text field (holder name, trick and sort names, value text, source, video
  * timecode, notes, curator review note) is cleaned with the shared write-time text
  * sanitizer before those
  * checks run, and the changed-field list and the own-repeat check compare cleaned
  * values. The
- * update and its one audit entry commit together in a single transaction; the record
- * id is not editable. createRecord runs that same field validation, generates the new
+ * update and its one audit entry commit together in a single transaction, and an
+ * unchanged submit writes neither; the record id is not editable. createRecord runs that same field validation, generates the new
  * record id, inserts the row, and commits with its own audit entry in one transaction.
  * Every write path first runs the pre-go-live persona guard, so a
  * seeded test persona cannot author record content in a developer checkout; in staging
@@ -49,9 +50,11 @@ import { randomUUID } from 'node:crypto';
 import { freestyleRecords, historicalPersonLookup, transaction } from '../db/db';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
 import { auditChangesBetween } from '../lib/auditChanges';
+import { matchingRows, nameMatchRank } from '../lib/nameSearch';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { parseVideoLink } from '../lib/videoPlatforms';
-import { recordTypeLabel } from './freestyleRecordShaping';
+import { NAMED_RECORD_TYPES, recordTypeLabel } from './freestyleRecordShaping';
+import type { CurationSaveResult } from './freestyleCurationService';
 import { PageViewModel } from '../types/page';
 import { PICKER_LIMIT, buildRecordPicker, type MemberPickerView, type PickIntent } from './memberPicker';
 import { adminHistoricalRecordService } from './adminHistoricalRecordService';
@@ -298,8 +301,23 @@ function comparableStored(stored: string | null, shape: TextShape): string | nul
   return text === '' ? null : text;
 }
 
-function allowedRecordTypes(): string[] {
+function storedRecordTypes(): string[] {
   return (freestyleRecords.listDistinctRecordTypes.all() as { record_type: string }[]).map((r) => r.record_type);
+}
+
+// Every named type together with any type a record holds, so retyping the last
+// record of a type never takes that type off the form.
+function allowedRecordTypes(): string[] {
+  return [...new Set([...NAMED_RECORD_TYPES, ...storedRecordTypes()])].sort();
+}
+
+// A beaten record reads as superseded whatever its confidence; otherwise a doubtful
+// one is named by its confidence, because the public lists leave it out.
+function recordStatusLabel(row: RecordBrowseDbRow): string {
+  if (row.superseded_by) return 'Superseded';
+  if (row.confidence === 'disputed') return 'Disputed';
+  if (row.confidence === 'provisional') return 'Provisional';
+  return 'Current';
 }
 
 // Pre-go-live guardrail, parallel to the trick-curation and curated-media ones: a
@@ -331,26 +349,20 @@ export const freestyleRecordCurationService = {
   // so a hand-edited query string cannot empty the browse without saying why.
   getRecordBrowsePage(filter: FreestyleRecordBrowseFilterInput = {}): PageViewModel<FreestyleRecordBrowseContent> {
     const query = (filter.query ?? '').trim();
-    const recordTypes = allowedRecordTypes();
+    const recordTypes = storedRecordTypes();
     const typeFilter = recordTypes.includes(filter.recordType ?? '') ? (filter.recordType as string) : '';
 
-    const needle = query.toLowerCase();
-    const rows = (freestyleRecords.listForCuration.all() as RecordBrowseDbRow[])
-      .filter((r) => {
-        if (typeFilter && r.record_type !== typeFilter) return false;
-        if (needle) {
-          const holder = (r.holder_name ?? '').toLowerCase();
-          const trick  = (r.trick_name ?? '').toLowerCase();
-          if (!holder.includes(needle) && !trick.includes(needle)) return false;
-        }
-        return true;
-      })
+    const ofType = (freestyleRecords.listForCuration.all() as RecordBrowseDbRow[])
+      .filter((r) => !typeFilter || r.record_type === typeFilter);
+    const rows = (query
+      ? matchingRows(ofType, (r) => Math.max(nameMatchRank(r.holder_name, query), nameMatchRank(r.trick_name, query)))
+      : ofType)
       .map((r) => ({
         id:          r.id,
         holderName:  r.holder_name ?? '',
         trickName:   r.trick_name ?? '',
         value:       numOrEmpty(r.value_numeric),
-        statusLabel: r.superseded_by ? 'Superseded' : 'Current',
+        statusLabel: recordStatusLabel(r),
         editHref:    `/admin/freestyle/records/${r.id}/edit`,
       }));
 
@@ -501,9 +513,10 @@ export const freestyleRecordCurationService = {
   },
 
   // Update one record's editable fields, then append one audit entry, in a single
-  // transaction. Throws NotFoundError for an unknown id and ValidationError (with
-  // per-field messages) on bad input.
-  updateRecord(id: string, input: FreestyleRecordScalarInput, actorMemberId: string): void {
+  // transaction. An unchanged submit writes nothing and says so. Throws
+  // NotFoundError for an unknown id and ValidationError (with per-field messages)
+  // on bad input.
+  updateRecord(id: string, input: FreestyleRecordScalarInput, actorMemberId: string): CurationSaveResult {
     assertActorMayCurateFreestyle(actorMemberId);
     const current = freestyleRecords.getForCurationById.get(id) as RecordCurationDbRow | undefined;
     if (!current) throw new NotFoundError(`No freestyle record "${id}"`);
@@ -513,26 +526,29 @@ export const freestyleRecordCurationService = {
     const changedFields: string[] = [];
     const mark = (changed: boolean, name: string) => { if (changed) changedFields.push(name); };
     mark(v.recordType !== current.record_type, 'record_type');
-    mark(v.personId !== (current.person_id ?? null), 'person_id');
+    mark(v.personId !== emptyToNull(current.person_id), 'person_id');
     // Cleaned text fields compare against the stored value passed through the same
-    // cleaner, so a value stored before cleaning existed is not reported as edited.
+    // cleaner, and trimmed ones against it trimmed, so a value stored before cleaning
+    // existed is not reported as edited.
     mark(v.displayName !== comparableStored(current.display_name, 'single_line'), 'display_name');
     mark(v.trickName !== comparableStored(current.trick_name, 'single_line'), 'trick_name');
     mark(v.sortName !== comparableStored(current.sort_name, 'single_line'), 'sort_name');
     mark(v.addsCount !== (current.adds_count ?? null), 'adds_count');
     mark(v.valueNumeric !== (current.value_numeric ?? null), 'value_numeric');
     mark(v.valueText !== comparableStored(current.value_text, 'single_line'), 'value_text');
-    mark(v.achievedDate !== (current.achieved_date ?? null), 'achieved_date');
+    mark(v.achievedDate !== emptyToNull(current.achieved_date), 'achieved_date');
     mark(v.datePrecision !== current.date_precision, 'date_precision');
     mark(v.source !== comparableStored(current.source, 'single_line'), 'source');
     mark(v.confidence !== current.confidence, 'confidence');
-    mark(v.videoUrl !== (current.video_url ?? null), 'video_url');
+    mark(v.videoUrl !== emptyToNull(current.video_url), 'video_url');
     mark(v.videoTimecode !== comparableStored(current.video_timecode, 'single_line'), 'video_timecode');
     mark(v.notes !== comparableStored(current.notes, 'multi_line'), 'notes');
     mark(v.curatorReviewNote !== comparableStored(current.curator_review_note, 'multi_line'), 'curator_review_note');
-    mark(v.supersededBy !== (current.superseded_by ?? null), 'superseded_by');
+    mark(v.supersededBy !== emptyToNull(current.superseded_by), 'superseded_by');
 
-    writeFileThenCommit(changedFields.length > 0 ? saveRecordFile(id, v) : null, () => transaction(() => {
+    if (changedFields.length === 0) return { status: 'unchanged' };
+
+    writeFileThenCommit(saveRecordFile(id, v), () => transaction(() => {
       freestyleRecords.updateForCuration.run(
         v.recordType, v.personId, v.displayName, v.trickName, v.sortName, v.addsCount,
         v.valueNumeric, v.valueText, v.achievedDate, v.datePrecision, v.source, v.confidence,
@@ -550,6 +566,7 @@ export const freestyleRecordCurationService = {
         },
       });
     }));
+    return { status: 'saved' };
   },
 
   // Add one new record. Validates the same fields as an edit, generates the id,
@@ -708,8 +725,23 @@ function validateRecordInput(input: FreestyleRecordScalarInput, selfId: string):
   if (supersededBy !== null) {
     if (supersededBy === selfId) {
       fieldErrors.supersededBy = 'A record cannot supersede itself.';
-    } else if (!freestyleRecords.getForCurationById.get(supersededBy)) {
-      fieldErrors.supersededBy = 'No record has that id.';
+    } else {
+      const recordById = (recordId: string): RecordCurationDbRow | undefined =>
+        freestyleRecords.getForCurationById.get(recordId) as RecordCurationDbRow | undefined;
+      const successor = recordById(supersededBy);
+      if (!successor) {
+        fieldErrors.supersededBy = 'No record has that id.';
+      } else {
+        // Every record in a loop is superseded, so none of them would be listed.
+        // Following each link once also ends on a loop already stored elsewhere.
+        const followed = new Set([supersededBy]);
+        let next = successor.superseded_by;
+        while (next !== null && next !== selfId && !followed.has(next)) {
+          followed.add(next);
+          next = recordById(next)?.superseded_by ?? null;
+        }
+        if (next === selfId) fieldErrors.supersededBy = 'That record is already superseded by this one.';
+      }
     }
   }
 
@@ -743,7 +775,7 @@ function validateRecordInput(input: FreestyleRecordScalarInput, selfId: string):
   };
 }
 
-function emptyToNull(value: string | undefined): string | null {
+function emptyToNull(value: string | null | undefined): string | null {
   const trimmed = (value ?? '').trim();
   return trimmed === '' ? null : trimmed;
 }

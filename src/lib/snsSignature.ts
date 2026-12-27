@@ -12,56 +12,9 @@
  *   2. `safeSubscribeUrlForLog`: a subscription confirmation's URL, logged only
  *      when it is a genuine SNS endpoint over HTTPS.
  *
- * `verifySnsSignature` checks the expected topic and then the payload signature
- * against the AWS signing certificate: `sns-validator` (AWS-maintained) checks
- * that SigningCertURL points at an sns.<region>.amazonaws.com host before
- * fetching it. The certificate fetch is bounded by a timeout, because the
- * library issues it with no deadline of its own. A queue-delivered feed does
- * not need the signature, since the authorized queue read already establishes
- * what it would.
- *
- * Tests inject a verifier via the setter so route tests run without network
- * access or real AWS signatures. The topic check deliberately runs BEFORE the
- * test override, so an injected verifier cannot mask a spoofed topic.
+ * The message signature is not checked: the authorized queue read already
+ * establishes what it would.
  */
-import MessageValidator from 'sns-validator';
-
-const validator = new MessageValidator();
-
-type SnsVerifier = (rawBody: string) => Promise<boolean>;
-
-let overrideForTests: SnsVerifier | null = null;
-
-/** How long the signing-certificate fetch may take before the delivery is
- *  refused. The sender retries, so refusing beats holding the connection. */
-const CERT_FETCH_TIMEOUT_MS = 5000;
-
-export async function verifySnsSignature(
-  rawBody: string,
-  expectedTopicArn: string | undefined,
-): Promise<boolean> {
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(rawBody) as Record<string, unknown>;
-  } catch {
-    return false;
-  }
-  if (!expectedTopicArn) return false;
-  if (parsed.TopicArn !== expectedTopicArn) return false;
-  if (overrideForTests) return overrideForTests(rawBody);
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), CERT_FETCH_TIMEOUT_MS);
-    const settle = (ok: boolean): void => {
-      clearTimeout(timer);
-      resolve(ok);
-    };
-    try {
-      validator.validate(parsed, (err) => settle(err === null || err === undefined));
-    } catch {
-      settle(false);
-    }
-  });
-}
 
 /** Longest confirmation URL this will log. The confirmation URL is logged only
  *  when it is an HTTPS SNS endpoint within a length bound, and is never
@@ -108,8 +61,8 @@ export function safeSubscribeUrlForLog(raw: unknown): string {
  * worth asserting is that the message belongs to this feed rather than another
  * one delivered onto the same queue by a subscription nobody meant to make.
  * A feed may expect more than one topic; the envelope must name one of them.
- * An empty expectation refuses, matching the signature path: a feed that cannot
- * say what it expects is a feed that reads nothing.
+ * An empty expectation refuses: a feed that cannot say what it expects is a
+ * feed that reads nothing.
  */
 export function publishedByExpectedTopic(
   rawBody: string,
@@ -122,12 +75,4 @@ export function publishedByExpectedTopic(
   } catch {
     return false;
   }
-}
-
-export function setSnsSignatureVerifierForTests(verifier: SnsVerifier): void {
-  overrideForTests = verifier;
-}
-
-export function resetSnsSignatureVerifierForTests(): void {
-  overrideForTests = null;
 }

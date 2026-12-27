@@ -817,7 +817,7 @@ describe('the switches that decide what runs, read from the script', () => {
   });
 
   it('hands the clean room a results file, and leaves the tiers it runs to it', () => {
-    expect(RUNNER_TEXT).toContain('run_gate clean-room bash scripts/ci/run_clean_room.sh --results "$CLEAN_ROOM_RESULTS"');
+    expect(RUNNER_TEXT).toContain('run_gate clean-room env FOOTBAG_HEAVY_JOB_LIMIT=14400 bash scripts/lib/heavy-job.sh bash scripts/ci/run_clean_room.sh --results "$CLEAN_ROOM_RESULTS"');
     for (const g of ['build', 'lint', 'conventions', 'generated-content', 'unit', 'integration']) {
       expect(RUNNER_TEXT, g).toMatch(new RegExp(`^\\s*checkout_gate ${g} `, 'm'));
     }

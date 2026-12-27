@@ -11,6 +11,7 @@
  * twice. The deeper link and its label travel together, and the link is a path on
  * this site. Pure: no database, no I/O.
  */
+import { isSafePath } from '../lib/safePath';
 
 export const GLOSSARY_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -32,9 +33,10 @@ export interface GlossaryRuleProblem {
 
 const key = (s: string): string => s.trim().toLowerCase();
 
-/** Whether a deeper link is a path on this site: one leading slash, never two. */
+/** Whether a deeper link is a path on this site, which no browser reads as another
+ *  site's address, and holds no space. */
 export function isSitePath(href: string): boolean {
-  return href.startsWith('/') && !href.startsWith('//') && !/\s/.test(href);
+  return isSafePath(href) && !/\s/.test(href);
 }
 
 /** Every rule the glossary breaks, in entry order. Empty when it is sound. */

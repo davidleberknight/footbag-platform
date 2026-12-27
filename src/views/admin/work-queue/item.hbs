@@ -40,10 +40,10 @@
 
   <section>
     {{#if evidence.reasonText}}
-      <p>{{evidence.reasonText}}</p>
+      <p class="broadcast-body">{{evidence.reasonText}}</p>
     {{/if}}
     {{#if evidence.detailText}}
-      <p class="text-secondary">{{evidence.detailText}}</p>
+      <p class="text-secondary broadcast-body">{{evidence.detailText}}</p>
     {{/if}}
 
     {{! A website problem report: every field the member filled in, under its
@@ -67,9 +67,7 @@
         text: the administrator approves those words or sends them back. }}
     {{#if evidence.isAnnouncement}}
       <h3>{{evidence.announcement.subject}}</h3>
-      {{#each evidence.announcement.bodyParagraphs}}
-        <p>{{this}}</p>
-      {{/each}}
+      <div class="broadcast-body">{{evidence.announcement.bodyText}}</div>
       <p data-announcement-places>{{evidence.announcement.placesLine}}</p>
     {{/if}}
 
@@ -78,9 +76,7 @@
     {{#if evidence.isMemberPost}}
       {{#with evidence.memberPost}}
         <h3>{{title}}</h3>
-        {{#each bodyParagraphs}}
-          <p>{{this}}</p>
-        {{/each}}
+        <div class="broadcast-body">{{bodyText}}</div>
         {{#each eventLines}}
           <p data-member-post-event>{{this}}</p>
         {{/each}}
@@ -95,7 +91,7 @@
         <dl class="club-detail-meta">
           {{#each facts}}
             <dt>{{label}}</dt>
-            <dd>{{value}}</dd>
+            <dd class="broadcast-body">{{value}}</dd>
           {{/each}}
         </dl>
       {{/with}}
@@ -110,11 +106,11 @@
         <dl class="club-detail-meta">
           {{#each facts}}
             <dt>{{label}}</dt>
-            <dd>{{value}}</dd>
+            <dd class="broadcast-body">{{value}}</dd>
           {{/each}}
         </dl>
         <h3>Where It Differs From the Official Rules</h3>
-        {{#if deviations}}<p>{{deviations}}</p>{{else}}<p>The organizer says it uses the official formats and judging systems.</p>{{/if}}
+        {{#if deviations}}<p class="broadcast-body">{{deviations}}</p>{{else}}<p>The organizer says it uses the official formats and judging systems.</p>{{/if}}
         <h3>Competitions</h3>
         {{#if hasDivisions}}
           <ul>
@@ -150,7 +146,7 @@
     {{#if evidence.isLinkHelp}}
       {{#if evidence.linkHelp}}
         {{#if evidence.linkHelp.isDispute}}<p class="badge">Conflict dispute</p>{{/if}}
-        <p>{{evidence.linkHelp.statement}}</p>
+        <p class="broadcast-body">{{evidence.linkHelp.statement}}</p>
       {{/if}}
       {{#if evidence.claimEvidence.memberBirthDate}}
         <p class="card-meta claim-evidence-revealed">Date of birth on this account: <strong>{{evidence.claimEvidence.memberBirthDate}}</strong></p>
@@ -232,7 +228,7 @@
   <section>
     <p class="card-meta">Held by: {{@root.content.heldBy}}</p>
     {{#if @root.content.parked}}
-      <p>Parked {{@root.content.parked.parkedAtDisplay}}{{#if @root.content.parked.parkedByName}} by {{@root.content.parked.parkedByName}}{{/if}}{{#if @root.content.parked.parkReason}}: {{@root.content.parked.parkReason}}{{/if}}</p>
+      <p class="broadcast-body">Parked {{@root.content.parked.parkedAtDisplay}}{{#if @root.content.parked.parkedByName}} by {{@root.content.parked.parkedByName}}{{/if}}{{#if @root.content.parked.parkReason}}: {{@root.content.parked.parkReason}}{{/if}}</p>
       <form method="POST" action="{{@root.content.parked.returnAction}}" class="form-block">
         <input type="hidden" name="kind" value="{{@root.content.state.kind}}" /><input type="hidden" name="topic" value="{{@root.content.state.topic}}" /><input type="hidden" name="unclaimed" value="{{@root.content.state.unclaimed}}" /><input type="hidden" name="page" value="{{@root.content.state.page}}" /><input type="hidden" name="from" value="item" />
         <button type="submit" class="btn btn-outline">Return to the Queue</button>

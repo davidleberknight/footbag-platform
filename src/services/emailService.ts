@@ -16,6 +16,9 @@
  * effective value (admin-editable override); the registry carries the
  * canonical default.
  *
+ * List settings: a message to a mailing list, or one tagged with the list it
+ * belongs to, goes out from that list's sender with that list's subject prefix.
+ *
  * Bodies are plain text: the SES transport sends them as a text part, so an
  * interpolated member-supplied value cannot inject mail headers, and a
  * newline in a value only adds body lines.
@@ -32,8 +35,12 @@ import {
   type EnqueueOutcome,
   type MailingListEnqueueResult,
 } from './communicationService';
-import { account, emailTemplates, inTransaction, outbox, type EmailTemplateRow } from '../db/db';
+import {
+  account, emailTemplates, inTransaction, mailingLists, outbox,
+  type EmailTemplateRow, type MailingListRow,
+} from '../db/db';
 import { logger } from '../config/logger';
+import { applyListPrefix } from '../lib/listSubject';
 import { describeError } from '../lib/logRedaction';
 import {
   shapeEmail,
@@ -103,6 +110,20 @@ function renderVariant(shaped: ShapedEmail): RenderOutcome {
   };
 }
 
+/**
+ * A list's own sender and subject prefix, put on a message going to it. A
+ * message to no list, or to a list setting neither, goes out as rendered from
+ * the platform's default sender.
+ */
+function dressedForList(slug: string | undefined, subject: string): { subject: string; fromIdentity?: string } {
+  const list = slug ? mailingLists.getBySlug.get(slug) as MailingListRow | undefined : undefined;
+  if (!list) return { subject };
+  return {
+    subject: applyListPrefix(list.subject_prefix, subject),
+    fromIdentity: list.from_identity ?? undefined,
+  };
+}
+
 export type SendResult = EnqueueResult | { id: null; status: 'suppressed' };
 
 /**
@@ -164,7 +185,7 @@ export const emailService = {
         memberId: input.recipientMemberId,
         listTag: input.mailingListId,
       },
-      subject: rendered.subject,
+      ...dressedForList(input.mailingListId, rendered.subject),
       bodyText: rendered.bodyText,
       templateKey: shaped.variant,
       idempotencyKey: input.idempotencyKey,
@@ -274,7 +295,7 @@ export const emailService = {
     if (rendered.status === 'suppressed') return { enqueued: 0, duplicates: 0 };
     const outcome = getCommunicationService().enqueue({
       audience: { kind: 'list', slug: input.mailingListSlug },
-      subject: rendered.subject,
+      ...dressedForList(input.mailingListSlug, rendered.subject),
       bodyText: rendered.bodyText,
       templateKey: shaped.variant,
       idempotencyKey: input.idempotencyKeyPrefix,
