@@ -277,6 +277,16 @@ beforeEach(() => {
     'grep -q BADMEDIA "$in" && { echo "Invalid data found when processing input" >&2; exit 1; }',
     '{ cat "$in"; printf "ENCODED"; } > "$out"',
   ].join('\n') + '\n');
+  // A push report is named for its second, and a push refuses a name already taken.
+  // Each report gets a second of its own here, later than the one before, so two
+  // pushes in one case never depend on how fast the machine ran them.
+  const reportClock = JSON.stringify(path.join(work, 'report-clock'));
+  writeExec(path.join(work, 'pathbin', 'date'), [
+    '#!/usr/bin/env bash',
+    '[[ "$*" == *%dT%H* ]] || exec /usr/bin/date "$@"',
+    `echo tick >> ${reportClock}`,
+    `exec /usr/bin/date -u -d "2026-11-01T00:00:00Z + $(wc -l < ${reportClock}) seconds" +%Y%m%dT%H%M%SZ`,
+  ].join('\n') + '\n');
   // The pinned still-image runner's interface: "<runner> ffmpeg ARGS". The stand-in copies
   // the input to the output and appends a marker, so a re-encoded file is
   // recognisable, and refuses an input carrying BADMEDIA as ffmpeg would.

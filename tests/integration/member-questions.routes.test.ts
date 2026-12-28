@@ -335,7 +335,7 @@ describe('an administrator asks the member a question', () => {
     const res = await ask(itemId);
     // Defect caught: an open item is reported closed, so the matter is dropped.
     expect(res.status).toBe(422);
-    expect(res.text).not.toContain('no longer open');
+    expect(res.text).not.toContain('already closed');
     expect(res.text).toContain(`/admin/work-queue/${itemId}/link-help/reject`);
 
     const conn = readDb();
@@ -368,7 +368,7 @@ describe('an administrator asks the member a question', () => {
 
     const refused = await ask(itemId);
     expect(refused.status).toBe(422);
-    expect(refused.text).not.toContain('no longer open');
+    expect(refused.text).not.toContain('already closed');
     expect(refused.text).toContain(`/admin/work-queue/${itemId}/link-help/reject`);
     const conn = readDb();
     const count = conn.prepare('SELECT COUNT(*) AS c FROM member_messages').get() as { c: number };
@@ -398,7 +398,7 @@ describe('an administrator asks the member a question', () => {
     const res = await ask(itemId);
     expect(res.status).toBe(422);
     // Defect caught: an open item is reported closed.
-    expect(res.text).not.toContain('no longer open');
+    expect(res.text).not.toContain('already closed');
   });
 
   it('refuses a matter naming a member whose account is gone', async () => {
@@ -411,7 +411,7 @@ describe('an administrator asks the member a question', () => {
     const res = await ask(itemId);
     expect(res.status).toBe(422);
     // Defect caught: an open item is reported closed.
-    expect(res.text).not.toContain('no longer open');
+    expect(res.text).not.toContain('already closed');
   });
 
   it('refuses an item that is already closed', async () => {
@@ -422,7 +422,7 @@ describe('an administrator asks the member a question', () => {
     const res = await ask(itemId);
     expect(res.status).toBe(404);
     // Defect caught: the administrator is not told the matter was already settled.
-    expect(res.text).toContain('no longer open');
+    expect(res.text).toContain('already closed');
   });
 
   it('requires a subject, a question and an answer kind', async () => {

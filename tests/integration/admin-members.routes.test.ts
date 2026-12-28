@@ -707,6 +707,22 @@ describe('the Active Player expiry correction', () => {
     expect(readAudit('active_player.admin_correction', AP_PAID_ID)).toHaveLength(0);
   });
 
+  // Defect caught: an administrator is walked through a confirm page for a
+  // correction the platform then refuses, because the member holds a paid tier.
+  it('refuses at the preview, not after it, for a member whose tier puts the standing out of reach', async () => {
+    const preview = (id: string) => request(createApp())
+      .post(`/admin/members/${id}/active-player`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ expires_on: isoDaysFromNow(250).slice(0, 10), reason: 'error correction' });
+    const paid = await preview(AP_PAID_ID);
+    expect(paid.status).toBe(422);
+    expect(paid.text).not.toContain(`action="/admin/members/${AP_PAID_ID}/active-player/confirm"`);
+    const tier0 = await preview(AP_ID);
+    expect(tier0.status).toBe(200);
+    expect(tier0.text).toContain(`action="/admin/members/${AP_ID}/active-player/confirm"`);
+  });
+
   it('writes nothing when the prefilled form is submitted untouched', async () => {
     // A live standing whose stored instant carries a time of day the date
     // field cannot show, so an untouched submit must not rewrite it.

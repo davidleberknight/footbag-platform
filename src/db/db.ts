@@ -2493,7 +2493,8 @@ function currentMemberCountSql(clubCol: string): string {
 
 // The latest sign of life a club has shown from anyone other than one member,
 // or '' when there is none: an event it hosts (posted, or begun), a member
-// joining, a co-leader added, a member's own act on the club record (leaving
+// joining (a return to a club left earlier keeps its first affiliation row, so
+// its date is the join's audit row), a co-leader added, a member's own act on the club record (leaving
 // and making it inactive are not life), an "active" onboarding answer, or a
 // current co-leader signing in. These are the quiet-club signs, with two
 // differences. The one member's own acts are left out, because a reporter's
@@ -2510,6 +2511,11 @@ function latestOtherSignOfLifeSql(clubCol: string, memberCol: string): string {
     COALESCE((SELECT MAX(mca.created_at) FROM member_club_affiliations AS mca
                WHERE mca.club_id = ${clubCol} AND mca.member_id != ${memberCol}
                  AND mca.source != 'legacy_claim'), ''),
+    COALESCE((SELECT MAX(ae.occurred_at) FROM member_club_affiliations AS mca
+               INNER JOIN audit_entries AS ae
+                  ON ae.entity_type = 'member_club_affiliation' AND ae.entity_id = mca.id
+                 AND ae.action_type = 'club.member_joined'
+               WHERE mca.club_id = ${clubCol} AND mca.member_id != ${memberCol}), ''),
     COALESCE((SELECT MAX(cl.created_at) FROM club_leaders AS cl
                WHERE cl.club_id = ${clubCol} AND cl.member_id != ${memberCol}), ''),
     COALESCE((SELECT MAX(ae.occurred_at) FROM audit_entries AS ae
@@ -4540,6 +4546,8 @@ export interface MemberProfileRow {
   legacy_member_id: string | null;
   historical_person_id: string | null;
   login_email: string;
+  /** Set only on an honoree's record, the one that outlives its account. */
+  deleted_at: string | null;
   avatar_thumb_key: string | null;
   avatar_media_id: string | null;
   historical_person_name: string | null;
@@ -4635,6 +4643,7 @@ export const account = {
       m.legacy_member_id,
       m.historical_person_id,
       m.login_email,
+      m.deleted_at,
       mi.s3_key_thumb AS avatar_thumb_key,
       mi.id           AS avatar_media_id,
       hp.person_name AS historical_person_name,
@@ -4697,6 +4706,12 @@ export const account = {
     SELECT id, slug, display_name, login_email
     FROM members_active
     WHERE id = ? AND personal_data_purged_at IS NULL AND is_deceased = 0
+  `); },
+
+  // Why a notification had nobody to go to: a deceased member is sent nothing
+  // by design, which is not the fault a missing address is.
+  get findDeceasedById() { return db.prepare(`
+    SELECT 1 AS x FROM members WHERE id = ? AND is_deceased = 1
   `); },
 
   // Deliverability of the exact mailbox an outbox enqueue is about to write
@@ -13144,8 +13159,9 @@ export const clubCleanupPredicates = {
 
   // Every active club with a co-leader able to act, with the latest moment the
   // site saw a sign of life from it: an event it hosts (posted, or begun), a
-  // member joining, a co-leader added, a member's own act on the club record
-  // (an edit, a reactivation; leaving and making it inactive are not life), an
+  // member joining (a return to a club left earlier keeps its first affiliation
+  // row, so its date is the join's audit row), a co-leader added, a member's own
+  // act on the club record (an edit, a reactivation; leaving and making it inactive are not life), an
   // "active" activity signal, or a current co-leader signing in. The club's
   // own creation is the floor. A club with no co-leader is the leaderless item's.
   get quietClubCandidates() { return db.prepare(`
@@ -13160,6 +13176,11 @@ export const clubCleanupPredicates = {
                                                     THEN e.start_date END), ''))
                          FROM events AS e WHERE e.host_club_id = c.id), ''),
              COALESCE((SELECT MAX(mca.created_at) FROM member_club_affiliations AS mca
+                        WHERE mca.club_id = c.id), ''),
+             COALESCE((SELECT MAX(ae.occurred_at) FROM member_club_affiliations AS mca
+                        INNER JOIN audit_entries AS ae
+                           ON ae.entity_type = 'member_club_affiliation' AND ae.entity_id = mca.id
+                          AND ae.action_type = 'club.member_joined'
                         WHERE mca.club_id = c.id), ''),
              COALESCE((SELECT MAX(cl.created_at) FROM club_leaders AS cl
                         WHERE cl.club_id = c.id), ''),
@@ -13715,8 +13736,6 @@ export const eventWrites = {
 // event page's reads of who is registered. One row per member per event: a
 // member who withdraws and registers again reuses their row.
 export const eventRegistrations = {
-  // With the status of the payment the registration holds, which decides
-  // whether registering again needs no payment because the fee is already paid.
   // The member's own upcoming events: confirmed registrations on public events
   // that have not yet ended. Unpaginated, so no id tiebreaker is needed.
   get listUpcomingConfirmedForMember() { return db.prepare(`
@@ -13742,6 +13761,22 @@ export const eventRegistrations = {
     WHERE r.event_id = ? AND r.member_id = ?
   `); },
 
+  // The member's registration fees at an event that settled or may still
+  // settle, newest first, each with the type it is for: what the payment
+  // recorded at checkout, or, where it recorded nothing, what the registration
+  // linking it says. The registration links one payment at a time, so this is
+  // where an earlier one is found. Params: (memberId, eventId).
+  get listFeesForMember() { return db.prepare(`
+    SELECT p.id, p.status,
+           COALESCE(json_extract(p.metadata_json, '$.registration_type'), r.registration_type) AS registration_type
+    FROM payments AS p
+    LEFT JOIN registrations AS r ON r.payment_id = p.id
+    WHERE p.member_id = ? AND p.payment_type = 'event_registration'
+      AND p.status IN ('succeeded', 'pending')
+      AND COALESCE(json_extract(p.metadata_json, '$.event_id'), r.event_id) = ?
+    ORDER BY p.created_at DESC, p.id DESC
+  `); },
+
   // The registration a payment pays for, with what its confirmation email names.
   get findByPayment() { return db.prepare(`
     SELECT r.id, r.event_id, r.member_id, r.status, r.registration_type, r.tshirt_size,
@@ -13759,11 +13794,14 @@ export const eventRegistrations = {
     ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 'pending', ?, ?)
   `); },
 
-  // Registering again with a new checkout: the row now waits on the new payment.
+  // Registering again with a new checkout: the row now waits on the new
+  // payment. A fee is charged only where none was paid for this type, so any
+  // paid-at-the-event mark the row holds was for the other type and goes with it.
   get reactivateWithPayment() { return db.prepare(`
     UPDATE registrations
        SET registration_type = ?, status = 'pending', tshirt_size = ?, registered_at = ?,
            payment_id = ?, cancel_reason = NULL, canceled_at = NULL,
+           paid_at_event_at = NULL, paid_at_event_marked_by_member_id = NULL,
            updated_at = ?, updated_by = ?, version = version + 1
      WHERE id = ? AND status = 'canceled'
   `); },
@@ -13806,22 +13844,23 @@ export const eventRegistrations = {
     ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
   `); },
 
-  // Registering again after a withdrawal. The row keeps its payment only when
-  // that payment is for the type now registered and succeeded, or is pending
-  // and may still settle; any other payment stays on record without the
-  // registration, so it is never read as this one's fee.
-  // Inside SET, a column on the right-hand side is the row's old value.
+  // Registering again after a withdrawal, with no new checkout. The caller
+  // names the payment that counts for the type now registered, or null; any
+  // other payment stays on record without the registration, so it is never read
+  // as this one's fee. A paid-at-the-event mark is kept only for the type it
+  // was paid for. Inside SET, a column on the right-hand side is the row's old
+  // value. Params: (type, status, tshirtSize, registeredAt, paymentId, now,
+  // actorId, id).
   get reactivate() { return db.prepare(`
     WITH asked(type) AS (SELECT ?)
     UPDATE registrations
        SET registration_type = (SELECT type FROM asked),
            status = ?, tshirt_size = ?, registered_at = ?,
-           payment_id = CASE
-             WHEN registration_type = (SELECT type FROM asked)
-              AND EXISTS (SELECT 1 FROM payments AS p
-                           WHERE p.id = registrations.payment_id
-                             AND p.status IN ('succeeded', 'pending'))
-             THEN payment_id END,
+           payment_id = ?,
+           paid_at_event_at = CASE
+             WHEN registration_type = (SELECT type FROM asked) THEN paid_at_event_at END,
+           paid_at_event_marked_by_member_id = CASE
+             WHEN registration_type = (SELECT type FROM asked) THEN paid_at_event_marked_by_member_id END,
            cancel_reason = NULL, canceled_at = NULL,
            updated_at = ?, updated_by = ?, version = version + 1
      WHERE id = ? AND status = 'canceled'
@@ -14087,6 +14126,18 @@ export const eventRegistrations = {
     INNER JOIN members_onboarded AS m ON m.id = r.member_id AND m.is_deceased = 0
     WHERE r.event_id = ? AND rds.partner_member_id = ? AND r.status = 'confirmed'
     ORDER BY ed.sort_order, ed.id, m.display_name COLLATE NOCASE, r.id
+  `); },
+
+  // Every standing entry of an event, confirmed or awaiting payment, naming
+  // this member as doubles partner. The entrant's account may have ended: the
+  // entry still names the member. Params: (eventId, memberId).
+  get listStandingEntriesNamingMember() { return db.prepare(`
+    SELECT rds.registration_id, rds.discipline_id, r.member_id, ed.name AS division_name
+    FROM registration_discipline_selections AS rds
+    INNER JOIN registrations AS r ON r.id = rds.registration_id
+    INNER JOIN event_disciplines AS ed ON ed.id = rds.discipline_id
+    WHERE r.event_id = ? AND rds.partner_member_id = ? AND r.status IN ('pending', 'confirmed')
+    ORDER BY ed.sort_order, ed.id, r.id
   `); },
 
   // The partners a registration's doubles entries name, with the entrant,

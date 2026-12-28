@@ -26,6 +26,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { isoDaysFromNow } from '../fixtures/clock';
+import { flashValueOf } from '../fixtures/flashCookie';
 import {
   createMemberAtTier,
   completeOnboarding,
@@ -33,6 +34,8 @@ import {
   insertEvent,
   insertEventOrganizer,
   insertDiscipline,
+  insertRegistration,
+  insertRegistrationDisciplineSelection,
   insertSystemConfig,
 } from '../fixtures/factories';
 let createApp: Awaited<ReturnType<typeof importApp>>;
@@ -158,6 +161,15 @@ async function deliver(event: { rawBody: string; signature: string }) {
     .send(event.rawBody);
 }
 
+/** The register form drawn again after an Amateur routines entry was refused: its choices still ticked, its reason in the banner. */
+function expectFormKept(res: { status: number; text: string }, ev: SeededEvent, status = 422): void {
+  expect(res.status).toBe(status);
+  expect(res.text).toContain('form-error-banner');
+  expect(res.text).toMatch(new RegExp(`name="division" value="${ev.routines}" checked`));
+  expect(res.text).toMatch(new RegExp(`name="amateur" value="${ev.routines}" checked`));
+  expect(res.text).not.toMatch(new RegExp(`name="division" value="${ev.singles}" checked`));
+}
+
 let organizer: string;
 
 beforeAll(async () => {
@@ -255,8 +267,8 @@ describe('starting the checkout', () => {
   });
 
   // Defect caught: the provider is down as the checkout opens, and the member
-  // gets the site's fault page with no hint to try again.
-  it('answers 503 with a retry hint, writing nothing, when the provider does not answer', async () => {
+  // loses everything they chose to a general page that gives no reason.
+  it('draws the form again with the choices and the reason, writing nothing, when the provider does not answer', async () => {
     const m = makeMember();
     const ev = seedEvent();
     const mod = await import('../../src/adapters/paymentAdapter');
@@ -266,9 +278,8 @@ describe('starting the checkout', () => {
       createCheckoutSession: async () => { throw new mod.PaymentProviderUnreachableError(); },
     });
     try {
-      const res = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] }));
-      expect(res.status).toBe(503);
-      expect(res.headers['retry-after']).toBe('30');
+      const res = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.routines], amateur: [ev.routines] }));
+      expectFormKept(res, ev);
     } finally {
       mod.setPaymentAdapterForTests(real);
     }
@@ -305,6 +316,73 @@ describe('starting the checkout', () => {
     expect(paymentsOf(m).map((p) => p.status)).toEqual(['canceled', 'canceled', 'pending']);
   });
 
+  // Defect caught: a member replaces their partner while their payment waits,
+  // and the partner they dropped keeps an entry naming them, untold.
+  it('releases and tells the partner a member replaces while the payment waits', async () => {
+    const [m, dropped, taken] = [makeMember(), makeMember(), makeMember()];
+    const ev = seedEvent();
+    const doubles = withDb((db) => insertDiscipline(db, ev.id, {
+      name: "Open Women's Doubles Footbag Net", discipline_category: 'net', team_type: 'doubles',
+      gender_eligibility: 'women', division_class: 'open', sort_order: 3,
+    }));
+    const naming = (partner: string) => ({ ...body({ divisions: [doubles] }), partner_division: [doubles], partner: [partner] });
+    const theirs = sessionOf(await post(dropped, `/events/${ev.key}/register`, naming(m)));
+    await post(dropped, `/payments/checkout/${theirs}/confirm`);
+    sessionOf(await post(m, `/events/${ev.key}/register`, naming(dropped)));
+    expect(mailCount('event_partner_left', dropped)).toBe(0);
+
+    sessionOf(await post(m, `/events/${ev.key}/register`, naming(taken)));
+    const partnerOf = (memberId: string) => withDb((db) => (db.prepare(
+      'SELECT partner_member_id FROM registration_discipline_selections WHERE registration_id = ?',
+    ).get(registrationOf(ev.id, memberId)!.id) as { partner_member_id: string | null }).partner_member_id);
+    expect(partnerOf(m)).toBe(taken);
+    expect(partnerOf(dropped)).toBeNull();
+    expect(registrationOf(ev.id, dropped)!.status).toBe('confirmed');
+    expect(mailCount('event_partner_left', dropped)).toBe(1);
+  });
+
+  /**
+   * Two women's doubles entrants naming each other: the partner's place paid
+   * for and confirmed, the member's waiting at the returned checkout.
+   */
+  async function pairAwaitingPayment(o: Parameters<typeof seedEvent>[0] = {}) {
+    const [m, partner] = [makeMember(), makeMember()];
+    const ev = seedEvent(o);
+    const doubles = withDb((db) => insertDiscipline(db, ev.id, {
+      name: "Open Women's Doubles Footbag Net", discipline_category: 'net', team_type: 'doubles',
+      gender_eligibility: 'women', division_class: 'open', sort_order: 3,
+    }));
+    const naming = (who: string) => ({ ...body({ divisions: [doubles] }), partner_division: [doubles], partner: [who] });
+    await post(partner, `/payments/checkout/${sessionOf(await post(partner, `/events/${ev.key}/register`, naming(m)))}/confirm`);
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, naming(partner)));
+    const partnerNames = () => withDb((db) => (db.prepare(
+      'SELECT partner_member_id FROM registration_discipline_selections WHERE registration_id = ?',
+    ).get(registrationOf(ev.id, partner)!.id) as { partner_member_id: string | null }).partner_member_id);
+    expect(registrationOf(ev.id, partner)!.status).toBe('confirmed');
+    expect(partnerNames()).toBe(m);
+    return { m, partner, ev, sessionId, partnerNames };
+  }
+
+  // Defect caught: a competitor awaiting payment becomes a free spectator
+  // instead, and their doubles partner goes on naming someone not playing, untold.
+  it('releases and tells the partner of a member who turns from an unpaid entry to a free spectator place', async () => {
+    const { m, partner, ev, partnerNames } = await pairAwaitingPayment({ attendee_free: true });
+    expect((await post(m, `/events/${ev.key}/register`, body({ type: 'attendee_supporter' }))).status).toBe(303);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'confirmed', registration_type: 'attendee_supporter' });
+    expect(partnerNames()).toBeNull();
+    expect(mailCount('event_partner_left', partner)).toBe(1);
+  });
+
+  // Defect caught: a checkout left to expire is taken for a withdrawal, so a
+  // member who only has to pay again loses the partner who named them.
+  it('leaves the partner of a member whose checkout expires as they are', async () => {
+    const { m, partner, ev, sessionId, partnerNames } = await pairAwaitingPayment();
+    expect((await post(m, `/payments/checkout/${sessionId}/cancel`)).status).toBe(303);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'canceled', cancel_reason: CHECKOUT_EXPIRED });
+    expect(partnerNames()).toBe(m);
+    expect(mailCount('event_partner_left', partner)).toBe(0);
+  });
+
   // Defect caught: a payment and its audit row commit with no registration
   // behind them when an overlapping submit already holds the registration.
   it('rolls the payment back when the registration writer reports another submit got there first', async () => {
@@ -312,7 +390,8 @@ describe('starting the checkout', () => {
     const { paymentService } = await import('../../src/services/paymentService');
     const { ConflictError } = await import('../../src/services/serviceErrors');
     await expect(paymentService.startEventRegistrationPayment({
-      memberId: m, amountCents: COMPETITOR_FEE, currency: 'USD', descriptor: 'Event Registration: Overlap (Competitor)',
+      memberId: m, eventId: 'event-overlap', registrationType: 'competitor', leftPaymentIds: [],
+      amountCents: COMPETITOR_FEE, currency: 'USD', descriptor: 'Event Registration: Overlap (Competitor)',
       returnTo: '/events', openPaymentId: null, samePurchase: false,
       writeRegistration: () => false, findOpenPaymentId: () => null,
     })).rejects.toBeInstanceOf(ConflictError);
@@ -476,7 +555,7 @@ describe('withdrawing and registering again', () => {
   });
 
   // Defect caught: a member who paid, withdrew and came back is charged a
-  // second time, or switches to another type on the first payment.
+  // second time.
   it('registers a member who withdrew a paid registration again as that type with no new charge', async () => {
     const m = makeMember();
     const ev = seedEvent({ attendee_fee: true });
@@ -485,15 +564,65 @@ describe('withdrawing and registering again', () => {
     const paidId = registrationOf(ev.id, m)!.payment_id;
     await post(m, `/events/${ev.key}/withdraw`, { confirmed: '1' });
 
-    const otherType = await post(m, `/events/${ev.key}/register`, body({ type: 'attendee_supporter' }));
-    expect(otherType.status).not.toBe(303);
-    expect(registrationOf(ev.id, m)!.status).toBe('canceled');
-
     const back = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] }));
     expect(back.status).toBe(303);
     expect(back.headers.location).toBe(`/events/${ev.key}`);
     expect(registrationOf(ev.id, m)).toMatchObject({ status: 'confirmed', payment_id: paidId });
     expect(paymentsOf(m)).toHaveLength(1);
+  });
+
+  // Defect caught: a member who paid as one type and comes back cannot choose
+  // the other, or rides into it on the first payment, at once or after
+  // abandoning its checkout, so a spectator's fee buys a competitor's place.
+  it.each([
+    ['attendee_supporter', ATTENDEE_FEE, 'competitor', COMPETITOR_FEE],
+    ['competitor', COMPETITOR_FEE, 'attendee_supporter', ATTENDEE_FEE],
+  ] as const)('charges the whole fee of the other type after a paid and withdrawn %s registration', async (paidType, paidFee, otherType, otherFee) => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_fee: true });
+    const formFor = (type: string) => body({ type, divisions: type === 'competitor' ? [ev.singles] : [] });
+    const firstSession = sessionOf(await post(m, `/events/${ev.key}/register`, formFor(paidType)));
+    await post(m, `/payments/checkout/${firstSession}/confirm`);
+    const firstPayment = registrationOf(ev.id, m)!.payment_id!;
+    await post(m, `/events/${ev.key}/withdraw`, { confirmed: '1' });
+
+    // The form offers both, a price on the one still to be paid for alone.
+    const page = (await get(m, `/events/${ev.key}/register`)).text;
+    for (const type of [paidType, otherType]) expect(page, type).toContain(`name="registration_type" value="${type}"`);
+    expect(page).toContain(`$${(otherFee / 100).toFixed(2)} USD`);
+    expect(page).not.toContain(`$${(paidFee / 100).toFixed(2)} USD`);
+
+    const abandoned = sessionOf(await post(m, `/events/${ev.key}/register`, formFor(otherType)));
+    await post(m, `/payments/checkout/${abandoned}/cancel`);
+    expect(registrationOf(ev.id, m)!.status).toBe('canceled');
+    const session = sessionOf(await post(m, `/events/${ev.key}/register`, formFor(otherType)));
+    const waiting = registrationOf(ev.id, m)!;
+    expect(waiting).toMatchObject({ status: 'pending', registration_type: otherType });
+    expect(paymentById(waiting.payment_id!)).toMatchObject({ status: 'pending', amount_cents: otherFee });
+    await post(m, `/payments/checkout/${session}/confirm`);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'confirmed', registration_type: otherType });
+    // The first payment stays on record, for the Treasurer.
+    expect(paymentById(firstPayment)).toMatchObject({ status: 'succeeded', amount_cents: paidFee });
+  });
+
+  // Defect caught: a member whose fee was given back registers again and holds
+  // a place nobody has paid for.
+  it('charges a member again whose payment was refunded after they withdrew', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const form = body({ divisions: [ev.singles] });
+    const first = sessionOf(await post(m, `/events/${ev.key}/register`, form));
+    await post(m, `/payments/checkout/${first}/confirm`);
+    const refundedId = registrationOf(ev.id, m)!.payment_id!;
+    await post(m, `/events/${ev.key}/withdraw`, { confirmed: '1' });
+    expect((await deliver((await stub()).buildSignedStubRefundEvent(first))).status).toBe(200);
+    expect(paymentById(refundedId).status).toBe('refunded');
+
+    sessionOf(await post(m, `/events/${ev.key}/register`, form));
+    const reg = registrationOf(ev.id, m)!;
+    expect(reg.status).toBe('pending');
+    expect(reg.payment_id).not.toBe(refundedId);
+    expect(paymentById(reg.payment_id!)).toMatchObject({ status: 'pending', amount_cents: COMPETITOR_FEE });
   });
 
   // Defect caught: switching to a free type leaves the paid checkout open.
@@ -508,6 +637,196 @@ describe('withdrawing and registering again', () => {
     expect(reg).toMatchObject({ status: 'confirmed', registration_type: 'attendee_supporter' });
     expect(paymentsOf(m).map((p) => p.status)).toEqual(['canceled']);
     expect(await (await stub()).openCheckoutUrl(sessionId)).toBeNull();
+  });
+});
+
+describe('a fee already paid, whatever the member tried since', () => {
+  const COMPETITOR = 'competitor';
+  const SPECTATOR = 'attendee_supporter';
+  const formFor = (ev: SeededEvent, type: string) => body({ type, divisions: type === COMPETITOR ? [ev.singles] : [] });
+  const register = (m: string, ev: SeededEvent, type: string) => post(m, `/events/${ev.key}/register`, formFor(ev, type));
+  const withdraw = async (m: string, ev: SeededEvent) => {
+    expect((await post(m, `/events/${ev.key}/withdraw`, { confirmed: '1' })).status).toBe(303);
+  };
+  const succeeded = (m: string) => paymentsOf(m).filter((p) => p.status === 'succeeded').map((p) => p.id);
+  /** Registers and pays, returning the settled payment. */
+  async function payFor(m: string, ev: SeededEvent, type: string): Promise<string> {
+    const session = sessionOf(await register(m, ev, type));
+    expect((await post(m, `/payments/checkout/${session}/confirm`)).status).toBe(303);
+    const reg = registrationOf(ev.id, m)!;
+    expect(reg).toMatchObject({ status: 'confirmed', registration_type: type });
+    return reg.payment_id!;
+  }
+  /** Registers with no charge, on the given payment. */
+  async function backOn(m: string, ev: SeededEvent, type: string, paymentId: string | null): Promise<void> {
+    const payments = paymentsOf(m).length;
+    const res = await register(m, ev, type);
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`/events/${ev.key}`);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'confirmed', registration_type: type, payment_id: paymentId });
+    expect(paymentsOf(m)).toHaveLength(payments);
+  }
+  const exportedRow = async (m: string, ev: SeededEvent) => (await get(organizer, `/events/${ev.key}/participants.csv`)).text
+    .split('\n').find((line) => line.includes(`Payer ${m.split('-')[1]}`));
+
+  // Defect caught: a member who paid, withdrew and tried the other type is
+  // charged a second time when they come back to the type they paid for.
+  it.each([
+    ['abandoning its checkout', COMPETITOR, { attendee_fee: true }, async (m: string, ev: SeededEvent) => {
+      const session = sessionOf(await register(m, ev, SPECTATOR));
+      await post(m, `/payments/checkout/${session}/cancel`);
+    }],
+    ['leaving its checkout open', COMPETITOR, { attendee_fee: true }, async (m: string, ev: SeededEvent) => {
+      sessionOf(await register(m, ev, SPECTATOR));
+    }],
+    ['taking and leaving a free place', COMPETITOR, { attendee_free: true }, async (m: string, ev: SeededEvent) => {
+      await backOn(m, ev, SPECTATOR, null);
+      await withdraw(m, ev);
+    }],
+    ['leaving a competitor checkout open', SPECTATOR, { attendee_fee: true }, async (m: string, ev: SeededEvent) => {
+      sessionOf(await register(m, ev, COMPETITOR));
+    }],
+  ] as const)('charges nothing to come back to the paid type after %s', async (_what, paidType, seed, tryOther) => {
+    const m = makeMember();
+    const ev = seedEvent(seed);
+    const paid = await payFor(m, ev, paidType);
+    await withdraw(m, ev);
+    await tryOther(m, ev);
+
+    const page = (await get(m, `/events/${ev.key}/register`)).text;
+    expect(page).toContain(`name="registration_type" value="${paidType}"`);
+    expect(page).not.toContain(paidType === COMPETITOR ? '$25.00 USD' : '$10.00 USD');
+    await backOn(m, ev, paidType, paid);
+    expect(succeeded(m)).toEqual([paid]);
+    expect(paymentsOf(m).filter((p) => p.status === 'pending')).toEqual([]);
+
+    // Every surface reads the place as paid for online.
+    expect(await exportedRow(m, ev)).toMatch(/\bPaid\b/);
+    expect((await get(organizer, `/events/${ev.key}/participants`)).text).not.toContain('Not paid');
+    expect((await post(m, `/events/${ev.key}/withdraw`)).text).toContain('Treasurer');
+    const cancel = await post(organizer, `/events/${ev.key}/registrations/${registrationOf(ev.id, m)!.id}/cancel`, { reason: 'Duplicate' });
+    expect(cancel.text).toContain('Treasurer');
+  });
+
+  // Defect caught: a member who paid for both types is charged for one again,
+  // or a place is held on the payment for the other.
+  it('keeps each type free for a member who paid for both, on its own payment', async () => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_fee: true });
+    const asCompetitor = await payFor(m, ev, COMPETITOR);
+    await withdraw(m, ev);
+    const asSpectator = await payFor(m, ev, SPECTATOR);
+    await withdraw(m, ev);
+    expect((await get(m, `/events/${ev.key}/register`)).text).not.toMatch(/\$[\d.]+ USD/);
+    for (const [type, paymentId] of [[COMPETITOR, asCompetitor], [SPECTATOR, asSpectator], [COMPETITOR, asCompetitor]] as const) {
+      await backOn(m, ev, type, paymentId);
+      await withdraw(m, ev);
+    }
+  });
+
+  // Defect caught: a payment the registration no longer links counts at
+  // another event, or after the money was given back.
+  it('counts an earlier payment at its own event only, and not once it is refunded', async () => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_fee: true });
+    const paid = await payFor(m, ev, COMPETITOR);
+    await withdraw(m, ev);
+    await post(m, `/payments/checkout/${sessionOf(await register(m, ev, SPECTATOR))}/cancel`);
+
+    sessionOf(await register(m, seedEvent(), COMPETITOR));
+
+    const session = paymentById(paid).stripe_checkout_session_id;
+    expect((await deliver((await stub()).buildSignedStubRefundEvent(session))).status).toBe(200);
+    expect(paymentById(paid).status).toBe('refunded');
+    sessionOf(await register(m, ev, COMPETITOR));
+  });
+
+  // Defect caught: a payment recorded without what it was for stops counting,
+  // and its member is charged again.
+  it('counts the payment a registration links when the payment does not say what it was for', async () => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_fee: true });
+    const paid = await payFor(m, ev, COMPETITOR);
+    withDb((db) => db.prepare("UPDATE payments SET metadata_json = '{}' WHERE id = ?").run(paid));
+    await withdraw(m, ev);
+    await backOn(m, ev, COMPETITOR, paid);
+  });
+
+  // Defect caught: an organizer adds back a competitor who paid and then tried
+  // a spectator place, and the entry reads as not paid.
+  it('links the payment again when an organizer adds the competitor back', async () => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_fee: true });
+    const paid = await payFor(m, ev, COMPETITOR);
+    await withdraw(m, ev);
+    await post(m, `/payments/checkout/${sessionOf(await register(m, ev, SPECTATOR))}/cancel`);
+    expect((await post(organizer, `/events/${ev.key}/participants/add`, { member_id: m, division: ev.singles })).status).toBe(303);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'confirmed', payment_id: paid });
+  });
+
+  // Defect caught: a member whose payment is still being confirmed registers
+  // again after leaving, opens a second checkout, and pays twice.
+  it.each([
+    ['the member withdrew', (m: string, ev: SeededEvent) => withdraw(m, ev)],
+    ['an organizer canceled it', async (m: string, ev: SeededEvent) => {
+      const path = `/events/${ev.key}/registrations/${registrationOf(ev.id, m)!.id}/cancel`;
+      expect((await post(organizer, path, { confirmed: '1', reason: 'Duplicate' })).status).toBe(303);
+    }],
+    ['the member then took a free place and left it', async (m: string, ev: SeededEvent) => {
+      await withdraw(m, ev);
+      await backOn(m, ev, SPECTATOR, null);
+      await withdraw(m, ev);
+    }],
+  ] as const)('opens no second checkout while a payment is being confirmed, when %s', async (_what, leave) => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_free: true });
+    const form = body({ divisions: [ev.routines], amateur: [ev.routines] });
+    const session = sessionOf(await post(m, `/events/${ev.key}/register`, form));
+    const settles = (await stub()).buildSignedStubWebhookEvent(session);
+    await leave(m, ev);
+    const before = registrationOf(ev.id, m);
+
+    const refused = await post(m, `/events/${ev.key}/register`, form);
+    expectFormKept(refused, ev);
+    expect(refused.text).toContain('We are still confirming your last registration payment.');
+    expect(paymentsOf(m).map((p) => p.status)).toEqual(['pending']);
+    expect(registrationOf(ev.id, m)).toEqual(before);
+
+    // Once it settles, it pays for the place the member comes back to.
+    expect((await deliver(settles)).status).toBe(200);
+    const [paid] = succeeded(m);
+    const back = await post(m, `/events/${ev.key}/register`, form);
+    expect(back.headers.location).toBe(`/events/${ev.key}`);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'confirmed', payment_id: paid });
+    expect(paymentsOf(m)).toHaveLength(1);
+  });
+
+  // Defect caught: a checkout nobody paid, left open because the provider did
+  // not answer as the member withdrew, locks them out, or stays open to be
+  // paid beside the new one.
+  it('closes an unpaid checkout a withdrawal could not close, and opens the new one', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const first = sessionOf(await register(m, ev, COMPETITOR));
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const real = await stub();
+    mod.setPaymentAdapterForTests({
+      ...real, closeCheckoutSession: async () => { throw new mod.PaymentProviderUnreachableError(); },
+    });
+    try {
+      await withdraw(m, ev);
+      // Nobody can say whether it was paid, so no second checkout opens yet.
+      expect((await register(m, ev, COMPETITOR)).status).toBe(422);
+    } finally {
+      mod.setPaymentAdapterForTests(real);
+    }
+    expect(paymentsOf(m).map((p) => p.status)).toEqual(['pending']);
+
+    const second = sessionOf(await register(m, ev, COMPETITOR));
+    expect(second).not.toBe(first);
+    expect(await real.openCheckoutUrl(first)).toBeNull();
+    expect(paymentsOf(m).map((p) => p.status).sort()).toEqual(['canceled', 'pending']);
+    expect(registrationOf(ev.id, m)!.status).toBe('pending');
   });
 });
 
@@ -589,6 +908,40 @@ describe('a registration row used again after the organizers corrected it', () =
     expect(reg).toMatchObject({ status: 'pending', registration_type: 'competitor' });
     expect(reg.payment_id).not.toBe(spectatorPayment);
     expect(paymentById(reg.payment_id!)).toMatchObject({ status: 'pending', amount_cents: COMPETITOR_FEE });
+  });
+
+  // Defect caught: a competitor fee paid in person follows the row to the other
+  // type, so abandoning that type's checkout once makes its dearer place free.
+  it('does not count a competitor fee paid at the event toward a spectator place', async () => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_fee: true });
+    const dearer = COMPETITOR_FEE + 1500;
+    withDb((db) => db.prepare('UPDATE events SET attendee_fee_cents = ? WHERE id = ?').run(dearer, ev.id));
+    await addEntrant(ev, m, true);
+    await memberWithdraws(ev, m);
+
+    const spectator = body({ type: 'attendee_supporter' });
+    const abandoned = sessionOf(await post(m, `/events/${ev.key}/register`, spectator));
+    await post(m, `/payments/checkout/${abandoned}/cancel`);
+    sessionOf(await post(m, `/events/${ev.key}/register`, spectator));
+    const reg = registrationOf(ev.id, m)!;
+    expect(reg).toMatchObject({ status: 'pending', registration_type: 'attendee_supporter' });
+    expect(paymentById(reg.payment_id!)).toMatchObject({ status: 'pending', amount_cents: dearer });
+    expect(markOf(ev.id, m)).toEqual({ paid_at_event_at: null, paid_at_event_marked_by_member_id: null });
+  });
+
+  // Defect caught: a competitor fee paid in person follows the row to a free
+  // spectator place, so the organizers read a spectator as having paid for it.
+  it('does not carry a competitor fee paid at the event to a free spectator place', async () => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_free: true });
+    await addEntrant(ev, m, true);
+    expect(await listedRow(ev, m)).toContain('Paid at the event');
+    await memberWithdraws(ev, m);
+
+    expect((await post(m, `/events/${ev.key}/register`, body({ type: 'attendee_supporter' }))).status).toBe(303);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'confirmed', registration_type: 'attendee_supporter' });
+    expect(markOf(ev.id, m)).toEqual({ paid_at_event_at: null, paid_at_event_marked_by_member_id: null });
   });
 
   // Defect caught: an entrant who owes the fee reads as Canceled on the list,
@@ -850,28 +1203,158 @@ describe('withdrawing while the results are published', () => {
   });
 });
 
+describe('canceling one registration while its checkout is closing', () => {
+  /** An organizer cancels a pending registration, `during` running as its checkout is asked to close. */
+  async function cancelPending(during: (o: { m: string; ev: SeededEvent; sessionId: string }) => Promise<void>) {
+    const m = makeMember();
+    const ev = seedEvent();
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const reg = registrationOf(ev.id, m)!;
+    const cancel = (reason: string) => post(organizer, `/events/${ev.key}/registrations/${reg.id}/cancel`, { confirmed: '1', reason });
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const real = await stub();
+    let closing = 0;
+    mod.setPaymentAdapterForTests({
+      ...real,
+      closeCheckoutSession: async (id: string) => {
+        closing += 1;
+        await during({ m, ev, sessionId });
+        return real.closeCheckoutSession(id);
+      },
+    });
+    let first;
+    try {
+      first = await cancel('Entered twice');
+    } finally {
+      mod.setPaymentAdapterForTests(real);
+    }
+    expect(closing).toBe(1);
+    const audit = () => withDb((db) => db.prepare(
+      `SELECT actor_member_id, reason_text FROM audit_entries
+        WHERE action_type = 'event.registration_canceled' AND entity_id = ?`,
+    ).all(ev.id));
+    const mail = () => withDb((db) => (db.prepare(
+      "SELECT body_text FROM outbox_emails WHERE template_key = 'event_registration_canceled' AND recipient_member_id = ?",
+    ).all(m) as Array<{ body_text: string }>).map((r) => r.body_text));
+    return { m, ev, cancel, first, audit, mail };
+  }
+
+  // Defect caught: closing the checkout makes the provider report it expired,
+  // that lands first, and the organizer's reason, the audit row and the email
+  // to the member are all lost; or a repeat is told someone else canceled it.
+  it('keeps the reason, the audit row and the email when the checkout expiry lands first', async () => {
+    const { m, ev, cancel, first, audit, mail } = await cancelPending(async ({ m: payer, sessionId }) => {
+      expect((await post(payer, `/payments/checkout/${sessionId}/cancel`)).status).toBe(303);
+    });
+    expect(first.status).toBe(303);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'canceled', cancel_reason: CHECKOUT_EXPIRED });
+    expect(audit()).toEqual([{ actor_member_id: organizer, reason_text: 'Entered twice' }]);
+    expect(mail()).toEqual([expect.stringContaining('Entered twice')]);
+
+    expect(flashValueOf(await cancel('Entered twice'))).toBe(flashValueOf(first));
+    // Another reason is not the act that stands.
+    expect(flashValueOf(await cancel('Wrong person'))).toContain(':i:');
+    expect(audit()).toHaveLength(1);
+    expect(mail()).toHaveLength(1);
+  });
+
+  // Defect caught: an organizer cancels a registration waiting for payment and
+  // its payment stays open on the books, or, where the checkout expiry lands
+  // first, whoever named the member as partner is neither released nor told
+  // and the log says the registration was already canceled.
+  it.each([
+    ['on its own', false],
+    ['after the checkout expiry', true],
+  ])('closes the payment, releases a partner and records what stood when it lands %s', async (_when, expiresFirst) => {
+    const partner = makeMember();
+    let entry = '';
+    const { m, ev } = await cancelPending(async ({ m: payer, ev: event, sessionId }) => {
+      withDb((db) => {
+        const doubles = insertDiscipline(db, event.id, {
+          name: "Open Women's Doubles Footbag Net", discipline_category: 'net', team_type: 'doubles',
+          gender_eligibility: 'women', division_class: 'open', sort_order: 3,
+        });
+        entry = insertRegistration(db, event.id, partner, { status: 'confirmed' });
+        insertRegistrationDisciplineSelection(db, entry, doubles, { partner_member_id: payer });
+      });
+      if (expiresFirst) expect((await post(payer, `/payments/checkout/${sessionId}/cancel`)).status).toBe(303);
+    });
+    const reg = registrationOf(ev.id, m)!;
+    expect(reg.status).toBe('canceled');
+    expect(paymentById(reg.payment_id!).status).toBe('canceled');
+    expect(withDb((db) => db.prepare(
+      'SELECT partner_member_id FROM registration_discipline_selections WHERE registration_id = ?',
+    ).all(entry))).toEqual([{ partner_member_id: null }]);
+    expect(mailCount('event_partner_left', partner)).toBe(1);
+    const recorded = withDb((db) => db.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'event.registration_canceled' AND entity_id = ?",
+    ).all(ev.id)) as Array<{ metadata_json: string }>;
+    expect(recorded.map((r) => JSON.parse(r.metadata_json))).toEqual([{ registration_id: reg.id, member_id: m, before_status: 'pending' }]);
+  });
+
+  // Defect caught: an organizer's cancellation takes over a withdrawal the
+  // member made meanwhile, and mails them about their own act.
+  it('leaves a registration the member withdrew meanwhile as they left it', async () => {
+    const { m, ev, first, audit, mail } = await cancelPending(async ({ m: payer, ev: event }) => {
+      const { eventRegistrations } = await import('../../src/db/db');
+      const now = new Date().toISOString();
+      eventRegistrations.cancel.run('Withdrawn by the member', now, now, payer, registrationOf(event.id, payer)!.id);
+    });
+    expect(flashValueOf(first)).toContain(':i:');
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'canceled', cancel_reason: 'Withdrawn by the member' });
+    expect(audit()).toEqual([]);
+    expect(mail()).toEqual([]);
+  });
+
+  // Defect caught: a member who paid as the organizer canceled is told as
+  // unpaid, and never learns how a refund is arranged.
+  it('tells a member whose payment settled meanwhile how a refund is arranged', async () => {
+    const { m, ev, first, mail } = await cancelPending(async ({ sessionId }) => {
+      expect((await deliver((await stub()).buildSignedStubWebhookEvent(sessionId))).status).toBe(200);
+    });
+    expect(first.status).toBe(303);
+    const reg = registrationOf(ev.id, m)!;
+    expect(reg).toMatchObject({ status: 'canceled', cancel_reason: 'Entered twice' });
+    expect(paymentById(reg.payment_id!).status).toBe('succeeded');
+    expect(mail()).toEqual([expect.stringContaining('Treasurer')]);
+  });
+
+  // Defect caught: the results complete the event while the checkout is
+  // closing, and the cancellation still lands on the completed event.
+  it('refuses, writing nothing, when the event is completed meanwhile', async () => {
+    const { m, ev, first, audit, mail } = await cancelPending(async ({ ev: event }) => {
+      withDb((db) => db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(event.id));
+    });
+    expect(flashValueOf(first)).toContain(':n:');
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'pending', cancel_reason: null });
+    expect(audit()).toEqual([]);
+    expect(mail()).toEqual([]);
+  });
+});
+
 // Kept last: these rows change runtime configuration every later case would read.
 describe('refusals before anything is written', () => {
   // Defect caught: the checkout throttle is missing, so a burst piles up
-  // provider sessions.
+  // provider sessions; or meeting it loses everything the member chose.
   it('throttles checkout attempts', async () => {
     withDb((db) => insertSystemConfig(db, { config_key: 'event_registration_rate_limit_per_hour', value_json: '1' }));
     const m = makeMember();
     const ev = seedEvent();
     sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
-    const limited = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.routines] }));
-    expect(limited.status).toBe(429);
+    const limited = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.routines], amateur: [ev.routines] }));
+    expectFormKept(limited, ev, 429);
     expect(limited.headers['retry-after']).toBeDefined();
     expect(paymentsOf(m)).toHaveLength(1);
   });
 
-  // Defect caught: the payments pause does not stop event checkouts.
-  it('refuses while payments are paused', async () => {
+  // Defect caught: the payments pause does not stop event checkouts, or stops
+  // them on a general page that loses the member's choices.
+  it('refuses while payments are paused, drawing the form again with the choices', async () => {
     withDb((db) => insertSystemConfig(db, { config_key: 'payments_paused', value_json: '1' }));
     const m = makeMember();
     const ev = seedEvent();
-    const res = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] }));
-    expect(res.status).toBe(503);
+    const res = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.routines], amateur: [ev.routines] }));
+    expectFormKept(res, ev);
     expect(registrationOf(ev.id, m)).toBeUndefined();
     expect(paymentsOf(m)).toEqual([]);
   });

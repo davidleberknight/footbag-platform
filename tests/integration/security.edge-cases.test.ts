@@ -126,12 +126,16 @@ describe('Oversized payloads', () => {
 
   it('oversized request body is rejected with 413; server stays responsive afterward', async () => {
     const app = createApp();
-    const huge = 'x'.repeat(200 * 1024); // 200KB, over Express default 100kb
-    const res = await request(app)
+    // The site reads a form of up to 500 KB, which holds its longest form filled in.
+    const formOf = (bytes: number) => `bio=${'x'.repeat(bytes - 'bio='.length)}`;
+    const post = (bytes: number) => request(app)
       .post(`/members/${MEMBER_SLUG}/edit`)
       .set('Cookie', ownCookie())
       .type('form')
-      .send({ bio: huge, firstCompetitionYear: '', showCompetitiveResults: 'on' });
+      .send(formOf(bytes));
+    // At the limit the form is read, and refused on its own page for its long bio.
+    expect((await post(500 * 1024)).status).toBe(422);
+    const res = await post(500 * 1024 + 1);
     // An oversized body is a client-input condition: the canonical 413 Payload
     // Too Large, not a 500 server fault. A 500 here would also raise a spurious
     // unhandled-error alarm, so the absence of a logged error is part of the

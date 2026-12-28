@@ -25,7 +25,9 @@
  *   no HTML step: the news renderer shows raw HTML as the text typed, so
  *   stripping it here would only delete what the writer wrote. The body of a
  *   plain-text email to a mailing list or an event's participants uses it for
- *   the same reason: it is never read as HTML.
+ *   the same reason: it is never read as HTML. So do the error message and
+ *   steps of a website problem report, which ask for the exact text and are
+ *   escaped wherever they are drawn.
  *
  * HTML removal is shape-based, not a parser: only a sequence that looks like a
  * tag (a `<` directly followed by a letter, `/`, `!` or `?`, through the next

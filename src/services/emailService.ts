@@ -11,8 +11,8 @@
  * Render contract: the wording comes from the `email_templates` row for the
  * shaped variant key — a disabled row suppresses that email type (warn-logged,
  * nothing enqueued); a missing row for a registered key is a seed invariant
- * violation and throws; an unresolved `{token}` is warn-logged and left
- * literal rather than failing the send. The row's `pii_classification` is the
+ * violation and throws; an unresolved `{token}` is warn-logged, naming the
+ * member it goes to, and left literal rather than failing the send. The row's `pii_classification` is the
  * effective value (admin-editable override); the registry carries the
  * canonical default.
  *
@@ -73,11 +73,12 @@ function substituteTokens(
   merge: Record<string, string>,
   variant: string,
   field: 'subject' | 'body',
+  memberId: string | null,
 ): string {
   return text.replace(MERGE_TOKEN_RE, (match, token: string) => {
     const value = merge[token];
     if (value === undefined) {
-      logger.warn('email template merge token unresolved; left literal', { variant, field, token });
+      logger.warn('email template merge token unresolved; left literal', { variant, field, token, memberId });
       return match;
     }
     return value;
@@ -88,7 +89,9 @@ type RenderOutcome =
   | { status: 'rendered'; subject: string; bodyText: string }
   | { status: 'suppressed' };
 
-function renderVariant(shaped: ShapedEmail): RenderOutcome {
+/** `memberId` is who the message goes to, for the log; null for a mailing list
+ *  or a platform address. */
+function renderVariant(shaped: ShapedEmail, memberId: string | null): RenderOutcome {
   const row = emailTemplates.getByKey.get(shaped.variant) as EmailTemplateRow | undefined;
   if (!row) {
     // Every registered variant is seeded from its committed sidecar; a
@@ -105,8 +108,8 @@ function renderVariant(shaped: ShapedEmail): RenderOutcome {
   }
   return {
     status: 'rendered',
-    subject: substituteTokens(row.subject_template, shaped.merge, shaped.variant, 'subject'),
-    bodyText: substituteTokens(row.body_template, shaped.merge, shaped.variant, 'body'),
+    subject: substituteTokens(row.subject_template, shaped.merge, shaped.variant, 'subject', memberId),
+    bodyText: substituteTokens(row.body_template, shaped.merge, shaped.variant, 'body', memberId),
   };
 }
 
@@ -170,13 +173,25 @@ interface SendBase {
   mailingListId?: string;
 }
 
+/**
+ * A message with nobody to go to. A deceased member is sent nothing by design,
+ * so that is only information; anyone else without an address is a warning.
+ */
+function logSkippedRecipient(template: EmailTemplateKey, memberId: string): void {
+  if (account.findDeceasedById.get(memberId)) {
+    logger.info(`${template} skipped: the member is deceased`, { memberId });
+    return;
+  }
+  logger.warn(`${template} skipped: no deliverable recipient`, { memberId });
+}
+
 export const emailService = {
   /** Render the named template from its email_templates row and enqueue it, stamping the variant template_key. */
   send<K extends EmailTemplateKey>(
     input: SendBase & { template: K; params: TemplateParams<K> },
   ): SendResult {
     const shaped = shapeEmail(input.template, input.params);
-    const rendered = renderVariant(shaped);
+    const rendered = renderVariant(shaped, input.recipientMemberId);
     if (rendered.status === 'suppressed') return { id: null, status: 'suppressed' };
     const outcome = getCommunicationService().enqueue({
       audience: {
@@ -196,8 +211,8 @@ export const emailService = {
 
   /**
    * Fire-and-forget member notification. Resolves the member's deliverable email
-   * (or uses the one supplied), skips with a warning when there is none, and
-   * sends best-effort so a delivery problem never unwinds the committed action
+   * (or uses the one supplied), skips when there is none (information in the log
+   * for a deceased member, a warning for anyone else), and sends best-effort so a delivery problem never unwinds the committed action
    * that triggered it.
    */
   sendToMember<K extends EmailTemplateKey>(input: {
@@ -210,9 +225,7 @@ export const emailService = {
       | { login_email: string | null }
       | undefined;
     if (!row?.login_email) {
-      logger.warn(`${input.template} skipped: no deliverable recipient`, {
-        memberId: input.memberId,
-      });
+      logSkippedRecipient(input.template, input.memberId);
       return;
     }
     try {
@@ -262,9 +275,7 @@ export const emailService = {
       | { login_email: string | null }
       | undefined;
     if (!row?.login_email) {
-      logger.warn(`${input.template} skipped: no deliverable recipient`, {
-        memberId: input.memberId,
-      });
+      logSkippedRecipient(input.template, input.memberId);
       return false;
     }
     try {
@@ -291,7 +302,7 @@ export const emailService = {
     input: { template: K; params: TemplateParams<K>; mailingListSlug: string; idempotencyKeyPrefix: string },
   ): MailingListEnqueueResult {
     const shaped = shapeEmail(input.template, input.params);
-    const rendered = renderVariant(shaped);
+    const rendered = renderVariant(shaped, null);
     if (rendered.status === 'suppressed') return { enqueued: 0, duplicates: 0 };
     const outcome = getCommunicationService().enqueue({
       audience: { kind: 'list', slug: input.mailingListSlug },

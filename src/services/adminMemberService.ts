@@ -2192,6 +2192,11 @@ export const adminMemberService = {
     const reason = optionalReason(rawReason, MAX_REASON);
     const newMoment = expiryDateToMoment(rawExpiryDate);
     assertStandingCorrectable(row.id);
+    // Refused here, as the write refuses it, so nobody confirms a correction
+    // that cannot land.
+    if (getTierStatus(row.id).tier_status !== 'tier0') {
+      throw new ValidationError(OUTCOME_NOTICE.active_player_not_applicable[1]);
+    }
     const current = getActivePlayerStatus(row.id);
     const currentMoment = current.active_player_expires_at;
     if (!reason && expiryCorrectionNeedsReason(currentMoment, newMoment)) throw new ValidationError(REASON_MISSING);

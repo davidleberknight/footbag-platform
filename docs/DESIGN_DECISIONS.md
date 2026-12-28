@@ -975,7 +975,7 @@ Impact:
 
 Decision:
 
-Standard metadata columns (for example id, created_at, created_by, updated_at, updated_by, version, and deleted_at, where applicable) are required on mutable domain tables following consistent naming conventions. Immutable, append-only, and certain junction and reference tables intentionally omit some or all mutable-table metadata columns, for example, version, updated_at, and updated_by are omitted from append-only ledger and audit tables. Base tables (with _base suffix) contain all records for their entity, including soft-deleted rows where that entity uses soft-delete semantics. Public views filter deleted_at as required for soft-deleted entities. Entity-specific lifecycle exceptions (for example clubs using status-based archival instead of deleted_at, and media, news items, and events without results using hard delete) are documented in their respective decisions. Tables use TEXT for UUIDs and timestamps (ISO-8601 format) for portability and human readability. Every stored timestamp is UTC; how a timestamp is displayed is the "Times" rule under Global Behaviors in the user stories.
+Standard metadata columns (for example id, created_at, created_by, updated_at, updated_by, version, and deleted_at, where applicable) are required on mutable domain tables following consistent naming conventions. Immutable, append-only, and certain junction and reference tables intentionally omit some or all mutable-table metadata columns, for example, version, updated_at, and updated_by are omitted from append-only ledger and audit tables. Base tables (with _base suffix) contain all records for their entity, including soft-deleted rows where that entity uses soft-delete semantics. Public views filter deleted_at as required for soft-deleted entities. Entity-specific lifecycle exceptions (for example clubs using status-based archival instead of deleted_at, and media, news items, and deletable events using hard delete) are documented in their respective decisions. Tables use TEXT for UUIDs and timestamps (ISO-8601 format) for portability and human readability. Every stored timestamp is UTC; how a timestamp is displayed is the "Times" rule under Global Behaviors in the user stories.
 
 Rationale:
 
@@ -1082,7 +1082,7 @@ User-facing "delete" operations follow one of three lifecycle patterns depending
 
 2. **Status-based archival** (clubs only): sets status = 'archived'. No deleted_at column is used. Club records are never removed from the database.
 
-3. **Hard delete** (events without results, news items, media, and all association/link rows): the record is immediately and permanently removed. Events with published results are explicitly excluded and preserved permanently.
+3. **Hard delete** (events that `EO_Delete_Event` allows to be deleted, news items, media, and all association/link rows): the record is immediately and permanently removed. An event that has taken a registration is canceled instead, and events with published results are preserved permanently.
 
 Foreign keys use ON DELETE NO ACTION for entities under the grace-period deletion pattern (members) to prevent accidental hard deletes while the grace period is active. Hard-delete entities are structured as leaf nodes or are handled via explicit application-level cascade logic at deletion time.
 
@@ -1092,7 +1092,7 @@ Rationale:
 
 - Historical record for members is preserved as an anonymized row even after PII purge, maintaining referential integrity for audit logs, event results, and payments.
 
-- Hard delete is appropriate for entities with no restore story and no referential integrity concerns (events without results, news items, media). Association/link rows are always hard-deleted, with changes captured in the audit log. Operational logs and ledgers are append-only and not deletable.
+- Hard delete is appropriate for entities with no restore story and no referential integrity concerns (deletable events, news items, media). Association/link rows are always hard-deleted, with changes captured in the audit log. Operational logs and ledgers are append-only and not deletable.
 
 Trade-offs:
 
@@ -1106,7 +1106,7 @@ Requirements:
 
 Impact:
 
-- Controllers and services apply each entity's defined lifecycle action: grace-period deletion via deleted_at for members, status = 'archived' for clubs, and immediate hard delete for events (without results), news items, and media.
+- Controllers and services apply each entity's defined lifecycle action: grace-period deletion via deleted_at for members, status = 'archived' for clubs, and immediate hard delete for deletable events, news items, and media.
 
 - A background job can enforce retention policies and/or permanently remove entities after the configured window according to business rules.
 
@@ -1124,9 +1124,9 @@ Member personal data: retained for a configurable grace period (Administrator-co
 
 - Membership discipline: a record of an IFPA board decision under Article X of the IFPA bylaws is kept until one year after the member's personal data is purged, the bylaws' window for challenging the decision, then deleted by a daily job. A barred-address hash, the keyed hash of an expelled member's login address that registration refuses, is kept indefinitely, because an expulsion does not end; it holds no address. The hash key is derived from the session secret, as the other keyed hashes are.
 
-- Club records: Club records are never permanently deleted and do not use the deleted_at soft-delete pattern. Club archival is performed by setting status = 'archived'. The deleted_at column is not present on the clubs database table. A club persists whether or not it has co-leaders, and a successful leadership claim or a new current affiliation returns a club of any status to `'active'`.  
+- Club records: Club records are never permanently deleted and do not use the deleted_at soft-delete pattern. Club archival is performed by setting status = 'archived'. The deleted_at column is not present on the clubs database table. A club persists whether or not it has co-leaders, and a successful leadership claim or a new current affiliation returns an inactive club to `'active'`; archiving is final.  
 
-- Media, news items, and events without published results: hard-deleted under the hard-delete pattern above, with no grace period; events with published results are never deleted. Deleted media persists in backups until backup retention expiry (operational constraint).
+- Media, news items, and deletable events: hard-deleted under the hard-delete pattern above, with no grace period; events with published results are never deleted. Deleted media persists in backups until backup retention expiry (operational constraint).
 
 - Audit logs: a daily job deletes rows older than `audit_retention_days` (never less than seven years); entries name people by id and exclude IP addresses, under Immutable Audit Logs with Privacy-safe Fields.
 
@@ -1202,7 +1202,7 @@ The audit log (`audit_entries`) is the accountability record of governance- and 
 
 - Values: a change to any existing record keeps each changed field's value before and after, and a removal keeps what was removed, because a change is reviewable and reversible only from what the value was. The one exception is a member's edit of their own profile, registration, media or posts, which names the changed fields only: those values are the member's own, and the log outlives an erasure.
 
-- Personal data: people are named by member or entity id. No row holds an IP address, a user agent, a name, a raw or masked email address, a secret, or free text a member typed while acting on their own record. The deliberate exceptions: the values above, which include a member's words an administrator removed; account-claim evidence, which names an email address only as a keyed hash; and a curated record's competitor names, which are already public and which a deleted record leaves nowhere else. An administrator's stated reason for an act is kept as the row's reason. An operational-failure row records the error's class, never its message.
+- Personal data: people are named by member or entity id. No row holds an IP address, a user agent, a name, a raw or masked email address, a secret, or free text a member typed while acting on their own record. The deliberate exceptions: the values above, which include a member's words an administrator removed; account-claim evidence, which names an email address only as a keyed hash; and a curated record's competitor names, which are already public and which a deleted record leaves nowhere else. An administrator's stated reason for an act is kept as the row's reason. A note typed when closing a work-queue item is not such a reason: it stays on the queue item, and the row records the decision. An operational-failure row records the error's class, never its message.
 
 - Retention: the daily cleanup deletes rows older than `audit_retention_days` (default 2555 days, seven years); nothing else updates or deletes a row, and account erasure does not reach a row inside that window.
 
@@ -2232,7 +2232,7 @@ Sanitization steps (in order):
 
 1. UTF-8 validation: reject input with invalid UTF-8 byte sequences.
 2. Unicode normalization: apply NFC (Canonical Composition) to prevent homograph attacks and to keep equality comparisons stable.
-3. HTML stripping: remove all HTML tags and entities (no `<tag>` patterns retained). The body of a plain-text email to a mailing list or an event's participants skips this step: it is sent as text and escaped on every page, so what looks like a tag is the writer's own words.
+3. HTML stripping: remove all HTML tags and entities (no `<tag>` patterns retained). The body of a plain-text email to a mailing list or an event's participants skips this step: it is sent as text and escaped on every page, so what looks like a tag is the writer's own words. The error message and steps of a website problem report skip it too, because the form asks for the exact text and every page escapes them.
 4. Control character filtering: remove characters U+0000 to U+001F and U+007F to U+009F, except newlines (`\n`) and tabs (`\t`) where the field is multi-line.
 5. Length enforcement: truncate or reject based on the field-specific maximum from the route's validation contract (§3.14).
 6. Whitespace normalization: in a single-line field, collapse every whitespace run to one space; in a multi-line field, collapse runs of spaces and tabs within a line, trim line ends, and keep at most one blank line between paragraphs.
@@ -3091,7 +3091,7 @@ The `/login?returnTo=...` redirect from the authentication gate (`requireAuth`, 
 
 HTTP Response Convention:
 
-State-changing POST handlers follow Post-Redirect-Get: on success, the handler issues an explicit `303 See Other` to the GET URL that owns the resulting state. A repeated submit the server recognises takes the same 303 and message as the first (Every State-changing Action Is Safe to Submit Twice). Inline validation failures re-render the same form at 422 with submitted values preserved. Rate-limit responses re-render at 429 with a `Retry-After` header. Resource-not-found and anti-enumeration responses use 404. Authenticated-but-not-permitted responses use 403. Parser-level failures (malformed token, JSON-API field validation) use 400. Permanent URL canonicalization uses 301. A transient outage (database contention, a dependency down) uses 503 with a `Retry-After` header. The framework's implicit 302 default does not reach the wire: every redirect site sets its status explicitly, and the only 302 emitted anywhere is the auth-gate redirect described above.
+State-changing POST handlers follow Post-Redirect-Get: on success, the handler issues an explicit `303 See Other` to the GET URL that owns the resulting state. A repeated submit the server recognises takes the same 303 and message as the first (Every State-changing Action Is Safe to Submit Twice). Inline validation failures re-render the same form at 422 with submitted values preserved. Rate-limit responses re-render at 429 with a `Retry-After` header. Resource-not-found and anti-enumeration responses use 404. Authenticated-but-not-permitted responses use 403. Parser-level failures (malformed token, JSON-API field validation) use 400. Permanent URL canonicalization uses 301. A transient outage (database contention, a dependency down) uses 503 with a `Retry-After` header. A form that cannot open a checkout, because payments are paused or the payment provider does not answer, re-renders at 422 with the submitted values and the reason instead, because the site itself is working and the member's choices are kept. The framework's implicit 302 default does not reach the wire: every redirect site sets its status explicitly, and the only 302 emitted anywhere is the auth-gate redirect described above.
 
 | Code | Use |
 |------|-----|

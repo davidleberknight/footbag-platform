@@ -463,7 +463,9 @@ describe('POST /admin/work-queue/:id/resolve', () => {
       .type('form')
       .send({ decision_label: 'bogus', resolution_note: 'note' });
     expect(res.status).toBe(422);
-    expect(res.text).toContain('Invalid decision label');
+    expect(res.text).toContain('class="form-error-banner"');
+    // Defect caught: the refusal reads the submitted code back to the administrator.
+    expect(res.text).not.toContain('bogus');
   });
 
   it('empty resolution_note → 422', async () => {

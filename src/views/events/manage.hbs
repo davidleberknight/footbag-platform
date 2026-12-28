@@ -159,7 +159,7 @@
         <input type="hidden" name="custom_name" value="{{content.partsStep.customName}}" />
         <input type="hidden" name="custom_discipline" value="{{content.partsStep.customDiscipline}}" />
         <fieldset class="form-fieldset">
-          <legend>Skill Level</legend>
+          <legend>Player Class</legend>
           {{#each content.partsStep.classes}}
             <div class="form-field"><label><input type="radio" name="division_class" value="{{this.value}}"{{#if this.checked}} checked{{/if}}> {{this.label}}</label></div>
           {{/each}}

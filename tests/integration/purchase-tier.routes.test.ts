@@ -229,7 +229,7 @@ describe('POST /members/:memberKey/purchase-tier (stub adapter)', () => {
 
   // Defect caught: a provider that did not answer reaches the member as a fault
   // of the site, with no hint to try again and an operator alarm.
-  it('answers 503 with a retry hint when the provider does not answer', async () => {
+  it('refuses with the reason when the provider does not answer', async () => {
     const { getPaymentAdapter, PaymentProviderUnreachableError } = await import('../../src/adapters/paymentAdapter');
     const spy = vi
       .spyOn(getPaymentAdapter(), 'createCheckoutSession')
@@ -239,8 +239,8 @@ describe('POST /members/:memberKey/purchase-tier (stub adapter)', () => {
       .set('Cookie', memberCookie())
       .send({ tier: 'tier1' });
     spy.mockRestore();
-    expect(res.status).toBe(503);
-    expect(res.headers['retry-after']).toBe('30');
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('payment provider is not answering');
   });
 });
 

@@ -99,7 +99,12 @@
  *     so it gives its throttle slot back as well.
  *   - A registration fee follows the same open-checkout rule per registration:
  *     the same registration submitted again returns to its open checkout, a
- *     changed one releases it first. The pending payment and the pending
+ *     changed one releases it first. A checkout left by a registration that was
+ *     withdrawn or canceled as it was paid is asked about too, before another
+ *     opens for the same type: one the provider holds expired is released, and
+ *     any other refuses the purchase until it settles. The payment records the
+ *     event and registration type it is for, so it counts for that type after
+ *     the registration links another. The pending payment and the pending
  *     registration it pays for are written in one transaction, the registration
  *     by the event service's writer, and an overlapping submit that wrote the
  *     registration first sends the loser to the winner's checkout. Settlement
@@ -468,6 +473,7 @@ import {
   cancelRegistrationForClosedCheckoutInTx,
   confirmPaidRegistrationInTx,
   registrationStatusForPayment,
+  type RegistrationType,
 } from './eventRegistrationSettlement';
 import { isSafePath } from '../lib/safePath';
 import type { PageViewModel } from '../types/page';
@@ -4922,6 +4928,13 @@ const EVENT_CHECKOUT_UNSETTLED =
 
 export interface StartEventRegistrationPaymentArgs {
   memberId: string;
+  /** What the fee is for, recorded on the payment: the registration links only
+   *  its latest payment, and an earlier one must still count for its type. */
+  eventId: string;
+  registrationType: RegistrationType;
+  /** Payments for the same type at the same event that the member's
+   *  registration no longer waits on and that have not settled. */
+  leftPaymentIds: string[];
   amountCents: number;
   currency: string;
   descriptor: string;
@@ -4984,6 +4997,18 @@ async function startEventRegistrationPayment(
     throw new RateLimitedError('Too many registration attempts. Please try again later.', rl.retryAfterSeconds);
   }
 
+  // A checkout the member left without its closing being confirmed may have
+  // been paid, and paying again would charge the same fee twice. One the
+  // provider now holds closed was not, and its payment is released; until the
+  // provider says so, or the payment settles, no second checkout opens.
+  for (const paymentId of args.leftPaymentIds) {
+    if (!await closeEventRegistrationCheckout(paymentId)) {
+      rateLimitRefund(rateLimitKey);
+      throw new ConflictError(EVENT_CHECKOUT_UNSETTLED);
+    }
+    transaction(() => releaseEventRegistrationCheckoutInTx(paymentId, memberId, 'released by a new purchase'));
+  }
+
   // A changed registration releases the checkout the old one waited on: the
   // provider is asked to close it, and once it holds the session expired the
   // payment and its registration close as the expiry webhook would close them.
@@ -5025,7 +5050,7 @@ async function startEventRegistrationPayment(
         'pending',
         args.descriptor,
         null,
-        '{}',
+        JSON.stringify({ event_id: args.eventId, registration_type: args.registrationType }),
         result.sessionId,
         result.paymentIntentId,
         result.livemode ? 1 : 0,
@@ -5071,7 +5096,7 @@ async function startEventRegistrationPayment(
 }
 
 /**
- * Close the open checkout of a registration the member is withdrawing. Returns
+ * Close the open checkout of a registration that is ending or has ended. Returns
  * true once the provider holds the session expired, so the caller can release
  * the payment inside its own transaction; false when it was paid for or the
  * provider could not be asked, and the payment then settles by its webhook.

@@ -2160,15 +2160,20 @@ export interface AdminLinkCandidates {
     birthDate: string | null;
     /** How this account was reached, so the administrator can weigh it. */
     anchorLabel: string;
+    /** How strongly the member's evidence agrees with it, in words. */
+    confidenceLabel: string;
     /** What the claim step does with it and why, in words. */
     statusLabel: string;
+    /** The competition record tied to this account, which a link brings too. */
+    tiedRecord: { personId: string; personName: string } | null;
   }>;
   /** Competition records with no old account behind them that the member's
    *  evidence reaches. */
   historicalPersons: Array<{
     personId: string;
     personName: string;
-    isVariantMatch: boolean;
+    anchorLabel: string;
+    confidenceLabel: string;
     statusLabel: string;
   }>;
   /** An address that reached more than one old account, which is a fact about
@@ -2190,6 +2195,14 @@ const ADMIN_STATUS_LABELS: Record<string, string> = {
   // Reached only through a hidden status whose refusal reason has no label of
   // its own: the declared-address, differing-surname case.
   hidden:                 'Hidden from the member: only an old address they declared reaches it, and the surname differs.',
+};
+
+// The administrator's scale tells the weakest match apart, which a member's own
+// card does not.
+const ADMIN_CONFIDENCE_LABELS: Record<Confidence, string> = {
+  high:   'Strong match',
+  medium: 'Possible match',
+  low:    'Weakest possible match',
 };
 
 function adminStatusLabel(c: Candidate): string {
@@ -2240,21 +2253,27 @@ function getLinkCandidatesForAdmin(memberId: string): AdminLinkCandidates {
   for (const c of result.candidates) {
     if (c.accountId) {
       const row = legacyMembers.findByLegacyMemberId.get(c.accountId) as LegacyMemberRow | undefined;
+      const tied = c.recordId
+        ? legacyClaim.findHistoricalPersonById.get(c.recordId) as HistoricalPersonClaimRow | undefined
+        : undefined;
       legacyAccounts.push({
-        legacyMemberId: c.accountId,
-        displayName:    row?.real_name ?? row?.display_name ?? null,
-        country:        row?.country ?? null,
-        birthDate:      row?.birth_date ?? null,
-        anchorLabel:    adminFoundThrough(c),
-        statusLabel:    adminStatusLabel(c),
+        legacyMemberId:  c.accountId,
+        displayName:     row?.real_name ?? row?.display_name ?? null,
+        country:         row?.country ?? null,
+        birthDate:       row?.birth_date ?? null,
+        anchorLabel:     adminFoundThrough(c),
+        confidenceLabel: ADMIN_CONFIDENCE_LABELS[c.confidence],
+        statusLabel:     adminStatusLabel(c),
+        tiedRecord:      tied ? { personId: tied.person_id, personName: tied.person_name } : null,
       });
     } else if (c.recordId) {
       const hp = legacyClaim.findHistoricalPersonById.get(c.recordId) as HistoricalPersonClaimRow | undefined;
       historicalPersons.push({
-        personId:       c.recordId,
-        personName:     hp?.person_name ?? c.recordId,
-        isVariantMatch: c.nameAgreement === 'variant',
-        statusLabel:    adminStatusLabel(c),
+        personId:        c.recordId,
+        personName:      hp?.person_name ?? c.recordId,
+        anchorLabel:     adminFoundThrough(c),
+        confidenceLabel: ADMIN_CONFIDENCE_LABELS[c.confidence],
+        statusLabel:     adminStatusLabel(c),
       });
     }
   }
@@ -5011,13 +5030,17 @@ export interface LinkHelpApprovalPreview {
  * about whose record it was.
  *
  * Runs the same refusals the apply path runs, so the confirmation never offers
- * a step that will then be refused.
+ * a step that will then be refused. An old account and a competition record tied
+ * to each other are bound together whichever is chosen, so the facts name the
+ * other one whenever the approval would newly bind it.
  */
 function previewLinkHelpApproval(
   adminMemberId: string,
   workQueueItemId: string,
   target: LinkHelpApproveTarget,
 ): LinkHelpApprovalPreview {
+  // The item first: once it is closed, that is the answer whatever was chosen.
+  const item = loadOpenLinkHelpItem(workQueueItemId);
   const legacyId = target.legacyMemberId?.trim() ?? '';
   const personId = target.historicalPersonId?.trim() ?? '';
   if ((legacyId && personId) || (!legacyId && !personId)) {
@@ -5025,7 +5048,6 @@ function previewLinkHelpApproval(
       'Choose one thing to link: an old footbag.org account or a past player\'s results.',
     );
   }
-  const item = loadOpenLinkHelpItem(workQueueItemId);
   if (item.entity_id === adminMemberId) {
     throw new ValidationError(
       'You cannot approve your own help request. Another administrator must review it.',
@@ -5088,7 +5110,7 @@ function previewLinkHelpApproval(
       );
     }
     const backLinked = legacyClaim.findHistoricalPersonByLegacyId.get(row.legacy_member_id) as
-      | { person_id: string } | undefined;
+      | { person_id: string; person_name: string } | undefined;
     refuseLinkedRecord(backLinked?.person_id ?? null);
     return {
       ...shared,
@@ -5101,6 +5123,9 @@ function previewLinkHelpApproval(
           [row.city, row.region, row.country].filter(Boolean).join(', ') || null,
           row.first_competition_year ? `First competed ${row.first_competition_year}` : null,
           row.birth_date ? `Date of birth on the account: ${row.birth_date}` : null,
+          backLinked && member.historical_person_id !== backLinked.person_id
+            ? `Also links the competition record: ${backLinked.person_name} (${backLinked.person_id})`
+            : null,
         ].filter((f): f is string => Boolean(f)),
       },
       legacyMemberId:     row.legacy_member_id,
@@ -5128,6 +5153,7 @@ function previewLinkHelpApproval(
       'Those past results are already linked to another member, so they cannot be linked here.',
     );
   }
+  let alsoLinksAccount: string | null = null;
   if (person.legacy_member_id) {
     if (member.legacy_member_id && member.legacy_member_id !== person.legacy_member_id) {
       throw new ValidationError(
@@ -5135,11 +5161,16 @@ function previewLinkHelpApproval(
       );
     }
     const tied = legacyMembers.findByLegacyMemberId.get(person.legacy_member_id) as
-      | { claimed_by_member_id: string | null } | undefined;
+      | { claimed_by_member_id: string | null; display_name: string | null; real_name: string | null }
+      | undefined;
     if (tied?.claimed_by_member_id && tied.claimed_by_member_id !== member.id) {
       throw new ValidationError(
         'The old footbag.org account those past results belong to is held by another member.',
       );
+    }
+    if (tied && !tied.claimed_by_member_id && !member.legacy_member_id) {
+      const accountName = tied.display_name ?? tied.real_name ?? person.legacy_member_id;
+      alsoLinksAccount = `Also links the old account: ${accountName} (${person.legacy_member_id})`;
     }
   }
   return {
@@ -5151,6 +5182,7 @@ function previewLinkHelpApproval(
       facts: [
         person.country,
         person.first_year ? `First competed ${person.first_year}` : null,
+        alsoLinksAccount,
       ].filter((f): f is string => Boolean(f)),
     },
     legacyMemberId:     null,
@@ -5305,6 +5337,14 @@ function rejectLinkHelpRequest(
   workQueueItemId: string,
   reason: string,
 ): LinkHelpDecisionResult {
+  // Nobody settles a dispute they raised, by upholding it or by closing it. An
+  // ordinary request of their own an administrator may still withdraw.
+  const item = loadOpenLinkHelpItem(workQueueItemId);
+  if (item.entity_id === adminMemberId && parseDisputeLinkHelpPayload(item.reason_text)) {
+    throw new ValidationError(
+      'You cannot resolve your own dispute. Another administrator must review it.',
+    );
+  }
   enforceWorkQueueResolveLimit(adminMemberId);
   const trimmed = cleanUserText(reason, 'multi_line', 'reason');
   if (!trimmed) {
@@ -5313,7 +5353,6 @@ function rejectLinkHelpRequest(
   if (trimmed.length > MAX_RESOLVE_REASON) {
     throw new ValidationError(`The rejection reason must be ${MAX_RESOLVE_REASON} characters or fewer.`);
   }
-  const item = loadOpenLinkHelpItem(workQueueItemId);
   const now = new Date().toISOString();
   let memberNotified = false;
   transaction(() => {

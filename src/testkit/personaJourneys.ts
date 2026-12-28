@@ -99,13 +99,14 @@ async function runOne(spec: PersonaSpec): Promise<void> {
     const corrected = competitionId(spec.slug, walkUp.correctedCompetition);
     const entrantId = memberIdOf(walkUp.persona);
     const added = eventService.addEntrant(memberId, key, {
-      memberId: entrantId, divisionIds: [first], partners: [], paidAtEvent: walkUp.paidAtEvent,
+      memberId: entrantId, divisionIds: [first], partners: [], amateurIds: [], paidAtEvent: walkUp.paidAtEvent,
     });
     if (added.branch !== 'added') throw new Error(`the walk-up '${walkUp.persona}' was not added (${added.branch})`);
     eventService.correctEntry(memberId, key, added.registrationId, {
       memberId: entrantId,
       divisionIds: [corrected],
       partners: [{ divisionId: corrected, memberId: memberIdOf(walkUp.partner) }],
+      amateurIds: [],
       paidAtEvent: walkUp.paidAtEvent,
     });
   }

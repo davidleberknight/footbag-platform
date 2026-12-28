@@ -333,7 +333,7 @@ describe('a purchase during an incident', () => {
     const sessionsBefore = site.stripe.stub.sessions.size;
     const offer = theForm(await site.profile(lateBrowser, late), `/members/${late.slug}/purchase-tier`, { tier: 'tier1' });
     const refused = await lateBrowser.submit(offer);
-    expect(refused.status).toBe(503);
+    expect(refused.status).toBe(422);
     expect(refused.path).not.toContain('/checkout/');
     expect(site.stripe.stub.sessions.size, 'no checkout is opened').toBe(sessionsBefore);
     expect(lateNews()).toEqual({ mail: [], payments: [], audit: [] });

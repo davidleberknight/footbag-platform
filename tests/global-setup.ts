@@ -106,7 +106,8 @@ async function filesAskedFor(project: TestProject): Promise<number | null> {
 /** Takes one of the machine's job slots, then sweeps. A watch run takes none: it
  *  would hold the slot for as long as somebody leaves it open. */
 export async function setup(project: TestProject): Promise<void> {
-  const workers = Number(project.globalConfig.maxWorkers);
+  // Unset where memory sets no limit: the files asked for are then the only bound.
+  const workers = Number(project.globalConfig.maxWorkers ?? Infinity);
   assertWorkerLimit(workers, project.config.provide.workerLimit ?? null);
   if (!project.globalConfig.watch) {
     const coverage = project.globalConfig.coverage.enabled;

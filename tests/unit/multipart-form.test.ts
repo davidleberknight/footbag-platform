@@ -1,6 +1,7 @@
 /**
- * The shared upload reader: once a form has refused an oversized file, nothing
- * else in the same body can stop the process or answer a second time.
+ * The shared upload reader: nothing a body holds can stop the process, whatever
+ * its parts are named, and once a form has refused an oversized file nothing
+ * else in the same body can answer a second time.
  */
 import { Readable } from 'node:stream';
 import type { Request } from 'express';
@@ -28,6 +29,27 @@ describe('a body cut off inside a file', () => {
       );
     });
     expect(err).toMatchObject({ status: 400, expose: true });
+  });
+});
+
+describe('a file sent under a name every object already has', () => {
+  // Defect caught: the name finds an inherited value instead of an empty place,
+  // and the error, raised outside the request, stops the web server for every
+  // visitor.
+  it('is read as an ordinary file, for a form that collects every name', async () => {
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      const files = await new Promise<Record<string, unknown[]>>((resolve, reject) => {
+        readMultipart(
+          requestOf(`${part(`Content-Disposition: form-data; name="${name}"; filename="a.jpg"`, 'abc')}--X--\r\n`),
+          { limits: { fileSize: 10, files: 2, fields: 2 } },
+          (parsed) => resolve(parsed.files),
+          reject,
+        );
+      });
+      expect(Object.entries(files), name).toEqual([
+        [name, [{ buffer: Buffer.from('abc'), filename: 'a.jpg', position: 0 }]],
+      ]);
+    }
   });
 });
 

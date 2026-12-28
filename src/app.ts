@@ -509,19 +509,18 @@ export function createApp(): express.Express {
       // Inside a router mounted under a prefix (/admin, /dev) req.path drops
       // that prefix, so the full path is the mount point plus the rest.
       const fullPath = req.baseUrl + req.path;
-      if (res.statusCode < 400 && redactTokenPaths(fullPath) === fullPath) {
-        const options = args[1] as { seo?: { canonicalPath?: unknown } } | undefined;
-        const ownPath = options?.seo?.canonicalPath;
-        res.locals.canonicalUrl = canonicalBase
-          + (typeof ownPath === 'string' && ownPath.startsWith('/') ? ownPath : fullPath);
-      }
+      const canNamePage = res.statusCode < 400 && redactTokenPaths(fullPath) === fullPath;
+      const options = args[1] as { seo?: { canonicalPath?: unknown } } | undefined;
+      const declaredPath = options?.seo?.canonicalPath;
+      const pagePath = typeof declaredPath === 'string' && declaredPath.startsWith('/') ? declaredPath : fullPath;
+      if (canNamePage) res.locals.canonicalUrl = canonicalBase + pagePath;
       // The footer's Report a Problem link carries the page it was clicked on,
-      // so the form can prefill it. The path alone, never the query, and under
-      // the same conditions as the canonical: an error page must not reflect
-      // the requested address and a token path must not write its token out.
-      res.locals.reportProblemHref = res.statusCode < 400 && redactTokenPaths(fullPath) === fullPath
-        && fullPath !== REPORT_PROBLEM_PATH
-        ? `${REPORT_PROBLEM_PATH}?page=${encodeURIComponent(fullPath)}`
+      // so the form can prefill it. It names the same address as the canonical,
+      // a hashtag result's hashtags included and never the request's own query,
+      // under the same conditions: an error page must not reflect the requested
+      // address and a token path must not write its token out.
+      res.locals.reportProblemHref = canNamePage && fullPath !== REPORT_PROBLEM_PATH
+        ? `${REPORT_PROBLEM_PATH}?page=${encodeURIComponent(pagePath)}`
         : REPORT_PROBLEM_PATH;
       if (res.locals.flashLoggedOut || res.locals.flashLoggedIn) {
         clearFlash(res, req);

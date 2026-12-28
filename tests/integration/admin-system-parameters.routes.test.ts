@@ -295,6 +295,29 @@ describe('POST /admin/system-parameters', () => {
     expect(JSON.parse(audit[0]!.metadata_json)).toMatchObject({ previousValue: 30, newValue: 40 });
   });
 
+  // Defect caught: an administrator cannot change how often the queue digest is
+  // sent, when an unclaimed item escalates or when a silent administrator is
+  // reported, or can set one to nothing and stop it for good.
+  it.each([
+    ['admin_queue_digest_interval_days', 1, 30],
+    ['admin_queue_stale_escalation_days', 3, 90],
+    ['admin_inactivity_alert_days', 180, 3650],
+  ])('offers %s, holds it to its range and stores an audited change', async (key, seeded, max) => {
+    const page = await request(createApp()).get('/admin/system-parameters').set('Cookie', admin());
+    expect(page.text).toMatch(new RegExp(`name="${key}"[^>]*value="${seeded}"`));
+    const save = (value: string) => request(createApp())
+      .post('/admin/system-parameters').set('Cookie', admin()).type('form').send(saveBody({ [key]: value }));
+    for (const outside of ['0', String(max + 1)]) {
+      expect((await save(outside)).status, outside).toBe(422);
+      expect(currentValue(key), outside).toBe(String(seeded));
+    }
+    expect((await save(String(max))).status).toBe(303);
+    expect(currentValue(key)).toBe(String(max));
+    const audit = auditRowsFor(key);
+    expect(audit).toHaveLength(1);
+    expect(JSON.parse(audit[0]!.metadata_json)).toMatchObject({ previousValue: seeded, newValue: max });
+  });
+
   it('offers the event registration reminder window and stores an audited change to it', async () => {
     // An administrator who cannot reach this setting cannot change when registrants are reminded.
     const page = await request(createApp()).get('/admin/system-parameters').set('Cookie', admin());

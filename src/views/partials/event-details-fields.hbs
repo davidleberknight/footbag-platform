@@ -106,7 +106,7 @@
 {{#if showFees}}
   <fieldset class="form-fieldset">
     <legend>Registration Fees</legend>
-    <p class="form-hint">For a sanctioned event only. Leave a fee blank when there is none. Amounts are in US dollars.</p>
+    <p class="form-hint">For a sanctioned event only. These fees are paid online when a player registers. Leave a fee blank when there is none, or when you collect it yourself, and give your prices in the event description. Amounts are in US dollars.</p>
     <div class="form-field">
       <label for="competitor_fee">Competitor fee <span class="text-muted">(optional)</span></label>
       <input type="text" id="competitor_fee" name="competitor_fee" value="{{values.competitorFee}}" inputmode="decimal"{{#unless canEditFees}} readonly{{/unless}} />

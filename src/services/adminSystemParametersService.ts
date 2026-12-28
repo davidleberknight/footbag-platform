@@ -3,7 +3,8 @@
  *
  * Owns: shaping and validation for the one admin view over the runtime-mutable
  * configuration store, and the audited writes that change a value. Covers the
- * membership prices, the outbox and reminder settings, the payment comparison
+ * membership prices, the outbox and reminder settings, how often administrators
+ * are emailed about the work queue and each other's absence, the payment comparison
  * and Treasurer's summary settings, the media upload limits, the sign-in, claim,
  * search and vouching limits, the retention windows, and each work-queue area's digest switch (0 or 1, unset reading as
  * off; a bounce from the area's address also sets it to 0, from the SES
@@ -244,6 +245,33 @@ const SECTIONS: SectionSpec[] = [
         max: 19,
         defaultValue: 5,
         helpText: 'How long before an event\'s 20-day results deadline each of its organizers is reminded to upload the results. A sanctioned event\'s organizers get a second reminder the day after the deadline if results are still missing.',
+      },
+      {
+        key: 'admin_queue_digest_interval_days',
+        label: 'Work-queue digest interval',
+        unit: 'days',
+        min: 1,
+        max: 30,
+        defaultValue: 1,
+        helpText: 'How often each administrator is emailed the list of open work-queue items.',
+      },
+      {
+        key: 'admin_queue_stale_escalation_days',
+        label: 'Unclaimed item escalation',
+        unit: 'days',
+        min: 1,
+        max: 90,
+        defaultValue: 3,
+        helpText: 'How long a work-queue item may wait unclaimed before it is listed, once, in the daily escalation email to every administrator.',
+      },
+      {
+        key: 'admin_inactivity_alert_days',
+        label: 'Administrator inactivity alert',
+        unit: 'days',
+        min: 1,
+        max: 3650,
+        defaultValue: 180,
+        helpText: 'How long an administrator may go without logging in before the others are alerted to recruit a replacement.',
       },
     ],
   },

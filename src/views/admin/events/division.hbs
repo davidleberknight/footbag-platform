@@ -13,7 +13,7 @@
     <form method="POST" action="{{content.step.action}}" class="form-block">
       <h3>{{content.step.gameName}}</h3>
       <fieldset class="form-fieldset">
-        <legend>Skill Level</legend>
+        <legend>Player Class</legend>
         {{#each content.step.classes}}
           <div class="form-field"><label><input type="radio" name="division_class" value="{{this.value}}"{{#if this.checked}} checked{{/if}}> {{this.label}}</label></div>
         {{/each}}

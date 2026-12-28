@@ -172,6 +172,20 @@ describe('reaching the record', () => {
   });
 });
 
+describe('how a refused correction reads', () => {
+  // Defect caught: a refusal prints its one sentence twice in the same banner.
+  it('says a missing reason once', async () => {
+    const ev = seedEvent({ title: 'Said Once Open', sanctioned: true });
+    const res = await adminPost(`${ev.record}/details`,
+      detailsBody({ title: 'Said Once Open', sanction_state: 'none', reason: ' ' }));
+    expect(res.status).toBe(422);
+    const banner = res.text.match(/class="form-error-banner"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? '';
+    const sentences = banner.split('.').map((s) => s.trim()).filter(Boolean);
+    expect(sentences.length).toBeGreaterThan(0);
+    expect(new Set(sentences).size).toBe(sentences.length);
+  });
+});
+
 describe('correcting the event', () => {
   // Defect caught: the preview writes, the confirm loses the before value or
   // the reason, the organizers are not told, or a no-op confirm records a

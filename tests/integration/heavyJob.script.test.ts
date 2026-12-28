@@ -297,6 +297,16 @@ describe.skipIf(!haveFlock)('a test run started directly', () => {
     expect(await besideBigJob(vitest(['--config', 'vitest.config.ts']), { FOOTBAG_HEAVY_JOB_MEMINFO: memory(64_000).file })).toBe(0);
   });
 
+  // Where memory is plentiful the settings name no worker limit at all.
+  // Defect caught: on such a machine every small run waits for the big jobs.
+  it('goes ahead when it is small, on a machine whose memory sets no worker limit', async () => {
+    const plentiful = join(dir, 'plentiful-memory.cjs');
+    writeFileSync(plentiful, "require('node:os').totalmem = () => 4096 * 1024 ** 3;\n");
+    expect(await besideBigJob(vitest(['--config', 'vitest.config.ts']), {
+      FOOTBAG_HEAVY_JOB_MEMINFO: memory(64_000).file, NODE_OPTIONS: `--require ${plentiful}`, VITEST_MAX_FORKS: '',
+    })).toBe(0);
+  });
+
   function refused(workers: number, forks: string) {
     const res = spawnSync(process.execPath, vitest([`--maxWorkers=${workers}`]), {
       env: { ...process.env, ...slotEnv(newLock(), { VITEST_MAX_FORKS: forks }) }, encoding: 'utf8', ...SPAWN_GUARD,

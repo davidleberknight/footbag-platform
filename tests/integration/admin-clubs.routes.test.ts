@@ -451,6 +451,38 @@ describe('the correction reason is optional, and cleaned before it is stored', (
   });
 });
 
+describe('a correction to a club nobody leads', () => {
+  // Defect caught: the administrator is told co-leaders were emailed when the
+  // club has none, so nobody writes to the people the change affects.
+  it('does not report telling co-leaders, where a led club does', async () => {
+    const leaderId = insertMember(conn, {
+      id: 'ac_told_leader', slug: 'ac-told-leader', display_name: 'Tola Leader',
+      login_email: 'ac-told-leader@example.com',
+    });
+    const reported: Record<string, string> = {};
+    for (const key of ['led', 'unled']) {
+      const clubId = `club-test-ac-${key}`;
+      insertClub(conn, { id: clubId, name: `Club ${key}`, city: 'Napir', region: null, country: 'New Zealand' });
+      if (key === 'led') insertClubLeader(conn, { id: `cl-test-ac-${key}`, club_id: clubId, member_id: leaderId });
+      const res = await request(createApp())
+        .post(`/admin/clubs/${clubId}/content/confirm`)
+        .set('Cookie', adminCookie())
+        .type('form')
+        .send(submission({ name: `Club ${key}`, city: 'Napier' }));
+      expect(res.status).toBe(303);
+      expect(clubRow(clubId).city).toBe('Napier');
+      const flash = (res.headers['set-cookie'] as unknown as string[]).map((c) => c.split(';')[0]).join('; ');
+      const shown = await request(createApp())
+        .get(`/admin/clubs/${clubId}`).set('Cookie', `${adminCookie()}; ${flash}`);
+      reported[key] = shown.text.match(/class="form-success-banner"[^>]*>([\s\S]*?)<\/div>/)?.[1]?.trim() ?? '';
+    }
+    expect(noticesTo(leaderId)).toHaveLength(1);
+    expect(reported.led).toContain('co-leaders have been told');
+    expect(reported.unled).not.toBe('');
+    expect(reported.unled).not.toContain('have been told');
+  });
+});
+
 describe('a confirmed details correction', () => {
   it('writes the club, records who did it and why, and tells every co-leader', async () => {
     const res = await request(createApp())

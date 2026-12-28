@@ -56,7 +56,8 @@
  *       concerns, the evidence, who holds it, then the actions its type
  *       declares. Every question put to the member on it stays shown with its
  *       answer when the member can no longer be asked; only the form for
- *       asking goes. A refused question comes back in that form as typed. A
+ *       asking goes. A refused question comes back in that form as typed, and
+ *       a refused action in its own form, with what was typed and chosen. A
  *       parked item shows why it is parked and the control to take
  *       it back instead of its actions. A subject who is a prospective member
  *       is shown by id, never named or linked
@@ -67,7 +68,8 @@
  *       offered, and the message a member's request was opened with is not
  *       read. Null for an unknown
  *       id, and the open-item read stays null for a closed one, so an action on
- *       a closed item is refused as work no longer open
+ *       a closed item changes nothing and is answered, at not-found, with this
+ *       page and one sentence that is the same whichever action it was
  *     - the parked page (GET /admin/work-queue/parked), not narrowed
  *     - the Area Owners page (GET /admin/work-queue-areas). Any administrator
  *       may set any area's owner; each changed area appends an audit row with
@@ -305,19 +307,24 @@ type ProblemReportFields = Record<ProblemReportField, string>;
  * The report as the plain text the work-queue row holds: each field the member
  * filled in under its label, blank fields left out. Plain text rather than a
  * structured payload, because the row is also what the member's own data
- * export and an administrator reading the raw record see.
+ * export and an administrator reading the raw record see. A line the member
+ * typed that reads exactly like a label is stored one space in, so it can never
+ * be read back as the start of a field.
  */
 function formatProblemReportDetail(fields: ProblemReportFields): string {
+  const labelLines = new Set(PROBLEM_REPORT_SECTIONS.map((s) => `${s.label}:`));
+  const typed = (text: string): string =>
+    text.split('\n').map((line) => (labelLines.has(line) ? ` ${line}` : line)).join('\n');
   return PROBLEM_REPORT_SECTIONS
     .filter((s) => fields[s.field].length > 0)
-    .map((s) => `${s.label}:\n${fields[s.field]}`)
+    .map((s) => `${s.label}:\n${typed(fields[s.field])}`)
     .join('\n\n');
 }
 
 /**
- * The fields back out of the stored text. A label line only opens a section
- * after a blank line and only in the written order, so text a member typed that
- * happens to repeat an earlier label stays part of the field it was typed in.
+ * The fields back out of the stored text. A label line opens a section after a
+ * blank line and in the written order; a label the member typed is stored one
+ * space in, so it stays part of the field it was typed in.
  */
 function parseProblemReportDetail(detail: string | null): ProblemReportFields {
   const out: ProblemReportFields = { summary: '', pageUrl: '', errorMessage: '', steps: '', browser: '' };
@@ -490,7 +497,9 @@ function validateDecisionAgainst(
     ? action.decisions.find((d) => d.value === raw)
     : undefined;
   if (!match) {
-    throw new ValidationError(`Invalid decision label: ${String(raw)}`);
+    throw new ValidationError(
+      'The item was not closed because no decision was chosen. Choose one under Decision, then submit again.',
+    );
   }
   return match;
 }
@@ -529,6 +538,17 @@ export interface WorkQueueActionFieldView {
   isCheckbox: boolean;
   maxLength: number;
   required: boolean;
+  /** What a refused submission of this action held, empty otherwise. */
+  value: string;
+  isChecked: boolean;
+}
+
+/** What an administrator sent with an action that was refused, as typed, so its
+ *  form comes back filled in. The key is the action's own, so the text returns
+ *  to the form it was typed in and to no other. */
+export interface SubmittedAction {
+  actionKey: string;
+  fields: Partial<Record<string, string>>;
 }
 
 /** The note an action records, which is a field like any other except that the
@@ -551,8 +571,10 @@ export interface WorkQueueActionView {
   href: string | null;
   /** Where the form posts. Null on a link action. */
   actionPath: string | null;
-  decisions: Array<{ value: string; label: string }>;
+  decisions: Array<{ value: string; label: string; isSelected: boolean }>;
   hasDecisions: boolean;
+  /** Whether one is already chosen, from a refused submission. */
+  hasChosenDecision: boolean;
   /** The decision an action with exactly one carries, posted without asking
    *  the administrator to pick it from a list of one. Null otherwise. */
   fixedDecision: string | null;
@@ -570,7 +592,7 @@ export interface WorkQueueActionView {
   targetPickers: { accountPicker: MemberPickerView; recordPicker: MemberPickerView } | null;
   /** A dispute revert's choice among the records the dispute named. Null on
    *  every other action. */
-  disputeChoices: Array<{ value: string; label: string; inputId: string }> | null;
+  disputeChoices: Array<{ value: string; label: string; inputId: string; isChosen: boolean }> | null;
   /** Values the form carries unseen: an announcement approval's record of the
    *  version the administrator read. Empty on every other action. */
   hiddenFields: Array<{ name: string; value: string }>;
@@ -641,8 +663,10 @@ export interface WorkQueueEvidenceView {
 /**
  * What the platform can see behind a member asking to be linked: every old
  * account and competition record the claim-step matching reaches for them,
- * each with the id the approve form takes and what the claim step does with
- * it, a held one naming its holder as a conflict rather than a candidate.
+ * each with the id the approve form takes, how strong the match is, what
+ * reached it and what the claim step does with it, a held one naming its holder
+ * as a conflict rather than a candidate. An old account also names the
+ * competition record tied to it, because linking one links both.
  */
 export interface LinkCandidatesView {
   legacyAccounts: Array<{
@@ -655,7 +679,7 @@ export interface LinkCandidatesView {
   historicalPersons: Array<{
     personId: string;
     personName: string;
-    matchNote: string | null;
+    facts: string[];
   }>;
   hasHistoricalPersons: boolean;
   /** Said plainly, because an anchor matching several accounts is why a link
@@ -1072,6 +1096,7 @@ function shapeActionField(
   itemId: string,
   actionKey: string,
   field: { name: string; label: string; input: WorkQueueActionField['input']; maxLength: number; required: boolean },
+  typed: SubmittedAction['fields'],
 ): WorkQueueActionFieldView {
   return {
     name:       field.name,
@@ -1081,6 +1106,8 @@ function shapeActionField(
     isCheckbox: field.input === 'checkbox',
     maxLength:  field.maxLength,
     required:   field.required,
+    value:      typed[field.name] ?? '',
+    isChecked:  field.input === 'checkbox' && typed[field.name] === '1',
   };
 }
 
@@ -1152,6 +1179,7 @@ function shapeActions(
   /** The held announcement's version as this page read it, or null where the
    *  item is not one. */
   announcementVersion: number | null = null,
+  submittedAction?: SubmittedAction,
 ): WorkQueueActionView[] {
   const descriptor = workQueueDescriptorFor(taskType);
   if (!descriptor) return [];
@@ -1161,7 +1189,7 @@ function shapeActions(
       out.push({
         key: 'elsewhere', label: action.label, buttonClass: 'btn btn-outline',
         isLink: true, href: action.href, actionPath: null,
-        decisions: [], hasDecisions: false, fixedDecision: null, decisionInputId: '',
+        decisions: [], hasDecisions: false, hasChosenDecision: false, fixedDecision: null, decisionInputId: '',
         fields: [], hasFields: false, note: null, hint: null,
         formId: '', targetPickers: null, disputeChoices: null, hiddenFields: [],
       });
@@ -1171,13 +1199,16 @@ function shapeActions(
     // conflicting record, so it is not offered there at all.
     if (action.kind === 'act' && action.disputeOnly && !linkHelp?.isDispute) continue;
 
-    const decisions = action.kind === 'decide' ? [...action.decisions] : [];
+    const typed = submittedAction?.actionKey === action.key ? submittedAction.fields : {};
+    const decisions = action.kind === 'decide'
+      ? action.decisions.map((d) => ({ ...d, isSelected: d.value === typed.decision_label }))
+      : [];
     const fields = action.kind === 'act'
-      ? action.fields.map((f) => shapeActionField(itemId, action.key, f))
+      ? action.fields.map((f) => shapeActionField(itemId, action.key, f, typed))
       : [];
     const note = action.kind === 'decide' || action.kind === 'close' || action.kind === 'park'
       ? {
-        ...shapeActionField(itemId, action.key, { ...action.note, input: 'textarea' as const }),
+        ...shapeActionField(itemId, action.key, { ...action.note, input: 'textarea' as const }, typed),
         placeholder: action.note.placeholder,
       }
       : null;
@@ -1194,6 +1225,7 @@ function shapeActions(
           value:   `${r.kind}:${r.recordId}`,
           label:   r.label,
           inputId: inputIdFor(itemId, action.key, `${r.kind}_${r.recordId}`),
+          isChosen: typed.disputed_record === `${r.kind}:${r.recordId}`,
         }))
         : null,
       // Each action stands alone in its own form on the item's page, so it takes
@@ -1205,6 +1237,7 @@ function shapeActions(
       decisions,
       // A list of one is no choice: the decision rides with the form instead.
       hasDecisions:    decisions.length > 1,
+      hasChosenDecision: decisions.some((d) => d.isSelected),
       fixedDecision:   decisions.length === 1 ? decisions[0].value : null,
       decisionInputId: inputIdFor(itemId, action.key, 'decision'),
       fields,
@@ -1233,15 +1266,23 @@ function shapeLinkCandidates(memberId: string): LinkCandidatesView {
   const legacyAccounts = found.legacyAccounts.map((a) => ({
     legacyMemberId: a.legacyMemberId,
     displayName:    a.displayName ?? a.legacyMemberId,
-    facts: [a.legacyMemberId, a.country, a.anchorLabel ? `Found through ${a.anchorLabel}` : null, a.statusLabel]
-      .filter((f): f is string => Boolean(f)),
+    facts: [
+      a.legacyMemberId,
+      a.country,
+      a.confidenceLabel,
+      a.anchorLabel ? `Found through ${a.anchorLabel}` : null,
+      a.statusLabel,
+      a.tiedRecord
+        ? `Linked competition record: ${a.tiedRecord.personName} (${a.tiedRecord.personId})`
+        : null,
+    ].filter((f): f is string => Boolean(f)),
     birthDate: a.birthDate,
   }));
   const historicalPersons = found.historicalPersons.map((p) => ({
     personId:   p.personId,
     personName: p.personName,
-    matchNote:  [p.isVariantMatch ? 'Matched through a recorded name variant.' : null, p.statusLabel]
-      .filter((f): f is string => Boolean(f)).join(' '),
+    facts: [p.confidenceLabel, p.anchorLabel ? `Found through ${p.anchorLabel}` : null, p.statusLabel]
+      .filter((f): f is string => Boolean(f)),
   }));
   const ambiguousNotes = found.ambiguousAnchors.map(
     (label) => `More than one old account carries ${label}, so none of them can be taken as theirs.`,
@@ -1770,6 +1811,7 @@ function shapeWorkQueueItem(
   owners: AreaOwners,
   linkPick?: LinkTargetPickForm,
   submittedQuestion?: SubmittedMemberQuestion,
+  submittedAction?: SubmittedAction,
 ): WorkQueueViewItem {
   // A claim expires, so an item whose holder never came back is offered to
   // everyone again rather than sitting silently under a name.
@@ -1809,7 +1851,7 @@ function shapeWorkQueueItem(
     entityReference: entityReferenceFor(raw),
     evidence,
     actions: shapeActions(raw.id, raw.taskType, evidence.linkHelp, linkPick,
-      evidence.announcement?.version ?? null),
+      evidence.announcement?.version ?? null, submittedAction),
     isClaimed,
     claimedByMe: isClaimed && raw.claimedByMemberId === viewingAdminId,
     claimedByName: raw.claimedByName,
@@ -1927,10 +1969,12 @@ function openRequestsRaisedByMember(memberId: string): number {
   return MEMBER_RAISED_TASK_TYPES.reduce((sum, t) => sum + openRaisedByMember(memberId, t), 0);
 }
 
-/** One optional field of a report, cleaned and held to its cap. */
+/** One optional field of a report, cleaned and held to its cap. The error
+ *  message and the steps are cleaned as `markdown`, which keeps text in angle
+ *  brackets: the form asks for the exact text, and every page escapes it. */
 function cleanReportField(
   raw: string | undefined,
-  shape: 'single_line' | 'multi_line',
+  shape: 'single_line' | 'multi_line' | 'markdown',
   fieldName: string,
   label: string,
   max: number,
@@ -2129,10 +2173,10 @@ export const adminWorkQueueService = {
       input.pageUrl, 'single_line', 'page_url', 'Affected page URL', PROBLEM_REPORT_LIMITS.pageUrl,
     );
     const errorMessage = cleanReportField(
-      input.errorMessage, 'multi_line', 'error_message', 'Error message', PROBLEM_REPORT_LIMITS.errorMessage,
+      input.errorMessage, 'markdown', 'error_message', 'Error message', PROBLEM_REPORT_LIMITS.errorMessage,
     );
     const steps = cleanReportField(
-      input.steps, 'multi_line', 'steps', 'Steps to reproduce', PROBLEM_REPORT_LIMITS.steps,
+      input.steps, 'markdown', 'steps', 'Steps to reproduce', PROBLEM_REPORT_LIMITS.steps,
     );
     // The browser's header is not the member's typing, so damaged text in it
     // is dropped rather than refusing the member's report.
@@ -2685,12 +2729,13 @@ export const adminWorkQueueService = {
    * the actions. Null for an unknown or closed id: a closed one has its own
    * read-only page and nothing here to act on. `ask` opens the question composer already drafted;
    * `submittedQuestion` opens it holding a refused question as typed;
+   * `submittedAction` puts what a refused action held back in its own form;
    * `linkPick` is the link-help approve form posted back by one of its pickers.
    */
   getWorkQueueItemPage(
     queueItemId: string,
     adminMemberId: string,
-    opts: { state?: WorkQueueListQuery; ask?: boolean; nowMs?: number; linkPick?: LinkTargetPickForm; submittedQuestion?: SubmittedMemberQuestion } & WorkQueueOutcomeOptions = {},
+    opts: { state?: WorkQueueListQuery; ask?: boolean; nowMs?: number; linkPick?: LinkTargetPickForm; submittedQuestion?: SubmittedMemberQuestion; submittedAction?: SubmittedAction } & WorkQueueOutcomeOptions = {},
   ): PageViewModel<WorkQueueItemContent> | null {
     return runSqliteRead('admin work queue item page', () => this.readWorkQueueItemPage(queueItemId, adminMemberId, opts));
   },
@@ -2698,7 +2743,7 @@ export const adminWorkQueueService = {
   readWorkQueueItemPage(
     queueItemId: string,
     adminMemberId: string,
-    opts: { state?: WorkQueueListQuery; ask?: boolean; nowMs?: number; linkPick?: LinkTargetPickForm; submittedQuestion?: SubmittedMemberQuestion } & WorkQueueOutcomeOptions = {},
+    opts: { state?: WorkQueueListQuery; ask?: boolean; nowMs?: number; linkPick?: LinkTargetPickForm; submittedQuestion?: SubmittedMemberQuestion; submittedAction?: SubmittedAction } & WorkQueueOutcomeOptions = {},
   ): PageViewModel<WorkQueueItemContent> | null {
     const found = workQueue.findOpenForAdminById.get(queueItemId) as
       | (OpenItemRow & { parked_at: string | null; park_reason: string | null; parked_by_name: string | null })
@@ -2708,7 +2753,8 @@ export const adminWorkQueueService = {
     const state = parseListState(opts.state ?? {});
     const owners = readAreaOwners();
     const raw = toAdminRow(found);
-    const item = shapeWorkQueueItem(raw, adminMemberId, opts.ask ?? false, owners, opts.linkPick, opts.submittedQuestion);
+    const item = shapeWorkQueueItem(raw, adminMemberId, opts.ask ?? false, owners, opts.linkPick,
+      opts.submittedQuestion, opts.submittedAction);
     const descriptor = workQueueDescriptorFor(raw.taskType);
     const isParked = found.parked_at !== null;
     const heldBy = isParked

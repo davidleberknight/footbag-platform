@@ -178,6 +178,21 @@ function entriesOf(registrationId: string): Array<{ discipline_id: string; partn
   ).all(registrationId) as Array<{ discipline_id: string; partner_member_id: string | null }>);
 }
 
+// A competition that offers prize money, where an entrant may play as an Amateur.
+function prizeDivision(ev: SeededEvent, name = 'Open Singles Routines', sort_order = 3): string {
+  return withDb((db) => insertDiscipline(db, ev.id, {
+    name, discipline_category: 'freestyle', team_type: 'singles',
+    gender_eligibility: 'open', division_class: 'open', offers_prize_money: 1, sort_order,
+  }));
+}
+
+/** The divisions a registration enters as an Amateur. */
+function amateursOf(registrationId: string): string[] {
+  return withDb((db) => db.prepare(
+    'SELECT discipline_id FROM registration_discipline_selections WHERE registration_id = ? AND enters_as_amateur = 1 ORDER BY discipline_id',
+  ).all(registrationId) as Array<{ discipline_id: string }>).map((r) => r.discipline_id);
+}
+
 // The rows a correction may write, counted together so a repeat that writes
 // any of them shows.
 function writes(eventId: string): string {
@@ -324,6 +339,89 @@ describe('Add Entrant', () => {
     expect(res.status).toBe(422);
     expect(res.text).toContain(`href="${ev.base}/participants/${reg}/edit"`);
     expect(writes(ev.id)).toBe(before);
+  });
+
+  it('records a walk-up as an Amateur, in prize-money competitions only, and says so in their email', async () => {
+    // Defect caught: a walk-up cannot be entered as an Amateur, so the results
+    // show them as eligible for prize money; or the choice lands on a
+    // competition that offers none.
+    const ev = seedEvent();
+    const prize = prizeDivision(ev);
+    const path = `${ev.base}/participants/add`;
+    const boxes = [...(await get(olive, path)).text.matchAll(/name="amateur" value="([^"]*)"( checked)?/g)];
+    expect(boxes.map((m) => [m[1], m[2]])).toEqual([[prize, undefined]]);
+    const res = await post(olive, path, { member_id: ada, division: [prize, ev.singles], amateur: [prize, ev.singles] });
+    expect(res.status).toBe(303);
+    expect(amateursOf(registrationOf(ev.id, ada)!.id)).toEqual([prize]);
+    expect(mailBody('event_registration_added', ada, ev.id)).toContain('Open Singles Routines, as an Amateur');
+  });
+
+  it('records in the log which competitions a walk-up entered as an Amateur', async () => {
+    // Defect caught: a walk-up disputes a prize, and the log cannot say whether
+    // the organizer entered them as an Amateur.
+    const ev = seedEvent();
+    const [as, not] = [prizeDivision(ev, 'Open Singles Routines', 3), prizeDivision(ev, 'Open Singles Circle Contest', 4)];
+    expect((await post(olive, `${ev.base}/participants/add`, { member_id: ada, division: [as, not], amateur: as })).status).toBe(303);
+    const { after } = JSON.parse(one<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.registration_added'", ev.id,
+    ).metadata_json) as { after: { division_ids: string[]; amateur_division_ids: string[] } };
+    expect([...after.division_ids].sort()).toEqual([as, not].sort());
+    expect(after.amateur_division_ids).toEqual([as]);
+  });
+
+  // The sentence and the link of the refusal above the form.
+  function refusalOf(html: string): { text: string; href: string | null } {
+    const banner = html.slice(html.indexOf('form-error-banner')).split('</div>')[0];
+    return { text: banner, href: banner.match(/<a href="([^"]*)"/)?.[1] ?? null };
+  }
+
+  it.each([
+    ['a Spectator', { status: 'confirmed', registration_type: 'attendee_supporter' }, 'Spectator'],
+    ['awaiting payment', { status: 'pending' }, 'awaiting payment'],
+  ] as const)('sends whoever adds a member already registered as %s to where that registration is canceled, then adds them', async (_what, held, says) => {
+    // Defect caught: the refusal tells the organizer to edit an entry that
+    // does not exist and links to a page that is not found, so a spectator who
+    // decides to compete cannot be entered.
+    for (const asAdmin of [false, true]) {
+      const ev = seedEvent();
+      const reg = withDb((db) => insertRegistration(db, ev.id, ada, held));
+      const before = writes(ev.id);
+      const [who, add, cancel, place] = asAdmin
+        ? [adam, `${ev.record}/registrations/add`, `${ev.record}/registrations/${reg}/cancel`, ev.record]
+        : [olive, `${ev.base}/participants/add`, `${ev.base}/registrations/${reg}/cancel`, `${ev.base}/participants`];
+      const res = await post(who, add, { member_id: ada, division: ev.singles }, asAdmin);
+      expect(res.status, who).toBe(422);
+      const refusal = refusalOf(res.text);
+      expect(refusal.text, who).toContain('Ada Walkup');
+      expect(refusal.text, who).toContain(says);
+      expect(refusal.href, who).toBe(place);
+      expect(writes(ev.id), who).toBe(before);
+      // The page it names holds the cancellation, and the member can then be added.
+      expect((await get(who, place, asAdmin)).text, who).toContain(`action="${cancel}"`);
+      expect((await post(who, cancel, { reason: 'Now competing', confirmed: '1' }, asAdmin)).status, who).toBe(303);
+      const added = await post(who, asAdmin ? `${add}/confirm` : add, { member_id: ada, division: ev.singles }, asAdmin);
+      expect(added.status, who).toBe(303);
+      expect(registrationOf(ev.id, ada)?.status, who).toBe('confirmed');
+    }
+  });
+
+  it('gives no link once the event has results, when that registration can no longer be canceled', async () => {
+    // Defect caught: the organizer is sent to cancel a registration on an
+    // event that refuses every cancellation.
+    for (const held of [{ status: 'confirmed', registration_type: 'attendee_supporter' }, { status: 'pending' }] as const) {
+      const ev = seedEvent({ startInDays: -1 });
+      withDb((db) => insertRegistration(db, ev.id, ada, held));
+      publish(ev, ev.doubles);
+      for (const [who, add, asAdmin] of [
+        [olive, `${ev.base}/participants/add`, false], [adam, `${ev.record}/registrations/add`, true],
+      ] as const) {
+        const res = await post(who, add, { member_id: ada, division: ev.singles }, asAdmin);
+        expect(res.status, who).toBe(422);
+        const refusal = refusalOf(res.text);
+        expect(refusal.text, who).toContain('Ada Walkup');
+        expect(refusal.href, who).toBeNull();
+      }
+    }
   });
 
   it('is refused once every division has results, and the list stops offering it', async () => {
@@ -594,17 +692,80 @@ describe('Edit Entry', () => {
     // Defect caught: an organizer's correction quietly turns an Amateur entry
     // into a prize-money entry.
     const ev = seedEvent();
-    const prize = withDb((db) => insertDiscipline(db, ev.id, {
-      name: 'Open Singles Routines', discipline_category: 'freestyle', team_type: 'singles',
-      gender_eligibility: 'open', division_class: 'open', offers_prize_money: 1, sort_order: 3,
-    }));
+    const prize = prizeDivision(ev);
     const reg = withDb((db) => {
       const id = insertRegistration(db, ev.id, ada, { status: 'confirmed' });
       insertRegistrationDisciplineSelection(db, id, prize, { enters_as_amateur: 1 });
       return id;
     });
-    expect((await post(olive, `${ev.base}/participants/${reg}/edit`, { division: [prize, ev.singles] })).status).toBe(303);
-    expect(count('SELECT COUNT(*) c FROM registration_discipline_selections WHERE registration_id = ? AND discipline_id = ? AND enters_as_amateur = 1', reg, prize)).toBe(1);
+    const path = `${ev.base}/participants/${reg}/edit`;
+    const fields = renderedFields((await get(olive, path)).text);
+    expect(fields.amateur).toEqual([prize]);
+    expect((await post(olive, path, { ...fields, division: [prize, ev.singles] })).status).toBe(303);
+    expect(amateursOf(reg)).toEqual([prize]);
+  });
+
+  it('starts the box ticked in a prize competition an Amateur is moved to, and tells them it was kept', async () => {
+    // Defect caught: moving an entry drops the choice the member made, so the
+    // results show an Amateur as eligible for prize money and nobody was told.
+    const ev = seedEvent();
+    const [from, to] = [prizeDivision(ev, 'Open Singles Routines', 3), prizeDivision(ev, 'Open Singles Circle Contest', 4)];
+    const reg = withDb((db) => {
+      const id = insertRegistration(db, ev.id, ada, { status: 'confirmed' });
+      insertRegistrationDisciplineSelection(db, id, from, { enters_as_amateur: 1 });
+      return id;
+    });
+    const path = `${ev.base}/participants/${reg}/edit`;
+    const fields = renderedFields((await get(olive, path)).text);
+    expect((await post(olive, path, { ...fields, division: [to] })).status).toBe(303);
+    expect(amateursOf(reg)).toEqual([to]);
+    expect(mailBody('event_registration_corrected', ada, ev.id)).toContain('Open Singles Circle Contest added as an Amateur');
+
+    // An entrant who is no Amateur anywhere is not made one.
+    const plain = enter(ev, bo, from);
+    expect(renderedFields((await get(olive, `${ev.base}/participants/${plain}/edit`)).text).amateur).toBeUndefined();
+  });
+
+  it('leaves a prize competition entered for the prize as it is when the entrant is an Amateur in another', async () => {
+    // Defect caught: an entrant who plays one competition as an Amateur and
+    // another for the prize loses the prize when an organizer saves their entry.
+    const ev = seedEvent();
+    const [asAmateur, forPrize] = [prizeDivision(ev, 'Open Singles Routines', 3), prizeDivision(ev, 'Open Singles Circle Contest', 4)];
+    const reg = withDb((db) => {
+      const id = insertRegistration(db, ev.id, ada, { status: 'confirmed' });
+      insertRegistrationDisciplineSelection(db, id, asAmateur, { enters_as_amateur: 1 });
+      insertRegistrationDisciplineSelection(db, id, forPrize);
+      return id;
+    });
+    const path = `${ev.base}/participants/${reg}/edit`;
+    const fields = renderedFields((await get(olive, path)).text);
+    expect((await post(olive, path, { ...fields, division: [asAmateur, forPrize, ev.singles] })).status).toBe(303);
+    expect(entriesOf(reg)).toHaveLength(3);
+    expect(amateursOf(reg)).toEqual([asAmateur]);
+  });
+
+  it('saves the Amateur choice when it is the only change, both ways, and records it', async () => {
+    // Defect caught: an organizer corrects only the Amateur choice and is told
+    // nothing changed, or the change is saved with no trail and no notice.
+    const ev = seedEvent();
+    const prize = prizeDivision(ev);
+    const reg = enter(ev, ada, prize);
+    const path = `${ev.base}/participants/${reg}/edit`;
+    const on = await post(olive, path, { division: prize, amateur: prize });
+    expect(flashValueOf(on)).toContain('Open Singles Routines now as an Amateur');
+    expect(amateursOf(reg)).toEqual([prize]);
+    expect(flashValueOf(await post(olive, path, { division: prize, amateur: prize }))).toBe(flashValueOf(on));
+    const off = await post(olive, path, { division: prize });
+    expect(flashValueOf(off)).toContain('Open Singles Routines no longer as an Amateur');
+    expect(amateursOf(reg)).toEqual([]);
+    const recorded = withDb((db) => db.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.registration_corrected'",
+    ).all(ev.id) as Array<{ metadata_json: string }>).map((r) => {
+      const { before, after } = JSON.parse(r.metadata_json) as Record<'before' | 'after', { amateur_division_ids: string[] }>;
+      return JSON.stringify([before.amateur_division_ids, after.amateur_division_ids]);
+    });
+    expect(recorded.sort()).toEqual([JSON.stringify([[], [prize]]), JSON.stringify([[prize], []])].sort());
+    expect(mailTo('event_registration_corrected', ada, ev.id)).toBe(2);
   });
 
   it('refuses the entrant as their own partner', async () => {
@@ -630,6 +791,44 @@ describe('Edit Entry', () => {
     expect(again.status).toBe(303);
     expect(flashValueOf(again)).toBe(flashValueOf(first));
     expect(writes(ev.id)).toBe(after);
+  });
+
+  it('takes a repeat of a correction recorded before the Amateur choice was kept in the log', async () => {
+    // Defect caught: an older record says nothing of the Amateur choice, and
+    // reading it fails the page or tells the organizer someone else changed it.
+    const ev = seedEvent();
+    const reg = enter(ev, ada, ev.singles);
+    const path = `${ev.base}/participants/${reg}/edit`;
+    const body = { division: ev.doubles };
+    await post(olive, path, body);
+    const metadata = JSON.parse(one<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.registration_corrected'", ev.id,
+    ).metadata_json) as Record<'before' | 'after', Record<string, unknown>>;
+    delete metadata.before.amateur_division_ids;
+    delete metadata.after.amateur_division_ids;
+    const { appendAuditEntry } = await import('../../src/services/auditService');
+    appendAuditEntry({
+      actionType: 'event.registration_corrected', actorType: 'member', actorMemberId: olive,
+      entityType: 'event', entityId: ev.id, metadata,
+    });
+    expect(flashValueOf(await post(olive, path, body))).toContain(':o:');
+  });
+
+  it('says nothing changed, not that a change was made, once the entry has moved on from the correction', async () => {
+    // Defect caught: a partner the organizer entered withdraws, and an
+    // unchanged save tells the organizer their old correction was just made.
+    const ev = seedEvent();
+    const reg = enter(ev, ada, ev.singles);
+    enter(ev, bo, ev.doubles, ada);
+    const path = `${ev.base}/participants/${reg}/edit`;
+    const first = await post(olive, path, { division: ev.doubles, partner_division: ev.doubles, partner: bo });
+    expect(flashValueOf(first)).toContain(':o:');
+    expect((await post(bo, `${ev.base}/withdraw`, { confirmed: '1' })).status).toBe(303);
+    expect(entriesOf(reg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: null }]);
+    const before = writes(ev.id);
+    const unchanged = await post(olive, path, { division: ev.doubles, partner_division: ev.doubles, partner: '' });
+    expect(flashValueOf(unchanged)).toContain(':i:');
+    expect(writes(ev.id)).toBe(before);
   });
 
   it('offers removing the entry through the registration\'s cancellation, with its reason and email', async () => {
@@ -953,6 +1152,28 @@ describe('an administrator\'s Add Entrant and Edit Entry', () => {
     });
     expect(mailTo('event_registration_corrected', bo, ev.id)).toBe(1);
     expect(mailBody('event_registration_corrected', bo, ev.id)).toContain('Wrong division');
+  });
+
+  it('previews the Amateur choice and saves what the confirm page carries', async () => {
+    // Defect caught: the administrator's confirm page drops the Amateur choice,
+    // so what is saved is not what was reviewed.
+    const ev = seedEvent();
+    const prize = prizeDivision(ev);
+    const hiddenOf = (html: string) => {
+      const fields: Record<string, string[]> = {};
+      for (const [, name, value] of html.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)"/g)) (fields[name] ??= []).push(value);
+      return fields;
+    };
+    const preview = await post(adam, `${ev.record}/registrations/add`, { member_id: ada, division: prize, amateur: prize }, true);
+    expect(preview.text).toContain('Open Singles Routines, as an Amateur');
+    expect((await post(adam, `${ev.record}/registrations/add/confirm`, hiddenOf(preview.text), true)).status).toBe(303);
+    const reg = registrationOf(ev.id, ada)!.id;
+    expect(amateursOf(reg)).toEqual([prize]);
+
+    const path = `${ev.record}/registrations/${reg}/edit`;
+    const change = await post(adam, path, { division: [prize, ev.singles], amateur: prize }, true);
+    expect((await post(adam, `${path}/confirm`, hiddenOf(change.text), true)).status).toBe(303);
+    expect(amateursOf(reg)).toEqual([prize]);
   });
 
   it('gives a member who is not an administrator the admin area\'s refusal', async () => {

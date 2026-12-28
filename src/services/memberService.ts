@@ -89,7 +89,9 @@
  *     page; the login email renders to member viewers only when the owner
  *     opted in (email_visibility 'members'); phone and WhatsApp render the
  *     same way, each gated by its own opt-in. Tier and Active Player badges
- *     are member-visible only.
+ *     are member-visible only. An honoree who deletes their account keeps the
+ *     honor record alone: from that moment members see none of the
+ *     member-visible details either, except the bio, which they still see whole.
  *   - People must be able to reach a club co-leader and an event organizer, so
  *     the contact email shows to members before either role is taken. This
  *     service owns that rule for every path into a role: whether the email
@@ -1678,7 +1680,9 @@ export const memberService = {
    * record, not the profile: an anonymous viewer sees display name, country,
    * avatar, honor badges, bio, the historical competition name, and the
    * member-controlled competing-since year and results, and nothing else. A bio
-   * holding a contact detail is withheld from that viewer.
+   * holding a contact detail is withheld from that viewer. Once an honoree
+   * deletes their account, a signed-in member sees that same honor record,
+   * with the bio whole.
    * Per-field gates: city, the hero's city and region, and the member's
    * external links are member-visible only; the login email appears only to
    * authenticated viewers of members who opted in (email_visibility
@@ -1710,6 +1714,10 @@ export const memberService = {
     const isHof = Boolean(row.is_hof);
     const isBap = Boolean(row.is_bap);
     if (!viewer.authenticated && !isHof && !isBap) return null;
+    // An honoree's page outlives their account, and they can no longer sign in
+    // to hide anything on it, so what only members could see goes with the
+    // account.
+    const showsMemberDetails = viewer.authenticated && row.deleted_at === null;
 
     const eventGroups = row.show_competitive_results !== 0
       ? fetchEventGroups({ isMember: viewer.authenticated }, row)
@@ -1719,21 +1727,21 @@ export const memberService = {
     // change nothing on screen. City and region are member-only: the honor
     // exception publishes the honor record, whose location is the country and
     // nothing finer.
-    const heroData = buildMemberHeroData(row, { withholdLocality: !viewer.authenticated });
+    const heroData = buildMemberHeroData(row, { withholdLocality: !showsMemberDetails });
     // Media crediting the member is member-visible like their uploads: the
     // honor exception publishes the honor record and bio and nothing more.
-    const playerMedia = viewer.authenticated ? buildPlayerMediaView(slug, row.display_name) : null;
+    const playerMedia = showsMemberDetails ? buildPlayerMediaView(slug, row.display_name) : null;
 
     const contactEmail =
-      viewer.authenticated && row.email_visibility !== 'private'
+      showsMemberDetails && row.email_visibility !== 'private'
         ? row.login_email
         : null;
     // Phone and WhatsApp are opt-in per field and never reach an
     // unauthenticated viewer.
     const contactPhone =
-      viewer.authenticated && row.phone_visible === 1 ? row.phone : null;
+      showsMemberDetails && row.phone_visible === 1 ? row.phone : null;
     const contactWhatsapp =
-      viewer.authenticated && row.whatsapp_visible === 1 ? row.whatsapp : null;
+      showsMemberDetails && row.whatsapp_visible === 1 ? row.whatsapp : null;
     // The number the member typed is what shows; the link is built from its
     // digits, because wa.me addresses a contact by digits alone. A stored value
     // predating the format rule may not reduce to a number, and then it renders
@@ -1742,8 +1750,8 @@ export const memberService = {
       ? (whatsappDigits(contactWhatsapp) ? `https://wa.me/${whatsappDigits(contactWhatsapp)}` : null)
       : null;
     const tierStatus = getTierStatus(row.id).tier_status;
-    const tierBadgeText = viewer.authenticated ? TIER_BADGE_TEXT[tierStatus] : null;
-    const isActivePlayer = viewer.authenticated
+    const tierBadgeText = showsMemberDetails ? TIER_BADGE_TEXT[tierStatus] : null;
+    const isActivePlayer = showsMemberDetails
       ? getActivePlayerStatus(row.id).is_active_player === 1
       : false;
 
@@ -1752,7 +1760,7 @@ export const memberService = {
     // Tier 0 alone, so offering the control anywhere else would promise a
     // change the vouch would refuse to make. A pending account never reaches
     // here, because the early return above gives it no profile at all.
-    const viewerMemberId = viewer.authenticated ? (viewer.memberId ?? null) : null;
+    const viewerMemberId = showsMemberDetails ? (viewer.memberId ?? null) : null;
     const vouch: VouchActionView | null =
       viewerMemberId && viewerMemberId !== row.id
         && tierStatus === 'tier0'
@@ -1770,7 +1778,7 @@ export const memberService = {
       navigation: { contextLinks: [] },
       content: {
         displayName:    row.display_name,
-        city:           viewer.authenticated ? row.city : null,
+        city:           showsMemberDetails ? row.city : null,
         country:        row.country,
         bio:            viewer.authenticated || !biographyHasContactDetail(row.bio ?? '') ? row.bio : '',
         avatarThumbUrl: buildAvatarUrl(row.avatar_thumb_key, row.avatar_media_id),
@@ -1791,10 +1799,10 @@ export const memberService = {
         contactWhatsappHref,
         tierBadgeText,
         isActivePlayer,
-        genderLabel:    genderPublicLabel(row.gender, row.show_gender, viewer.authenticated),
-        links:          viewer.authenticated ? buildMemberLinksView(row.id) : [],
-        clubs:          viewer.authenticated ? buildPublicProfileClubsView(row.id) : [],
-        media:          viewer.authenticated
+        genderLabel:    genderPublicLabel(row.gender, row.show_gender, showsMemberDetails),
+        links:          showsMemberDetails ? buildMemberLinksView(row.id) : [],
+        clubs:          showsMemberDetails ? buildPublicProfileClubsView(row.id) : [],
+        media:          showsMemberDetails
           ? buildMemberMediaView(row.id, slug)
           : { galleries: [], allMediaHref: null, hasContent: false },
         playerMedia:    playerMedia ? playerMedia.media : null,

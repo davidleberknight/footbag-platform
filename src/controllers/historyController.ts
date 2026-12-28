@@ -17,7 +17,8 @@ export const historyController = {
       );
       switch (result.action) {
         case 'redirect':
-          res.redirect(result.permanent ? 301 : 303, result.href);
+          if (result.permanent) res.redirect(301, result.href);
+          else res.redirect(303, result.href);
           break;
         case 'requireAuth':
           redirectToLogin(req, res);

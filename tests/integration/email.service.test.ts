@@ -8,7 +8,7 @@
  * literal rather than failing the send; and an admin-edited row's wording is
  * used by the very next send with no restart or reseed.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
 import {
@@ -42,6 +42,58 @@ function outboxRows(): Array<{ subject: string; body_text: string | null; templa
   db.close();
   return rows;
 }
+
+describe('what a skipped or incomplete email leaves in the log', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  // Defect caught: an operator is warned of a fault each time the platform
+  // rightly sends a deceased member nothing, so the warning about a member who
+  // cannot be reached is lost among them.
+  it.each(['sendToMember', 'sendActNotice'] as const)('%s warns for a member with no address and not for a deceased one', async (via) => {
+    const { logger } = await import('../../src/config/logger');
+    const { transaction } = await import('../../src/db/db');
+    const deceased = `log-deceased-${via}`;
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, { id: deceased, login_email: `${deceased}@example.com`, is_deceased: 1 });
+    db.close();
+    const gone = `log-no-such-member-${via}`;
+    const warn = vi.spyOn(logger, 'warn');
+    const info = vi.spyOn(logger, 'info');
+    const template = 'vouch_confirmation' as const;
+    const params = { voucherName: 'V', expiryDate: '2030-01-01' };
+    for (const memberId of [deceased, gone]) {
+      if (via === 'sendToMember') {
+        email.emailService.sendToMember({ template, params, memberId, idempotencyKey: `log-${memberId}` });
+      } else {
+        expect(transaction(() => email.emailService.sendActNotice({ template, params, memberId, actId: 'log-act' }))).toBe(false);
+      }
+    }
+    const about = (calls: unknown[][]) =>
+      calls.map((c) => (c[1] as { memberId?: string } | undefined)?.memberId).filter(Boolean);
+    expect(about(warn.mock.calls)).toEqual([gone]);
+    expect(about(info.mock.calls)).toEqual([deceased]);
+  });
+
+  // Defect caught: a message went out with a raw {placeholder} in it and the
+  // log does not say which member received it, so nobody can put it right.
+  it('says whose message went out with a placeholder unfilled', async () => {
+    const { logger } = await import('../../src/config/logger');
+    const db = new BetterSqlite3(dbPath);
+    insertEmailTemplate(db, {
+      template_key: 'admin_loss_recruitment', subject_template: 'Alert', body_template: '{itemUrl} {notARealField}',
+    });
+    db.close();
+    const warn = vi.spyOn(logger, 'warn');
+    email.emailService.send({
+      template: 'admin_loss_recruitment', params: { itemUrl: 'https://x/item' },
+      recipientEmail: 'render-recipient@example.com', recipientMemberId: RECIPIENT_ID,
+      idempotencyKey: 'log-placeholder',
+    });
+    const fields = warn.mock.calls.map((c) => c[1] as Record<string, unknown>).filter((f) => f?.token === 'notARealField');
+    expect(fields).toHaveLength(1);
+    expect(fields[0]).toMatchObject({ variant: 'admin_loss_recruitment', memberId: RECIPIENT_ID });
+  });
+});
 
 describe('emailService render-from-DB contract', () => {
   it('renders subject and body from the variant row with merge tokens substituted, stamping the variant key', () => {

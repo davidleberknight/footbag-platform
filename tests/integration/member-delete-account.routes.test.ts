@@ -34,7 +34,15 @@ import {
   insertWorkQueueItem,
   insertNewsItem,
   insertEmailArchive,
+  insertMemberLink,
+  insertClub,
+  insertMemberClubAffiliation,
+  insertFreeformTag,
+  attachMediaTag,
+  insertActivePlayerGrant,
+  createMemberAtTier,
 } from '../fixtures/factories';
+import { isoDaysFromNow } from '../fixtures/clock';
 
 const { dbPath } = setTestEnv('4184');
 
@@ -435,6 +443,80 @@ describe('the deletion itself', () => {
       expect(db.prepare('SELECT id FROM members_of_record WHERE id = ?').get(id)).toBeTruthy();
       expect(db.prepare('SELECT id FROM members_active WHERE id = ?').get(id)).toBeUndefined();
     });
+  });
+
+  it.each([
+    { honor: 'Hall of Fame', slug: 'del_private_hof', flags: { is_hof: 1 as const } },
+    { honor: 'Big Add Posse', slug: 'del_private_bap', flags: { is_bap: 1 as const } },
+  ])('stops showing members a $honor honoree\'s private details at once, and keeps the honor record', async ({ honor, slug, flags }) => {
+    // Defect caught: an honoree deletes their account and other members can
+    // still read their email, phone and the rest, which the honoree can no
+    // longer sign in to hide.
+    const bio = `${slug} played from the first world championships on.`;
+    const { id, viewer } = withDb((db) => {
+      const honoree = insertMember(db, {
+        slug, display_name: `Honoree ${slug}`, bio, country: 'Canada', region: 'Alberta', city: 'Lethbridge',
+        login_email: `${slug}@example.com`, email_visibility: 'members',
+        phone: '303 555 0199', phone_visible: 1, whatsapp: '+1 303 555 0177', whatsapp_visible: 1,
+        gender: 'male', show_gender: 1, ...flags,
+      });
+      completeOnboarding(db, honoree);
+      insertMemberLink(db, honoree, { label: 'Own Site', url: `https://${slug}.example.org/` });
+      insertMemberClubAffiliation(db, honoree, insertClub(db, { name: `Club of ${slug}` }));
+      insertActivePlayerGrant(db, { member_id: honoree, new_active_player_expires_at: isoDaysFromNow(90) });
+      insertMediaItem(db, { uploader_member_id: honoree });
+      insertMemberGallery(db, { owner_member_id: honoree, name: `Gallery of ${slug}` });
+      // Tier 2, so the page offers this viewer the vouch.
+      const other = createMemberAtTier(db, { id: `${slug}_viewer`, slug: `${slug}_viewer`, tier: 'tier2' });
+      // Media someone else uploaded outlives the honoree's own uploads.
+      attachMediaTag(
+        db,
+        insertMediaItem(db, { uploader_member_id: other, caption: 'A routine' }),
+        insertFreeformTag(db, { tag_normalized: `#player_${slug}` }),
+      );
+      return { id: honoree, viewer: other };
+    });
+    const memberOnly = [
+      `${slug}@example.com`, '303 555 0199', '303 555 0177', `https://${slug}.example.org/`,
+      'Gender: Male', 'Lethbridge', 'Alberta', `Club of ${slug}`, 'badge-tier', 'badge-honor', 'id="player-media"',
+      `Gallery of ${slug}`, `by_${slug}`, `action="/members/${slug}/vouch"`,
+    ];
+    const openAsMember = () => request(createApp()).get(`/members/${slug}`).set('Cookie', cookieFor(viewer));
+
+    const before = await openAsMember();
+    expect(memberOnly.filter((s) => !before.text.includes(s))).toEqual([]);
+
+    await deleteAccount(slug, id);
+    expect(deletedAtOf(id)).not.toBeNull();
+
+    const after = await openAsMember();
+    expect(after.status).toBe(200);
+    expect(memberOnly.filter((s) => after.text.includes(s))).toEqual([]);
+    expect([`Honoree ${slug}`, 'Canada', bio].filter((s) => !after.text.includes(s))).toEqual([]);
+    expect(after.text).toMatch(new RegExp(`class="hero-subtitle">[^<]*${honor}`));
+    // Nor is the page handed a detail it does not print today.
+    const { memberService } = await import('../../src/services/memberService');
+    const handed = JSON.stringify(memberService.getMemberProfilePage(slug, { authenticated: true, memberId: viewer }));
+    expect(memberOnly.filter((s) => handed.includes(s))).toEqual([]);
+  });
+
+  // Defect caught: a deleted honoree's biography disappears for members because
+  // it holds a contact detail, or that detail reaches everyone.
+  it('shows members, and only members, a deleted honoree\'s biography that holds a contact detail', async () => {
+    const slug = 'del_contact_bio';
+    const bio = 'Champion in 1998. Write to old.friend@example.com any time.';
+    const { id, viewer } = withDb((db) => ({
+      id: insertMember(db, { slug, is_hof: 1, bio }),
+      viewer: insertMember(db, { slug: `${slug}_viewer` }),
+    }));
+    await deleteAccount(slug, id);
+    expect(deletedAtOf(id)).not.toBeNull();
+
+    const member = await request(createApp()).get(`/members/${slug}`).set('Cookie', cookieFor(viewer));
+    expect(member.text).toContain(bio);
+    const visitor = await request(createApp()).get(`/members/${slug}`);
+    expect(visitor.status).toBe(200);
+    expect(visitor.text).not.toContain(bio);
   });
 
   it('refuses an administrator at the write, not only on the screen', async () => {

@@ -46,6 +46,14 @@
             <input type="hidden" name="partner_division" value="{{this.id}}" />
             {{> member-picker this.partnerPicker}}
           {{/if}}
+          {{#if this.amateur}}
+            <div class="form-field">
+              <label>
+                <input type="checkbox" name="amateur" value="{{this.id}}"{{#if this.amateur.checked}} checked{{/if}} />
+                Enter as an Amateur (no prize money)
+              </label>
+            </div>
+          {{/if}}
         {{/if}}
       {{/each}}
     </fieldset>

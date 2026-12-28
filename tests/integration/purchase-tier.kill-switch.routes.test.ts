@@ -78,14 +78,21 @@ describe('Membership-purchase kill-switch (payments_paused)', () => {
     expect(res.headers.location).toMatch(/^\/payments\/checkout\/cs_stub_/);
   });
 
-  it('rejects the purchase with 503 and opens no checkout session when paused', async () => {
+  // Defect caught: a paused purchase reads as a fault of the whole site, with
+  // no word that only purchases are off.
+  it('refuses the purchase with the reason and opens no checkout session when paused', async () => {
     setPaymentsPaused(true);
     const app = createApp();
     const res = await request(app)
       .post(`/members/${MEMBER_SLUG}/purchase-tier`)
       .set('Cookie', memberCookie())
       .send({ tier: 'tier1', returnTo: `/members/${MEMBER_SLUG}` });
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(422);
+    const { paymentService } = await import('../../src/services/paymentService');
+    const reason = await paymentService.startMembershipPurchase(MEMBER_ID, 'tier1', '/')
+      .then(() => '', (err: Error) => err.message);
+    expect(reason).not.toBe('');
+    expect(res.text).toContain(reason);
 
     // The switch fires before any DB write, so no payment row exists for the member.
     const db = new BetterSqlite3(dbPath);

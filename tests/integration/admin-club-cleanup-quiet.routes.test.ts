@@ -87,6 +87,20 @@ describe('GET /admin/club-cleanup: the quiet-club item', () => {
     expect(await queueHtmlAt(731)).toContain(askForm(clubId));
   });
 
+  // Defect caught: a member who left and came back is dated by their first join,
+  // so a club that has just regained a member is put forward as quiet.
+  it('counts a member rejoining as a sign of life from the day they came back', async () => {
+    const { clubId, memberId } = seedLedClub('rejoin');
+    const { clubService } = await import('../../src/services/clubService');
+    vi.setSystemTime(at(10));
+    expect(clubService.leaveClub(memberId, clubId, { confirmed: true }).branch).toBe('left');
+    vi.setSystemTime(at(400));
+    expect(clubService.joinClub(memberId, clubId).branch).toBe('joined_primary');
+
+    expect(await queueHtmlAt(731)).not.toContain(askForm(clubId));
+    expect(await queueHtmlAt(400 + 731)).toContain(askForm(clubId));
+  });
+
   // Defect caught: one of the things a living club does is not counted as a
   // sign of life, so an active club is put in front of an admin as quiet.
   it('each kind of sign of life keeps a club off the item for two years from that sign', async () => {

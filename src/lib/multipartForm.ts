@@ -64,9 +64,11 @@ export function readMultipart(
   onDone: (parsed: ParsedMultipart) => void,
   onError: (err: Error) => void,
 ): void {
-  const fields: Record<string, string> = {};
-  const files: Record<string, MultipartFile[]> = {};
-  const partsSeen: Record<string, number> = {};
+  // Keyed by names the sender chose, so these start with no inherited keys: a
+  // part named `constructor` is then a name like any other.
+  const fields = Object.create(null) as Record<string, string>;
+  const files = Object.create(null) as Record<string, MultipartFile[]>;
+  const partsSeen = Object.create(null) as Record<string, number>;
   let limitExceeded = false;
   let droppedNamelessFile = false;
   let stopped = false;

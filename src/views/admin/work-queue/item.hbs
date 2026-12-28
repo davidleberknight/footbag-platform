@@ -196,7 +196,7 @@
         <p class="fs-sm">Competition records with no old account behind them that their evidence reaches:</p>
         <ul>
           {{#each evidence.candidates.historicalPersons}}
-            <li>{{this.personName}} ({{this.personId}}){{#if this.matchNote}} &middot; {{this.matchNote}}{{/if}}</li>
+            <li>{{this.personName}} ({{this.personId}}){{#each this.facts}} &middot; {{this}}{{/each}}</li>
           {{/each}}
         </ul>
       {{/if}}
@@ -292,7 +292,7 @@
               <fieldset class="form-fieldset">
                 <legend>Disputed record</legend>
                 {{#each this.disputeChoices}}
-                  <div class="form-field"><label><input type="radio" id="{{this.inputId}}" name="disputed_record" value="{{this.value}}" required /> {{this.label}}</label></div>
+                  <div class="form-field"><label><input type="radio" id="{{this.inputId}}" name="disputed_record" value="{{this.value}}" required{{#if this.isChosen}} checked{{/if}} /> {{this.label}}</label></div>
                 {{/each}}
               </fieldset>
             {{/if}}
@@ -303,9 +303,9 @@
               <div class="form-field">
                 <label for="{{this.decisionInputId}}">Decision</label>
                 <select id="{{this.decisionInputId}}" name="decision_label" required>
-                  <option value="" disabled selected>Choose a decision&hellip;</option>
+                  <option value="" disabled{{#unless this.hasChosenDecision}} selected{{/unless}}>Choose a decision&hellip;</option>
                   {{#each this.decisions}}
-                    <option value="{{this.value}}">{{this.label}}</option>
+                    <option value="{{this.value}}"{{#if this.isSelected}} selected{{/if}}>{{this.label}}</option>
                   {{/each}}
                 </select>
               </div>
@@ -314,13 +314,13 @@
               <div class="form-field">
                 {{#if this.isCheckbox}}
                   <input type="hidden" name="{{this.name}}" value="0" />
-                  <label><input type="checkbox" id="{{this.inputId}}" name="{{this.name}}" value="1" /> {{this.label}}</label>
+                  <label><input type="checkbox" id="{{this.inputId}}" name="{{this.name}}" value="1"{{#if this.isChecked}} checked{{/if}} /> {{this.label}}</label>
                 {{else}}
                   <label for="{{this.inputId}}">{{this.label}}</label>
                   {{#if this.isTextarea}}
-                    <textarea id="{{this.inputId}}" name="{{this.name}}" rows="2" maxlength="{{this.maxLength}}" {{#if this.required}}required{{/if}}></textarea>
+                    <textarea id="{{this.inputId}}" name="{{this.name}}" rows="2" maxlength="{{this.maxLength}}" {{#if this.required}}required{{/if}}>{{this.value}}</textarea>
                   {{else}}
-                    <input type="text" id="{{this.inputId}}" name="{{this.name}}" maxlength="{{this.maxLength}}" {{#if this.required}}required{{/if}} />
+                    <input type="text" id="{{this.inputId}}" name="{{this.name}}" maxlength="{{this.maxLength}}" value="{{this.value}}" {{#if this.required}}required{{/if}} />
                   {{/if}}
                 {{/if}}
               </div>
@@ -328,7 +328,7 @@
             {{#if this.note}}
               <div class="form-field">
                 <label for="{{this.note.inputId}}">{{this.note.label}}</label>
-                <textarea id="{{this.note.inputId}}" name="{{this.note.name}}" rows="2" maxlength="{{this.note.maxLength}}" {{#if this.note.required}}required{{/if}} placeholder="{{this.note.placeholder}}"></textarea>
+                <textarea id="{{this.note.inputId}}" name="{{this.note.name}}" rows="2" maxlength="{{this.note.maxLength}}" {{#if this.note.required}}required{{/if}} placeholder="{{this.note.placeholder}}">{{this.note.value}}</textarea>
               </div>
             {{/if}}
             {{#if this.hint}}<p class="fs-sm">{{this.hint}}</p>{{/if}}

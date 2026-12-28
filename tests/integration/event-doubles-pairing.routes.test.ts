@@ -244,6 +244,50 @@ describe('entering looking for a partner', () => {
     expect(chosen.text).toMatch(tick);
   });
 
+  // Defect caught: a member unticks nothing, ticks looking for a partner over
+  // the partner the form carries, and is saved as playing with that partner,
+  // who is then emailed; or a redrawn form drops the tick.
+  it('takes the tick over a partner the form still carries, on both forms', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, wren, ada);
+    const form = await get(ada, `/events/${ev.key}/register`);
+    const carried = partnersOn(form.text);
+    expect(carried).toEqual([wren]);
+    const both = {
+      registration_type: 'competitor', division: [ev.women], partner_division: [ev.women], partner: carried, looking: [ev.women],
+    };
+    const ticked = new RegExp(`name="looking" value="${ev.women}"[^>]*checked`);
+    const redrawn = await post(ada, `/events/${ev.key}/register`, { ...both, pick: `open:partner-${ev.women}`, pick_q: '' });
+    expect(partnersOn(redrawn.text)).toEqual(['']);
+    expect(redrawn.text).toMatch(ticked);
+    expect((await post(ada, `/events/${ev.key}/register`, both)).status).toBe(303);
+    expect(partnerOf(ev, ada)).toBeNull();
+    expect(mailCount('event_partner_named', wren, ev)).toBe(0);
+
+    // The partner page: a held partner given up by the tick alone.
+    const page = `/events/${ev.key}/registration/partner`;
+    await post(ada, page, { partner_division: [ev.women], partner: [gwen] });
+    expect(partnerOf(ev, ada)).toBe(gwen);
+    const givenUp = { partner_division: [ev.women], partner: partnersOn((await get(ada, page)).text), looking: [ev.women] };
+    expect(givenUp.partner).toEqual([gwen]);
+    expect((await post(ada, page, givenUp)).status).toBe(303);
+    expect(partnerOf(ev, ada)).toBeNull();
+  });
+
+  // Defect caught: the partner page, drawn again over the tick, puts the
+  // partner given up back beside it, so the page says both at once.
+  it('keeps the tick over a held partner when the partner page is drawn again', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, wren);
+    const redrawn = await post(ada, `/events/${ev.key}/registration/partner`, {
+      partner_division: [ev.women], partner: [wren], looking: [ev.women], pick: `open:partner-${ev.women}`, pick_q: '',
+    });
+    expect(redrawn.status).toBe(200);
+    expect(partnersOn(redrawn.text)).toEqual(['']);
+    expect(redrawn.text).toMatch(new RegExp(`name="looking" value="${ev.women}"[^>]*checked`));
+    expect(partnerOf(ev, ada)).toBe(wren);
+  });
+
   // Defect caught: a member looking for a partner is invisible to the
   // members who could partner them, or the list names the viewer to themselves.
   it('lists who is looking on the event page and the register form', async () => {
@@ -271,6 +315,38 @@ describe('being named as a partner', () => {
     expect(mailCount('event_partner_named', wren, ev)).toBe(1);
     await enterDoubles(ev, wren, ada);
     expect(mailCount('event_partner_named', ada, ev)).toBe(0);
+  });
+
+  // Defect caught: a member an organizer names as someone's partner is never
+  // told, so the pair stays unconfirmed; or one who already named the entrant,
+  // or stays named by a later save, is mailed again.
+  it('emails a partner an organizer names on Add Entrant or Edit Entry, once', async () => {
+    const ev = seedEvent();
+    const paired = (partner: string) => ({ division: ev.women, partner_division: ev.women, partner });
+    expect((await post(olive, `/events/${ev.key}/participants/add`, { member_id: ada, ...paired(wren) })).status).toBe(303);
+    expect(mailCount('event_partner_named', wren, ev)).toBe(1);
+
+    const edit = `/events/${ev.key}/participants/${registrationOf(ev.id, ada).id}/edit`;
+    expect((await post(olive, edit, paired(gwen))).status).toBe(303);
+    expect(mailCount('event_partner_named', gwen, ev)).toBe(1);
+    expect((await post(olive, edit, { ...paired(gwen), division: [ev.women, ev.singles] })).status).toBe(303);
+    expect(mailCount('event_partner_named', gwen, ev)).toBe(1);
+
+    await enterDoubles(ev, fay, ada);
+    expect((await post(olive, edit, paired(fay))).status).toBe(303);
+    expect(mailCount('event_partner_named', fay, ev)).toBe(0);
+  });
+
+  // Defect caught: the same from the administrator's record.
+  it('emails a partner an administrator names on Edit Entry', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, null);
+    const res = await request(createApp())
+      .post(`/admin/events/${ev.id}/registrations/${registrationOf(ev.id, ada).id}/edit/confirm`)
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: adam, role: 'admin' })}`)
+      .type('form').send({ division: ev.women, partner_division: ev.women, partner: wren });
+    expect(res.status).toBe(303);
+    expect(mailCount('event_partner_named', wren, ev)).toBe(1);
   });
 
   // Defect caught: the named member's form neither says who named them nor
@@ -380,29 +456,97 @@ describe('being named as a partner', () => {
 
 describe('a partner left behind', () => {
   // Defect caught: a withdrawing member's partner keeps an entry naming
-  // someone no longer entered and is never told, or a member who named the
-  // withdrawer one-sidedly has their own choice wiped.
-  it('clears and emails a partner whose entry named the withdrawing member, and only them', async () => {
+  // someone no longer entered and is never told, whether or not the withdrawer
+  // had named them back or their own registration still waits for payment.
+  it('clears and emails every standing entry that named the withdrawing member, and no other', async () => {
     const ev = seedEvent();
     await enterDoubles(ev, ada, wren);
     await enterDoubles(ev, wren, ada);
     await enterDoubles(ev, fay, ada);  // Fay named Ada, who never named her
+    await enterDoubles(ev, olive, wren);
+    withDb((db) => {
+      const p = insertRegistration(db, ev.id, gwen, { status: 'pending' });
+      insertRegistrationDisciplineSelection(db, p, ev.women, { partner_member_id: ada });
+    });
     const res = await post(ada, `/events/${ev.key}/withdraw`, { confirmed: '1' });
     expect(res.status).toBe(303);
-    expect(partnerOf(ev, wren)).toBeNull();
-    expect(mailCount('event_partner_left', wren, ev)).toBe(1);
-    expect(partnerOf(ev, fay)).toBe(ada);
-    expect(mailCount('event_partner_left', fay, ev)).toBe(0);
-    // Wren's own entry changed without Wren acting, so the log says what it held.
+    const released = [wren, fay, gwen];
+    for (const m of released) {
+      expect(partnerOf(ev, m), m).toBeNull();
+      expect(mailCount('event_partner_left', m, ev), m).toBe(1);
+    }
+    expect(partnerOf(ev, olive)).toBe(wren);
+    expect(mailCount('event_partner_left', olive, ev)).toBe(0);
+    // Their entries changed without them acting, so the log says what each held.
     const rows = withDb((db) => db.prepare(
       "SELECT actor_member_id, metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.registration_partner_changed'",
     ).all(ev.id)) as Array<{ actor_member_id: string; metadata_json: string }>;
-    expect(rows.map((r) => [r.actor_member_id, JSON.parse(r.metadata_json).entries])).toEqual([[ada, [
-      expect.objectContaining({
-        registration_id: registrationOf(ev.id, wren).id, member_id: wren,
-        changes: { partner_member_id: { before: ada, after: null } },
-      }),
-    ]]]);
+    expect(rows.map((r) => r.actor_member_id)).toEqual([ada]);
+    const entries = JSON.parse(rows[0].metadata_json).entries as Array<{ member_id: string }>;
+    expect(entries).toHaveLength(released.length);
+    expect(entries).toEqual(expect.arrayContaining(released.map((m) => ({
+      registration_id: registrationOf(ev.id, m).id, division_id: ev.women, member_id: m,
+      changes: { partner_member_id: { before: ada, after: null } },
+    }))));
+  });
+
+  // Defect caught: a member who named the canceled entrant without being named
+  // back keeps an entry naming someone no longer entered, and is never told.
+  it('clears and emails a one-way partner when an organizer cancels the entrant', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, null);
+    await enterDoubles(ev, fay, ada);
+    const res = await post(olive, `/events/${ev.key}/registrations/${registrationOf(ev.id, ada).id}/cancel`, { reason: 'Injured', confirmed: '1' });
+    expect(res.status).toBe(303);
+    expect(partnerOf(ev, fay)).toBeNull();
+    expect(mailCount('event_partner_left', fay, ev)).toBe(1);
+  });
+
+  // Defect caught: a member who only changes partner, and stays entered, wipes
+  // the choice of someone who named them and whom they never named.
+  it('leaves a one-way partner alone when the member only changes partner', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, wren);
+    await enterDoubles(ev, fay, ada);
+    expect((await post(ada, `/events/${ev.key}/registration/partner`, { partner_division: [ev.women], partner: [gwen] })).status).toBe(303);
+    expect(partnerOf(ev, fay)).toBe(ada);
+    expect(mailCount('event_partner_left', fay, ev)).toBe(0);
+  });
+
+  // Defect caught: two members paired in two competitions, and changing partner
+  // in one of them breaks the pair in the other.
+  it('keeps the pair in another competition when a member changes partner in one', async () => {
+    const ev = seedEvent();
+    const second = withDb((db) => insertDiscipline(db, ev.id, {
+      name: "Intermediate Women's Doubles Footbag Net", discipline_category: 'net', team_type: 'doubles',
+      gender_eligibility: 'women', division_class: 'intermediate', sort_order: 3,
+    }));
+    const both = [ev.women, second];
+    for (const [who, partner] of [[ada, wren], [wren, ada]]) {
+      expect((await post(who, `/events/${ev.key}/register`, {
+        registration_type: 'competitor', division: both, partner_division: both, partner: [partner, partner],
+      })).status).toBe(303);
+    }
+    expect((await post(ada, `/events/${ev.key}/registration/partner`, { partner_division: both, partner: [gwen, wren] })).status).toBe(303);
+    const held = withDb((db) => db.prepare(
+      'SELECT discipline_id, partner_member_id FROM registration_discipline_selections WHERE registration_id = ?',
+    ).all(registrationOf(ev.id, wren).id)) as Array<{ discipline_id: string; partner_member_id: string | null }>;
+    expect(Object.fromEntries(held.map((s) => [s.discipline_id, s.partner_member_id]))).toEqual({ [ev.women]: null, [second]: ada });
+    expect(mailCount('event_partner_left', wren, ev)).toBe(1);
+  });
+
+  // Defect caught: an organizer cancels the whole event and its record of who
+  // entered with whom is wiped, with a mail to each player that their partner left.
+  it('leaves every pair as entered when the event itself is canceled', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, wren);
+    await enterDoubles(ev, wren, ada);
+    expect((await post(olive, `/events/${ev.key}/cancel`, { reason: 'Venue lost', confirmed: '1' })).status).toBe(303);
+    expect(withDb((db) => db.prepare('SELECT status FROM events WHERE id = ?').get(ev.id))).toEqual({ status: 'canceled' });
+    for (const [who, partner] of [[ada, wren], [wren, ada]]) {
+      expect(partnerOf(ev, who), who).toBe(partner);
+      expect(mailCount('event_partner_left', who, ev), who).toBe(0);
+    }
   });
 
   // Defect caught: a member's withdrawal wipes the choice of a partner whose

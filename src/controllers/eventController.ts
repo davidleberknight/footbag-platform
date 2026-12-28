@@ -9,7 +9,7 @@ import { readMultipart } from '../lib/multipartForm';
 import { COVER_PHOTO_MISSING_MESSAGE, coverNoteAfterCreate, readCoverForm, type CoverForm } from '../lib/coverPhotoForm';
 import { isAdminCaller } from '../lib/routeOwnership';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
-import { ConflictError, ForbiddenError, RateLimitedError, ValidationError } from '../services/serviceErrors';
+import { ConflictError, ForbiddenError, RateLimitedError, ServiceUnavailableError, ValidationError } from '../services/serviceErrors';
 import {
   handleControllerError, renderForbidden, renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited,
 } from '../lib/controllerErrors';
@@ -64,7 +64,7 @@ const divisionForm = z.object({
   custom_discipline: formText('Sport'),
   team_type: formText('Singles or doubles'),
   gender: formText('Who may enter'),
-  division_class: formText('Skill level'),
+  division_class: formText('Player class'),
   offers_prize_money: formCheckbox('Offers prize money', '0'),
 });
 
@@ -122,6 +122,7 @@ function toPartnerInput(d: z.output<typeof partnerForm>): PartnerInput {
 export const entryForm = z.object({
   member_id: formText('Entrant'),
   division: formList('Competitions'),
+  amateur: formList('Enter as an Amateur'),
   partner_division: formList('Partner competition'),
   partner: formList('Partner'),
   paid_at_event: formCheckbox('Paid at the event', '0'),
@@ -135,6 +136,7 @@ export function toEntryInput(d: z.output<typeof entryForm>): EntryInput {
     memberId: d.member_id,
     divisionIds: d.division,
     partners: d.partner_division.map((divisionId, i) => ({ divisionId, memberId: d.partner[i] ?? '' })),
+    amateurIds: d.amateur,
     paidAtEvent: d.paid_at_event === '1',
   };
 }
@@ -760,10 +762,11 @@ export const eventController = {
     try {
       const eventKey = eventKeyParam(req);
       const parsed = parseFormBody(registerForm, req.body);
-      const renderForm = (input: RegistrationInput, message: string): void => {
+      // Where the form can no longer be drawn, the event page says why instead.
+      const renderForm = (input: RegistrationInput, message: string, status = 422): void => {
         const page = eventService.getRegisterPage(eventKey, req.user!.userId, { input, message });
-        if (page.branch === 'form') { res.status(422).render('events/register', page.page); return; }
-        flashTo(req, res, eventHref(eventKey), 'refused', page.message);
+        if (page.branch === 'form') { res.status(status).render('events/register', page.page); return; }
+        flashTo(req, res, eventHref(eventKey), 'refused', message);
       };
       if (!parsed.ok) {
         renderForm(toRegistrationInput(registerForm.parse({})), parsed.message);
@@ -784,10 +787,15 @@ export const eventController = {
       try {
         result = await eventService.register(req.user!.userId, eventKey, input);
       } catch (err) {
-        if (err instanceof ValidationError || err instanceof ConflictError) { renderForm(input, err.message); return; }
+        // Unavailable here is the checkout alone, paused or not answering: the
+        // site works, so the member keeps the form and reads the reason.
+        if (err instanceof ValidationError || err instanceof ConflictError || err instanceof ServiceUnavailableError) {
+          renderForm(input, err.message);
+          return;
+        }
         if (err instanceof RateLimitedError) {
           if (err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
-          renderRateLimited(res, { title: 'Too Many Attempts', detail: err.message });
+          renderForm(input, err.message, 429);
           return;
         }
         throw err;
@@ -1131,9 +1139,7 @@ export const eventController = {
       }
       if (result.branch === 'already_registered') {
         res.status(422).render('events/participant-add', eventService.getAddEntrantPage(eventKey, userId, {
-          input,
-          message: `${result.memberName} is already registered for this event. Edit their entry instead.`,
-          link: { label: 'Edit Entry', href: result.editHref },
+          input, message: result.message, link: result.link,
         }));
         return;
       }

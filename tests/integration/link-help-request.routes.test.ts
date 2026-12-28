@@ -14,7 +14,7 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
-import { insertMember, insertLegacyMember, insertHistoricalPerson, insertAuditEntry, insertErasureLog, insertWorkQueueItem, createTestSessionJwt } from '../fixtures/factories';
+import { insertMember, insertLegacyMember, insertHistoricalPerson, insertAuditEntry, insertErasureLog, insertWorkQueueItem, insertNameVariant, createTestSessionJwt } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3089');
 
@@ -1483,6 +1483,175 @@ describe('admin review: separation of duties', () => {
     expect(identityOf(holderId)).toEqual(cleared);
     expect(grants()).toBe(grantsAfterFirst);
     expect(audits(holderId, 'claim.revert_applied')).toHaveLength(1);
+  });
+});
+
+describe('an approval names every record it is about to bind', () => {
+  const post = (itemId: string, step: string, body: Record<string, string>) => request(createApp())
+    .post(`/admin/work-queue/${itemId}/${step}`)
+    .set('Cookie', adminCookie())
+    .type('form')
+    .send({ target_legacy_member_id: '', target_historical_person_id: '', ...body });
+  const heldBy = (memberId: string) => db.prepare(
+    'SELECT legacy_member_id AS account, historical_person_id AS record FROM members WHERE id = ?',
+  ).get(memberId) as { account: string | null; record: string | null };
+  /** An old account and a competition record of one person, tied together. */
+  function seedPair(key: string): { account: string; record: string } {
+    const account = `LM-pair-${key}`;
+    const record = `hp-pair-${key}`;
+    insertLegacyMember(db, {
+      legacy_member_id: account, real_name: `Account ${key}`, display_name: `Account ${key}`,
+    });
+    insertHistoricalPerson(db, { person_id: record, person_name: `Record ${key}`, legacy_member_id: account });
+    return { account, record };
+  }
+
+  // Defect caught: an administrator approves one record and the member comes out
+  // holding a second one, with its results and honors, that no page had named.
+  it.each(['account', 'record'] as const)('names both halves of a tied pair when the %s is chosen', async (chosen) => {
+    const memberId = seedRequester();
+    const pair = seedPair(`both-${chosen}`);
+    await askAdminToLink(memberId, 'Please link my old records.');
+    const itemId = String(openItems(memberId)[0].id);
+    const body: Record<string, string> = chosen === 'account'
+      ? { target_legacy_member_id: pair.account } : { target_historical_person_id: pair.record };
+
+    const preview = await post(itemId, 'link-help/approve', body);
+    expect(preview.status).toBe(200);
+    expect(heldBy(memberId)).toEqual({ account: null, record: null });
+
+    expect((await post(itemId, 'link-help/approve/confirm', body)).status).toBe(303);
+    expect(heldBy(memberId)).toEqual(pair);
+    for (const [id, name] of [[pair.account, `Account both-${chosen}`], [pair.record, `Record both-${chosen}`]]) {
+      expect(preview.text, 'the confirm page gives the id').toContain(id);
+      expect(preview.text, 'the confirm page gives the name').toContain(name);
+    }
+  });
+
+  // Defect caught: the confirm page announces a second link that will not be
+  // made, because the member already holds the other half.
+  it.each(['account', 'record'] as const)('does not announce the other half when choosing the %s and the member already holds it', async (chosen) => {
+    const memberId = seedRequester();
+    const pair = seedPair(`held-${chosen}`);
+    if (chosen === 'account') {
+      db.prepare('UPDATE members SET historical_person_id = ? WHERE id = ?').run(pair.record, memberId);
+    } else {
+      db.prepare('UPDATE members SET legacy_member_id = ? WHERE id = ?').run(pair.account, memberId);
+      db.prepare("UPDATE legacy_members SET claimed_by_member_id = ?, claimed_at = '2026-01-01T00:00:00.000Z' WHERE legacy_member_id = ?")
+        .run(memberId, pair.account);
+    }
+    await askAdminToLink(memberId, 'Please link the other one.');
+    const itemId = String(openItems(memberId)[0].id);
+    const preview = await post(itemId, 'link-help/approve', chosen === 'account'
+      ? { target_legacy_member_id: pair.account } : { target_historical_person_id: pair.record });
+    expect(preview.status).toBe(200);
+    expect(preview.text).toContain(chosen === 'account' ? pair.account : pair.record);
+    expect(preview.text).not.toContain(chosen === 'account' ? pair.record : pair.account);
+  });
+});
+
+describe('what the card says about each candidate', () => {
+  /** The one list entry naming `id`. */
+  const entryFor = (html: string, id: string): string => {
+    const found = [...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map((m) => m[1]).filter((li) => li.includes(id));
+    expect(found, `one entry for ${id}`).toHaveLength(1);
+    return found[0].replace(/\s+/g, ' ');
+  };
+
+  // Defect caught: a strong match, a middling one and a weak one read alike, or
+  // a competition record does not say what reached it, so the administrator
+  // cannot weigh the link they are asked to make.
+  it('gives the confidence and what reached it for old accounts and competition records alike', async () => {
+    const memberId = seedRequester('Confidante Gradewell');
+    // Reached by the sign-in address and the exact name: two kinds of evidence.
+    insertLegacyMember(db, {
+      legacy_member_id: 'LM-grade-strong', legacy_email: `${memberId}@example.com`,
+      real_name: 'Confidante Gradewell', display_name: 'Confidante Gradewell',
+    });
+    // Reached by the exact name alone.
+    insertHistoricalPerson(db, { person_id: 'hp-grade-possible', person_name: 'Confidante Gradewell' });
+    // Reached only through a recorded variant of the name.
+    insertNameVariant(db, {
+      canonical_normalized: 'confidante gradewell', variant_normalized: 'connie gradewell',
+    });
+    insertHistoricalPerson(db, { person_id: 'hp-grade-weak', person_name: 'Connie Gradewell' });
+    await askAdminToLink(memberId, 'Please find my old records.');
+
+    const { text } = await itemPageOf(memberId).set('Cookie', adminCookie());
+    const strong = entryFor(text, 'LM-grade-strong');
+    expect(strong).toContain('Strong match');
+    expect(strong).toMatch(/Found through [^&]*their sign-in address/);
+    expect(strong).toMatch(/Found through [^&]*their name/);
+    const possible = entryFor(text, 'hp-grade-possible');
+    expect(possible).toContain('Possible match');
+    expect(possible).toContain('Found through their name');
+    const weak = entryFor(text, 'hp-grade-weak');
+    expect(weak).toContain('Weakest possible match');
+    expect(weak).toContain('Found through a variant of their name');
+  });
+
+  // Defect caught: the card lists a tied pair under the account alone, so the
+  // administrator does not know the account brings somebody's results with it.
+  it("names the competition record tied to an old account on that account's entry", async () => {
+    const memberId = seedRequester('Tiedly Cardwell');
+    insertLegacyMember(db, {
+      legacy_member_id: 'LM-card-tied', legacy_email: `${memberId}@example.com`,
+      real_name: 'Tiedly Cardwell', display_name: 'Tiedly Cardwell',
+    });
+    insertHistoricalPerson(db, {
+      person_id: 'hp-card-tied', person_name: 'T. J. Cardwell', legacy_member_id: 'LM-card-tied',
+    });
+    await askAdminToLink(memberId, 'Please find my old records.');
+    const { text } = await itemPageOf(memberId).set('Cookie', adminCookie());
+    const entry = entryFor(text, 'LM-card-tied');
+    expect(entry).toContain('hp-card-tied');
+    expect(entry).toContain('T. J. Cardwell');
+  });
+});
+
+describe('an administrator rejecting a request of their own', () => {
+  const asAdmin = (id: string) => `__Host-footbag_session=${createTestSessionJwt({ memberId: id, role: 'admin' })}`;
+  async function fileOwn(id: string, realName: string): Promise<string> {
+    insertMember(db, {
+      id, slug: id.replace(/-/g, '_'), login_email: `${id}@example.com`, is_admin: 1,
+      real_name: realName, display_name: realName,
+    });
+    const filed = await request(createApp()).post(`/members/${slugFor(id)}/contact-admin`)
+      .set('Cookie', asAdmin(id)).type('form')
+      .send({ category: 'identity_link_issue', message: 'That record is mine.' });
+    expect(filed.status).toBe(303);
+    return String(openItems(id)[0].id);
+  }
+  const reject = (itemId: string, by: string) => request(createApp())
+    .post(`/admin/work-queue/${itemId}/link-help/reject`).set('Cookie', by).type('form')
+    .send({ reason: 'Closing this.' });
+
+  // Defect caught: an administrator closes the dispute they raised, with nobody
+  // else having looked at it; or a colleague is refused it too.
+  it('is refused a dispute they raised, which a colleague may reject', async () => {
+    const holderId = seedRequester();
+    const personId = insertHistoricalPerson(db, {
+      person_id: 'hp-own-reject', person_name: 'Contested Ownreject', hof_member: 1,
+    });
+    db.prepare('UPDATE members SET historical_person_id = ? WHERE id = ?').run(personId, holderId);
+    const itemId = await fileOwn('admin-own-dispute', 'Rival Ownreject');
+    expect(JSON.parse(String(openItems('admin-own-dispute')[0].reason_text)).is_dispute).toBe(true);
+
+    expect((await reject(itemId, asAdmin('admin-own-dispute'))).status).toBe(422);
+    expect(openItems('admin-own-dispute')[0].status).toBe('open');
+    expect(audits('admin-own-dispute', 'support.help_request_rejected')).toHaveLength(0);
+
+    expect((await reject(itemId, adminCookie())).status).toBe(303);
+    expect(openItems('admin-own-dispute')[0].status).toBe('resolved');
+  });
+
+  // Defect caught: the bar on disputes also stops an administrator withdrawing
+  // an ordinary request of their own, which nothing forbids.
+  it('may still reject an ordinary request they raised', async () => {
+    const itemId = await fileOwn('admin-own-plain', 'Nobody Elsewhere');
+    expect(JSON.parse(String(openItems('admin-own-plain')[0].reason_text)).is_dispute).toBe(false);
+    expect((await reject(itemId, asAdmin('admin-own-plain'))).status).toBe(303);
+    expect(openItems('admin-own-plain')[0].status).toBe('resolved');
   });
 });
 

@@ -44,7 +44,7 @@ const detailsForm = z.object({
 const divisionForm = z.object({
   team_type: formText('Singles or doubles'),
   gender: formText('Who may enter'),
-  division_class: formText('Skill level'),
+  division_class: formText('Player class'),
   offers_prize_money: formCheckbox('Offers prize money', '0'),
   reason: formText('Reason'),
 });
@@ -104,7 +104,8 @@ function flashTo(req: Request, res: Response, eventId: string, ending: ActionEnd
 function renderRefused(req: Request, res: Response, next: NextFunction, eventId: string, err: unknown, values?: EventFormValues): void {
   if (err instanceof NotFoundError) { handleControllerError(err, res, next, CONTEXT); return; }
   if (err instanceof ValidationError) {
-    const fields = err.fieldErrors ? Object.values(err.fieldErrors).join(' ') : '';
+    // A field error that only repeats the message is not said twice.
+    const fields = Object.values(err.fieldErrors ?? {}).filter((text) => text !== err.message).join(' ');
     res.status(422).render('admin/events/record', adminEventService.getEventRecordPage(eventId, {
       errorMessage: fields ? `${err.message} ${fields}` : err.message,
       values,
@@ -120,6 +121,7 @@ function entryHiddenFields(form: z.output<typeof entryForm>, withMember: boolean
   return [
     ...(withMember ? [{ name: 'member_id', value: form.member_id }] : []),
     ...form.division.map((value) => ({ name: 'division', value })),
+    ...form.amateur.map((value) => ({ name: 'amateur', value })),
     ...form.partner_division.flatMap((divisionId, i) => [
       { name: 'partner_division', value: divisionId },
       { name: 'partner', value: form.partner[i] ?? '' },
@@ -427,9 +429,7 @@ export const adminEventController = {
           return;
         }
         if (result.branch === 'already_registered') {
-          renderEntryForm(req, res, eventId, null, form, 422,
-            `${result.memberName} is already registered for this event. Edit their entry instead.`,
-            { label: 'Edit Entry', href: result.editHref });
+          renderEntryForm(req, res, eventId, null, form, 422, result.message, result.link);
           return;
         }
         if (result.branch === 'needs_confirmation') {

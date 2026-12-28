@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import {
-  adminWorkQueueService, type SubmittedMemberQuestion, type WorkQueueListQuery, type WorkQueueOutcomeOptions,
+  adminWorkQueueService, type LinkTargetPickForm, type SubmittedAction, type SubmittedMemberQuestion,
+  type WorkQueueListQuery, type WorkQueueOutcomeOptions,
 } from '../services/adminWorkQueueService';
 import { identityAccessService } from '../services/identityAccessService';
 import { workQueueService } from '../services/workQueueService';
@@ -117,6 +118,60 @@ function submittedQuestionOf(req: Request): SubmittedMemberQuestion {
   };
 }
 
+/** The actions whose form holds something typed or chosen, by the address each
+ *  posts to under the item, which is also the action's own key. */
+const TYPED_ACTION_FORMS: Record<string, z.ZodType> = {
+  'resolve': resolveForm,
+  'park': noteForm,
+  'dismiss': noteForm,
+  'link-help/reject': rejectForm,
+  'link-help/dispute-revert': disputeChoiceForm,
+  'announcement/approve': approveAnnouncementForm,
+  'announcement/send-back': sendBackForm,
+  'sanction/approve': approveSanctionForm,
+  'sanction/reject': rejectSanctionForm,
+  'results-exception/decline': declineExceptionForm,
+};
+
+/** What a refused action's form held, as far as it arrived as text, for the
+ *  refusal to put back in that form. A refused confirm step goes back to the
+ *  form it was reached from: the approval's chosen record stays chosen in its
+ *  picker, and the dispute's keeps its choice and reason. */
+function refusedFormOf(req: Request): { submittedAction?: SubmittedAction; linkPick?: LinkTargetPickForm } {
+  const typedIn = (schema: z.ZodType): Partial<Record<string, string>> => {
+    const parsed = parseFormBody(schema, req.body);
+    return (parsed.ok ? parsed.data : parsed.submitted) as Partial<Record<string, string>>;
+  };
+  const posted = req.path.split(`/${req.params['id'] ?? ''}/`)[1] ?? '';
+  if (posted === 'link-help/approve' || posted === 'link-help/approve/confirm') {
+    const typed = typedIn(linkTargetForm);
+    return {
+      linkPick: {
+        legacyMemberId:     typed.target_legacy_member_id ?? '',
+        historicalPersonId: typed.target_historical_person_id ?? '',
+        intent:             null,
+        query:              '',
+      },
+    };
+  }
+  if (posted === 'link-help/dispute-revert/confirm') {
+    const typed = typedIn(linkTargetForm);
+    return {
+      submittedAction: {
+        actionKey: 'link-help/dispute-revert',
+        fields: {
+          disputed_record: typed.target_legacy_member_id
+            ? `account:${typed.target_legacy_member_id}`
+            : `record:${typed.target_historical_person_id ?? ''}`,
+          reason: typed.reason,
+        },
+      },
+    };
+  }
+  const schema = TYPED_ACTION_FORMS[posted];
+  return schema ? { submittedAction: { actionKey: posted, fields: typedIn(schema) } } : {};
+}
+
 /** The list state a GET names in its query. */
 function queryState(req: Request): WorkQueueListQuery {
   const q = (key: string) => (typeof req.query[key] === 'string' ? req.query[key] as string : null);
@@ -127,11 +182,22 @@ function listState(form: ListForm): WorkQueueListQuery {
   return { kind: form.kind, topic: form.topic, unclaimed: form.unclaimed, page: form.page };
 }
 
+const ITEM_CLOSED = 'Nothing was changed: this item is already closed. How it was settled is shown below.';
+
 /**
- * The list again, at not-found, saying the item is gone: the action's item is
- * no longer open, so its own page has nothing left to act on.
+ * An action on an item that is not there to act on, at not-found. One closed
+ * since its page was opened shows its own read-only page, so the administrator
+ * sees how it was settled, with one sentence whichever button was pressed. Any
+ * other shows the list with the action's own message.
  */
 function renderGone(req: Request, res: Response, form: ListForm, message: string): void {
+  const closed = adminWorkQueueService.getClosedWorkQueueItemPage(req.params['id'] ?? '', {
+    state: listState(form), errorMessage: ITEM_CLOSED,
+  });
+  if (closed) {
+    res.status(404).render('admin/work-queue/item', closed);
+    return;
+  }
   res.status(404).render('admin/work-queue/index', adminWorkQueueService.getAdminWorkQueuePage({
     adminMemberId: req.user!.userId, ...listState(form), errorMessage: message,
   }));
@@ -140,15 +206,15 @@ function renderGone(req: Request, res: Response, form: ListForm, message: string
 /**
  * A refused submission at 422: the item's page again with the refusal, or, for
  * an item no longer open, the list carrying the same refusal. Either way the
- * answer is the refusal of what was sent, never a not-found for it. A refused
- * question is handed back in its form.
+ * answer is the refusal of what was sent, never a not-found for it. What was
+ * typed and chosen is handed back in the form it was sent from.
  */
 function renderRefusal(
   req: Request, res: Response, queueItemId: string, form: ListForm, message: string,
   submittedQuestion?: SubmittedMemberQuestion,
 ): void {
   const vm = adminWorkQueueService.getWorkQueueItemPage(queueItemId, req.user!.userId, {
-    state: listState(form), errorMessage: message, submittedQuestion,
+    state: listState(form), errorMessage: message, submittedQuestion, ...refusedFormOf(req),
   });
   if (vm) {
     res.status(422).render('admin/work-queue/item', vm);

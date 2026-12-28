@@ -277,8 +277,8 @@ describe('POST /donate', () => {
   });
 
   // Defect caught: the provider is down as the checkout opens, and the donor
-  // gets the site's fault page with no hint to try again.
-  it('answers 503 with a retry hint when the provider does not answer', async () => {
+  // gets the site's fault page and loses the amount and note they typed.
+  it('draws the form again with what was typed and the reason when the provider does not answer', async () => {
     const mod = await import('../../src/adapters/paymentAdapter');
     mod.getPaymentAdapter();
     const stub = mod.getStubPaymentAdapterForTests()!;
@@ -290,9 +290,12 @@ describe('POST /donate', () => {
       for (const recurring of ['no', 'yes']) {
         const res = await request(createApp())
           .post('/donate').set('Cookie', cookie(AMOUNT_DONOR)).type('form')
-          .send({ amountChoice: '2500', recurring, note: 'provider silent' });
-        expect(res.status, recurring).toBe(503);
-        expect(res.headers['retry-after'], recurring).toBe('30');
+          .send({ amountChoice: 'custom', customAmount: '37.50', recurring, note: 'provider silent' });
+        expect(res.status, recurring).toBe(422);
+        expect(res.text, recurring).toContain('form-error-banner');
+        expect(res.text, recurring).toContain('provider silent');
+        expect(res.text, recurring).toContain('value="37.50"');
+        expect(res.text, recurring).toMatch(new RegExp(`name="recurring" value="${recurring}" checked`));
       }
     } finally {
       mod.setPaymentAdapterForTests(stub);

@@ -111,8 +111,8 @@
  *     and the time zone both are in, chosen by the organizer; a time needs the zone.
  *     The event page and the registration emails show each time with its zone and UTC.
  *   - "Today" for an event is the date in its own time zone, or the UTC date when it
- *     has none: it decides when registration closes, when results and attendance can
- *     be recorded, and when an organizer may say the event was not held. Listings,
+ *     has none: it decides when registration and withdrawal close, when results and
+ *     attendance can be recorded, and when an organizer may say the event was not held. Listings,
  *     reminders and the results deadline count days in UTC.
  *   - Public archive year derives from `events.start_date`; year archives are not paginated.
  *   - `participantHref` set via `personHref` for the page's viewer: the profile when they
@@ -143,9 +143,15 @@
  *     again returns to its open checkout; a changed one releases that checkout
  *     and opens another. A member whose paid registration was canceled registers
  *     again as the same type with no new charge, whether they paid online and
- *     were not refunded or paid an organizer at the event. A registration
- *     confirmed again on its old row keeps the row's online payment only where it
- *     succeeded for the same type; any other payment is left on record, unlinked.
+ *     were not refunded or paid an organizer at the event. The other type is
+ *     offered too and charged its whole fee: an online payment counts for the
+ *     type it was for, whatever the member registered as since, and for no
+ *     other; a paid-at-the-event mark is cleared with the type. While a payment
+ *     for that type is still being confirmed, no second checkout opens. A
+ *     registered member's submit is a repeat only when every field matches what
+ *     is stored; a changed one is refused, saying how to change it. A registration
+ *     confirmed again on its old row links the online payment that settled, or may
+ *     still settle, for its type; any other payment is left on record, unlinked.
  *     A competitor enters at least one division; a doubles entry names its
  *     partner, a live onboarded member other than the registrant, chosen by
  *     name from the member search and posted by member id, or is ticked as
@@ -160,8 +166,8 @@
  *   - Doubles pairing: each partner holds their own registration, and an entry
  *     is a pair only when the partner's confirmed entry in the same division
  *     names the entrant back. The pairing is derived on read, never stored.
- *     A member named by a confirmed entry is emailed once per event, division
- *     and entrant, unless their own entry already names the entrant; their
+ *     A member named by a confirmed entry, whoever entered it, is emailed once
+ *     per event, division and entrant, unless their own entry already names the entrant; their
  *     register and partner forms say who named them and start with that member
  *     chosen. Each doubles division on those forms lists who is looking for a
  *     partner. Choosing someone else is allowed; both entries then show as
@@ -169,11 +175,12 @@
  *   - Own partner changes: while registration is open, a confirmed competitor
  *     chooses or changes the partner on their own doubles entries, at no
  *     charge. The audit row names the field and no value.
- *   - A partner left behind: when a member's entry stops naming a partner (by
- *     withdrawal, registering again, a partner change, or an organizer or
- *     administrator canceling the registration), that partner's standing entry
- *     naming the member is cleared to looking for a partner and they are
- *     emailed. The audit row says who made the change, which entries changed
+ *   - A partner left behind: when a member's registration ends (by withdrawal, or
+ *     an organizer or administrator canceling it), every standing entry naming
+ *     the member, named back or not, is cleared to looking for a partner and its
+ *     entrant is emailed. When the member's entry only stops naming a partner (by
+ *     registering again, a partner change or a correction), that partner's entry
+ *     alone is. The audit row says who made the change, which entries changed
  *     and whom they named.
  *   - What is deleted stays readable in the audit log: a removed division with
  *     the entries it took, and a deleted event with its divisions and
@@ -195,13 +202,16 @@
  *     The registrants are the ones standing when the cancellation commits, not
  *     when it was asked for; a registration still opening its checkout then is
  *     refused.
- *     Canceling a registration emails its member. A paid registrant is told that
+ *     Canceling a registration emails its member. It closes an open checkout
+ *     first and then reads the registration again inside the transaction, so a
+ *     member who paid or withdrew meanwhile is never recorded otherwise. A paid registrant is told that
  *     the Treasurer arranges any refund outside the platform.
  *   - Closing registration (`reg_open -> closed`) is irreversible; the
  *     online-registration switch is the reversible pause.
  *   - Corrections at the event: an organizer adds any member the member search
  *     offers as a competitor, or changes a confirmed competitor entry's
- *     divisions, doubles partners and whether its fee was paid at the event.
+ *     divisions, doubles partners, Amateur choice where prize money is offered,
+ *     and whether its fee was paid at the event.
  *     They are open from the start of registration, for each division until that
  *     division has results, whatever the deadline or the online-registration
  *     switch says. An entry in a division with results is kept as stored by any
@@ -212,7 +222,9 @@
  *     both flagged on the participant list. A registration made here is
  *     confirmed at once and never opens checkout; a fee paid at the table is
  *     recorded on the registration with no payment row and no amount. A
- *     member already registered is edited, not added again. Removing an entry
+ *     member already registered is edited, not added again; a Spectator's
+ *     registration or one awaiting payment has no entry to edit, so it is
+ *     canceled first. Removing an entry
  *     is the registration's cancellation. Each save is audited with the
  *     entry's ids before and after and emails the member, and any old partner
  *     whose entry it left with no partner, naming who made the change. An
@@ -1379,6 +1391,8 @@ export interface EntryInput {
   divisionIds: string[];
   /** The partner chosen for each doubles division, by member id; empty while none is. */
   partners: Array<{ divisionId: string; memberId: string }>;
+  /** The divisions ticked as entered as an Amateur; read where prize money is offered. */
+  amateurIds: string[];
   paidAtEvent: boolean;
 }
 
@@ -1386,6 +1400,8 @@ export interface EntryDivisionView {
   id: string;
   name: string;
   checked: boolean;
+  /** The Amateur box, on an open division that offers prize money; null otherwise. */
+  amateur: { checked: boolean } | null;
   /** The partner search, on an open doubles division; null otherwise. */
   partnerPicker: MemberPickerView | null;
   /** Set on a division that has results: the entry it holds is shown and cannot change. */
@@ -1409,7 +1425,7 @@ export interface EntryFormContent {
   /** An administrator's optional reason, carrying what was typed; null for an organizer. */
   reasonField: { value: string } | null;
   errorMessage: string | null;
-  /** The held entry's edit page, beside a refusal to add a member already registered. */
+  /** Where to go next, beside a refusal to add a member already registered. */
   errorLink: { label: string; href: string } | null;
   submitLabel: string;
   /** Removing the entry goes through the registration's cancellation; organizers only, before the event is completed. */
@@ -1429,7 +1445,14 @@ type EntryChanges = Array<{ label: string; before: string; after: string }>;
 export type AddEntrantResult =
   | { branch: 'needs_confirmation'; memberName: string; eventTitle: string; changes: EntryChanges }
   | { branch: 'added' | 'own_repeat' | 'already_held'; memberName: string; registrationId: string; divisionNames: string[] }
-  | { branch: 'already_registered'; memberName: string; registrationId: string; editHref: string };
+  | {
+    branch: 'already_registered';
+    /** Which registration stands: only a confirmed competitor's has an entry to edit. */
+    standing: 'competitor' | 'spectator' | 'awaiting_payment';
+    message: string;
+    /** Where the message sends the reader; null where nothing can be done there. */
+    link: { label: string; href: string } | null;
+  };
 
 export type CorrectEntryResult =
   | { branch: 'needs_confirmation'; memberName: string; eventTitle: string; changes: EntryChanges }
@@ -2000,7 +2023,7 @@ function validateDivisionParts(resolved: ResolvedGame, input: DivisionInput, cor
     throw new ValidationError('A mixed competition is played in doubles.');
   }
   if (!divisionClass || !admits(resolved.game, divisionClass.flag)) {
-    throw new ValidationError(`Choose a skill level ${resolved.gameName} offers.`);
+    throw new ValidationError(`Choose a player class ${resolved.gameName} offers.`);
   }
   return {
     teamType: teamType.value, gender: gender.value, divisionClass: divisionClass.value,
@@ -2097,15 +2120,27 @@ function registrationFeeCents(
   return type === 'competitor' ? event.competitor_fee_cents : event.attendee_fee_cents;
 }
 
+/** A registration fee of the member's at one event, settled or still able to settle. */
+interface RegistrationFeeRow { id: string; status: 'succeeded' | 'pending'; registration_type: RegistrationType }
+
 /**
- * The type a member already paid for on this row, or null: online and not
- * refunded, or to an organizer at the event. Registering again after that
- * registration was canceled charges nothing, so it is the only type offered
- * then.
+ * The member's registration fees at the event for one type. A payment counts
+ * for the type it was for, whatever the member registered as since, and toward
+ * no other type.
  */
-function paidTypeHeld(own: OwnRegistrationRow | undefined): RegistrationType | null {
-  if (!own || own.status !== 'canceled') return null;
-  return own.payment_status === 'succeeded' || own.paid_at_event_at !== null ? own.registration_type : null;
+function feesHeldFor(eventId: string, memberId: string, type: RegistrationType): RegistrationFeeRow[] {
+  return (eventRegistrations.listFeesForMember.all(memberId, eventId) as RegistrationFeeRow[])
+    .filter((fee) => fee.registration_type === type);
+}
+
+/**
+ * The payment a registration of this type confirmed with no checkout links:
+ * the settled one, or else one that may still settle, so the registration
+ * reads as paid once it does.
+ */
+function paymentToLink(eventId: string, memberId: string, type: RegistrationType): string | null {
+  const fees = feesHeldFor(eventId, memberId, type);
+  return (fees.find((fee) => fee.status === 'succeeded') ?? fees[0])?.id ?? null;
 }
 
 /**
@@ -2124,11 +2159,12 @@ function formatFee(cents: number, currency: string): string {
 /**
  * Whether a submitted registration asks for exactly what the held one says:
  * the same type, t-shirt size and entries, each with the same partner and
- * Amateur choice. Only then does it return to the held one's open checkout.
+ * Amateur choice. Only then is it a repeat of the submit that made the held
+ * one, and does it return to that one's open checkout.
  */
 function sameRegistration(
   own: OwnRegistrationRow,
-  type: RegistrationType,
+  type: string,
   entries: Array<{ division: { id: string }; partnerMemberId: string | null; amateur: boolean }>,
   tshirtSize: string | null,
 ): boolean {
@@ -2138,6 +2174,26 @@ function sameRegistration(
   return entries.every((e) => held.some((s) => s.discipline_id === e.division.id
     && s.partner_member_id === e.partnerMemberId
     && (s.enters_as_amateur === 1) === e.amateur));
+}
+
+// Whether a member already registered posted the form that registered them,
+// each field read as registering reads it: a partner only in a doubles
+// division entered and not ticked as looking, the Amateur choice only where
+// prize money is offered, the t-shirt size only where it is collected. The
+// partner is compared, never checked, because the save has already happened.
+function submittedAsHeld(event: EventRow, own: OwnRegistrationRow, type: string, input: RegistrationInput): boolean {
+  const divisionIds = new Set(type === 'competitor' ? input.divisionIds : []);
+  const entries = (eventWrites.listDivisions.all(event.id) as DivisionRow[])
+    .filter((d) => divisionIds.has(d.id))
+    .map((d) => ({
+      division: d,
+      partnerMemberId: d.team_type === 'doubles' && !input.lookingDivisionIds.includes(d.id)
+        ? input.partners.find((p) => p.divisionId === d.id)?.memberId.trim() || null
+        : null,
+      amateur: d.offers_prize_money === 1 && input.amateurIds.includes(d.id),
+    }));
+  const tshirtSize = event.is_tshirt_size_collected === 1 ? input.tshirtSize || null : own.tshirt_size;
+  return entries.length === divisionIds.size && sameRegistration(own, type, entries, tshirtSize);
 }
 
 // The entries a member's registration holds while it stands; a canceled one holds none.
@@ -2165,18 +2221,19 @@ function heldRegistrationInput(own: OwnRegistrationRow): RegistrationInput {
 // A doubles division's partner picker on a form where the member chooses
 // their own partner: the member a Choose just named, else the one the form
 // carried, else, on a fresh form, the first member whose entry names them
-// there. An id the save would refuse is dropped, so the form never shows or
-// posts back such a partner.
+// there. A form ticked as looking for a partner carries none, whatever it
+// posted, as the save reads it. An id the save would refuse is dropped, so
+// the form never shows or posts back such a partner.
 function ownPartnerPicker(
   formId: string, formAction: string, d: { id: string; name: string }, memberId: string,
-  carried: RegistrationInput['partners'] | undefined, help: DoublesHelp, picker: PickerRequest | undefined,
+  carried: RegistrationInput['partners'] | undefined, looking: boolean, help: DoublesHelp, picker: PickerRequest | undefined,
   findPartner: PartnerFinder,
 ): MemberPickerView {
   const key = `partner-${d.id}`;
   const intent = picker?.intent ?? null;
   const chosenId = intent?.kind === 'choose' && intent.key === key
     ? intent.memberId
-    : carried
+    : looking ? '' : carried
       ? carried.find((p) => p.divisionId === d.id)?.memberId ?? ''
       : help.namedBy.get(d.id)?.[0]?.memberId ?? '';
   const partner = findPartner(d.id, chosenId);
@@ -2325,6 +2382,9 @@ function declaredGender(gender: string | null): DeclaredGender {
 }
 
 const GENDER_NEEDED = 'To enter this competition, set your gender on your profile.';
+// What a member refused over their partner's gender can do. It does not say
+// what the partner's profile holds, which is the partner's to tell.
+const ANOTHER_PARTNER = 'Press Change to choose another partner, or ask your partner to check the gender on their profile.';
 
 /**
  * Whether an entry may play a division, by the division's gender part, checked
@@ -2348,15 +2408,21 @@ export function checkDivisionEligibility(
       ? `To enter ${division.name}, set your gender on your profile.`
       : `To enter ${division.name}, ${entrantName} needs to set their gender on their profile.`;
   }
-  if (rule === 'women' && self !== 'female') return `${division.name} is for women.`;
+  if (rule === 'women' && self !== 'female') {
+    return entrantName === null
+      ? `Nothing was saved. ${division.name} is for women. Untick it to enter your other competitions.`
+      : `${division.name} is for women.`;
+  }
   if (partner) {
     const other = declaredGender(partner.gender);
     if (rule === 'women' && other !== 'female') {
-      return `${division.name} is for women, so the partner's profile must say female.`;
+      return entrantName === null
+        ? `Nothing was saved. ${division.name} is for women, so your partner's profile must say female. ${ANOTHER_PARTNER}`
+        : `${division.name} is for women, so the partner's profile must say female.`;
     }
     if (rule === 'mixed' && (other === null || other === self)) {
       return entrantName === null
-        ? `${division.name} is for one man and one woman, going by the gender on your profiles.`
+        ? `Nothing was saved. ${division.name} is for one man and one woman, going by the gender on your profiles. ${ANOTHER_PARTNER}`
         : `${division.name} is for one man and one woman, going by the gender on their profiles.`;
     }
   }
@@ -2410,6 +2476,9 @@ function partnerFinder(eventId: string, entrantId: string | null, held: readonly
  */
 type Pairing = 'looking' | 'matched' | 'named_other' | 'unconfirmed';
 
+// A standing doubles entry that names some member as its partner.
+interface NamingEntryRow { registration_id: string; discipline_id: string; member_id: string; division_name: string }
+
 interface PairingRow {
   registration_id: string; discipline_id: string; member_id: string; status: string;
   partner_member_id: string | null; partner_entered: number; partner_names_member_id: string | null;
@@ -2442,15 +2511,16 @@ function pairingNoteFor(pairing: Pairing | undefined, partnerName: string | null
 
 /**
  * The partner a member's own doubles entry names, from the picker's choice or
- * the looking-for-a-partner tick: null when ticked with no partner chosen.
- * Refuses an entry with neither, the member themselves, and anyone
+ * the looking-for-a-partner tick: null when ticked. Choosing a partner clears
+ * the tick, so a form posting both was ticked after the choice, and the tick
+ * wins. Refuses an entry with neither, the member themselves, and anyone
  * `findPartner` does not take.
  */
 function resolveOwnPartner(
   division: { id: string; name: string }, memberId: string, chosenId: string, looking: boolean, findPartner: PartnerFinder,
 ): MemberRow | null {
+  if (looking) return null;
   if (chosenId.trim() === '') {
-    if (looking) return null;
     throw new ValidationError(`Choose a partner for ${division.name}, or tick I'm looking for a partner.`);
   }
   if (chosenId.trim() === memberId) throw new ValidationError(`Your ${division.name} partner has to be someone else.`);
@@ -2972,12 +3042,15 @@ const WALK_UP_HINT = 'A walk-up creates a free account on their phone and finish
 
 /**
  * An entry as its audit row records it: the divisions entered, the partner
- * each doubles division names (member ids), and whether a fee was collected
- * at the event. Ids only, so the trail names nobody.
+ * each doubles division names (member ids), the divisions entered as an
+ * Amateur, and whether a fee was collected at the event. Ids only, so the
+ * trail names nobody.
  */
 interface EntrySnapshot {
   division_ids: string[];
   partners: Record<string, string | null>;
+  /** Missing on a row that did not record the choice, which reads as none. */
+  amateur_division_ids?: string[];
   paid_at_event: boolean;
 }
 
@@ -2988,34 +3061,44 @@ interface ResolvedEntry {
 }
 
 function snapshotOf(
-  entries: ReadonlyArray<{ divisionId: string; partnerId: string | null }>, paidAtEvent: boolean,
+  entries: ReadonlyArray<{ divisionId: string; partnerId: string | null; amateur: boolean }>, paidAtEvent: boolean,
 ): EntrySnapshot {
   const sorted = [...entries].sort((a, b) => a.divisionId.localeCompare(b.divisionId));
   return {
     division_ids: sorted.map((e) => e.divisionId),
     partners: Object.fromEntries(sorted.map((e) => [e.divisionId, e.partnerId])),
+    amateur_division_ids: sorted.filter((e) => e.amateur).map((e) => e.divisionId),
     paid_at_event: paidAtEvent,
   };
 }
 
 function heldSnapshot(held: readonly SelectionRow[], paidAtEventAt: string | null): EntrySnapshot {
-  return snapshotOf(held.map((s) => ({ divisionId: s.discipline_id, partnerId: s.partner_member_id })), paidAtEventAt !== null);
+  return snapshotOf(held.map((s) => ({
+    divisionId: s.discipline_id, partnerId: s.partner_member_id, amateur: s.enters_as_amateur === 1,
+  })), paidAtEventAt !== null);
 }
 
 function resolvedSnapshot(entries: readonly ResolvedEntry[], paidAtEvent: boolean): EntrySnapshot {
-  return snapshotOf(entries.map((e) => ({ divisionId: e.division.id, partnerId: e.partner?.id ?? null })), paidAtEvent);
+  return snapshotOf(entries.map((e) => ({
+    divisionId: e.division.id, partnerId: e.partner?.id ?? null, amateur: e.amateur,
+  })), paidAtEvent);
+}
+
+function amateurIn(s: EntrySnapshot | null, divisionId: string): boolean {
+  return s?.amateur_division_ids?.includes(divisionId) ?? false;
+}
+
+// Whether an entry reads the same in one division: entered or not, with whom,
+// and whether as an Amateur.
+function sameInDivision(a: EntrySnapshot | null, b: EntrySnapshot, divisionId: string): boolean {
+  return (a?.division_ids.includes(divisionId) ?? false) === b.division_ids.includes(divisionId)
+    && (a?.partners[divisionId] ?? null) === (b.partners[divisionId] ?? null)
+    && amateurIn(a, divisionId) === amateurIn(b, divisionId);
 }
 
 function sameSnapshot(a: EntrySnapshot, b: EntrySnapshot): boolean {
   return a.paid_at_event === b.paid_at_event
-    && a.division_ids.length === b.division_ids.length
-    && a.division_ids.every((id, i) => id === b.division_ids[i] && (a.partners[id] ?? null) === (b.partners[id] ?? null));
-}
-
-// Whether an entry reads the same in one division: entered or not, and with whom.
-function sameInDivision(a: EntrySnapshot | null, b: EntrySnapshot, divisionId: string): boolean {
-  return (a?.division_ids.includes(divisionId) ?? false) === b.division_ids.includes(divisionId)
-    && (a?.partners[divisionId] ?? null) === (b.partners[divisionId] ?? null);
+    && [...a.division_ids, ...b.division_ids].every((id) => sameInDivision(a, b, id));
 }
 
 // The entry as the member's own registration summary reads it, for the
@@ -3024,7 +3107,7 @@ function entriesText(s: EntrySnapshot, divisionName: (id: string) => string, mem
   if (s.division_ids.length === 0) return '(none)';
   return s.division_ids.map((id) => {
     const partner = s.partners[id];
-    return partner ? `${divisionName(id)} with ${memberName(partner)}` : divisionName(id);
+    return `${divisionName(id)}${partner ? ` with ${memberName(partner)}` : ''}${amateurIn(s, id) ? ', as an Amateur' : ''}`;
   }).join(', ');
 }
 
@@ -3034,7 +3117,7 @@ function entryChangePhrase(
 ): string {
   const parts: string[] = [];
   for (const id of after.division_ids) {
-    if (!before.division_ids.includes(id)) parts.push(`${divisionName(id)} added`);
+    if (!before.division_ids.includes(id)) parts.push(`${divisionName(id)} added${amateurIn(after, id) ? ' as an Amateur' : ''}`);
   }
   for (const id of before.division_ids) {
     if (!after.division_ids.includes(id)) parts.push(`${divisionName(id)} removed`);
@@ -3043,8 +3126,10 @@ function entryChangePhrase(
     if (!before.division_ids.includes(id)) continue;
     const was = before.partners[id] ?? null;
     const now = after.partners[id] ?? null;
-    if (was === now) continue;
-    parts.push(now ? `${divisionName(id)} partner ${memberName(now)}` : `${divisionName(id)} partner removed`);
+    if (was !== now) parts.push(now ? `${divisionName(id)} partner ${memberName(now)}` : `${divisionName(id)} partner removed`);
+    if (amateurIn(before, id) !== amateurIn(after, id)) {
+      parts.push(`${divisionName(id)} ${amateurIn(after, id) ? 'now' : 'no longer'} as an Amateur`);
+    }
   }
   if (!before.paid_at_event && after.paid_at_event) parts.push('paid at the event');
   if (before.paid_at_event && !after.paid_at_event) parts.push('paid at the event taken back');
@@ -3308,7 +3393,7 @@ const CORRECTION_LABELS: Record<string, string> = Object.fromEntries([
   ['division_name', 'competition name'],
   ['team_type', 'singles or doubles'],
   ['gender_eligibility', 'who may enter'],
-  ['division_class', 'skill level'],
+  ['division_class', 'player class'],
   ['offers_prize_money', 'prize money'],
   ['division', 'competition'],
   ['division_entries', 'entries in the competition'],
@@ -3680,7 +3765,7 @@ export class EventService {
     const today = new Date().toISOString();
     const own = eventRegistrations.findForMember.get(event.id, memberId) as OwnRegistrationRow | undefined;
     const holds = own && own.status !== 'canceled';
-    const open = isRegistrationOpen(event, today) && this.typesFor(event, own).length > 0;
+    const open = isRegistrationOpen(event, today) && this.typesFor(event).length > 0;
     const canRegister = !holds && open;
 
     const registrants = eventRegistrations.listConfirmedForEvent.all(event.id) as Array<{
@@ -3713,7 +3798,7 @@ export class EventService {
         statusLabel: own.status === 'pending' ? 'Awaiting payment' : null,
         entries,
         tshirtSize: own.tshirt_size,
-        withdrawAction: today.slice(0, 10) <= registrationCutoff(event) ? `${base}/withdraw` : null,
+        withdrawAction: todayAt(event) <= registrationCutoff(event) ? `${base}/withdraw` : null,
         completePaymentHref: awaitsCheckout(own) && open ? `${base}/register` : null,
         partnerLink: canChangePartner
           ? { href: `${base}/registration/partner`, label: entries.some((e) => e.lookingForPartner) ? 'Choose Partner' : 'Change Partner' }
@@ -3760,7 +3845,7 @@ export class EventService {
     if (own && own.status !== 'canceled' && !pending) {
       return { branch: 'already_registered', message: `You are already registered for ${event.title}.` };
     }
-    const types = this.typesFor(event, own);
+    const types = this.typesFor(event);
     if (!isRegistrationOpen(event, new Date().toISOString()) || types.length === 0) {
       return { branch: 'not_open', message: REGISTRATION_NOT_OPEN };
     }
@@ -3769,9 +3854,9 @@ export class EventService {
     // A registration waiting at checkout comes back as it was submitted, so
     // submitting it unchanged returns to that checkout.
     const input = form?.input ?? (pending ? heldRegistrationInput(own) : undefined);
-    const charged = types.filter((t) => this.chargeFor(event, own, t) !== null);
+    const charged = types.filter((t) => this.chargeFor(event, memberId, own, t) !== null);
     const typeLabel = (t: RegistrationType): string => {
-      const fee = this.chargeFor(event, own, t);
+      const fee = this.chargeFor(event, memberId, own, t);
       return fee === null ? REGISTRATION_TYPE_LABELS[t] : `${REGISTRATION_TYPE_LABELS[t]} (${formatFee(fee, event.currency)})`;
     };
     const divisions = (eventWrites.listDivisions.all(event.id) as DivisionRow[]);
@@ -3780,8 +3865,9 @@ export class EventService {
     const formAction = `${base}/register`;
     const help = doublesHelpFor(event.id, memberId);
     const findPartner = partnerFinder(event.id, memberId, standingSelections(own));
+    const tickedLooking = (d: DivisionRow): boolean => input?.lookingDivisionIds.includes(d.id) ?? false;
     const partnerPicker = (d: DivisionRow): MemberPickerView =>
-      ownPartnerPicker(REGISTER_FORM_ID, formAction, d, memberId, input?.partners, help, picker, findPartner);
+      ownPartnerPicker(REGISTER_FORM_ID, formAction, d, memberId, input?.partners, tickedLooking(d), help, picker, findPartner);
     const page: PageViewModel<RegisterEventContent> = {
       seo: { title: `Register for ${event.title}`, noindex: true },
       page: { sectionKey: 'events', pageKey: 'event_register', title: `Register for ${event.title}` },
@@ -3801,7 +3887,7 @@ export class EventService {
           const gated = d.gender_eligibility === 'women' || d.gender_eligibility === 'mixed';
           const doublesPicker = d.team_type === 'doubles' ? partnerPicker(d) : null;
           // A chosen partner is the answer, so the looking tick clears.
-          const looking = (input?.lookingDivisionIds.includes(d.id) ?? false) && !doublesPicker?.chosenId;
+          const looking = tickedLooking(d) && !doublesPicker?.chosenId;
           return {
             id: d.id,
             name: d.name,
@@ -3828,16 +3914,15 @@ export class EventService {
     return { branch: 'form', page };
   }
 
-  // The types offered to this member: all the event offers, or only the type
-  // they already paid for when they register again after withdrawing it.
+  // The types a member may register as: all the event offers, whatever they
+  // paid for before. The type already paid for charges nothing again, and any
+  // other charges its whole fee.
   // A competitor is offered only when the event has a division to enter, so
   // an event with none says registration is not open rather than offering a
   // form that refuses every competitor.
-  private typesFor(event: EventRow, own: OwnRegistrationRow | undefined): RegistrationType[] {
-    const paid = paidTypeHeld(own);
+  private typesFor(event: EventRow): RegistrationType[] {
     const enterable = this.hasEnterableDivision(event.id);
     return offeredRegistrationTypes(event)
-      .filter((t) => paid === null || t === paid)
       .filter((t) => t !== 'competitor' || enterable);
   }
 
@@ -3846,9 +3931,14 @@ export class EventService {
     return rows.some((d) => d.is_aggregate_standing !== 1);
   }
 
-  // What registering as this type charges now: its fee, unless already paid.
-  private chargeFor(event: EventRow, own: OwnRegistrationRow | undefined, type: RegistrationType): number | null {
-    return paidTypeHeld(own) === type ? null : registrationFeeCents(event, type);
+  // What registering as this type charges now: its fee, unless the member
+  // already paid it, online and not refunded, or to an organizer at the event.
+  private chargeFor(
+    event: EventRow, memberId: string, own: OwnRegistrationRow | undefined, type: RegistrationType,
+  ): number | null {
+    const paidAtEvent = own?.status === 'canceled' && own.paid_at_event_at !== null && own.registration_type === type;
+    const paid = paidAtEvent || feesHeldFor(event.id, memberId, type).some((fee) => fee.status === 'succeeded');
+    return paid ? null : registrationFeeCents(event, type);
   }
 
   /**
@@ -3860,18 +3950,13 @@ export class EventService {
   async register(memberId: string, eventKey: string, input: RegistrationInput): Promise<RegisterResult> {
     const event = this.requirePublicEvent(eventKey);
     const own = eventRegistrations.findForMember.get(event.id, memberId) as OwnRegistrationRow | undefined;
-    const types = this.typesFor(event, own);
+    const types = this.typesFor(event);
     const pending = awaitsCheckout(own);
     if (own && own.status !== 'canceled' && !pending) {
       // Only the member registers themselves, so a held registration is their own
       // first submit when it says what this one says.
       const submittedType = types.length === 1 ? types[0] : input.type;
-      const held = eventRegistrations.listSelectionsForRegistration.all(own.id) as SelectionRow[];
-      const submittedDivisions = submittedType === 'competitor' ? new Set(input.divisionIds) : new Set<string>();
-      const same = own.registration_type === submittedType
-        && held.length === submittedDivisions.size
-        && held.every((s) => submittedDivisions.has(s.discipline_id));
-      if (same) return { branch: 'own_repeat', eventTitle: event.title };
+      if (submittedAsHeld(event, own, submittedType, input)) return { branch: 'own_repeat', eventTitle: event.title };
       throw new ValidationError(`You are already registered for ${event.title}. To change your entries, withdraw and register again.`);
     }
     const now = new Date().toISOString();
@@ -3919,7 +4004,7 @@ export class EventService {
     }
 
     const partnersAfter = new Map(entries.map((e) => [e.division.id, e.partnerMemberId]));
-    const fee = this.chargeFor(event, own, type);
+    const fee = this.chargeFor(event, memberId, own, type);
     if (fee !== null) {
       const writeEntries = (registrationId: string, at: string): void => {
         for (const e of entries) {
@@ -3931,6 +4016,13 @@ export class EventService {
       };
       const checkout = await paymentService.startEventRegistrationPayment({
         memberId,
+        eventId: event.id,
+        registrationType: type,
+        // A payment for this type the member left unsettled, by withdrawing or
+        // being canceled as they paid.
+        leftPaymentIds: feesHeldFor(event.id, memberId, type)
+          .filter((held) => held.status === 'pending' && !(pending && held.id === own.payment_id))
+          .map((held) => held.id),
         amountCents: fee,
         currency: event.currency,
         descriptor: `Event Registration: ${event.title} (${REGISTRATION_TYPE_LABELS[type]})`,
@@ -3944,11 +4036,13 @@ export class EventService {
           // checkout, or an overlapping submit, may have moved the row.
           const row = eventRegistrations.findForMember.get(event.id, memberId) as OwnRegistrationRow | undefined;
           if (row) {
-            // A held registration's partners, before its entries are replaced;
-            // a withdrawn one already released them when it was withdrawn.
-            const before = row.status === 'canceled'
-              ? []
-              : eventRegistrations.listSelectionsForRegistration.all(row.id) as SelectionRow[];
+            // The entries this submit replaces, whose partners it may leave. A
+            // registration waiting at checkout was canceled just now, by the
+            // release of that checkout; a withdrawn one released its partners
+            // when it was withdrawn.
+            const before = pending || row.status !== 'canceled'
+              ? eventRegistrations.listSelectionsForRegistration.all(row.id) as SelectionRow[]
+              : [];
             if (eventRegistrations.reactivateWithPayment.run(type, tshirtSize, at, paymentId, at, memberId, row.id).changes === 0) {
               return false;
             }
@@ -3992,7 +4086,9 @@ export class EventService {
       if (own) {
         // A withdrawn registration already released its partners.
         if (own.status !== 'canceled') before = eventRegistrations.listSelectionsForRegistration.all(own.id) as SelectionRow[];
-        eventRegistrations.reactivate.run(type, 'confirmed', tshirtSize, now, now, memberId, own.id);
+        eventRegistrations.reactivate.run(
+          type, 'confirmed', tshirtSize, now, paymentToLink(event.id, memberId, type), now, memberId, own.id,
+        );
         eventRegistrations.deleteSelections.run(own.id);
       } else {
         eventRegistrations.insert.run(
@@ -4042,7 +4138,7 @@ export class EventService {
     // the cutoff day has not ended.
     assertManageable(event);
     const now = new Date().toISOString();
-    if (now.slice(0, 10) > registrationCutoff(event)) {
+    if (todayAt(event) > registrationCutoff(event)) {
       throw new ValidationError('Registration has closed. To withdraw now, contact an organizer.');
     }
     if (!confirmed) {
@@ -4061,11 +4157,10 @@ export class EventService {
       // The results may have been published, or the event canceled, while the
       // checkout was closing. The closed checkout then settles by its webhook.
       assertManageable(this.requirePublicEvent(eventKey));
-      const before = eventRegistrations.listSelectionsForRegistration.all(own.id) as SelectionRow[];
       eventRegistrations.cancel.run(WITHDRAWN_BY_MEMBER, now, now, memberId, own.id);
-      // The canceled row keeps its entries; a partner whose own entry named
+      // The canceled row keeps its entries; everyone whose own entry named
       // this member is left looking for a partner, and told.
-      this.releaseLeftPartnersInTx(event, memberId, before, new Map(), now);
+      this.releaseEntriesNamingInTx(event, memberId, now, { memberId, type: 'member' });
       if (releasePayment && own.payment_id) {
         paymentService.releaseEventRegistrationCheckoutInTx(own.payment_id, memberId);
       }
@@ -4132,7 +4227,7 @@ export class EventService {
       ?? doubles.filter((s) => s.partner_member_id === null).map((s) => s.discipline_id);
     const divisions = doubles.map((s) => {
       const d = { id: s.discipline_id, name: s.division_name, team_type: s.team_type };
-      const partnerPicker = ownPartnerPicker(PARTNER_FORM_ID, formAction, d, memberId, carried, help, picker, findPartner);
+      const partnerPicker = ownPartnerPicker(PARTNER_FORM_ID, formAction, d, memberId, carried, looking.includes(d.id), help, picker, findPartner);
       // A chosen partner is the answer, so the looking tick clears.
       return {
         id: d.id,
@@ -4213,28 +4308,41 @@ export class EventService {
   }
 
   /**
-   * A member's doubles entries stopped naming a partner (they withdrew,
-   * registered again with someone else, changed partner, or were canceled):
-   * each such partner whose standing entry named this member there is left
-   * looking for a partner, and is told. Call inside the transaction that made
-   * the change, after it. `after` maps each division to the partner it now
-   * names. `actor` is whoever made the change, the member unless given: it is
-   * recorded on the entries and in the audit row.
+   * A member still entered stopped naming a partner (they registered again
+   * with someone else, or changed partner): each such partner whose standing
+   * entry named this member there is left looking for a partner, and is told.
+   * Call inside the transaction that made the change, after it. `after` maps
+   * each division to the partner it now names.
    */
   private releaseLeftPartnersInTx(
     event: EventRow, memberId: string, before: readonly SelectionRow[],
     after: ReadonlyMap<string, string | null>, now: string,
-    actor: { memberId: string; type: 'member' | 'admin' } = { memberId, type: 'member' },
+  ): void {
+    const left = before.filter((s) => s.partner_member_id !== null && (after.get(s.discipline_id) ?? null) !== s.partner_member_id);
+    this.releaseEntriesNamingInTx(event, memberId, now, { memberId, type: 'member' },
+      (entry) => left.some((s) => s.discipline_id === entry.discipline_id && s.partner_member_id === entry.member_id));
+  }
+
+  /**
+   * Clear the standing entries that name this member as doubles partner,
+   * leaving each looking for a partner, and tell its entrant. All of them when
+   * the member leaves the event, named back or not, since nobody can play with
+   * a member who is not entered; `only` narrows them for a member who stays.
+   * Call inside the transaction that made the change. `actor` is whoever made
+   * it: it is recorded on the entries and in the audit row.
+   */
+  private releaseEntriesNamingInTx(
+    event: EventRow, memberId: string, now: string,
+    actor: { memberId: string; type: 'member' | 'admin' },
+    only: (entry: NamingEntryRow) => boolean = () => true,
   ): void {
     let entrantName: string | null = null;
     const cleared: Array<{ registration_id: string; division_id: string; member_id: string }> = [];
-    for (const s of before) {
-      if (s.partner_member_id === null || (after.get(s.discipline_id) ?? null) === s.partner_member_id) continue;
-      const theirs = eventRegistrations.findForMember.get(event.id, s.partner_member_id) as OwnRegistrationRow | undefined;
-      if (!theirs || theirs.status === 'canceled') continue;
-      if (eventRegistrations.clearPartnerOnEntry.run(now, actor.memberId, theirs.id, s.discipline_id, memberId).changes === 0) continue;
-      cleared.push({ registration_id: theirs.id, division_id: s.discipline_id, member_id: s.partner_member_id });
-      const partner = eventRegistrations.findMemberById.get(s.partner_member_id) as MemberRow | undefined;
+    const naming = eventRegistrations.listStandingEntriesNamingMember.all(event.id, memberId) as NamingEntryRow[];
+    for (const s of naming.filter(only)) {
+      eventRegistrations.clearPartnerOnEntry.run(now, actor.memberId, s.registration_id, s.discipline_id, memberId);
+      cleared.push({ registration_id: s.registration_id, division_id: s.discipline_id, member_id: s.member_id });
+      const partner = eventRegistrations.findMemberById.get(s.member_id) as MemberRow | undefined;
       if (!partner) continue;
       entrantName ??= (eventRegistrations.findMemberById.get(memberId) as MemberRow | undefined)?.display_name ?? 'Your partner';
       emailService.sendToMember({
@@ -4247,7 +4355,7 @@ export class EventService {
           eventDates: eventDatesPhrase(event.start_date, event.end_date),
         },
         memberId: partner.id,
-        idempotencyKey: `event-partner-left:${theirs.id}:${s.discipline_id}:${memberId}:${now}`,
+        idempotencyKey: `event-partner-left:${s.registration_id}:${s.discipline_id}:${memberId}:${now}`,
       });
     }
     // These entries are other members' own, so what each one said is kept.
@@ -5702,7 +5810,7 @@ export class EventService {
           `What is played: ${divisionGameName(d, games)}`,
           d.team_type === 'doubles' ? 'Doubles' : 'Singles',
           `Gender: ${genderLabel(d.gender_eligibility)}`,
-          `Skill level: ${classLabel(d.division_class)}`,
+          `Player class: ${classLabel(d.division_class)}`,
         ].join(' · '),
         prizeLabel: d.offers_prize_money === 1 ? 'Offers prize money' : null,
       })),
@@ -6100,7 +6208,9 @@ export class EventService {
         actor.memberId, 'event.registration_canceled', 'event.registration_canceled', 'event', event.id,
         { metadataKey: 'registration_id', id: reg.id },
       );
-      const same = cleanReason(rawReason) === (reg.cancel_reason ?? '');
+      // Compared with the act's own record: a registration whose checkout
+      // expired first keeps that reason on its row.
+      const same = cleanReason(rawReason) === (own?.reason_text ?? '');
       return { branch: own && same ? 'own_repeat' : 'already_held', eventTitle: event.title, memberName: reg.display_name };
     }
     assertManageable(event);
@@ -6114,12 +6224,21 @@ export class EventService {
     const now = new Date().toISOString();
     let canceled = false;
     transaction(() => {
-      canceled = eventRegistrations.cancel.run(reason, now, now, actor.memberId, reg.id).changes === 1;
+      // Read again: while the provider was asked, the results may have
+      // completed the event, and the member may have paid or withdrawn.
+      assertManageable(this.requireEventById(event.id));
+      const row = eventRegistrations.findForEventById.get(reg.id, event.id) as EventRegistrationRow;
+      // The provider's own expiry event for the checkout closed above may have
+      // canceled the registration already. The member did not withdraw, so this
+      // cancellation still stands and they are told why.
+      const expiredByThisAct = release && row.status === 'canceled'
+        && row.payment_id === reg.payment_id && row.cancel_reason === CHECKOUT_EXPIRED;
+      canceled = expiredByThisAct
+        || eventRegistrations.cancel.run(reason, now, now, actor.memberId, reg.id).changes === 1;
       if (!canceled) return;
-      // The canceled row keeps its entries; a partner whose own entry named
-      // this member is left looking for a partner, and told, as on a withdrawal.
-      const entries = eventRegistrations.listSelectionsForRegistration.all(reg.id) as SelectionRow[];
-      this.releaseLeftPartnersInTx(event, reg.member_id, entries, new Map(), now, { memberId: actor.memberId, type: actorType });
+      // The canceled row keeps its entries; everyone whose own entry named this
+      // member is left looking for a partner, and told, as on a withdrawal.
+      this.releaseEntriesNamingInTx(event, reg.member_id, now, { memberId: actor.memberId, type: actorType });
       if (release && reg.payment_id) {
         paymentService.releaseEventRegistrationCheckoutInTx(
           reg.payment_id, actor.memberId, 'released by the registration being canceled', actorType,
@@ -6132,7 +6251,7 @@ export class EventService {
         entityType: 'event',
         entityId: event.id,
         reasonText: reason,
-        metadata: { registration_id: reg.id, member_id: reg.member_id, before_status: reg.status },
+        metadata: { registration_id: reg.id, member_id: reg.member_id, before_status: expiredByThisAct ? reg.status : row.status },
       });
       emailService.sendActNotice({
         template: 'event_registration_canceled',
@@ -6142,7 +6261,7 @@ export class EventService {
           eventDates: eventDatesPhrase(event.start_date, event.end_date),
           byAdministrator: actor.kind === 'admin',
           reason,
-          paid: isPaid,
+          paid: row.payment_status === 'succeeded',
         },
         memberId: reg.member_id,
         actId: auditId,
@@ -6347,10 +6466,10 @@ export class EventService {
   // registration checks them: at least one division, and for a doubles one a
   // partner the actor's own form could show, never the entrant, eligible by
   // gender with the entrant. A doubles division may be left with no partner,
-  // which the participant list flags. An Amateur choice the entrant made
-  // stays with the divisions they keep. An unchanged entry in a division that
-  // has results is taken as stored, so a partner who can no longer be chosen
-  // does not stop a correction to another division.
+  // which the participant list flags. An Amateur choice is taken only where
+  // the division offers prize money. An unchanged entry in a division that
+  // has results is taken as stored, its Amateur choice included, so a partner
+  // who can no longer be chosen does not stop a correction to another division.
   private resolveEntry(
     actor: EventActor, event: EventRow, entrant: MemberRow, input: EntryInput, held: readonly SelectionRow[],
   ): ResolvedEntry[] {
@@ -6384,8 +6503,7 @@ export class EventService {
       }
       const refusal = checkDivisionEligibility(division, entrant.gender, partner && { gender: partner.gender }, entrant.display_name);
       if (refusal) throw new ValidationError(refusal);
-      const amateur = division.offers_prize_money === 1
-        && held.some((s) => s.discipline_id === division.id && s.enters_as_amateur === 1);
+      const amateur = division.offers_prize_money === 1 && input.amateurIds.includes(division.id);
       return { division, partner, amateur };
     });
   }
@@ -6426,6 +6544,46 @@ export class EventService {
     }
   }
 
+  // Why a member who already holds a registration is not added, and what to do
+  // instead. A confirmed competitor's entry can be edited. A Spectator's and
+  // one awaiting payment cannot: they are canceled first, which the first
+  // results end, since they complete the event.
+  private alreadyRegisteredRefusal(
+    actor: EventActor, event: EventRow, memberName: string, own: OwnRegistrationRow,
+  ): Extract<AddEntrantResult, { branch: 'already_registered' }> {
+    if (own.status === 'confirmed' && own.registration_type === 'competitor') {
+      return {
+        branch: 'already_registered', standing: 'competitor',
+        message: `${memberName} is already registered for this event. Edit their entry instead.`,
+        link: { label: 'Edit Entry', href: this.entryEditHref(actor, event, own.id) },
+      };
+    }
+    const spectator = own.status === 'confirmed';
+    const standing = spectator ? 'spectator' : 'awaiting_payment';
+    const why = `${memberName} was not added, because they ${spectator
+      ? 'are already registered as a Spectator' : 'already have a registration awaiting payment'}`;
+    if (isTerminal(event)) {
+      return {
+        branch: 'already_registered', standing, link: null,
+        message: spectator
+          ? `${why}, and registrations can no longer be canceled once an event has results. `
+            + 'You do not need to add them: put their name in the results file, and the result links to their member profile.'
+          : `${why}.`,
+      };
+    }
+    return actor.kind === 'admin'
+      ? {
+        branch: 'already_registered', standing,
+        message: `${why}. In the event record's Registrations section, open Cancel This Registration under their name, then add them here.`,
+        link: { label: 'Registrations', href: `/admin/events/${encodeURIComponent(event.id)}` },
+      }
+      : {
+        branch: 'already_registered', standing,
+        message: `${why}. On the Participants page, press Cancel Registration beside their name, then add them here.`,
+        link: { label: 'Participants', href: `${eventBasePath(event)}/participants` },
+      };
+  }
+
   private addEntrantAs(
     actor: EventActor, event: EventRow, input: EntryInput, rawReason: string, confirmed: boolean,
   ): AddEntrantResult {
@@ -6452,12 +6610,7 @@ export class EventService {
           divisionNames: held.map((s) => s.division_name),
         };
       }
-      return {
-        branch: 'already_registered',
-        memberName: entrant.display_name,
-        registrationId: own.id,
-        editHref: this.entryEditHref(actor, event, own.id),
-      };
+      return this.alreadyRegisteredRefusal(actor, event, entrant.display_name, own);
     }
     this.assertCorrectionsOpen(event);
     const entries = this.resolveEntry(actor, event, entrant, input, []);
@@ -6478,7 +6631,8 @@ export class EventService {
     transaction(() => {
       if (own) {
         // A member who withdrew or was canceled comes back on the same row.
-        if (eventRegistrations.reactivate.run('competitor', 'confirmed', null, now, now, actor.memberId, own.id).changes !== 1) {
+        const paymentId = paymentToLink(event.id, entrant.id, 'competitor');
+        if (eventRegistrations.reactivate.run('competitor', 'confirmed', null, now, paymentId, now, actor.memberId, own.id).changes !== 1) {
           throw new Error(`registration ${own.id} changed between its read and its reactivation`);
         }
       } else {
@@ -6515,6 +6669,7 @@ export class EventService {
         memberId: entrant.id,
         actId: auditId,
       });
+      notifyNamedPartnersInTx(registrationId);
     });
     return {
       branch: 'added', memberName: entrant.display_name, registrationId, divisionNames: entries.map((e) => e.division.name),
@@ -6533,14 +6688,15 @@ export class EventService {
     const after = resolvedSnapshot(entries, paid);
     const { divisionName, memberName } = this.entryNamers(event);
     if (sameSnapshot(before, after)) {
-      // Nothing to change: this actor's own correction is what stands, so the
-      // first submit's line is reported from its record.
+      // Nothing to change. Where this actor's own correction is what stands,
+      // the first submit's line is reported from its record; where something
+      // has changed the entry since, a partner's withdrawal say, it is not.
       const ownAct = findStandingOwnAct(
         actor.memberId, 'event.registration_corrected', 'event.registration_added', 'event', event.id,
         { metadataKey: 'registration_id', id: reg.id },
       );
-      if (ownAct) {
-        const recorded = JSON.parse(ownAct.metadata_json) as { before: EntrySnapshot; after: EntrySnapshot };
+      const recorded = ownAct && JSON.parse(ownAct.metadata_json) as { before: EntrySnapshot; after: EntrySnapshot };
+      if (recorded && sameSnapshot(recorded.after, after)) {
         return {
           branch: 'own_repeat', memberName: entrant.display_name, registrationId: reg.id,
           whatChanged: entryChangePhrase(recorded.before, recorded.after, divisionName, memberName),
@@ -6637,6 +6793,7 @@ export class EventService {
           actId: auditId,
         });
       }
+      notifyNamedPartnersInTx(reg.id);
     });
     return { branch: 'corrected', memberName: entrant.display_name, registrationId: reg.id, whatChanged };
   }
@@ -6655,6 +6812,8 @@ export class EventService {
     },
   ): EntryFormContent {
     const intent = picker?.intent ?? null;
+    const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
+    const entersAsAmateur = entry?.held.some((s) => s.enters_as_amateur === 1) ?? false;
     const input: EntryInput = form?.input ?? (entry
       ? {
         memberId: entry.entrant.id,
@@ -6662,9 +6821,15 @@ export class EventService {
         partners: entry.held
           .filter((s) => s.partner_member_id !== null)
           .map((s) => ({ divisionId: s.discipline_id, memberId: s.partner_member_id ?? '' })),
+        // As the entrant chose where they are entered; an Amateur's box starts
+        // ticked where they are not yet, so moving an entry keeps the choice.
+        amateurIds: divisions.map((d) => d.id).filter((id) => {
+          const held = entry.held.find((s) => s.discipline_id === id);
+          return held ? held.enters_as_amateur === 1 : entersAsAmateur;
+        }),
         paidAtEvent: entry.reg.paid_at_event_at !== null,
       }
-      : { memberId: '', divisionIds: [], partners: [], paidAtEvent: false });
+      : { memberId: '', divisionIds: [], partners: [], amateurIds: [], paidAtEvent: false });
 
     let entrantPicker: MemberPickerView | null = null;
     let entrantId: string | null = entry?.entrant.id ?? null;
@@ -6718,19 +6883,19 @@ export class EventService {
       });
     };
 
-    const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
     const withResults = divisionIdsWithResults(event.id);
     const divisionView = (d: DivisionRow): EntryDivisionView => {
       if (!withResults.has(d.id)) {
         return {
           id: d.id, name: d.name, checked: input.divisionIds.includes(d.id),
+          amateur: d.offers_prize_money === 1 ? { checked: input.amateurIds.includes(d.id) } : null,
           partnerPicker: d.team_type === 'doubles' ? partnerPicker(d) : null, closed: null,
         };
       }
       const stored = entry?.held.find((s) => s.discipline_id === d.id);
       const partnerId = stored?.partner_member_id ?? '';
       return {
-        id: d.id, name: d.name, checked: stored !== undefined, partnerPicker: null,
+        id: d.id, name: d.name, checked: stored !== undefined, amateur: null, partnerPicker: null,
         closed: {
           label: DIVISION_CLOSED_LABEL,
           partnerId,

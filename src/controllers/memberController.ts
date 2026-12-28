@@ -12,7 +12,7 @@ import { ConflictError, RateLimitedError, ServiceUnavailableError, ValidationErr
 import { paymentService } from '../services/paymentService';
 import { PageViewModel } from '../types/page';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash, takeFlash } from '../lib/flashCookie';
-import { renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited, renderServiceUnavailable, setRetryAfter } from '../lib/controllerErrors';
+import { renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited, setRetryAfter } from '../lib/controllerErrors';
 import { statusForPage } from '../lib/searchRefusal';
 import { isAdminCaller, isOwnMemberRoute } from '../lib/routeOwnership';
 import { readMultipart, type ParsedMultipart } from '../lib/multipartForm';
@@ -509,8 +509,10 @@ export const memberController = {
     } catch (err) {
       // ConflictError covers an already-pending membership purchase: an
       // ordinary user state, not a server fault, so it renders as 422
-      // instead of falling through to the 500 handler.
-      if (err instanceof ValidationError || err instanceof ConflictError) {
+      // instead of falling through to the 500 handler. So does a checkout that
+      // cannot open, because purchases are paused or the payment provider does
+      // not answer: the site itself is working, and the page says what is not.
+      if (err instanceof ValidationError || err instanceof ConflictError || err instanceof ServiceUnavailableError) {
         renderInvalidRequest(res, { title: err.message });
         return;
       }
@@ -519,12 +521,6 @@ export const memberController = {
           res.setHeader('Retry-After', String(err.retryAfterSeconds));
         }
         renderRateLimited(res, { title: 'Too Many Attempts', detail: err.message });
-        return;
-      }
-      // Payment kill-switch (payments_paused) and any transient payment-service
-      // unavailability render the truthful 503 page rather than a stack-trace 500.
-      if (err instanceof ServiceUnavailableError) {
-        renderServiceUnavailable(res);
         return;
       }
       next(err);

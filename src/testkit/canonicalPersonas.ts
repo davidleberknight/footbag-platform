@@ -1525,11 +1525,23 @@ export const CANONICAL_PERSONAS: PersonaSpec[] = [
     displayName: 'Ray Running',
     tier: 'tier2',
     dimension: 'Event roles (authorization)',
-    purpose: 'Organizes an event under way today: it started yesterday, its deadline has passed and he closed registration for good.',
-    testingUsage: 'Open /events: Lone Star Footbag Championships is listed with registration closed while it runs. As this persona, the participants page still offers Add Entrant, since corrections to each competition stay open until its results are uploaded.',
+    purpose: 'Organizes an event under way today: it started yesterday, its deadline has passed and he closed registration for good. It is free to enter, and he added a late entrant himself, then moved him into doubles.',
+    testingUsage: 'Open /events: Lone Star Footbag Championships is listed with registration closed while it runs. As this persona, the participants page lists event_past_deadline in Open Doubles with event_registrant as partner, and still offers Add Entrant, since corrections to each competition stay open until its results are uploaded. Edit Entry on that row offers Cancel Registration, for an entrant who can no longer withdraw himself.',
     profile: { city: 'Austin', region: 'TX' },
-    stories: ['EO_Close_Registration', 'EO_Correct_Registrations'],
-    coverageNotes: ['event under way', 'registration closed', 'deadline passed'],
+    stories: ['EO_Close_Registration', 'EO_Correct_Registrations', 'EO_Cancel_Registration', 'EO_View_Participants'],
+    coverageNotes: [
+      'event under way', 'registration closed', 'deadline passed',
+      'entrant added after the deadline with no fee, then corrected into doubles',
+    ],
+    postSeed: {
+      addsWalkUp: {
+        persona: 'event_past_deadline',
+        firstCompetition: 'Open Singles Footbag Net',
+        correctedCompetition: 'Open Doubles Footbag Net',
+        partner: 'event_registrant',
+        paidAtEvent: false,
+      },
+    },
     organizesEvent: {
       title: 'Lone Star Footbag Championships',
       city: 'Austin', region: 'TX', country: 'United States',
@@ -1544,6 +1556,20 @@ export const CANONICAL_PERSONAS: PersonaSpec[] = [
         { name: 'Open Shred 30', category: 'freestyle', gameId: 'game_30_second_shred', teamType: 'singles', gender: 'open', skill: 'open' },
       ],
     },
+  },
+  {
+    slug: 'event_past_deadline',
+    displayName: 'Stu Cinn',
+    tier: 'tier0',
+    dimension: 'Event roles (authorization)',
+    purpose: 'Registered in eo_underway_organizer\'s event, whose registration deadline has passed: he can no longer withdraw himself and has to ask an organizer. The organizer added him after the deadline and then moved him into doubles.',
+    testingUsage: 'Open Lone Star Footbag Championships from /events as this persona: your registration shows Open Doubles Footbag Net with Ivy Entrant as partner, there is no Withdraw Registration button, and the page says to contact an organizer to withdraw. See /dev/outbox for the two emails telling you what the organizer added and changed.',
+    profile: { city: 'San Antonio', region: 'TX' },
+    stories: ['M_Withdraw_Registration', 'EO_Correct_Registrations', 'M_View_Event'],
+    coverageNotes: [
+      'registered in an event whose deadline has passed', 'own withdrawal refused, sent to an organizer',
+      'added by the organizer after the deadline', 'free event, no payment', 'entry corrected by the organizer',
+    ],
   },
   {
     slug: 'eo_results_owed',

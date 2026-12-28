@@ -455,6 +455,164 @@ describe('where an action returns the administrator', () => {
   });
 });
 
+describe('a refused decision keeps what the administrator typed', () => {
+  /** The form posting to `action`, whole. */
+  const formOf = (html: string, action: string): string => {
+    const start = html.indexOf(`action="${action}"`);
+    expect(start, action).toBeGreaterThan(-1);
+    return html.slice(start, html.indexOf('</form>', start));
+  };
+  const boxIn = (form: string, name: string): string | undefined =>
+    form.match(new RegExp(`<textarea[^>]*name="${name}"[^>]*>([\\s\\S]*?)</textarea>`))?.[1];
+
+  // Defect caught: a refusal hands back an empty form, so up to 500 characters
+  // the administrator wrote are gone and have to be written again; or they come
+  // back in another action's box, where submitting it would do something else.
+  it('puts the text back in the form it was typed in, whichever action refused it, and in no other', async () => {
+    const seed = (o: Parameters<typeof insertWorkQueueItem>[1]) =>
+      withDb((db) => insertWorkQueueItem(db, { created_by: MEMBER, ...o }));
+    const eventId = withDb((db) => insertEvent(db, {
+      status: 'pending_approval', sanction_status: 'pending', sanction_requested_by_member_id: MEMBER,
+    }));
+    const announcementId = withDb((db) => insertMemberAnnouncement(db, { member_id: REQUESTER, subject: 'Kept', body_text: 'Words' }));
+    const exceptionId = withDb((db) => insertEventResultsException(
+      db, eventId, insertDiscipline(db, eventId), MEMBER, { request_reason: 'No entries' },
+    ));
+    const cases: Array<[string, string, string]> = [
+      [seed({ task_type: 'member_contact_request', entity_type: 'member', entity_id: MEMBER, reason_text: 'Other: hi', detail_text: 'hi' }), 'resolve', 'resolution_note'],
+      [seedLossAlert(), 'dismiss', 'note'],
+      [seedLinkHelp(), 'park', 'note'],
+      [seed({ task_type: 'member_link_help_request', entity_type: 'member', entity_id: MEMBER, reason_text: JSON.stringify({ statement: 'Mine.', is_dispute: false }) }), 'link-help/reject', 'reason'],
+      [seed({ task_type: 'announcement_review', entity_type: 'member_announcement', entity_id: announcementId }), 'announcement/send-back', 'comment'],
+      [seed({ task_type: 'sanction_request', entity_type: 'event', entity_id: eventId }), 'sanction/reject', 'reason'],
+      [seed({ task_type: 'results_exception_request', entity_type: 'event', entity_id: eventId, reason_text: exceptionId }), 'results-exception/decline', 'reason'],
+    ];
+    for (const [id, action, field] of cases) {
+      const path = `/admin/work-queue/${id}/${action}`;
+      const res = await post(path, { decision_label: 'denied', [field]: NOTE_ONE_PAST_LIMIT });
+      expect(res.status, action).toBe(422);
+      expect(boxIn(formOf(res.text, path), field), action).toBe(NOTE_ONE_PAST_LIMIT);
+      expect(res.text.split(NOTE_ONE_PAST_LIMIT).length - 1, `${action}: in one box only`).toBe(1);
+      expect(statusOf(id), action).toBe('open');
+    }
+  });
+
+  // Defect caught: the decision chosen beside a refused note is dropped, so the
+  // corrected note is submitted with no decision and refused a second time.
+  it('keeps the chosen decision, and resubmitting with the note shortened closes the item', async () => {
+    const id = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_contact_request', entity_type: 'member', entity_id: MEMBER, created_by: MEMBER,
+      reason_text: 'Other: hi', detail_text: 'hi',
+    }));
+    const path = `/admin/work-queue/${id}/resolve`;
+    const refused = await post(path, { decision_label: 'denied', resolution_note: NOTE_ONE_PAST_LIMIT });
+    expect(refused.status).toBe(422);
+    const chosen = [...formOf(refused.text, path).matchAll(/<option value="([^"]*)"[^>]*\sselected/g)].map((m) => m[1]);
+    expect(chosen).toEqual(['denied']);
+    expect((await post(path, { decision_label: chosen[0]!, resolution_note: 'Shorter.' })).status).toBe(303);
+    expect(statusOf(id)).not.toBe('open');
+  });
+
+  // Defect caught: a refused dispute loses which record was chosen, on the form
+  // or on its confirm step, so the administrator may uphold the wrong one.
+  it('keeps the disputed record chosen, from the form and from the confirm step', async () => {
+    const id = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_link_help_request', entity_type: 'member', entity_id: REQUESTER, created_by: REQUESTER,
+      reason_text: JSON.stringify({
+        statement: 'Mine.', is_dispute: true,
+        disputed_legacy_member_ids: ['LM-keep-a', 'LM-keep-b'], disputed_historical_person_ids: [],
+        disputed_record_holders: { 'LM-keep-a': MEMBER, 'LM-keep-b': MEMBER },
+      }),
+    }));
+    const path = `/admin/work-queue/${id}/link-help/dispute-revert`;
+    const checkedIn = (html: string) => [...formOf(html, path).matchAll(/<input type="radio"[^>]*>/g)]
+      .map((m) => m[0]).filter((tag) => /\schecked/.test(tag))
+      .map((tag) => decodeAttr(tag.match(/value="([^"]*)"/)![1]!));
+    const fromForm = await post(path, { disputed_record: 'account:LM-keep-b', reason: '' });
+    expect(fromForm.status).toBe(422);
+    expect(checkedIn(fromForm.text)).toEqual(['account:LM-keep-b']);
+    const fromConfirm = await post(`${path}/confirm`, {
+      target_legacy_member_id: 'LM-keep-b', target_historical_person_id: '', reason: NOTE_ONE_PAST_LIMIT,
+    });
+    expect(fromConfirm.status).toBe(422);
+    expect(checkedIn(fromConfirm.text)).toEqual(['account:LM-keep-b']);
+    expect(boxIn(formOf(fromConfirm.text, path), 'reason')).toBe(NOTE_ONE_PAST_LIMIT);
+  });
+
+  // Defect caught: the text put back is written into the page as markup.
+  it('escapes what it puts back', async () => {
+    const id = seedLossAlert();
+    const typed = `</textarea><script>alert(1)</script>${NOTE_ONE_PAST_LIMIT}`;
+    const path = `/admin/work-queue/${id}/dismiss`;
+    const res = await post(path, { note: typed });
+    expect(res.status).toBe(422);
+    expect(res.text).not.toContain('<script>alert(1)</script>');
+    expect(boxIn(formOf(res.text, path), 'note')).toBe(escapeText(typed));
+  });
+});
+
+describe('acting on an item a colleague has just closed', () => {
+  const refusalOf = (html: string) => html.match(/<div class="form-error-banner"[^>]*>([\s\S]*?)<\/div>/)?.[1]?.trim();
+
+  // Defect caught: the second administrator is told only that something could
+  // not be done, in different words for each button, and has to hunt for how
+  // the item was settled.
+  it('gives every action the same refusal, with how the item was closed on the same page', async () => {
+    const closedAs = { status: 'resolved' as const, resolved_at: '2026-01-03T00:00:00.000Z', resolved_by_member_id: ADMIN };
+    const linkHelp = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_link_help_request', entity_type: 'member', entity_id: REQUESTER, created_by: REQUESTER,
+      ...closedAs, reason_text: 'Rejected: settled by a colleague.',
+    }));
+    const contact = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_contact_request', entity_type: 'member', entity_id: REQUESTER, created_by: REQUESTER,
+      ...closedAs, reason_text: 'Note: settled by a colleague.',
+    }));
+    const attempts: Array<[string, string, Record<string, string>]> = [
+      [linkHelp, 'link-help/approve', { target_legacy_member_id: '', target_historical_person_id: '' }],
+      [linkHelp, 'link-help/approve', { target_legacy_member_id: '', target_historical_person_id: '', pick: 'open:account' }],
+      [linkHelp, 'link-help/approve/confirm', { target_legacy_member_id: 'L1', target_historical_person_id: '' }],
+      [linkHelp, 'link-help/reject', { reason: 'Again.' }],
+      [linkHelp, 'link-help/dispute-revert', { disputed_record: 'account:L1', reason: 'because' }],
+      [linkHelp, 'link-help/dispute-revert/confirm', { target_legacy_member_id: 'L1', reason: 'because' }],
+      [linkHelp, 'park', { note: 'Waiting.' }],
+      [linkHelp, 'unpark', {}],
+      [linkHelp, 'dismiss', { note: 'Again.' }],
+      [linkHelp, 'ask-member', { subject: 'S', body: 'B', expectedAnswerKind: 'acknowledge' }],
+      [contact, 'resolve', { decision_label: 'denied', resolution_note: 'Again.' }],
+    ];
+    const refusals: Array<string | undefined> = [];
+    for (const [id, action, body] of attempts) {
+      const res = await post(`/admin/work-queue/${id}/${action}`, { kind: 'waiting', ...body });
+      expect(res.status, action).toBe(404);
+      expect(res.text, `${action} shows who closed it`).toMatch(/<dt>Closed By<\/dt>\s*<dd[^>]*>Item Admin<\/dd>/);
+      expect(res.text, `${action} shows why`).toContain('settled by a colleague.');
+      expect(formActionsOf(res.text), `${action} offers nothing to act on`).toEqual([]);
+      expect(hrefsOf(res.text), `${action} keeps the list state`).toContain('/admin/work-queue?kind=waiting');
+      refusals.push(refusalOf(res.text));
+    }
+    expect(refusals[0]).toBeTruthy();
+    expect(refusals).toEqual(attempts.map(() => refusals[0]));
+  });
+
+  // Defect caught: an id that never existed, or an open item that is merely not
+  // parked, is reported as closed.
+  it('does not call an unknown item or an open one closed', async () => {
+    const closed = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_link_help_request', entity_type: 'member', entity_id: REQUESTER, created_by: REQUESTER,
+      status: 'resolved', resolved_at: '2026-01-03T00:00:00.000Z', resolved_by_member_id: ADMIN, reason_text: 'Done.',
+    }));
+    const closedRefusal = refusalOf((await post(`/admin/work-queue/${closed}/unpark`, {})).text);
+    expect(closedRefusal).toBeTruthy();
+    const open = seedLinkHelp(false);
+    for (const [id, action] of [['wq-no-such-item', 'unpark'], ['wq-no-such-item', 'park'], [open, 'unpark']] as const) {
+      const res = await post(`/admin/work-queue/${id}/${action}`, { note: '' });
+      expect(res.status, `${id} ${action}`).toBe(404);
+      expect(refusalOf(res.text), `${id} ${action}`).toBeTruthy();
+      expect(refusalOf(res.text), `${id} ${action}`).not.toBe(closedRefusal);
+    }
+  });
+});
+
 describe('the confirm pages cancel back to the item', () => {
   // Defect caught: Cancel on a link approval leaves the item the approval was
   // started from, so the administrator loses their place and their filters.

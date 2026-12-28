@@ -19,7 +19,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { flashCookieOf } from '../fixtures/flashCookie';
+import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 import { isoDaysFromNow, isoDaysAgo } from '../fixtures/clock';
 import { spendMemberSearchAllowance, retryAfterIsAWait } from '../fixtures/memberSearchLimit';
 import {
@@ -263,6 +263,61 @@ describe('registering for a free event', () => {
     expect(mails.c).toBe(1);
   });
 
+  // Defect caught: a member already registered submits a changed form from a
+  // second tab, is told it worked, and nothing they changed was saved; or the
+  // refusal never says how to change an entry.
+  it('refuses a changed form from a registered member with how to change it, and takes the same form as the first submit', async () => {
+    const ev = seedEvent({ is_tshirt_size_collected: 1 });
+    const url = `/events/${ev.key}/register`;
+    const first = { divisions: [ev.womenDoubles, ev.prize], amateur: [ev.prize], womenPartner: wren, tshirt: 'M' };
+    expect((await post(ada, url, registerBody(ev, first))).status).toBe(303);
+    const reg = registrationOf(ev.id, ada)!;
+    const stored = () => JSON.stringify([registrationOf(ev.id, ada), selectionsOf(reg.id)]);
+    const before = stored();
+
+    // A partner typed beside a competition not entered is no change.
+    const same = await post(ada, url, registerBody(ev, { ...first, mixedPartner: max }));
+    expect(flashValueOf(same)).toContain(':o:');
+
+    const changes: Record<string, Record<string, string | string[]>> = {
+      partner: registerBody(ev, { ...first, womenPartner: olive }),
+      looking: { ...registerBody(ev, first), looking: [ev.womenDoubles] },
+      amateur: registerBody(ev, { ...first, amateur: [] }),
+      't-shirt': registerBody(ev, { ...first, tshirt: 'L' }),
+      competitions: registerBody(ev, { ...first, divisions: [ev.womenDoubles, ev.prize, ev.singles] }),
+    };
+    for (const [what, form] of Object.entries(changes)) {
+      const res = await post(ada, url, form);
+      expect(res.status, what).toBe(303);
+      expect(flashValueOf(res), what).toContain(':n:');
+      // More than the line anyone opening the form again reads: how to change it.
+      expect(flashValueOf(res), what).toContain('withdraw');
+    }
+    expect(stored()).toBe(before);
+  });
+
+  // Defect caught: a registered member unticks a competition, or picks Spectator
+  // over the ticks still on the form, is told it worked, and stays entered in
+  // everything.
+  it('refuses a form that drops a competition or changes the registration type', async () => {
+    const ev = seedEvent({ is_attendee_registration_open: 1 });
+    const url = `/events/${ev.key}/register`;
+    const both = [ev.singles, ev.prize];
+    expect((await post(max, url, registerBody(ev, { divisions: both }))).status).toBe(303);
+    const reg = registrationOf(ev.id, max)!;
+    for (const [what, form] of [
+      ['one competition fewer', registerBody(ev, { divisions: [ev.singles] })],
+      ['Spectator, the ticks still posted', registerBody(ev, { type: 'attendee_supporter', divisions: both })],
+      ['a competition since removed', registerBody(ev, { divisions: [...both, 'no-such-competition'] })],
+    ] as const) {
+      const res = await post(max, url, form);
+      expect(res.status, what).toBe(303);
+      expect(flashValueOf(res), what).toContain(':n:');
+    }
+    expect(registrationOf(ev.id, max)).toEqual(reg);
+    expect(selectionsOf(reg.id).map((s) => s.discipline_id)).toEqual([...both].sort());
+  });
+
   // Defect caught: a competitor is registered with no division, which the data
   // model forbids for a confirmed competitor.
   it('refuses a competitor who enters no division, and offers the form again', async () => {
@@ -467,6 +522,45 @@ describe('doubles partners and gender eligibility', () => {
     const sel = selectionsOf(ok.reg!.id);
     expect(sel.find((s) => s.discipline_id === ev.mixed)!.partner_member_id).toBe(max);
     expect(sel.find((s) => s.discipline_id === ev.womenDoubles)!.partner_member_id).toBe(wren);
+  });
+
+  // Defect caught: a member refused over a partner's gender is given a reason
+  // and no way on, or is told to press a button the form does not have.
+  it('names the button that chooses another partner when a pair is refused over gender', async () => {
+    const ev = seedEvent();
+    for (const [division, chosen] of [
+      [ev.mixed, { divisions: [ev.mixed], mixedPartner: wren }],
+      [ev.womenDoubles, { divisions: [ev.womenDoubles], womenPartner: max }],
+    ] as const) {
+      const res = await post(ada, `/events/${ev.key}/register`, registerBody(ev, { ...chosen, divisions: [...chosen.divisions] }));
+      expect(res.status).toBe(422);
+      const button = new RegExp(`<button[^>]*value="change:partner-${division}"[^>]*>([^<]+)</button>`).exec(res.text);
+      expect(button, division).not.toBeNull();
+      const banner = res.text.slice(res.text.indexOf('form-error-banner')).split('</div>')[0];
+      expect(banner, division).toContain(`Press ${button![1].trim()} `);
+    }
+  });
+
+  // Defect caught: a man enters a women's competition by looking for a partner,
+  // or is refused without being told that nothing was saved, which competition
+  // is in the way, and that unticking it is all it takes to enter the others.
+  it('refuses a man looking for a partner in a women\'s competition, and takes his other entries once it is unticked', async () => {
+    const ev = seedEvent();
+    const form = (divisions: string[]) => ({ ...registerBody(ev, { divisions }), looking: [ev.womenDoubles] });
+    const res = await post(max, `/events/${ev.key}/register`, form([ev.singles, ev.womenDoubles]));
+    expect(res.status).toBe(422);
+    expect(registrationOf(ev.id, max)).toBeUndefined();
+    const banner = res.text.slice(res.text.indexOf('form-error-banner')).split('</div>')[0];
+    expect(banner).toContain('Nothing was saved');
+    expect(banner).toContain('Open Women&#x27;s Doubles Footbag Net');
+    expect(banner).toContain('Untick it');
+    // The box it speaks of is on the form, still ticked beside the other entry.
+    for (const division of [ev.womenDoubles, ev.singles]) {
+      expect(res.text, division).toContain(`name="division" value="${division}" checked`);
+    }
+
+    expect((await post(max, `/events/${ev.key}/register`, form([ev.singles]))).status).toBe(303);
+    expect(selectionsOf(registrationOf(ev.id, max)!.id).map((s) => s.discipline_id)).toEqual([ev.singles]);
   });
 
   // Defect caught: a member who has not declared a gender enters a gendered

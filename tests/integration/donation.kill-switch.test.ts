@@ -15,9 +15,12 @@ process.env.PAYMENT_ADAPTER = 'stub';
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
-import { insertMember, insertSystemConfig } from '../fixtures/factories';
+import request from '../fixtures/supertestWithOrigin';
+import { completeOnboarding, createTestSessionJwt, insertMember, insertSystemConfig } from '../fixtures/factories';
 
 const MEMBER = 'don-paused';
+
+let createApp: Awaited<ReturnType<typeof importApp>>;
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
@@ -27,9 +30,10 @@ beforeAll(async () => {
     display_name: 'Don Paused',
     login_email: 'don-paused@example.com',
   });
+  completeOnboarding(db, MEMBER);
   insertSystemConfig(db, { config_key: 'payments_paused', value_json: '1' });
   db.close();
-  await importApp();
+  createApp = await importApp();
 });
 
 afterAll(() => cleanupTestDb(dbPath));
@@ -64,6 +68,19 @@ describe('donations while payments are paused', () => {
     } finally {
       db.close();
     }
+  });
+
+  // Defect caught: a donor who gives during a pause gets the site's fault page
+  // and loses the amount and the note they typed.
+  it('draws the donation form again with what was typed and the reason', async () => {
+    const res = await request(createApp())
+      .post('/donate').set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: MEMBER })}`).type('form')
+      .send({ amountChoice: 'custom', customAmount: '37.50', recurring: 'yes', note: 'for the juniors' });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('form-error-banner');
+    expect(res.text).toContain('value="37.50"');
+    expect(res.text).toContain('for the juniors');
+    expect(res.text).toMatch(/name="recurring" value="yes" checked/);
   });
 
   it('refuses before the member is even looked up, so an unknown member is indistinguishable', async () => {

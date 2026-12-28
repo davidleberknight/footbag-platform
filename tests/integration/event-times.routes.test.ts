@@ -15,7 +15,7 @@ import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   createMemberAtTier, completeOnboarding, createTestSessionJwt, insertMember, insertEvent, insertEventOrganizer,
-  insertDiscipline,
+  insertDiscipline, insertRegistration,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4871');
@@ -299,5 +299,25 @@ describe('the date where the event is', () => {
       (await get(base, cookieFor(olive))).text.includes(`${base}/register`);
     expect(await canRegister(seed({ ...deadline, ...zone }).base)).toBe(true);
     expect(await canRegister(seed(deadline).base)).toBe(false);
+  });
+
+  // Defect caught: a member cannot withdraw on the deadline day where the event
+  // is, or can still withdraw there once that day is over.
+  it.each([
+    ['05:00', 'America/Los_Angeles', 'yesterday', true],
+    ['05:00', undefined, 'yesterday', false],
+    ['14:00', 'Pacific/Auckland', 'today', false],
+    ['14:00', undefined, 'today', true],
+  ] as const)('at %s UTC, zone %s, deadline %s: withdrawal open is %s', async (hour, time_zone, deadline, open) => {
+    const days = freezeAt(hour);
+    const ev = seed({
+      start_date: days.tomorrow, end_date: days.tomorrow, registration_deadline: days[deadline], ...(time_zone ? { time_zone } : {}),
+    });
+    const reg = withDb((db) => insertRegistration(db, ev.id, olive, { status: 'confirmed' }));
+    const page = await get(ev.base, cookieFor(olive));
+    expect(page.text.includes(`action="${ev.base}/withdraw"`)).toBe(open);
+    expect((await post(`${ev.base}/withdraw`, { confirmed: '1' })).status).toBe(303);
+    const { status } = withDb((db) => db.prepare('SELECT status FROM registrations WHERE id = ?').get(reg)) as { status: string };
+    expect(status).toBe(open ? 'canceled' : 'confirmed');
   });
 });

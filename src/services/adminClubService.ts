@@ -69,6 +69,7 @@ export const SETTLED_FIRST_MESSAGE = 'Nothing changed: another administrator res
  */
 export type ClubCorrectionOutcome =
   | 'content_corrected'
+  | 'content_corrected_no_co_leader'
   | 'content_unchanged'
   | 'hashtag_corrected'
   | 'hashtag_unchanged';
@@ -79,6 +80,8 @@ export type ClubCorrectionOutcome =
 const OUTCOME_NOTICE: Record<ClubCorrectionOutcome, [OutcomeTone, string]> = {
   content_corrected:
     ['ok', "The club's details have been corrected, every changed value is recorded in the audit log, and its co-leaders have been told."],
+  content_corrected_no_co_leader:
+    ['ok', "The club's details have been corrected, and every changed value is recorded in the audit log. The club has no co-leader to tell."],
   content_unchanged: ['info', 'Those are the details the club already held, so nothing changed.'],
   hashtag_corrected:
     ['ok', "The hashtag has moved and every photo already carrying it moved with it, so the club's gallery still resolves. The old address no longer works."],
@@ -865,7 +868,9 @@ export const adminClubService = {
       },
       administrator(actorId, reason),
     ).catch(flattenFieldErrors);
-    return moved.length > 0 ? 'content_corrected' : 'content_unchanged';
+    if (moved.length === 0) return 'content_unchanged';
+    const coLeaders = (clubLeaders.countByClubId.get(row.id) as { c: number }).c;
+    return coLeaders > 0 ? 'content_corrected' : 'content_corrected_no_co_leader';
   },
 
   /**

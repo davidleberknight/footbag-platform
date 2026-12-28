@@ -3,7 +3,7 @@ import { paymentService, RecoverableWebhookError } from '../services/paymentServ
 import { WebhookSignatureError } from '../adapters/stripeWebhook';
 import { config } from '../config/env';
 import { logger } from '../config/logger';
-import { ValidationError, NotFoundError, RateLimitedError, ConflictError } from '../services/serviceErrors';
+import { ValidationError, NotFoundError, RateLimitedError, ConflictError, ServiceUnavailableError } from '../services/serviceErrors';
 import { handleControllerError, renderNotFound, renderRateLimited } from '../lib/controllerErrors';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
 import { isSafePath } from '../lib/safePath';
@@ -392,8 +392,10 @@ export const paymentController = {
       res.redirect(303, result.redirectUrl);
     } catch (err) {
       // ConflictError is a gift paid at the provider whose confirmation has not
-      // arrived yet: an ordinary state the donor is told about on the form.
-      if (err instanceof ValidationError || err instanceof ConflictError) {
+      // arrived yet: an ordinary state the donor is told about on the form. So
+      // is a checkout that cannot open, because donations are paused or the
+      // provider does not answer: the site itself is working.
+      if (err instanceof ValidationError || err instanceof ConflictError || err instanceof ServiceUnavailableError) {
         renderForm(422, err.message);
         return;
       }

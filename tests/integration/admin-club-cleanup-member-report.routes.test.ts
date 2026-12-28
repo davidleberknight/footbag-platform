@@ -210,6 +210,26 @@ describe('which reports reach an administrator', () => {
     expect(await itemFor(CLUB.recent)).toBeUndefined();
   });
 
+  // Defect caught: a member coming back to the club does not answer a report
+  // that it is dead; or the reporter's own return silences their own report.
+  it("holds a report once someone else rejoins, but not for the reporter's own rejoin", async () => {
+    const { clubService } = await import('../../src/services/clubService');
+    for (const [key, rejoiner] of [['others', 'back'], ['own', 'reporter']] as const) {
+      const clubId = club(`club-test-cmq-rejoin-${key}`);
+      const leader = member(`cmq-rejoin-${key}-leader`);
+      oldMember(clubId, leader);
+      insertClubLeader(db, { club_id: clubId, member_id: leader, created_at: OLD });
+      for (const who of ['back', 'reporter']) oldMember(clubId, member(`cmq-rejoin-${key}-${who}`));
+      insertClubMemberReport(db, { club_id: clubId, member_id: `cmq-rejoin-${key}-reporter` });
+      expect(await itemFor(clubId), `${key}: listed before anyone rejoins`).toBeDefined();
+      const back = `cmq-rejoin-${key}-${rejoiner}`;
+      expect(clubService.leaveClub(back, clubId, { confirmed: true }).branch).toBe('left');
+      expect(clubService.joinClub(back, clubId).branch).toBe('joined_primary');
+    }
+    expect(await itemFor('club-test-cmq-rejoin-others')).toBeUndefined();
+    expect(await itemFor('club-test-cmq-rejoin-own')).toBeDefined();
+  });
+
   it('drops a report the club has answered with a sign of life after it, even once that sign is over a year old', async () => {
     expect(await itemFor(CLUB.cleared)).toBeUndefined();
   });

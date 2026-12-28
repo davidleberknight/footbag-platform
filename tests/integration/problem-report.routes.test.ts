@@ -17,7 +17,7 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, insertWorkQueueItem, createTestSessionJwt } from '../fixtures/factories';
+import { insertMember, insertTag, insertWorkQueueItem, createTestSessionJwt } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4813');
 
@@ -164,6 +164,25 @@ describe('reaching the form', () => {
       .set('Cookie', memberCookie());
     expect(res.status).toBe(200);
     expect(res.text).toContain('href="/report-problem"');
+  });
+
+  // Defect: a report from a hashtag result names the bare browse page, so the
+  // administrator cannot tell which hashtag's page was broken; or a query the
+  // page does not own is carried into the report.
+  it("carries a hashtag page's own address, and drops a query that is not part of it", async () => {
+    const db = new BetterSqlite3(dbPath);
+    insertTag(db, { tag_normalized: '#club_oslo', standard_type: 'club' });
+    db.close();
+    const page = await request(createApp()).get('/media/browse?context=club_oslo&utm_source=mail');
+    expect(page.status).toBe(200);
+    const links = [...decodeHtml(page.text).matchAll(/href="\/report-problem\?page=([^"]*)"/g)]
+      .map((m) => decodeURIComponent(m[1]));
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) {
+      expect(link).toContain('/media/browse?');
+      expect(link).toContain('club_oslo');
+      expect(link).not.toContain('utm_source');
+    }
   });
 
   // Defect: the footer's page is not prefilled, or a crafted link puts another
@@ -341,8 +360,7 @@ describe('the administrator side', () => {
       'My club page will not save. [member] here, please help.',
       '',
       'Error message:',
-      // Submission takes markup out of what a member types.
-      'Error 500: failed',
+      'Error 500: <anonymous> failed',
       'Reach me at [member]; my id is [member].',
       '',
       'Which page?',
@@ -357,6 +375,37 @@ describe('the administrator side', () => {
       'Browser and device',
       BROWSER,
     ].join('\n'));
+  });
+
+  // Defect: a member who writes "Steps:" on a line of its own in the summary
+  // has the rest of the summary shown as steps and the page address lost.
+  it.each(['Page', 'Error message', 'Steps', 'Browser'])('keeps a summary holding a line that reads "%s:" whole, and every other field in place', async (label) => {
+    const summary = `Upload fails.\n\n${label}:\nI click upload.`;
+    const { html } = await fileAndOpen({ ...FULL_REPORT, summary });
+    const start = html.indexOf('data-problem-report');
+    const block = html.slice(start, html.indexOf('</dl>', start));
+    const fields = [...block.matchAll(/<dt[^>]*>([^<]*)<\/dt>\s*<dd[^>]*>([\s\S]*?)<\/dd>/g)]
+      .map((m) => [m[1].trim(), decodeHtml(m[2]).split('\n').map((l) => l.trim()).join('\n').trim()]);
+    expect(fields).toEqual([
+      ['Summary', summary],
+      ['Page', FULL_REPORT.page_url],
+      ['Error message', FULL_REPORT.error_message],
+      ['Steps', FULL_REPORT.steps],
+      ['Browser', BROWSER],
+    ]);
+  });
+
+  // Defect: the exact error a member copied loses the part in angle brackets,
+  // which is often the part that names the fault; or it reaches the page live.
+  it('keeps text in angle brackets in the error and the steps, drawn as text', async () => {
+    const error = 'failed <code 42> at <anonymous>:1:1 AT&amp;T';
+    const steps = 'Type <script>alert(1)</script> and save.';
+    const { html } = await fileAndOpen({ ...FULL_REPORT, error_message: error, steps });
+    const copied = bugText(html);
+    expect(copied).toContain('failed <code 42> at <anonymous>:1:1');
+    expect(copied).toContain(steps);
+    expect(reports()[0].detail_text).toContain(error);
+    expect(html).not.toContain('<script>alert(1)</script>');
   });
 
   // Defect: a reporter whose registered name differs from their display name,
