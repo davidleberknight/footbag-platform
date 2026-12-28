@@ -15,6 +15,7 @@ const SITE = 'https://footbag.org';
 
 export const EMAIL_TEMPLATE_EXAMPLES: Readonly<Record<string, string>> = {
   actorName: 'Alex Example',
+  adminNote: 'Administrator\'s note:\nThis is where the reason appears.\n\n',
   agePhrase: '3 days',
   amountDisplay: '$25.00',
   areaLabel: 'Finance',
@@ -52,6 +53,7 @@ export const EMAIL_TEMPLATE_EXAMPLES: Readonly<Record<string, string>> = {
   keptClubName: 'Example Footbag Club',
   leaderName: 'Alex Example',
   leadershipLine: ' You are still a co-leader.',
+  liftReason: ' The reason given: This is where the reason appears.',
   liftedLine: '\n\nYour account is no longer restricted.',
   liftedSentence: 'Your account is no longer restricted. ',
   manageUrl: `${SITE}/events/example/manage`,
@@ -72,8 +74,8 @@ export const EMAIL_TEMPLATE_EXAMPLES: Readonly<Record<string, string>> = {
   }).merge.postLinkLine ?? '',
   queueUrl: `${SITE}/admin/work-queue`,
   reason: 'This is where the reason appears.',
+  reasonLine: '\nReason: This is where the reason appears.',
   reasonNote: 'The reason given:\n\nThis is where the reason appears.\n\n',
-  reasonText: 'This is where the reason appears.',
   referenceId: 'example-reference',
   refundNote: 'Any refund is arranged by the IFPA Treasurer outside footbag.org.\n\n',
   registrationSummary: 'Open Singles Net',

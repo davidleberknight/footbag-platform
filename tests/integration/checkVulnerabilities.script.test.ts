@@ -18,7 +18,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -141,6 +141,13 @@ function writeDocker(): void {
     `echo "$*" >> ${JSON.stringify(join(state, 'docker.log'))}`,
     'case "$*" in',
     `  *compose*build*) [[ -e ${st}/build-fails ]] && { echo "stand-in build failure"; exit 17; }; exit 0 ;;`,
+    // The clear: the named folders under the mounted cache, deleted for real.
+    '  *"--entrypoint /bin/rm"*)',
+    `    [[ -e ${st}/rm-fails ]] && { echo "stand-in delete failure" >&2; exit 1; }`,
+    `    [[ -e ${st}/rm-does-nothing ]] && exit 0`,
+    '    mount=""; prev=""',
+    '    for a in "$@"; do [[ "$prev" == -v ]] && mount="${a%:/cache}"; [[ "$a" == /cache/* ]] && rm -rf -- "${mount:?}/${a#/cache/}"; prev="$a"; done',
+    '    exit 0 ;;',
     'esac',
     'prev=""',
     'for a in "$@"; do',
@@ -455,6 +462,67 @@ describe('check-vulnerabilities.sh', () => {
     expect(proven).toMatch(new RegExp(`Node\\.js core ${NODE.replace(/\./g, '\\.')}`));
     expect(proven).not.toMatch(/OSV/);
     expect(r.report).toMatch(/Not proven:[\s\S]*the standalone tools' own advisories/);
+  });
+
+  describe('the downloads it keeps', () => {
+    const cache = (...p: string[]): string => join(dir, 'cache', 'footbag', ...p);
+    const seed = (): void => {
+      for (const d of ['trivy/db', 'pinned-downloads']) {
+        mkdirSync(cache(d), { recursive: true });
+        writeFileSync(cache(d, 'kept'), 'x');
+      }
+      writeFileSync(cache('someone-elses'), 'x');
+    };
+
+    it('says after a scan where the downloads are and how to clear them', () => {
+      // Defect caught: gigabytes stay on the computer and the person is never told.
+      const r = run();
+      expect(r.status, r.out).toBe(0);
+      expect(r.stderr).toContain(cache());
+      expect(r.stderr).toContain('bash scripts/check-vulnerabilities.sh --clear-downloads');
+      expect(r.report).not.toMatch(/Warnings \(/);
+    });
+
+    it('clears its own two folders, nothing beside them, and scans nothing', () => {
+      // Defect caught: the clear leaves the downloads, takes a neighbour's
+      // files with them, or starts the long scan the person did not ask for.
+      seed();
+      const r = run(['--clear-downloads']);
+      expect(r.status, r.out).toBe(0);
+      expect(readdirSync(cache())).toEqual(['someone-elses']);
+      expect(read('curl.log')).toBe('');
+      expect(read('docker.log')).not.toMatch(/--scanners/);
+      expect(r.report).toContain(cache());
+    });
+
+    it('fails when the delete fails or leaves the downloads behind', () => {
+      // Defect caught: files the root account owns survive and the run says cleared.
+      for (const how of ['rm-fails', 'rm-does-nothing']) {
+        seed();
+        flag(how);
+        const r = run(['--clear-downloads']);
+        expect(r.status, how).toBe(1);
+        expect(r.report, how).toMatch(/Errors \([1-9]/);
+        expect(r.report, how).not.toMatch(/Proven:/);
+        unlinkSync(join(state, how));
+      }
+    });
+
+    it('succeeds without starting a container when there is nothing to clear', () => {
+      // Defect caught: a second clear, or one on a new computer, reads as a failure.
+      const r = run(['--clear-downloads']);
+      expect(r.status, r.out).toBe(0);
+      expect(read('docker.log')).toBe('');
+    });
+
+    it('refuses to combine a clear with reading a host', () => {
+      // Defect caught: the host is silently not read, and the person thinks it was.
+      seed();
+      const r = run(['--clear-downloads', '--target', 'staging']);
+      expect(r.status).toBe(2);
+      expect(existsSync(cache('trivy', 'db', 'kept'))).toBe(true);
+      expect(read('ssh.log')).toBe('');
+    });
   });
 
   // FIRST serves at most 100 CVEs per request: its response states "limit":

@@ -163,9 +163,9 @@
     {{! Moderating somebody else's gallery means taking off what is wrong, never
         adding to it under their name. }}
     <div class="form-field">
-      <label for="gallery-moderation-reason">Reason (required)</label>
+      <label for="gallery-moderation-reason">Reason (required to clear the name or description)</label>
       <input type="text" id="gallery-moderation-reason" name="reason"
-             value="{{reasonRaw}}" maxlength="500" required>
+             value="{{reasonRaw}}" maxlength="500">
       <small class="form-hint">
         Recorded in the audit log with every changed value, and sent to
         {{moderation.ownerDisplayName}} with the notice that their gallery changed.

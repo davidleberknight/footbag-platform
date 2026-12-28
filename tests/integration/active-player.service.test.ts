@@ -907,24 +907,60 @@ describe('member_active_player_current — a wall clock stepping backward betwee
 
 describe("an administrator's correction reason is stored cleaned", () => {
   // Defect caught: markup, a control character or a run of spaces typed into
-  // the reason reaches the ledger and the audit trail as typed, or a reason
-  // that is only markup passes the required check and moves a member's
-  // standing with no reason on the record.
-  it('writes the cleaned reason to the ledger and audit row, and refuses one that is only markup', () => {
+  // the reason reaches the ledger and the audit trail as typed, or markup alone
+  // is stored as if a reason had been given.
+  it('writes the cleaned reason to the ledger and audit row, and holds one that is only markup as none', () => {
     const id = freshMember();
-
-    expect(() => aps.correctExpiry(ACTOR_ID, id, isoDaysFromNow(100), '<script></script><b></b>'))
-      .toThrow(/Enter the reason/);
-    expect(apGrants(id)).toHaveLength(0);
-    expect(auditCount(id, 'active_player.admin_correction')).toBe(0);
-
     aps.correctExpiry(ACTOR_ID, id, isoDaysFromNow(100), '<b>Granted</b> in\u0085 error,   first pass.');
     expect(apGrants(id).map((r) => r.reason_text)).toEqual(['Granted in error, first pass.']);
+    expect(correctionReasons(id)).toEqual(['Granted in error, first pass.']);
+
+    const unexplained = freshMember();
+    aps.correctExpiry(ACTOR_ID, unexplained, isoDaysFromNow(100), '<script></script><b></b>');
+    expect(apGrants(unexplained).map((r) => r.reason_text)).toEqual([null]);
+    expect(correctionReasons(unexplained)).toEqual([null]);
+  });
+
+  // Defect caught: an administrator cannot grant or lengthen a standing without
+  // inventing a reason, or the member's email shows a note nobody wrote.
+  it('grants and lengthens a standing with no reason, holding none and emailing no note', () => {
+    const id = freshMember();
+    aps.correctExpiry(ACTOR_ID, id, isoDaysFromNow(100), null);
+    aps.correctExpiry(ACTOR_ID, id, isoDaysFromNow(200), null);
+
+    expect(aps.getStatus(id).active_player_expires_at?.slice(0, 10)).toBe(isoDaysFromNow(200).slice(0, 10));
+    expect(apGrants(id).map((r) => r.reason_text)).toEqual([null, null]);
+    expect(correctionReasons(id)).toEqual([null, null]);
+    const mail = outboxFor(id);
+    expect(mail).toHaveLength(2);
+    for (const m of mail) expect(m.body_text).not.toMatch(/note:|null/);
+  });
+
+  // Defect caught: a member's standing is cut short or taken away, and neither
+  // they nor the record is told why.
+  it('refuses to shorten or end a standing with no reason, writing nothing', () => {
+    const id = freshMember();
+    aps.correctExpiry(ACTOR_ID, id, isoDaysFromNow(100), null);
+    const standing = aps.getStatus(id);
+    const audits = allAuditCount(id);
+
+    for (const [act, expiresAt] of [['shortened by a day', isoDaysFromNow(99)], ['ended', null]] as const) {
+      for (const reason of [null, '   ', '<b></b>']) {
+        expect(() => aps.correctExpiry(ACTOR_ID, id, expiresAt, reason), act).toThrow(/Enter the reason/);
+      }
+    }
+    expect(aps.getStatus(id)).toEqual(standing);
+    expect(apGrants(id)).toHaveLength(1);
+    expect(allAuditCount(id)).toBe(audits);
+    expect(outboxFor(id)).toHaveLength(1);
+  });
+
+  function correctionReasons(id: string): Array<string | null> {
     const db = new BetterSqlite3(dbPath, { readonly: true });
-    const audit = db.prepare(
+    const rows = db.prepare(
       "SELECT reason_text FROM audit_entries WHERE entity_id = ? AND action_type = 'active_player.admin_correction'",
     ).all(id) as Array<{ reason_text: string | null }>;
     db.close();
-    expect(audit).toEqual([{ reason_text: 'Granted in error, first pass.' }]);
-  });
+    return rows.map((r) => r.reason_text);
+  }
 });

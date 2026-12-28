@@ -71,8 +71,10 @@
             name="bio"
             maxlength="1000"
             rows="4"
-            placeholder="Tell people about yourself..."
+            placeholder="Tell people about yourself..."{{#if content.bioIsPublic}}
+            aria-describedby="bio-public-hint"{{/if}}
           >{{content.bio}}</textarea>
+          {{#if content.bioIsPublic}}<small class="form-hint" id="bio-public-hint">Everyone can read your bio, because you are in the Hall of Fame or the Big Add Posse. Leave out your email, phone number and address.</small>{{/if}}
           {{#if content.fieldErrors.bio}}<p class="form-field-error" role="alert">{{content.fieldErrors.bio}}</p>{{/if}}
         </div>
 
@@ -223,7 +225,7 @@
 
       <fieldset class="form-fieldset">
         <legend>Privacy &amp; Contact</legend>
-        <p class="fs-sm">Contact details are never shown to the public. When you opt in, they are visible to logged-in members only.</p>
+        <p class="fs-sm">Show your contact details if you want other members, such as old friends, to be able to reach you. Only logged-in members see what you choose to show. The public never does. IFPA administrators can always see your contact details.</p>
 
         <div class="form-field">
           <label for="phone">Phone (optional)</label>
@@ -268,11 +270,11 @@
         <div class="form-field">
           <label for="emailVisibility">Contact email visibility</label>
           <select id="emailVisibility" name="emailVisibility" form="profileEditForm" {{#if content.emailVisibilityLocked}}disabled{{/if}}>
-            <option value="private"{{#if (eq content.emailVisibility 'private')}} selected{{/if}}>Private (only you)</option>
+            <option value="private"{{#if (eq content.emailVisibility 'private')}} selected{{/if}}>Private (only you and IFPA administrators)</option>
             <option value="members"{{#if (eq content.emailVisibility 'members')}} selected{{/if}}>Members only</option>
           </select>
           {{#if content.emailVisibilityLocked}}
-            <small class="form-hint">Required at Members only while you co-lead a club.</small>
+            <small class="form-hint">This stays at Members only while you lead a club or organize an event that is not over, so members can reach you. To hide your email, step down from the role first.</small>
           {{/if}}
           {{#if content.fieldErrors.emailVisibility}}<p class="form-field-error" role="alert">{{content.fieldErrors.emailVisibility}}</p>{{/if}}
         </div>

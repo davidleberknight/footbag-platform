@@ -306,6 +306,66 @@ describe('a closed item', () => {
     }
     expect(row()).toEqual(before);
   });
+
+  // Defect caught: an administrator upholding a dispute a colleague has just
+  // closed is told a member does not exist, rather than that the item is closed.
+  it('answers a dispute decision on a closed item as it answers an approval', async () => {
+    const id = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'member_link_help_request', entity_type: 'member', entity_id: REQUESTER, created_by: REQUESTER,
+      status: 'resolved', resolved_at: '2026-01-03T00:00:00.000Z', resolved_by_member_id: ADMIN,
+      reason_text: JSON.stringify({
+        statement: 'Mine.', is_dispute: true,
+        disputed_legacy_member_ids: ['L1'], disputed_historical_person_ids: [],
+      }),
+    }));
+    const refusalOf = (html: string) => html.match(/<div class="form-error-banner"[^>]*>([\s\S]*?)<\/div>/)?.[1]?.trim();
+    const approval = await post(`/admin/work-queue/${id}/link-help/approve/confirm`, {
+      target_legacy_member_id: 'L1', target_historical_person_id: '', reason: 'because',
+    });
+    expect(approval.status).toBe(404);
+    const refusal = refusalOf(approval.text);
+    expect(refusal).toBeTruthy();
+    for (const [action, body] of [
+      ['link-help/dispute-revert', { disputed_record: 'account:L1', reason: 'because' }],
+      ['link-help/dispute-revert/confirm', { target_legacy_member_id: 'L1', reason: 'because' }],
+    ] as const) {
+      const res = await post(`/admin/work-queue/${id}/${action}`, body);
+      expect(res.status, action).toBe(404);
+      expect(refusalOf(res.text), action).toBe(refusal);
+    }
+  });
+});
+
+describe('what an item page tells the administrator', () => {
+  // Defect caught: the page tells the administrator to park an item that
+  // offers no way to park it.
+  it('speaks of parking only where the page offers it', async () => {
+    const instructionsOf = (html: string) => {
+      const start = html.indexOf('admin-instructions');
+      expect(start).toBeGreaterThan(-1);
+      return html.slice(start, html.indexOf('class="work-queue-item"', start));
+    };
+    const parkable = seedLinkHelp();
+    const withPark = await itemPage(parkable);
+    expect(formActionsOf(withPark.text)).toContain(`/admin/work-queue/${parkable}/park`);
+    expect(instructionsOf(withPark.text)).toMatch(/\bpark it\b/i);
+
+    const fixed = seedReconciliation('ri_no_park');
+    const withoutPark = await itemPage(fixed);
+    expect(formActionsOf(withoutPark.text)).not.toContain(`/admin/work-queue/${fixed}/park`);
+    expect(instructionsOf(withoutPark.text)).not.toMatch(/\bpark it\b/i);
+  });
+
+  // Defect caught: a flagged photo is labelled with the database's own code.
+  it('names a flagged photo or video in words, not by its record code', async () => {
+    const id = withDb((db) => insertWorkQueueItem(db, {
+      task_type: 'media_flag_review', entity_type: 'media_item', entity_id: 'mi_label',
+    }));
+    const res = await itemPage(id);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('mi_label');
+    expect(res.text).not.toContain('media_item');
+  });
 });
 
 describe('where an action returns the administrator', () => {

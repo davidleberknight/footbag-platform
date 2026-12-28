@@ -6,8 +6,9 @@
  * - Login email, phone and WhatsApp: hidden by default (owner and
  *   administrators); a member who opts a field in shows it to signed-in members,
  *   never to a visitor.
- * - Biography and city: signed-in members, even on a Hall of Fame honoree's
- *   public profile, where a visitor sees the honor record and not the profile.
+ * - Biography: signed-in members; everyone on a Hall of Fame or Big Add Posse
+ *   honoree's profile, where it is part of the honor record.
+ * - City: signed-in members, even on an honoree's public profile.
  * - Declared former surname and old email: private matching anchors. The
  *   governance text clears them on erasure and states no wider audience, so
  *   they are treated as owner and administrators only.
@@ -25,6 +26,7 @@ import type { PrivateFieldCanaries } from '../factories';
 
 const PRIVATE: ReadonlySet<ViewerClass> = new Set(['owner', 'admin']);
 const MEMBERS: ReadonlySet<ViewerClass> = new Set(['member', 'owner', 'admin']);
+const EVERYONE: ReadonlySet<ViewerClass> = new Set(['anonymous', 'pending', 'member', 'owner', 'admin']);
 
 function phoneForms(v: string): string[] {
   return [v, v.replace(/\D/g, '')];
@@ -74,7 +76,7 @@ export function canariesFor(seed: PrivateFieldCanaries): Canary[] {
     { field: 'login email (opted in)', subjectMemberId: s.id, forms: [s.loginEmail], audience: MEMBERS },
     { field: 'phone (opted in)', subjectMemberId: s.id, forms: phoneForms(s.phone), audience: MEMBERS },
     { field: 'WhatsApp (opted in)', subjectMemberId: s.id, forms: phoneForms(s.whatsapp), audience: MEMBERS },
-    { field: 'honoree biography', subjectMemberId: s.id, forms: [s.bio], audience: MEMBERS },
+    { field: 'honoree biography', subjectMemberId: s.id, forms: [s.bio], audience: EVERYONE },
     { field: 'honoree city', subjectMemberId: s.id, forms: [s.city], audience: MEMBERS },
   ];
 }

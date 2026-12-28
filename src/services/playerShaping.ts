@@ -4,7 +4,7 @@
  * PlayerEventGroup[] data.
  */
 
-import { personHref } from './personLink';
+import { personHref, type PersonLinkViewer } from './personLink';
 import { personLocation } from './countryUtils';
 import type { PlayerEventGroup } from '../types/playerProfile';
 
@@ -12,19 +12,24 @@ import type { PlayerEventGroup } from '../types/playerProfile';
 export interface PartnershipPairRow {
   /** Null for a player known only by a member account, whose link is the slug's. */
   person_id_a:    string | null;
+  person_has_public_page_a: number | null;
   person_name_a:  string;
   member_slug_a:  string | null;
+  member_is_honoree_a: number | null;
   person_id_b:    string | null;
+  person_has_public_page_b: number | null;
   person_name_b:  string;
   member_slug_b:  string | null;
+  member_is_honoree_b: number | null;
 }
 
 /**
  * Produce the six partnership-pair VM fields (personIdA/B, personNameA/B,
  * hrefA/B) from a flat row carrying `_a`/`_b`-suffixed columns. Callers
- * spread the return into their view model.
+ * spread the return into their view model. `viewer` decides only where each
+ * name leads.
  */
-export function shapePartnershipPair(row: PartnershipPairRow): {
+export function shapePartnershipPair(viewer: PersonLinkViewer, row: PartnershipPairRow): {
   personIdA:   string | null;
   personNameA: string;
   hrefA:       string | null;
@@ -35,10 +40,16 @@ export function shapePartnershipPair(row: PartnershipPairRow): {
   return {
     personIdA:   row.person_id_a,
     personNameA: row.person_name_a,
-    hrefA:       personHref(row.member_slug_a, row.person_id_a),
+    hrefA:       personHref(viewer, {
+      memberSlug: row.member_slug_a, memberIsHonoree: row.member_is_honoree_a,
+      personId: row.person_id_a, personHasPublicPage: row.person_has_public_page_a,
+    }),
     personIdB:   row.person_id_b,
     personNameB: row.person_name_b,
-    hrefB:       personHref(row.member_slug_b, row.person_id_b),
+    hrefB:       personHref(viewer, {
+      memberSlug: row.member_slug_b, memberIsHonoree: row.member_is_honoree_b,
+      personId: row.person_id_b, personHasPublicPage: row.person_has_public_page_b,
+    }),
   };
 }
 
@@ -58,7 +69,9 @@ export interface PlayerResultRow {
   score_text: string | null;
   participant_display_name: string;
   participant_person_id: string | null;
+  participant_has_public_page: number | null;
   participant_member_slug: string | null;
+  participant_is_honoree: number | null;
   participant_member_id?: string | null;
 }
 
@@ -70,9 +83,14 @@ export interface GroupResultsOpts {
 /**
  * Group flat result rows into PlayerEventGroup[].
  * Identifies "self" rows by matching selfPersonId or selfMemberId
- * to exclude the player from their own teammates list.
+ * to exclude the player from their own teammates list. `viewer` decides only
+ * where a teammate's name leads.
  */
-export function groupPlayerResults(rows: PlayerResultRow[], opts: GroupResultsOpts): PlayerEventGroup[] {
+export function groupPlayerResults(
+  viewer: PersonLinkViewer,
+  rows: PlayerResultRow[],
+  opts: GroupResultsOpts,
+): PlayerEventGroup[] {
   const eventMap = new Map<string, PlayerEventGroup>();
 
   for (const row of rows) {
@@ -136,7 +154,12 @@ export function groupPlayerResults(rows: PlayerResultRow[], opts: GroupResultsOp
     if (!isSelf && !isTrickAnomaly && !entry.teammates.some(t => t.name === row.participant_display_name)) {
       entry.teammates.push({
         name:       row.participant_display_name,
-        playerHref: personHref(row.participant_member_slug, row.participant_person_id) ?? undefined,
+        playerHref: personHref(viewer, {
+          memberSlug: row.participant_member_slug,
+          memberIsHonoree: row.participant_is_honoree,
+          personId: row.participant_person_id,
+          personHasPublicPage: row.participant_has_public_page,
+        }) ?? undefined,
       });
     }
   }

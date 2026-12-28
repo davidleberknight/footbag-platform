@@ -61,7 +61,7 @@ function seedClub(): { clubId: string; clubKey: string } {
 // A member that POSTs must have completed onboarding; otherwise the wizard gate
 // intercepts the request and redirects to /register/wizard before the route.
 function tier1Actor(id: string, slug: string): string {
-  const m = createMemberAtTier(db, { id, slug, tier: 'tier1' });
+  const m = createMemberAtTier(db, { id, slug, tier: 'tier1', memberOverrides: { email_visibility: 'members' } });
   completeOnboarding(db, m);
   return m;
 }
@@ -71,7 +71,9 @@ function tier0Actor(id: string, slug: string): string {
   return m;
 }
 function tier0ApActor(id: string, slug: string): string {
-  const m = createTier0WithActivePlayer(db, { id, slug, expiresAt: FAR_FUTURE });
+  const m = createTier0WithActivePlayer(db, {
+    id, slug, expiresAt: FAR_FUTURE, memberOverrides: { email_visibility: 'members' },
+  });
   completeOnboarding(db, m);
   return m;
 }

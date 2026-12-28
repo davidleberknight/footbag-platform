@@ -43,7 +43,7 @@ import {
 } from './clubDuplicates';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { auditHistoryHref } from './auditLogService';
-import { cleanUserText } from '../lib/textSanitizer';
+import { optionalReason } from '../lib/textSanitizer';
 import { typedQuery } from '../lib/nameSearch';
 import {
   kickTimesFormView, kickTimesHiddenFields, type KickTimesFormView, type KickTimesInput,
@@ -58,7 +58,6 @@ import type { OutcomeTone } from '../lib/outcomeNotice';
 const LOOKUP_LIMIT = 25;
 const MIN_LOOKUP_QUERY = 2;
 const MAX_REASON = 500;
-const COMBINE_REASON_MISSING = 'Enter the reason for combining them.';
 const OLD_RECORD_LABEL = 'Old record, not listed yet';
 /** Told when an item was settled between the page being drawn and the button being pressed. */
 export const SETTLED_FIRST_MESSAGE = 'Nothing changed: another administrator resolved this item first.';
@@ -208,7 +207,8 @@ export interface AdminClubConfirmContent {
   duplicates?: ClubMatchList;
   /** What combining moves, counted by a rehearsal of the same writes. */
   moves?: FactRow[];
-  reason: string;
+  /** Null when none was given; the page then leaves its line out. */
+  reason: string | null;
   hiddenFields: HiddenField[];
   confirmAction: string;
   confirmLabel: string;
@@ -331,18 +331,6 @@ function stateLabelsFor(row: AdminClubRow): string[] {
   return labels;
 }
 
-function requireReason(raw: string, missing = 'Enter the reason for this correction.'): string {
-  // Cleaned first, so markup alone is no reason and the cap counts what is stored.
-  const reason = cleanUserText(raw, 'single_line', 'reason');
-  if (!reason) throw new ValidationError(missing);
-  // Capped here as well as at the write, so an over-long reason is refused
-  // before an administrator is asked to confirm rather than after.
-  if (reason.length > MAX_REASON) {
-    throw new ValidationError(`The reason must be ${MAX_REASON} characters or fewer.`);
-  }
-  return reason;
-}
-
 function confirmEnvelope(
   title: string,
   content: AdminClubConfirmContent,
@@ -415,7 +403,7 @@ function changeRows(changed: ClubFieldChange[]): ChangeRow[] {
 
 function contentHiddenFields(
   input: ClubContentCorrectionInput,
-  reason: string,
+  reason: string | null,
 ): HiddenField[] {
   return [
     { name: 'name',         value: input.name },
@@ -425,7 +413,7 @@ function contentHiddenFields(
     { name: 'country',      value: input.country },
     ...(input.kickTimes ? kickTimesHiddenFields(input.kickTimes) : []),
     { name: 'external_url', value: input.externalUrl },
-    { name: 'reason',       value: reason },
+    { name: 'reason',       value: reason ?? '' },
   ];
 }
 
@@ -437,7 +425,7 @@ function contentHiddenFields(
  */
 function administrator(
   memberId: string,
-  reason: string,
+  reason: string | null,
 ): Extract<ClubWriteActor, { kind: 'administrator' }> {
   return { kind: 'administrator', memberId, reason };
 }
@@ -528,7 +516,7 @@ export const adminClubService = {
         instructions: {
           what: 'Joins two records of the same club into one.',
           how: second
-            ? 'Choose the club to keep, give a reason, and review what will move before anything changes.'
+            ? 'Choose the club to keep, give a reason if you wish, and review what will move before anything changes.'
             : 'Search for the other club, then choose which one to keep.',
         },
       },
@@ -559,7 +547,7 @@ export const adminClubService = {
   /** What combining would move, counted without keeping any of it; null when the pair is already settled. */
   previewCombine(actorId: string, form: CombineForm): PageViewModel<AdminClubConfirmContent> | null {
     const { kept, extra } = keptAndExtra(form);
-    const reason = requireReason(form.reason, COMBINE_REASON_MISSING);
+    const reason = optionalReason(form.reason, MAX_REASON);
     const result = clubService.combineClubs(kept, extra, administrator(actorId, reason), { preview: true });
     if (result.status !== 'combined') return null;
 
@@ -586,7 +574,7 @@ export const adminClubService = {
           { name: 'first',  value: form.first },
           { name: 'second', value: form.second },
           { name: 'keep',   value: form.keep },
-          { name: 'reason', value: reason },
+          { name: 'reason', value: reason ?? '' },
         ],
         confirmAction: `${COMBINE_PATH}/confirm`,
         confirmLabel:  'Combine',
@@ -598,7 +586,7 @@ export const adminClubService = {
   /** Combine the two records through the club's owner, and say how it ended. */
   applyCombine(actorId: string, form: CombineForm): { ending: Exclude<ActionEnding, 'refused'>; text: string } {
     const { kept, extra } = keptAndExtra(form);
-    const reason = requireReason(form.reason, COMBINE_REASON_MISSING);
+    const reason = optionalReason(form.reason, MAX_REASON);
     const result = clubService.combineClubs(kept, extra, administrator(actorId, reason));
     if (result.status === 'already_held') return { ending: 'already_held', text: SETTLED_FIRST_MESSAGE };
     const { members } = result.counts;
@@ -739,9 +727,9 @@ export const adminClubService = {
         instructions: {
           what: 'One club\'s details, its co-leaders, and the corrections an administrator can make.',
           why: 'Co-leaders keep their own club\'s details, and this covers what they cannot.',
-          how: 'Open a correction, change what is wrong, give a reason, and review it before it is written.',
+          how: 'Open a correction, change what is wrong, give a reason if you wish, and review it before it is written.',
           headsUp: [
-            'Every correction is recorded in the club\'s audit history and emailed to its co-leaders along with your reason.',
+            'Every correction is recorded in the club\'s audit history and emailed to its co-leaders along with any reason you give.',
             'A club with no co-leader gets no email.',
             'Moving a club\'s hashtag moves its address, and nothing redirects from the old one.',
           ],
@@ -816,7 +804,7 @@ export const adminClubService = {
     rawReason: string,
   ): Promise<PageViewModel<AdminClubConfirmContent>> {
     const row = readClub(clubId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
 
     const moved = await clubService.editClubContent(
       row.id,
@@ -841,7 +829,7 @@ export const adminClubService = {
       summary: "The club's own co-leaders are the ordinary path for these fields, and this surface "
         + 'is the backstop for when they cannot use it. Every value here passes the same rules '
         + 'their own form applies, including the block on two clubs sharing an exact name in one '
-        + "country. The club's co-leaders are emailed the reason you give here.",
+        + "country. The club's co-leaders are emailed any reason you give.",
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'Those are the details the club already holds. Nothing would change.',
@@ -862,7 +850,7 @@ export const adminClubService = {
     rawReason: string,
   ): Promise<ClubCorrectionOutcome> {
     const row = readClub(clubId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
 
     const moved = await clubService.editClubContent(
       row.id,
@@ -893,7 +881,7 @@ export const adminClubService = {
     rawReason: string,
   ): PageViewModel<AdminClubConfirmContent> {
     const row = readClub(clubId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const moved = this.resolveHashtagMove(row, newSlug, reason);
     const unchanged = moved.oldTag === moved.newTag;
 
@@ -909,8 +897,7 @@ export const adminClubService = {
       hashtagLabel: row.tag_normalized,
       summary: "The hashtag is the club's address as well as its tag, so the club's page moves with "
         + 'it and every photo already carrying the hashtag follows. The old address stops working '
-        + "and nothing redirects from it. The club's co-leaders are emailed the reason you give "
-        + 'here.',
+        + "and nothing redirects from it. The club's co-leaders are emailed any reason you give.",
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: unchanged ? 'That is the hashtag the club already holds. Nothing would change.' : null,
@@ -921,7 +908,7 @@ export const adminClubService = {
       reason,
       hiddenFields: [
         { name: 'hashtag_slug', value: newSlug },
-        { name: 'reason',       value: reason },
+        { name: 'reason',       value: reason ?? '' },
       ],
       confirmAction: `${recordHref(row.id)}/hashtag/confirm`,
       confirmLabel:  'Yes, Move the Hashtag',
@@ -937,7 +924,7 @@ export const adminClubService = {
     rawReason: string,
   ): ClubCorrectionOutcome {
     const row = readClub(clubId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     // Resolved first so a submission that would move nothing writes nothing:
     // the club's owner has no way to tell a deliberate no-op from a real move,
     // and an audit row saying a hashtag changed to itself is a false entry.
@@ -961,7 +948,7 @@ export const adminClubService = {
   resolveHashtagMove(
     row: AdminClubRow,
     newSlug: string,
-    reason: string,
+    reason: string | null,
   ): { oldTag: string; newTag: string } {
     const result = clubService.updateClubHashtag(
       row.id, newSlug, administrator('preview', reason), { preview: true },

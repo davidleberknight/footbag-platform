@@ -27,6 +27,7 @@ import {
   importApp,
 } from '../fixtures/testDb';
 import {
+  createTestSessionJwt,
   insertConsecutiveKicksRecord,
   insertCuratorVideo,
   insertFreestyleRecord,
@@ -38,6 +39,7 @@ const { dbPath } = setTestEnv('3090');
 
 const TED_MARTIN_ID = 'person-consec-ted-martin';
 const TRICIA_GEORGE_ID = 'person-consec-tricia-george';
+const TRICIA_MEMBER_ID = 'member-consec-tricia-george';
 
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 let createApp: Awaited<ReturnType<typeof importApp>>;
@@ -198,7 +200,7 @@ beforeAll(async () => {
   insertHistoricalPerson(db, { person_name: 'Gary Lautt' });
   insertHistoricalPerson(db, { person_name: 'Jim Caveney', source_scope: 'PROVISIONAL' });
   insertHistoricalPerson(db, { person_id: TRICIA_GEORGE_ID, person_name: 'Tricia George' });
-  insertMember(db, { slug: 'tricia-george', historical_person_id: TRICIA_GEORGE_ID });
+  insertMember(db, { id: TRICIA_MEMBER_ID, slug: 'tricia-george', historical_person_id: TRICIA_GEORGE_ID });
 
   // A public passback record: a freestyle record, not an official IFPA record.
   insertFreestyleRecord(db, { display_name: 'Passback Holder', trick_name: 'Passback Trick', achieved_date: '2009-04-12' });
@@ -430,9 +432,12 @@ describe('GET /consecutives', () => {
   // Defect caught: a holder whose record a member has claimed links to the old
   // history page instead of the member's own profile, against the site-wide
   // person-link rule.
-  it('links a claimed holder to the member profile', async () => {
-    const res = await page('/consecutives');
-    expect(res.text).toContain('<a href="/members/tricia-george">Tricia George</a>');
+  it('links a claimed holder to the member profile for a member, and to the history page for a visitor', async () => {
+    const asMember = await request(createApp()).get('/consecutives')
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: TRICIA_MEMBER_ID })}`);
+    expect(asMember.text).toContain('<a href="/members/tricia-george">Tricia George</a>');
+    const visitor = await page('/consecutives');
+    expect(visitor.text).toContain(`<a href="/history/${TRICIA_GEORGE_ID}">Tricia George</a>`);
   });
 
   // Defect caught: a name two people share links to one of them, crediting a

@@ -5,8 +5,8 @@
 This subtree prepares canonical historical data and loads it into the platform DB.
 It is pre-go-live data-load tooling: at cutover the production database becomes the
 source of truth, and the subtree, its Python and its CSV inputs are deleted once the
-final production load is signed off. How a correction is made now, and after the final
-load, is in root `CLAUDE.md`.
+final production load is signed off. How a correction is made now is under
+"Source of truth"; once production is live, `.claude/rules/db-write-safety.md` says.
 
 Stay in this lane:
 - For repo-root/platform tasks, use repo-root `CLAUDE.md` and the maintainers' private tracker (the `tracker-ops` skill).
@@ -19,6 +19,10 @@ upstream only, QC before done) and this file does not restate them.
 
 ## Source of truth
 
+- **Nothing is regenerated from an upstream source.** Type a correction into the committed file the
+  load reads; Python only loads and derives from those files, and is frozen except for fixes. Never
+  run `export_canonical_platform.py` or `05p5_remediate_canonical.py`. Member accounts are the
+  exception: the delivery run builds them, and they are corrected through their ruling files.
 - **Curated data outranks the dump and the mirror whenever they leave a choice**,
   because a curated file is a human decision about what is true while the other two record what the
   old system happened to store, damage included. This is a per-row override precedence for club and
@@ -50,7 +54,7 @@ machine-local paths in committed text. Both are optional per machine, and a chec
 them is a fully supported configuration: when one is absent, say one line naming it, skip only
 the step that needs it, and never block unrelated work.
 
-- **The footbag.org mirror**, reached through the repo-root `footbag_legacy_mirror` symlink.
+- **The footbag.org mirror**, no longer kept on a workstation; its whole copy is the private cold backup.
   Besides results, it preserves rendered legacy content pages, so a content domain the mirror
   captures is not automatically an uncatalogued loss risk. It is the final capture of the legacy
   site, taken once and never re-crawled; no pipeline mode reads it.

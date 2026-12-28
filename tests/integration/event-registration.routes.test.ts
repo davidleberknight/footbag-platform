@@ -665,6 +665,53 @@ describe('withdrawing', () => {
     expect(registrationOf(ev.id, wren)!.status).toBe('confirmed');
   });
 
+  // Defect caught: a member withdraws once the results are out, because the
+  // cutoff day has not ended, and the published event loses a competitor; or
+  // the completed event's page still offers or explains withdrawing.
+  it('refuses a withdrawal once the event is completed, on its cutoff day, writing nothing', async () => {
+    const today = day(isoDaysFromNow(0));
+    const ev = seedEvent({ start_date: today });
+    withDb((db) => insertRegistration(db, ev.id, wren));
+    // Withdrawal is open today until the results complete the event.
+    const withdraw = `action="/events/${ev.key}/withdraw"`;
+    const open = (await get(wren, `/events/${ev.key}`)).text;
+    expect(open).toContain(withdraw);
+    expect(open).toContain('id="your-registration"');
+
+    withDb((db) => db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(ev.id));
+    const written = () => withDb((db) => ({
+      registration: db.prepare('SELECT * FROM registrations WHERE event_id = ?').all(ev.id),
+      audits: db.prepare('SELECT COUNT(*) c FROM audit_entries').get(),
+      mail: db.prepare('SELECT COUNT(*) c FROM outbox_emails').get(),
+    }));
+    const before = written();
+    for (const body of [{}, { confirmed: '1' }] as Array<Record<string, string>>) {
+      const res = await post(wren, `/events/${ev.key}/withdraw`, body);
+      expect(res.status).toBe(303);
+      expect((await landedOn(wren, res)).text).toContain('form-error-banner');
+    }
+    expect(written()).toEqual(before);
+
+    // The whole section, with its button and its closed line, is gone.
+    const page = await get(wren, `/events/${ev.key}`);
+    expect(page.status).toBe(200);
+    expect(page.text).not.toContain(withdraw);
+    expect(page.text).not.toContain('id="your-registration"');
+  });
+
+  // Defect caught: a member whose event has closed but not finished is left
+  // with no withdraw button and no word on what to do instead.
+  it('tells a member past the cutoff of a closed event what the refusal would tell them', async () => {
+    const ev = seedEvent({ status: 'closed', registration_deadline: day(isoDaysAgo(1)) });
+    withDb((db) => insertRegistration(db, ev.id, wren));
+    const refused = (await landedOn(wren, await post(wren, `/events/${ev.key}/withdraw`, { confirmed: '1' }))).text;
+    const said = /form-error-banner"[^>]*>\s*(?:<[^>]+>\s*)*([^<]+?)\s*</.exec(refused)?.[1];
+    expect(said).toBeTruthy();
+    const own = regionOf((await get(wren, `/events/${ev.key}`)).text, 'your-registration');
+    expect(own).not.toContain('<form');
+    expect(own).toContain(said!);
+  });
+
   // Defect caught: the withdrawal screen for a paid registration does not say
   // that refunds are arranged outside the platform.
   it('tells a paid registrant that refunds happen outside the platform', async () => {

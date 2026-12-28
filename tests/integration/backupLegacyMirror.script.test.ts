@@ -72,6 +72,7 @@ function writeAwsStub(): string {
       'if [[ "$1 $2" == "s3 sync" ]]; then',
       '  src="$3"; dest="$4"; dry=0',
       '  [[ " $* " == *" --dryrun "* ]] && dry=1',
+      '  if (( ! dry )) && [[ "${FAKE_MOVED_DURING:-}" == upload ]]; then touch "$src/www.footbag.org/.moved-to-archive-copy"; fi',
       '  prefix="${dest#s3://*/}"',
       '  while IFS= read -r -d "" rel; do',
       '    have="$bucket/$prefix$rel"',
@@ -86,6 +87,7 @@ function writeAwsStub(): string {
       '  key="${4#s3://*/}"; mkdir -p "$(dirname "$bucket/$key")"; cp "$3" "$bucket/$key"; exit 0',
       'fi',
       'if [[ "$1 $2" == "s3api list-objects-v2" ]]; then',
+      `  if [[ "\${FAKE_MOVED_DURING:-}" == proof ]]; then touch ${JSON.stringify(join(mirror, 'www.footbag.org', '.moved-to-archive-copy'))}; fi`,
       '  [[ -d "$bucket/mirror" ]] || { echo None; exit 0; }',
       '  listing="$(cd "$bucket" && find mirror -type f -printf "%p\\t%s\\n")"',
       '  if [[ -n "${FAKE_LIST_OMITS:-}" ]]; then',
@@ -216,6 +218,28 @@ describe('backup-legacy-mirror.sh: refused before anything is copied', () => {
     expect(noWww.status).toBe(1);
     expect(noWww.stderr).toMatch(/no www\.footbag\.org subtree/);
     expect(calls()).not.toMatch(/^s3/m);
+  });
+
+  it('refuses a crawl that files were moved out of, and copies nothing', () => {
+    // Defect caught: a file list of what is left written as the newest one, so a
+    // restore brings back a fraction of the old site and calls it whole.
+    writeFileSync(join(mirror, 'www.footbag.org', '.moved-to-archive-copy'), 'moved\n');
+    const r = run(['--target', 'production', '--dry-run']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/no longer whole/);
+    expect(calls()).not.toMatch(/^s3/m);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['upload', 0],
+    ['proof', 1],
+  ])('writes no further file list once files are moved out during the %s', (when, lists) => {
+    // Defect caught: a list made while files were leaving, trusted by a restore as the whole old site.
+    const r = atTerminal('APPLY', { FAKE_MOVED_DURING: when });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/no longer whole/);
+    expect(writes().filter((l) => l.startsWith('s3 cp '))).toHaveLength(lists);
+    expect(calls()).not.toContain('manifests/latest.tsv');
   });
 
   it('refuses a symbolic link in the crawl', () => {

@@ -28,11 +28,7 @@ function dayPhrase(n: number): string {
   return `${n} day${n === 1 ? '' : 's'}`;
 }
 
-function openItemPhrase(n: number): string {
-  return `${n} open item${n === 1 ? '' : 's'}`;
-}
-
-// The area digest's wording says "open" itself ("has 3 items open"), so its
+// Both queue digests' wording says "open" itself ("has 3 items open"), so the
 // count is the bare item count.
 function itemPhrase(n: number): string {
   return `${n} item${n === 1 ? '' : 's'}`;
@@ -47,6 +43,13 @@ function correctedBy(byAdministrator: boolean): string {
 // paragraph; an organizer's correction carries none, so it resolves to nothing.
 function reasonNote(byAdministrator: boolean, reason: string | null): string {
   return byAdministrator && reason ? `The reason given:\n\n${reason}\n\n` : '';
+}
+
+// The reason an administrator gave for a correction or a decision, as its own
+// paragraph. Most of them take an optional reason, so with none the paragraph
+// is left out rather than printed empty.
+function adminNote(note: string | null): string {
+  return note ? `Administrator's note:\n${note}\n\n` : '';
 }
 
 // A doubles partner notice: the recipient, the other member on the entry, and
@@ -102,7 +105,7 @@ export const TEMPLATE_VARIANTS = {
   // because each carries an administrator's or the board's reason about the
   // member's conduct.
   account_restricted:              v('restricted',   ['memberName', 'note']),
-  account_restriction_lifted:      v('restricted',   ['memberName', 'note']),
+  account_restriction_lifted:      v('restricted',   ['memberName', 'liftReason']),
   membership_discipline_suspended: v('restricted',   ['memberName', 'untilDate', 'note']),
   // A suspension that restricts nobody now: it has already ended, or a later
   // decision stands over it.
@@ -128,7 +131,7 @@ export const TEMPLATE_VARIANTS = {
   honor_congratulation_hof_tier3:  v('internal',     []),
   honor_congratulation_bap:        v('internal',     []),
   honor_congratulation_bap_tier3:  v('internal',     []),
-  tier_change_notice:              v('confidential', ['tierLabel', 'reasonText']),
+  tier_change_notice:              v('confidential', ['tierLabel', 'reasonLine']),
   admin_role_granted:              v('internal',     []),
   admin_role_revoked:              v('internal',     []),
   admin_added_by_recovery:         v('internal',     []),
@@ -183,16 +186,16 @@ export const TEMPLATE_VARIANTS = {
   // Both carry the reason an organizer or administrator typed.
   event_canceled:                  v('confidential', ['memberName', 'eventTitle', 'eventDates', 'canceledBy', 'reason', 'refundNote']),
   event_registration_canceled:     v('confidential', ['memberName', 'eventTitle', 'eventDates', 'canceledBy', 'reason', 'refundNote']),
-  event_record_corrected:          v('confidential', ['organizerName', 'eventTitle', 'whatChanged', 'note']),
+  event_record_corrected:          v('confidential', ['organizerName', 'eventTitle', 'whatChanged', 'adminNote']),
   contact_request_resolution:     v('confidential', ['memberName', 'displayDecision', 'note']),
-  media_moderation_decision:       v('confidential', ['memberName', 'itemDescription', 'displayDecision', 'note']),
+  media_moderation_decision:       v('confidential', ['memberName', 'itemDescription', 'displayDecision', 'adminNote']),
   avatar_removed_member:           v('confidential', ['memberName', 'note']),
   media_removed_member:            v('confidential', ['memberName', 'itemDescription', 'note']),
-  member_record_corrected:         v('confidential', ['memberName', 'whatChanged', 'note']),
+  member_record_corrected:         v('confidential', ['memberName', 'whatChanged', 'adminNote']),
   claim_undone_by_admin:           v('confidential', ['memberName', 'tierName', 'honorsNote', 'note']),
-  club_record_corrected:           v('confidential', ['leaderName', 'clubName', 'whatChanged', 'note']),
+  club_record_corrected:           v('confidential', ['leaderName', 'clubName', 'whatChanged', 'adminNote']),
   club_combined_member:            v('confidential', ['memberName', 'extraClubName', 'keptClubName', 'leadershipLine']),
-  gallery_moderated_member:        v('confidential', ['memberName', 'galleryName', 'whatChanged', 'note']),
+  gallery_moderated_member:        v('confidential', ['memberName', 'galleryName', 'whatChanged', 'adminNote']),
   link_help_request_resolution:    v('confidential', ['memberName', 'displayDecision', 'note']),
   // Names where it was published, and links the Community post when the feed
   // was among its places.
@@ -309,9 +312,9 @@ const SHAPERS = {
     variant: 'account_restricted',
     merge: { memberName: p.memberName, note: p.note },
   }),
-  account_restriction_lifted: (p: { memberName: string; note: string }): ShapedEmail => ({
+  account_restriction_lifted: (p: { memberName: string; note: string | null }): ShapedEmail => ({
     variant: 'account_restriction_lifted',
-    merge: { memberName: p.memberName, note: p.note },
+    merge: { memberName: p.memberName, liftReason: p.note ? ` The reason given: ${p.note}` : '' },
   }),
   // The board's decision on a member, one variant per outcome, and a second for
   // a suspension that restricts nobody now. It says the account is no longer
@@ -379,9 +382,12 @@ const SHAPERS = {
       : (p.staysTier3 ? 'honor_congratulation_bap_tier3' : 'honor_congratulation_bap'),
     merge: {},
   }),
-  tier_change_notice: (p: { newTier: TierKey; reasonText: string }): ShapedEmail => ({
+  tier_change_notice: (p: { newTier: TierKey; reasonText: string | null }): ShapedEmail => ({
     variant: 'tier_change_notice',
-    merge: { tierLabel: TIER_NAMES[p.newTier], reasonText: p.reasonText },
+    merge: {
+      tierLabel: TIER_NAMES[p.newTier],
+      reasonLine: p.reasonText ? `\nReason: ${p.reasonText}` : '',
+    },
   }),
   admin_role_change: (p: { action: 'granted' | 'revoked' }): ShapedEmail => ({
     variant: p.action === 'granted' ? 'admin_role_granted' : 'admin_role_revoked',
@@ -683,11 +689,12 @@ const SHAPERS = {
   // The club correction notice's event counterpart, to every current
   // organizer, naming what changed but never the values.
   event_record_corrected: (
-    p: { organizerName: string; eventTitle: string; whatChanged: string; note: string },
+    p: { organizerName: string; eventTitle: string; whatChanged: string; note: string | null },
   ): ShapedEmail => ({
     variant: 'event_record_corrected',
     merge: {
-      organizerName: p.organizerName, eventTitle: p.eventTitle, whatChanged: p.whatChanged, note: p.note,
+      organizerName: p.organizerName, eventTitle: p.eventTitle, whatChanged: p.whatChanged,
+      adminNote: adminNote(p.note),
     },
   }),
   contact_request_resolution: (p: { memberName: string; displayDecision: string; note: string }): ShapedEmail => ({
@@ -704,9 +711,11 @@ const SHAPERS = {
   // different one per surface, and the values themselves stay off the wire:
   // the mail may reach an address that is no longer the member's, which is
   // exactly the case a name or contact correction is most often made for.
-  member_record_corrected: (p: { memberName: string; whatChanged: string; note: string }): ShapedEmail => ({
+  member_record_corrected: (
+    p: { memberName: string; whatChanged: string; note: string | null },
+  ): ShapedEmail => ({
     variant: 'member_record_corrected',
-    merge: { memberName: p.memberName, whatChanged: p.whatChanged, note: p.note },
+    merge: { memberName: p.memberName, whatChanged: p.whatChanged, adminNote: adminNote(p.note) },
   }),
   // An administrator took back the old records a member had claimed. It says
   // what the member holds now, because a claim can carry a tier and honors with
@@ -732,11 +741,12 @@ const SHAPERS = {
   // to every current co-leader, so it addresses the reader by name and never
   // implies they were the one who got it wrong.
   club_record_corrected: (
-    p: { leaderName: string; clubName: string; whatChanged: string; note: string },
+    p: { leaderName: string; clubName: string; whatChanged: string; note: string | null },
   ): ShapedEmail => ({
     variant: 'club_record_corrected',
     merge: {
-      leaderName: p.leaderName, clubName: p.clubName, whatChanged: p.whatChanged, note: p.note,
+      leaderName: p.leaderName, clubName: p.clubName, whatChanged: p.whatChanged,
+      adminNote: adminNote(p.note),
     },
   }),
   // An administrator combined two records of one club, to each member of the one
@@ -760,12 +770,12 @@ const SHAPERS = {
   // by the name it carried when they wrote it, because a cleared name would
   // leave them with no way to tell which gallery this was about.
   gallery_moderated_member: (
-    p: { memberName: string; galleryName: string; whatChanged: string; note: string },
+    p: { memberName: string; galleryName: string; whatChanged: string; note: string | null },
   ): ShapedEmail => ({
     variant: 'gallery_moderated_member',
     merge: {
       memberName: p.memberName, galleryName: p.galleryName,
-      whatChanged: p.whatChanged, note: p.note,
+      whatChanged: p.whatChanged, adminNote: adminNote(p.note),
     },
   }),
   // A takedown reaches a member from two doors: a report an administrator
@@ -777,7 +787,7 @@ const SHAPERS = {
   // mail reads as a removal rather than a sanction.
   media_moderation_decision: (
     p: {
-      memberName: string; itemDescription: string; displayDecision: string; note: string;
+      memberName: string; itemDescription: string; displayDecision: string; note: string | null;
       wasReported: boolean; isAvatar: boolean;
     },
   ): ShapedEmail => {
@@ -786,17 +796,20 @@ const SHAPERS = {
         variant: 'media_moderation_decision',
         merge: {
           memberName: p.memberName, itemDescription: p.itemDescription,
-          displayDecision: p.displayDecision, note: p.note,
+          displayDecision: p.displayDecision, adminNote: adminNote(p.note),
         },
       };
     }
+    // A removal always carries its reason; only closing a report without
+    // action may have none, and that is a reported item, handled above.
+    const note = p.note ?? '';
     // A member has one profile picture, so its mail names it without a description.
     if (p.isAvatar) {
-      return { variant: 'avatar_removed_member', merge: { memberName: p.memberName, note: p.note } };
+      return { variant: 'avatar_removed_member', merge: { memberName: p.memberName, note } };
     }
     return {
       variant: 'media_removed_member',
-      merge: { memberName: p.memberName, itemDescription: p.itemDescription, note: p.note },
+      merge: { memberName: p.memberName, itemDescription: p.itemDescription, note },
     };
   },
   // The identity-link category is answered by applying a link rather than by
@@ -842,7 +855,7 @@ const SHAPERS = {
   }),
   admin_queue_digest: (p: { openCount: number; itemLines: string; queueUrl: string }): ShapedEmail => ({
     variant: 'admin_queue_digest',
-    merge: { countPhrase: openItemPhrase(p.openCount), itemLines: p.itemLines, queueUrl: p.queueUrl },
+    merge: { countPhrase: itemPhrase(p.openCount), itemLines: p.itemLines, queueUrl: p.queueUrl },
   }),
   // Goes to an area's group address, never to a member; its lines name each
   // item's task and link to it, like the per-administrator digest.

@@ -286,6 +286,27 @@ describe('lifting a restriction', () => {
     expect(signIn.status).toBe(303);
   });
 
+  // Defect caught: a member stays locked out until an administrator invents a
+  // reason, or their email gives a reason nobody wrote.
+  it('lifts a restriction with no reason, holding none and emailing none', async () => {
+    const m = seedMember();
+    await restrict(m.id);
+    const record = await request(createApp()).get(`/admin/members/${m.id}`).set('Cookie', adminCookie());
+    expect(/<input[^>]*id="lift_reason"[^>]*>/.exec(record.text)?.[0]).toMatch(/^(?!.*required).*name="reason"/);
+    const review = await post(`/admin/members/${m.id}/restrict/lift`, { reason: ' ' });
+    expect(review.status).toBe(200);
+    expect(review.text).toContain('name="reason" value=""');
+
+    expect(outcomeOf(await lift(m.id, ' '))).toBe('restriction_lifted');
+    expect(memberRow(m.id).restricted_at).toBeNull();
+    expect(audits(m.id, 'auth.account_restriction_lifted')).toMatchObject([{ reason_text: null }]);
+    const mail = withDb((db) => db.prepare(
+      "SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'account_restriction_lifted'",
+    ).all(m.id)) as Array<{ body_text: string }>;
+    expect(mail).toHaveLength(1);
+    expect(mail[0].body_text).not.toMatch(/reason given|null/);
+  });
+
   // Defect caught: an administrator overrides the board's final suspension.
   it('refuses to lift a board suspension that is still running', async () => {
     const m = seedMember();

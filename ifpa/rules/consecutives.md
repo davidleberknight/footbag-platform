@@ -189,3 +189,7 @@ Video recordings may be used to verify scores.
 **Timer**: A person who has the responsibility of timing a player's rally.
 
 **Upper Body Foul**: An upper body foul occurs when the footbag contacts the player's body or player's clothing above the player's shorts waist line.
+
+**Figure 1 - Multi-Use Consecutives Scorecard**
+
+<p><img src="/img/rules/figure-1.jpg" alt="Figure 1 - Multi-Use Consecutives Scorecard" width="430" height="514"></p>

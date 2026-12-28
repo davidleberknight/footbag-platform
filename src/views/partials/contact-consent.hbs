@@ -1,0 +1,20 @@
+{{!-- The box a member with a hidden contact email ticks to take a role people
+      must be able to reach them in. Call it with the service's
+      ContactConsentView as the context; draw nothing when that is null. The
+      WhatsApp box is offered only for a saved number that is hidden. --}}
+<div class="form-field">
+  <input type="hidden" name="show_email" value="0" />
+  <label>
+    <input type="checkbox" name="show_email" value="1"{{#if emailTicked}} checked{{/if}} />
+    {{emailLabel}}
+  </label>
+  {{#if error}}<p class="form-field-error" role="alert">{{error}}</p>{{/if}}
+  {{#if offersWhatsapp}}
+    <input type="hidden" name="show_whatsapp" value="0" />
+    <label>
+      <input type="checkbox" name="show_whatsapp" value="1"{{#if whatsappTicked}} checked{{/if}} />
+      Show my WhatsApp too (optional)
+    </label>
+  {{/if}}
+  <small class="form-hint">It stays on while you have this role. The public never sees it.</small>
+</div>

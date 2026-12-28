@@ -64,7 +64,7 @@ describe('POST /admin/email-templates/:key/edit on a deployed host', () => {
       .type('form')
       .send({
         subjectTemplate: 'Your gallery was edited (deployed host)',
-        bodyTemplate: 'Hi {memberName}, {whatChanged} on {galleryName}. Note: {note}',
+        bodyTemplate: 'Hi {memberName}, {whatChanged} on {galleryName}. {adminNote}',
         piiClassification: 'confidential',
         isEnabled: '1',
       });

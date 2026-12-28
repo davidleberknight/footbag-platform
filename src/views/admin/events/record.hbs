@@ -54,8 +54,8 @@
           <input type="hidden" name="sanction_state" value="" />
         {{/if}}
         <div class="form-field">
-          <label for="details_reason">Reason (required)</label>
-          <input type="text" id="details_reason" name="reason" maxlength="500" required />
+          <label for="details_reason">Reason (required to revoke the sanction or clear the description)</label>
+          <input type="text" id="details_reason" name="reason" maxlength="500" />
         </div>
         <button type="submit" class="btn btn-primary">Review the Event Correction</button>
       </form>
@@ -88,7 +88,7 @@
             <summary>Remove This Competition</summary>
             <form method="POST" action="{{removeAction}}" class="form-block">
               <div class="form-field">
-                <label>Reason (required) <input type="text" name="reason" maxlength="500" required /></label>
+                <label>Reason (required if the competition has entries) <input type="text" name="reason" maxlength="500" /></label>
               </div>
               <button type="submit" class="btn btn-outline btn-sm">Review Removing the Competition</button>
             </form>
@@ -115,21 +115,23 @@
               <form method="POST" action="{{attendance.action}}" class="form-block">
                 <input type="hidden" name="attended" value="{{attendance.setTo}}" />
                 <div class="form-field">
-                  <label>Reason (required) <input type="text" name="reason" maxlength="500" required /></label>
+                  <label>Reason (optional) <input type="text" name="reason" maxlength="500" /></label>
                 </div>
                 <button type="submit" class="btn btn-outline btn-sm">{{attendance.buttonLabel}}</button>
               </form>
             </details>
           {{/if}}
-          <details class="admin-action-disclosure">
-            <summary>Cancel This Registration</summary>
-            <form method="POST" action="{{cancelAction}}" class="form-block">
-              <div class="form-field">
-                <label>Reason, sent to the member (required) <input type="text" name="reason" maxlength="500" required /></label>
-              </div>
-              <button type="submit" class="btn btn-outline btn-sm">Review Canceling the Registration</button>
-            </form>
-          </details>
+          {{#if cancelAction}}
+            <details class="admin-action-disclosure">
+              <summary>Cancel This Registration</summary>
+              <form method="POST" action="{{cancelAction}}" class="form-block">
+                <div class="form-field">
+                  <label>Reason, sent to the member (required) <input type="text" name="reason" maxlength="500" required /></label>
+                </div>
+                <button type="submit" class="btn btn-outline btn-sm">Review Canceling the Registration</button>
+              </form>
+            </details>
+          {{/if}}
         </div>
       {{/each}}
     {{else}}

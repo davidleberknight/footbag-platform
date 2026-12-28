@@ -28,8 +28,8 @@
         <form method="POST" action="{{../content.removeHref}}" class="form-block">
           <input type="hidden" name="member_id" value="{{memberId}}" />
           <div class="form-field">
-            <label for="remove_reason_{{memberId}}">Reason (required)</label>
-            <input id="remove_reason_{{memberId}}" name="reason" required maxlength="500" />
+            <label for="remove_reason_{{memberId}}">Reason (optional)</label>
+            <input id="remove_reason_{{memberId}}" name="reason" maxlength="500" />
           </div>
           <button type="submit" class="btn btn-outline btn-sm">Remove Organizer</button>
         </form>
@@ -42,8 +42,8 @@
     <form method="POST" action="{{content.assignHref}}" id="{{content.assignFormId}}" class="form-block">
       {{> member-picker content.organizerPicker}}
       <div class="form-field">
-        <label for="assign_reason">Reason (required)</label>
-        <input id="assign_reason" name="reason" value="{{content.reasonValue}}" required maxlength="500" />
+        <label for="assign_reason">Reason (optional)</label>
+        <input id="assign_reason" name="reason" value="{{content.reasonValue}}" maxlength="500" />
       </div>
       <button type="submit" class="btn btn-primary">Assign Organizer</button>
     </form>

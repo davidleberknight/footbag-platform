@@ -14,7 +14,9 @@
  * Required patterns: `system_config` is append-only, so a change is a new row
  * superseding the old one and never an update, and the row carries the acting
  * administrator and the reason they gave, cleaned with the shared text
- * sanitizer before it is validated. Every write appends one
+ * sanitizer before it is validated. A membership price needs a reason; for any
+ * other value it is optional, and the row, whose reason cannot be empty, then
+ * says none was given while the audit row holds none. Every write appends one
  * `audit_entries` row in the same transaction as the configuration row, so a
  * value that changed always carries its record. Validation refuses a value
  * outside the safe range for its key rather than storing it, because these
@@ -62,6 +64,8 @@ import { WORK_QUEUE_TOPICS, WORK_QUEUE_TOPIC_KEYS, topicRouteConfigKey } from '.
 const PAGE_HREF = '/admin/system-parameters';
 const PRICE_HREF = '/admin/system-parameters/pricing';
 const REASON_MAX = 300;
+// The configuration row's reason column cannot be empty.
+const NO_REASON_GIVEN = 'No reason given.';
 const HISTORY_LIMIT = 20;
 
 type RetentionDisposition = 'Anonymize' | 'Delete' | 'Hold';
@@ -693,18 +697,19 @@ function shapeSwitch(spec: SwitchSpec, row: SystemConfigRow | undefined): Switch
 
 /**
  * The administrator's reason, cleaned before it is checked so a reason that is
- * only markup counts as empty and the limit measures what is stored. Any
- * refusal is recorded beside the submission's other field errors rather than
- * thrown, so the form shows every problem at once.
+ * only markup counts as empty and the limit measures what is stored. An empty
+ * one is refused only where the caller gives the message for it. Any refusal is
+ * recorded beside the submission's other field errors rather than thrown, so
+ * the form shows every problem at once.
  */
-function cleanReason(raw: string, errors: Record<string, string>, emptyMessage: string): string {
+function cleanReason(raw: string, errors: Record<string, string>, emptyMessage?: string): string {
   const cleaned = sanitizeUserText(raw, 'single_line');
   if (cleaned.status === 'invalid_encoding') {
     errors.reason = INVALID_TEXT_ENCODING_MESSAGE;
     return '';
   }
   if (!cleaned.text) {
-    errors.reason = emptyMessage;
+    if (emptyMessage) errors.reason = emptyMessage;
   } else if (cleaned.text.length > REASON_MAX) {
     errors.reason = `Reason: at most ${REASON_MAX} characters.`;
   }
@@ -812,10 +817,10 @@ export const adminSystemParametersService = {
           instructions: {
             what: 'Settings the platform reads while it runs, such as limits, time windows and membership prices.',
             why: 'To change how the platform behaves without a deployment.',
-            how: 'Edit a value and give a reason. Schedule a new membership price together with the date it starts.',
+            how: 'Edit a value and give a reason if you wish. Schedule a new membership price together with the date it starts.',
             headsUp: [
               'A change takes effect the next time the job or flow that reads it runs.',
-              'Every change is recorded in the audit log with your reason, and every scheduled price with its start date.',
+              'Every change is recorded in the audit log with any reason you give, and every scheduled price with its start date.',
               'The emergency switches are shown for reference only. An operator changes them with a script.',
               'A value outside its safe range is refused, and a price cannot start in the past.',
             ],
@@ -863,9 +868,7 @@ export const adminSystemParametersService = {
   updateParameters(input: ParameterUpdateInput, actorMemberId: string): { changedKeys: string[] } {
     const errors: Record<string, string> = {};
     const accepted = new Map<string, number>();
-    const reason = cleanReason(
-      input.reason, errors, 'Reason: say why the value is changing. It is kept with the change.',
-    );
+    const reason = cleanReason(input.reason, errors);
 
     for (const key of EDITABLE_PARAMETER_KEYS) {
       const spec = SPEC_BY_KEY.get(key)!;
@@ -921,7 +924,7 @@ export const adminSystemParametersService = {
             key,
             String(value),
             now,
-            reason,
+            reason || NO_REASON_GIVEN,
             actorMemberId,
           );
           appendAuditEntry({
@@ -930,7 +933,7 @@ export const adminSystemParametersService = {
             actorMemberId,
             entityType: 'system_config',
             entityId: key,
-            reasonText: reason,
+            reasonText: reason || null,
             metadata: { previousValue: previous, newValue: value },
           });
         }

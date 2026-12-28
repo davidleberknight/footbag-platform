@@ -4,10 +4,12 @@
  * with confirmed entries, the description), and canceling the event or one
  * registration with the organizer's own notices.
  *
- * The contract: only an administrator reaches it. Every correction takes a
- * reason, previews without writing, writes nothing when nothing changes,
- * records each changed value before and after against the administrator, and
- * emails the event's current organizers.
+ * The contract: only an administrator reaches it. Every correction takes
+ * an optional reason, required when it revokes the sanction, clears the
+ * description or removes a division that has entries. It previews without
+ * writing, refusing there what the write would refuse, writes nothing when
+ * nothing changes, records each changed value before and after against the
+ * administrator, and emails the event's current organizers.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -59,9 +61,11 @@ function makeAdmin(id: string): string {
 
 interface SeededEvent { id: string; record: string; singles: string }
 
-function seedEvent(o: { title?: string; description?: string; status?: 'reg_open' | 'draft' } = {}): SeededEvent {
+function seedEvent(o: {
+  title?: string; description?: string; status?: 'reg_open' | 'draft'; sanctioned?: boolean; startInDays?: number;
+} = {}): SeededEvent {
   return withDb((db) => {
-    const start = isoDaysFromNow(40).slice(0, 10);
+    const start = isoDaysFromNow(o.startInDays ?? 40).slice(0, 10);
     const id = insertEvent(db, {
       title: o.title ?? `Admin Test ${Math.random().toString(36).slice(2, 8)}`,
       description: o.description ?? 'A friendly jam.',
@@ -70,6 +74,7 @@ function seedEvent(o: { title?: string; description?: string; status?: 'reg_open
       end_date: start,
       city: 'Boulder',
       country: 'United States',
+      ...(o.sanctioned ? { sanction_status: 'approved' } : {}),
     });
     insertEventOrganizer(db, id, olive);
     const singles = insertDiscipline(db, id, { name: 'Open Singles Footbag Net', discipline_category: 'net', game_id: 'game_footbag_net', team_type: 'singles', gender_eligibility: 'open', division_class: 'open', sort_order: 1 });
@@ -99,6 +104,32 @@ function count(sql: string, ...params: unknown[]): number {
 
 function mailTo(template: string, memberId: string): number {
   return count('SELECT COUNT(*) c FROM outbox_emails WHERE template_key = ? AND recipient_member_id = ?', template, memberId);
+}
+
+const NOTE_HEADING = "Administrator's note:";
+
+/** The correction emails the organizer was sent about one event, each found by its act's audit row. */
+function correctionMail(eventId: string): string[] {
+  return withDb((db) => (db.prepare(
+    `SELECT o.body_text FROM outbox_emails o
+      WHERE o.template_key = 'event_record_corrected' AND o.recipient_member_id = ?
+        AND EXISTS (SELECT 1 FROM audit_entries a WHERE a.entity_id = ? AND o.idempotency_key = o.template_key || ':' || a.id || ':' || o.recipient_member_id)`,
+  ).all(olive, eventId) as Array<{ body_text: string }>).map((r) => r.body_text));
+}
+
+function auditReasons(eventId: string, action: string): Array<string | null> {
+  return withDb((db) => (db.prepare(
+    'SELECT reason_text FROM audit_entries WHERE entity_id = ? AND action_type = ?',
+  ).all(eventId, action) as Array<{ reason_text: string | null }>).map((r) => r.reason_text));
+}
+
+/** What a refused correction must leave alone: the event, and every audit and outbox row. */
+function written(eventId: string): unknown {
+  return {
+    event: one('SELECT * FROM events WHERE id = ?', eventId),
+    audits: count('SELECT COUNT(*) c FROM audit_entries'),
+    mail: count('SELECT COUNT(*) c FROM outbox_emails'),
+  };
 }
 
 /** The details form as the record page posts it, from the event's current values. */
@@ -168,12 +199,75 @@ describe('correcting the event', () => {
     expect(mailTo('event_record_corrected', olive)).toBe(1);
   });
 
-  // Defect caught: a correction is written with no reason.
-  it('refuses a correction with no reason', async () => {
+  // Defect caught: an ordinary correction is refused for want of a reason, its
+  // preview or the organizers' email shows an empty one, or a blank is stored.
+  it('corrects an ordinary detail with no reason, storing and mailing none', async () => {
     const ev = seedEvent({ title: 'No Reason Jam' });
-    const res = await adminPost(`${ev.record}/details/confirm`, detailsBody({ title: 'Renamed Jam', reason: '' }));
-    expect(res.status).toBe(422);
-    expect(one<{ title: string }>('SELECT title FROM events WHERE id = ?', ev.id).title).toBe('No Reason Jam');
+    const body = detailsBody({ title: 'Renamed Jam', reason: '' });
+    const preview = await adminPost(`${ev.record}/details`, body);
+    expect(preview.status).toBe(200);
+    expect(preview.text).not.toContain('Reason:');
+    expect((await adminPost(`${ev.record}/details/confirm`, body)).status).toBe(303);
+    expect(one<{ title: string }>('SELECT title FROM events WHERE id = ?', ev.id).title).toBe('Renamed Jam');
+    expect(auditReasons(ev.id, 'event.corrected')).toEqual([null]);
+    const mail = correctionMail(ev.id);
+    expect(mail).toHaveLength(1);
+    expect(mail.filter((m) => m.includes(NOTE_HEADING))).toEqual([]);
+  });
+
+  // Defect caught: an event loses its sanction and its organizers are never
+  // told why, or the preview promises what the write then refuses.
+  it('refuses to revoke the sanction with no reason, writing nothing', async () => {
+    const ev = seedEvent({ title: 'Sanctioned Open', sanctioned: true });
+    const body = detailsBody({ title: 'Sanctioned Open', sanction_state: 'none', reason: ' ' });
+    const before = written(ev.id);
+    expect((await adminPost(`${ev.record}/details`, body)).status).toBe(422);
+    expect((await adminPost(`${ev.record}/details/confirm`, body)).status).toBe(422);
+    expect(written(ev.id)).toEqual(before);
+
+    // The same form with a reason lands, so the reason is what was missing.
+    expect((await adminPost(`${ev.record}/details/confirm`, { ...body, reason: 'Insurance lapsed' })).status).toBe(303);
+    expect(one('SELECT sanction_status FROM events WHERE id = ?', ev.id)).toEqual({ sanction_status: 'none' });
+    expect(correctionMail(ev.id).filter((m) => m.includes(`${NOTE_HEADING}\nInsurance lapsed`))).toHaveLength(1);
+  });
+
+  // Defect caught: an organizer's description is taken away with no reason,
+  // through whichever of the two forms can empty it.
+  it('refuses to empty the description with no reason, by either form, writing nothing', async () => {
+    const ev = seedEvent({ title: 'Described Open' });
+    const emptied = detailsBody({ title: 'Described Open', description: '', reason: ' ' });
+    const before = written(ev.id);
+    for (const [path, body] of [
+      ['details', emptied],
+      ['details/confirm', emptied],
+      ['description/clear', { reason: ' ' }],
+      ['description/clear/confirm', { reason: ' ' }],
+    ] as Array<[string, Record<string, string>]>) {
+      expect((await adminPost(`${ev.record}/${path}`, body)).status, path).toBe(422);
+    }
+    expect(written(ev.id)).toEqual(before);
+  });
+
+  // Defect caught: marking attendance, or taking a mark back, is refused for
+  // want of a reason, or stores or mails a blank one.
+  it('marks attendance and takes the mark back with no reason, storing and mailing none', async () => {
+    const ev = seedEvent({ startInDays: -1 });
+    const reg = register(ev, ada);
+    const path = `${ev.record}/registrations/${reg}/attendance`;
+    const attendedAt = () => one<{ attended_at: string | null }>('SELECT attended_at FROM registrations WHERE id = ?', reg).attended_at;
+    const preview = await adminPost(path, { attended: 'yes', reason: '' });
+    expect(preview.status).toBe(200);
+    expect(preview.text).not.toContain('Reason:');
+    expect((await adminPost(`${path}/confirm`, { attended: 'yes', reason: '' })).status).toBe(303);
+    expect(attendedAt()).not.toBeNull();
+    expect(auditReasons(ev.id, 'event.attendance_corrected')).toEqual([null]);
+
+    expect((await adminPost(`${path}/confirm`, { attended: 'no', reason: '' })).status).toBe(303);
+    expect(attendedAt()).toBeNull();
+    expect(auditReasons(ev.id, 'event.attendance_corrected')).toEqual([null, null]);
+    const mail = correctionMail(ev.id);
+    expect(mail).toHaveLength(2);
+    expect(mail.filter((m) => m.includes(NOTE_HEADING))).toEqual([]);
   });
 
   // Defect caught: granting sanction to an open free event leaves its fee
@@ -249,6 +343,71 @@ describe('correcting divisions an organizer can no longer change', () => {
     expect(one('SELECT team_type FROM event_disciplines WHERE id = ?', ev.singles)).toEqual({ team_type: 'singles' });
   });
 
+  // Defect caught: correcting a competition is refused for want of a reason, or
+  // stores a blank one.
+  it('corrects a division with no reason, storing none', async () => {
+    const ev = seedEvent();
+    const body = { team_type: 'singles', gender: 'open', division_class: 'intermediate', offers_prize_money: '0', reason: '' };
+    const preview = await adminPost(`${ev.record}/divisions/${ev.singles}`, body);
+    expect(preview.status).toBe(200);
+    expect(preview.text).not.toContain('Reason:');
+    expect((await adminPost(`${ev.record}/divisions/${ev.singles}/confirm`, body)).status).toBe(303);
+    expect(one<{ division_class: string }>('SELECT division_class FROM event_disciplines WHERE id = ?', ev.singles).division_class)
+      .toBe('intermediate');
+    expect(one("SELECT reason_text FROM audit_entries WHERE entity_id = ? AND action_type = 'event.division_corrected'", ev.id))
+      .toEqual({ reason_text: null });
+    const mail = correctionMail(ev.id);
+    expect(mail).toHaveLength(1);
+    expect(mail.filter((m) => m.includes(NOTE_HEADING))).toEqual([]);
+  });
+
+  // Defect caught: members lose their entries and are never told why, or an
+  // empty competition cannot be removed without inventing a reason.
+  it('removes a division with no reason only while nobody has entered it', async () => {
+    const entered = seedEvent();
+    register(entered, ada);
+    const mailBefore = count('SELECT COUNT(*) c FROM outbox_emails');
+    const auditBefore = count('SELECT COUNT(*) c FROM audit_entries');
+    const removal = `${entered.record}/divisions/${entered.singles}/remove`;
+    expect((await adminPost(removal, { reason: ' ' })).status).toBe(422);
+    expect((await adminPost(`${removal}/confirm`, { reason: ' ' })).status).toBe(422);
+    expect(count('SELECT COUNT(*) c FROM event_disciplines WHERE id = ?', entered.singles)).toBe(1);
+    expect(count('SELECT COUNT(*) c FROM registration_discipline_selections WHERE discipline_id = ?', entered.singles)).toBe(1);
+    expect(count('SELECT COUNT(*) c FROM outbox_emails')).toBe(mailBefore);
+    expect(count('SELECT COUNT(*) c FROM audit_entries')).toBe(auditBefore);
+
+    const empty = seedEvent();
+    const preview = await adminPost(`${empty.record}/divisions/${empty.singles}/remove`, { reason: ' ' });
+    expect(preview.status).toBe(200);
+    expect(preview.text).not.toContain('Reason:');
+    expect((await adminPost(`${empty.record}/divisions/${empty.singles}/remove/confirm`, { reason: ' ' })).status).toBe(303);
+    expect(count('SELECT COUNT(*) c FROM event_disciplines WHERE id = ?', empty.singles)).toBe(0);
+    expect(one("SELECT reason_text FROM audit_entries WHERE entity_id = ? AND action_type = 'event.division_corrected'", empty.id))
+      .toEqual({ reason_text: null });
+    const mail = correctionMail(empty.id);
+    expect(mail).toHaveLength(1);
+    expect(mail.filter((m) => m.includes(NOTE_HEADING))).toEqual([]);
+  });
+
+  // Defect caught: a competition its only entrant withdrew from cannot be
+  // removed without a reason that nobody would be sent.
+  it('removes a division whose only entry was withdrawn with no reason, telling the withdrawn member nothing', async () => {
+    const ev = seedEvent();
+    withDb((db) => {
+      const reg = insertRegistration(db, ev.id, ada, {
+        status: 'canceled', cancel_reason: 'Withdrawn by the member', canceled_at: isoDaysFromNow(-1),
+      });
+      insertRegistrationDisciplineSelection(db, reg, ev.singles);
+    });
+    const adaMailBefore = count('SELECT COUNT(*) c FROM outbox_emails WHERE recipient_member_id = ?', ada);
+    const removal = `${ev.record}/divisions/${ev.singles}/remove`;
+    expect((await adminPost(removal, { reason: '' })).status).toBe(200);
+    expect((await adminPost(`${removal}/confirm`, { reason: '' })).status).toBe(303);
+    expect(count('SELECT COUNT(*) c FROM event_disciplines WHERE id = ?', ev.singles)).toBe(0);
+    expect(count('SELECT COUNT(*) c FROM outbox_emails WHERE recipient_member_id = ?', ada)).toBe(adaMailBefore);
+    expect(correctionMail(ev.id)).toHaveLength(1);
+  });
+
   // Defect caught: removing a division with confirmed entries leaves orphaned
   // entries, or the audit row does not name what was removed.
   it('removes a division with its entries and names each one in the audit row', async () => {
@@ -287,10 +446,30 @@ describe('canceling as an administrator', () => {
   it('cancels one registration with the reason and emails the member', async () => {
     const ev = seedEvent();
     const reg = register(ev, ada);
+    expect((await adminPost(`${ev.record}/registrations/${reg}/cancel`, { reason: ' ', confirmed: '1' })).status).toBe(422);
+    expect(one<{ status: string }>('SELECT status FROM registrations WHERE id = ?', reg).status).toBe('confirmed');
     await adminPost(`${ev.record}/registrations/${reg}/cancel`, { reason: 'Duplicate registration', confirmed: '1' });
     expect(one<{ status: string; updated_by: string; cancel_reason: string }>(
       'SELECT status, updated_by, cancel_reason FROM registrations WHERE id = ?', reg))
       .toEqual({ status: 'canceled', updated_by: adam, cancel_reason: 'Duplicate registration' });
     expect(mailTo('event_registration_canceled', ada)).toBe(1);
+  });
+
+  // Defect caught: the record offers to cancel a registration of a completed
+  // event, and the administrator types a reason only to be refused; or the
+  // offer is left as a form that posts nowhere.
+  it('offers to cancel a registration while the event is open, and not once it is completed', async () => {
+    const ev = seedEvent();
+    const reg = register(ev, ada);
+    const record = async () => (await request(createApp()).get(ev.record).set('Cookie', cookieFor(adam, true))).text;
+    const cancel = `action="${ev.record}/registrations/${reg}/cancel"`;
+    expect(await record()).toContain(cancel);
+
+    withDb((db) => db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(ev.id));
+    const completed = await record();
+    // The registration is still listed, with what can still be done to it.
+    expect(completed).toContain(`action="${ev.record}/registrations/${reg}/attendance"`);
+    expect(completed).not.toContain(cancel);
+    expect(completed).not.toContain('action=""');
   });
 });

@@ -276,7 +276,7 @@ describe('curator forms ask for and describe no sidecar where none is written', 
       .type('form')
       .send({
         subjectTemplate: 'A change to your gallery',
-        bodyTemplate: 'Hi {memberName}, {whatChanged} on {galleryName}. Note: {note}',
+        bodyTemplate: 'Hi {memberName}, {whatChanged} on {galleryName}. {adminNote}',
         piiClassification: 'confidential',
         isEnabled: '1',
       });

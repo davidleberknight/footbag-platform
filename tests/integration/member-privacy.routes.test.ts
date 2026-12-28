@@ -4,7 +4,8 @@
  * Covers:
  *   - Honors-gated public profiles (HoF/BAP accessible without auth; regular members not)
  *   - The honoree exception publishes the honor record only: a visitor sees the
- *     name, country and honor badge, never the biography, locality or links
+ *     name, country, honor badge and biography, never the locality or links,
+ *     and no biography that holds a contact detail
  *   - PII not leaked on public profiles
  *   - show_competitive_results flag
  *   - Purged members excluded from all queries, and the honoree exception to
@@ -33,6 +34,11 @@ const VIEWER_ID    = 'viewer-001';
 const VIEWER_SLUG  = 'viewer_user';
 
 const HOF_BIO        = 'Freestyle shredder and lifelong footbag advocate.';
+const EMAIL_BIO      = 'Write to me at old.friend@example.com any time.';
+const PHONE_BIO      = 'Champion in 1998 1999 2001, now a coach. Call (303) 555 0142 any time.';
+const LATE_PHONE_BIO = 'First title on 12.06.1998. Call (303) 555 0143 any time.';
+const CHAT_BIO       = 'Find me on Skype: oldfriend';
+const YEARS_BIO      = 'World champion 1998, 1999, 2001 and 1994-1996. Titles 1986 1987 1988, best run 12,034.';
 const HOF_CITY       = 'Boulder';
 const HOF_REGION     = 'CO';
 const HOF_COUNTRY    = 'United States';
@@ -52,8 +58,8 @@ beforeAll(async () => {
   // Viewer (authenticated user who is not any of the test subjects)
   insertMember(db, { id: VIEWER_ID, slug: VIEWER_SLUG, display_name: 'Viewer User' });
 
-  // HoF member with results, a biography, a locality and an external link:
-  // the fields an honoree's profile keeps member-only.
+  // HoF member with results, a biography, and the locality and external link an
+  // honoree's profile keeps member-only.
   const hofId = insertMember(db, {
     id: 'hof-001', slug: HOF_SLUG, display_name: 'HoF Player',
     is_hof: 1, show_competitive_results: 1,
@@ -74,6 +80,16 @@ beforeAll(async () => {
   const uploadId = insertResultsUpload(db, evtId, hofId);
   const entryId = insertResultEntry(db, evtId, uploadId, discId, { placement: 1 });
   insertResultParticipant(db, entryId, 'HoF Player', { historical_person_id: 'hp-hof-001' });
+
+  // Honorees whose biography holds a contact detail, and one whose holds figures
+  // that only look like one.
+  for (const [slug, bio] of [
+    ['contact_bio_email', EMAIL_BIO], ['contact_bio_phone', PHONE_BIO],
+    ['contact_bio_late_phone', LATE_PHONE_BIO],
+    ['contact_bio_chat', CHAT_BIO], ['bio_with_years', YEARS_BIO],
+  ] as const) {
+    insertMember(db, { id: slug, slug, display_name: `Honoree ${slug}`, is_bap: 1, bio });
+  }
 
   // BAP member
   insertMember(db, {
@@ -171,10 +187,33 @@ describe('GET /members/:slug — HoF public profile', () => {
     expect(res.text).toContain('Hall of Fame');
   });
 
-  it('withholds the biography, the locality and the external links from a visitor', async () => {
+  // Defect caught: a contact detail an honoree once typed into their biography
+  // reaches everyone, or a member loses the biography it sits in.
+  it.each([
+    ['an email address', 'contact_bio_email', EMAIL_BIO],
+    ['a phone number', 'contact_bio_phone', PHONE_BIO],
+    ['a phone number after a date', 'contact_bio_late_phone', LATE_PHONE_BIO],
+    ['a chat handle', 'contact_bio_chat', CHAT_BIO],
+  ])('withholds a biography holding %s from a visitor, and shows it to a member', async (_what, slug, bio) => {
+    const visitor = await request(createApp()).get(`/members/${slug}`);
+    expect(visitor.status).toBe(200);
+    expect(visitor.text).not.toContain(bio);
+    const member = await request(createApp()).get(`/members/${slug}`).set('Cookie', viewerCookie());
+    expect(member.text).toContain(bio);
+  });
+
+  // Defect caught: the years or scores in an honoree's story are taken for a
+  // phone number and the public biography disappears.
+  it('shows a visitor a biography that holds years and scores', async () => {
+    const res = await request(createApp()).get('/members/bio_with_years');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(YEARS_BIO);
+  });
+
+  it('shows a visitor the biography, and withholds the locality and the external links', async () => {
     const app = createApp();
     const res = await request(app).get(`/members/${HOF_SLUG}`);
-    expect(res.text).not.toContain(HOF_BIO);
+    expect(res.text).toContain(HOF_BIO);
     expect(res.text).not.toContain(HOF_CITY);
     expect(res.text).not.toContain(HOF_LINK_LABEL);
     expect(res.text).not.toContain(HOF_LINK_URL);
@@ -206,6 +245,27 @@ describe('GET /members/:slug — BAP public profile', () => {
     const res = await request(app).get(`/members/${BAP_SLUG}`);
     expect(res.status).toBe(200);
     expect(res.text).toContain('BAP Player');
+  });
+});
+
+// ── Writing a biography everyone can read ────────────────────────────────────
+
+describe('GET /members/:slug/edit — the biography field', () => {
+  // Defect caught: an honoree types private details into a biography they do
+  // not know is public, or an ordinary member is told theirs is.
+  it('warns an honoree of either kind that everyone can read it, and nobody else', async () => {
+    const owners = [
+      { id: 'hof-001', slug: HOF_SLUG, warned: true },
+      { id: 'bap-001', slug: BAP_SLUG, warned: true },
+      { id: 'regular-001', slug: REGULAR_SLUG, warned: false },
+    ];
+    for (const { id, slug, warned } of owners) {
+      const res = await request(createApp()).get(`/members/${slug}/edit`)
+        .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: id })}`);
+      expect(res.status, slug).toBe(200);
+      expect(res.text.includes('id="bio-public-hint"'), slug).toBe(warned);
+      expect(res.text.includes('aria-describedby="bio-public-hint"'), slug).toBe(warned);
+    }
   });
 });
 
@@ -296,8 +356,8 @@ describe('purged honoree', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Purged HoF Player');
     expect(res.text).toContain(HOF_COUNTRY);
-    // The biography stays member-only on an honoree's page as on any other.
-    expect(res.text).not.toContain(HOF_BIO);
+    // The biography is part of the honor record and outlives the account.
+    expect(res.text).toContain(HOF_BIO);
   });
 
   it('publishes the biography to a member', async () => {

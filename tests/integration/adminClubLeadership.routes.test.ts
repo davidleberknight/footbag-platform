@@ -1,10 +1,11 @@
 /**
  * Admin club-leadership contract on the per-club leadership page: assigning a
  * co-leader from the member base creates the missing affiliation, supersedes
- * provisional bootstrap rows, and audit-logs with reason; a member co-leads at
+ * provisional bootstrap rows, and audit-logs any reason given; a member co-leads at
  * most three clubs; five co-leaders is a hard limit; a member already holding
  * three other clubs is refused a fourth; an archived club takes no co-leader,
- * while an inactive one is revived; removal requires a mandatory reason, can
+ * while an inactive one is revived; a reason is optional, and the form for a
+ * club with no co-leader starts with one that can be cleared; removal can
  * strip the affiliation, and when that was the member's main club makes the
  * surviving club they joined earliest main. The list of clubs needing a leader lives in the club
  * cleanup queue, not here. Non-admins never reach any of it.
@@ -148,7 +149,7 @@ function currentClubs(memberId: string): Array<{ club_id: string; is_primary: nu
 function seedMember(): string {
   _n += 1;
   const id = `acl-mem-${_n}`;
-  insertMember(db, { id, slug: `acl_mem_${_n}`, login_email: `${id}@example.com`, display_name: `ACL Member ${_n}` });
+  insertMember(db, { id, slug: `acl_mem_${_n}`, login_email: `${id}@example.com`, display_name: `ACL Member ${_n}`, email_visibility: 'members' });
   return id;
 }
 /**
@@ -514,7 +515,7 @@ describe('assign', () => {
   });
 });
 
-describe('the reasons are cleaned before they are checked', () => {
+describe('the reasons are optional, and cleaned before they are stored', () => {
   function assign(clubId: string, form: Record<string, string>) {
     return request(createApp())
       .post(`/admin/clubs/${clubId}/leadership/assign`)
@@ -523,17 +524,18 @@ describe('the reasons are cleaned before they are checked', () => {
       .send(form);
   }
 
-  // Defect caught: a reason that is only markup passes the required check, so
-  // a co-leader is assigned with nothing reviewable in the ledger; or a real
-  // reason is recorded with its markup and control characters.
-  it('refuses a markup-only reason, then records a real one cleaned', async () => {
+  // Defect caught: a reason that is only markup is stored as a blank one, or a
+  // real reason is recorded with its markup and control characters.
+  it('stores a markup-only reason as none, and a real one cleaned', async () => {
+    const bare = seedClub();
+    expect((await assign(bare, { member_id: seedMember(), reason: '<b></b>' })).status).toBe(303);
+    expect(leaders(bare)).toHaveLength(1);
+    expect(db.prepare(
+      "SELECT reason_text FROM audit_entries WHERE action_type = 'club.admin_leader_assigned' AND entity_id = ?",
+    ).all(bare)).toEqual([{ reason_text: null }]);
+
     const clubId = seedClub();
     const memberId = seedMember();
-
-    const refused = await assign(clubId, { member_id: memberId, reason: '<b></b>' });
-    expect(refused.status).toBe(422);
-    expect(leaders(clubId)).toHaveLength(0);
-
     const done = await assign(clubId, { member_id: memberId, reason: 'Gap <b>remediation</b>\u0085 now' });
     expect(done.status).toBe(303);
     const audit = db.prepare(
@@ -541,10 +543,56 @@ describe('the reasons are cleaned before they are checked', () => {
     ).all(clubId) as Array<{ reason_text: string }>;
     expect(audit).toEqual([{ reason_text: 'Gap remediation now' }]);
   });
+
+  // Defect caught: an administrator filling a leaderless club retypes what the
+  // site knows, a reason they cleared comes back and is recorded against them,
+  // a club that has a co-leader is recorded as having had none, or pressing
+  // Assign with nobody chosen is not answered on the form.
+  it('starts with the known reason only for a club with no co-leader, and keeps it cleared', async () => {
+    const clubId = seedClub();
+    const chosen = seedMember();
+    const shownReason = (html: string) => /id="assign_reason" name="reason" value="([^"]*)"/.exec(html)?.[1];
+    const page = () => request(createApp()).get(`/admin/clubs/${clubId}/leadership`).set('Cookie', adminCookie());
+    expect(shownReason((await page()).text)).toBe('The club had no co-leader.');
+
+    const picked = await assign(clubId, { pick: `choose:leader:${chosen}`, pick_q: '', member_id: '', reason: '' });
+    expect(picked.status).toBe(200);
+    expect(shownReason(picked.text)).toBe('');
+    const refused = await assign(clubId, { member_id: '', reason: '' });
+    expect(refused.status).toBe(422);
+    expect(shownReason(refused.text)).toBe('');
+
+    expect((await assign(clubId, { member_id: chosen, reason: '' })).status).toBe(303);
+    expect(db.prepare(
+      "SELECT reason_text FROM audit_entries WHERE action_type = 'club.admin_leader_assigned' AND entity_id = ?",
+    ).all(clubId)).toEqual([{ reason_text: null }]);
+    expect(shownReason((await page()).text)).toBe('');
+  });
 });
 
 describe('demote', () => {
-  it('removal requires a reason; remove_affiliation strips the roster row too', async () => {
+  // Defect caught: removing a co-leader is refused for want of a reason, or
+  // records a blank one.
+  it('steps a co-leader down with no reason, storing none', async () => {
+    const clubId = seedClub();
+    const m = seedMember();
+    insertClubLeader(db, { club_id: clubId, member_id: m });
+    const body = { member_id: m, mode: 'to_member', reason: '  ' };
+    const step = (path: string) => request(createApp())
+      .post(`/admin/clubs/${clubId}/leadership/${path}`)
+      .set('Cookie', adminCookie()).type('form').send(body);
+
+    const preview = await step('demote');
+    expect(preview.status).toBe(200);
+    expect(preview.text).not.toContain('Reason:');
+    expect((await step('demote/confirm')).status).toBe(303);
+    expect(leaders(clubId)).toHaveLength(0);
+    expect(db.prepare(
+      "SELECT reason_text FROM audit_entries WHERE action_type = 'club.admin_leader_demoted' AND entity_id = ?",
+    ).all(clubId)).toEqual([{ reason_text: null }]);
+  });
+
+  it('remove_affiliation previews first, then strips the roster row too', async () => {
     const clubId = seedClub();
     const m = seedMember();
     await request(createApp())
@@ -552,13 +600,6 @@ describe('demote', () => {
       .set('Cookie', adminCookie())
       .type('form')
       .send({ member_id: m, reason: 'setup' });
-
-    const noReason = await request(createApp())
-      .post(`/admin/clubs/${clubId}/leadership/demote`)
-      .set('Cookie', adminCookie())
-      .type('form')
-      .send({ member_id: m, mode: 'remove_affiliation', reason: '  ' });
-    expect(noReason.status).toBe(422);
 
     // Removing the affiliation ends their membership of the club, so it is
     // shown before it is done, like every other admin write on a person.

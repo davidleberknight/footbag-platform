@@ -240,6 +240,27 @@ describe('member intake', () => {
     expect(audits(requesterId, 'claim.dispute_opened')).toHaveLength(1);
   });
 
+  // Defect caught: one claim that took both an old account and its competition
+  // record is listed twice, so the trail reads as two contested claims.
+  it('names a contested claim once in the audit row though it took two records', async () => {
+    const { identityAccessService } = await import('../../src/services/identityAccessService');
+    insertLegacyMember(db, { legacy_member_id: 'LM-one-claim', real_name: 'Old Onceclaimed' });
+    insertHistoricalPerson(db, {
+      person_id: 'hp-one-claim', person_name: 'Record Onceclaimed', legacy_member_id: 'LM-one-claim',
+    });
+    const holderId = seedRequester('Holder Onceclaimed');
+    identityAccessService.claimLegacyAccount(holderId, 'LM-one-claim');
+    const requesterId = seedRequester('Rival Onceclaimed');
+
+    await askAdminToLink(requesterId, 'Those are mine.');
+
+    const [opened] = audits(requesterId, 'claim.dispute_opened');
+    const metadata = JSON.parse(String(opened.metadata_json)) as Record<string, string[]>;
+    expect(metadata.disputed_legacy_member_ids).toEqual(['LM-one-claim']);
+    expect(metadata.disputed_historical_person_ids).toEqual(['hp-one-claim']);
+    expect(metadata.original_claim_audit_ids).toHaveLength(1);
+  });
+
   it("keeps the member's own words out of the append-only audit ledger", async () => {
     // The audit ledger is trigger-protected append-only and exempt from PII
     // purge, so member-authored free text lives only in the mutable work-queue

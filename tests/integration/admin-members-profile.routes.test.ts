@@ -5,7 +5,7 @@
  * The member's own profile is the ordinary path for these fields; this surface
  * is the backstop for when they cannot use it. So the suite pins that the
  * correction obeys the member's own rules rather than a looser set, that the
- * reason is mandatory, that the audit row records each changed value before and
+ * reason is optional, that the audit row records each changed value before and
  * after rather than only which fields moved, and that the member's written
  * biography is unreachable from here.
  */
@@ -292,15 +292,29 @@ describe('the correction obeys the rules the member\'s own form applies', () => 
     expect(targetRow().city).toBe('Aukland');
   });
 
-  it('refuses a correction with no reason, writing nothing', async () => {
-    const res = await request(createApp())
-      .post(`/admin/members/${TARGET_ID}/profile/confirm`)
-      .set('Cookie', adminCookie())
-      .type('form')
-      .send(submission({ reason: '   ' }));
-    expect(res.status).toBe(422);
-    expect(targetRow().city).toBe('Aukland');
-    expect(corrections()).toHaveLength(0);
+  // Defect caught: a wrong city cannot be put right without inventing a reason,
+  // or the member's email shows a note nobody wrote.
+  it('makes a correction with no reason, holding none and emailing no note', async () => {
+    const id = db((conn) => insertMember(conn, {
+      slug: 'pc_unsaid', login_email: 'pc-unsaid@example.com', city: 'Aukland', country: 'New Zealand',
+    }));
+    const send = (path: string) => request(createApp())
+      .post(`/admin/members/${id}/${path}`).set('Cookie', adminCookie())
+      .type('form').send(submission({ reason: '   ' }));
+    const review = await send('profile');
+    expect(review.status).toBe(200);
+    expect(review.text).toContain('name="reason" value=""');
+
+    expect((await send('profile/confirm')).status).toBe(303);
+    expect(db((conn) => conn.prepare('SELECT city FROM members WHERE id = ?').get(id))).toEqual({ city: 'Wellington' });
+    expect(db((conn) => conn.prepare(
+      "SELECT reason_text FROM audit_entries WHERE action_type = 'member.profile_corrected' AND entity_id = ?",
+    ).all(id))).toEqual([{ reason_text: null }]);
+    const mail = db((conn) => conn.prepare(
+      "SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'member_record_corrected'",
+    ).all(id)) as Array<{ body_text: string }>;
+    expect(mail).toHaveLength(1);
+    expect(mail[0].body_text).not.toMatch(/note:|null/);
   });
 });
 

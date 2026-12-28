@@ -36,7 +36,11 @@ let clubId: string;
 
 beforeAll(async () => {
   db = createTestDb(dbPath);
-  for (const id of [LEADER, VOLUNTEER, JOINER]) createMemberAtTier(db, { id, slug: id.replace(/-/g, '_'), tier: 'tier1' });
+  for (const id of [LEADER, VOLUNTEER, JOINER]) {
+    createMemberAtTier(db, {
+      id, slug: id.replace(/-/g, '_'), tier: 'tier1', memberOverrides: { email_visibility: 'members' },
+    });
+  }
   createMemberAtTier(db, { id: VOUCHER, slug: 'unsent_voucher', tier: 'tier2' });
   insertMember(db, { id: TARGET, slug: 'unsent_target' });
   insertMember(db, { id: NO_ADDRESS, slug: 'unsent_no_address', is_deceased: 1 });

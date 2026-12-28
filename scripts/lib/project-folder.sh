@@ -74,7 +74,7 @@ project_private_consent() {
     printf '  Saved to: %s\n' "$saved"
     printf '  Deleted:  %s\n' "$deleted"
     printf '            Sooner: bash scripts/private-copies.sh --delete %s\n' "$name"
-    echo "  Do not copy it elsewhere or commit it."
+    echo "  Keep it only on an encrypted disk. Do not copy it elsewhere or commit it."
   } >&2
   # Answered at the terminal only, whatever the caller's own flags say.
   if ! ASSUME_YES="no" confirm_from_tty "Download it to this computer? Type yes or no: " "yes"; then

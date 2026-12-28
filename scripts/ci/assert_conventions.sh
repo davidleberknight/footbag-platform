@@ -2255,6 +2255,7 @@ fi
 # Both delegated to dedicated checkers so their pattern sets stay readable.
 delegate "synthetic-only identifiers" check_synthetic_identifiers.sh
 delegate "script credential handling" check_script_credentials.sh
+delegate "every home-folder place a script names is approved" check_home_paths.sh
 delegate "EXIT traps paired with INT and TERM traps" check_signal_traps.sh
 delegate "no operator output line reads as a redirect when pasted" check_output_prefix.sh
 delegate "every operator script ends with the shared closing report" check_closing_report.sh

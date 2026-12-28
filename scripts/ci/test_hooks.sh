@@ -425,20 +425,75 @@ expect_wording "$(uw_edit src/services/clubService.ts "'Join this club'" "'Becom
 expect_wording "$(uw_edit src/services/clubService.ts "'Join this club'" "'Become a member'")" "$(uw_claude "User has approved your plan. $uw_pl")" ask
 # A plan never grants or ends the pre-approval of UI wording, even when it quotes the phrase.
 expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_plan_call p1 'approve all technical UI wording')"$'\n'"$(uw_plan_result p1 'approve all technical UI wording')" ask
-# Technical wording passes unasked and is announced: a short button or field label, and the
-# literal an error is built with. The same words as page copy, a long label, an edit that
-# also adds page copy, and any of these after a withdrawal still ask.
-expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" "" defer
-expect_wording "$(uw_edit "$V" '<p>Closed now</p>' '<label for="c">Club country</label>')" "" defer
-expect_wording "$(uw_edit src/services/clubService.ts 'return {' "if (!n) throw new ValidationError('Enter the club name.'); return {")" "" defer
-expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button><p>Find a club</p>')" "" ask
-expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button><p>We love new players.</p>')" "" ask
-expect_wording "$(uw_edit "$V" '<p>Closed now</p>' '<label>I agree that my name and photo may be shown to every visitor</label>')" "" ask
-expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" "$(uw_human 'stop approving UI wording')" ask
-uw_out="$(jq -cn --argjson i "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" '{tool_input:$i,transcript_path:"",session_id:"s1"}' | ".claude/hooks/$H")"
+# Wording that follows from a named ruling passes in the files the line names, announced
+# with the ruling and the text. The line counts in an approved plan, or in Claude's message
+# when its quoted words are the human's own.
+uw_rule='reasons are optional for every club action'
+uw_line="Wording from ruling: \"$uw_rule\" in $V, src/services/clubService.ts, curated/email_templates/club_join.json"
+uw_ruled="$(uw_human "My ruling: $uw_rule.")"$'\n'"$(uw_claude "$uw_line")"
+expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" "$uw_ruled" defer
+expect_wording "$(uw_edit src/services/clubService.ts "'Join this club'" "'Become a member'")" "$uw_ruled" defer
+expect_wording "$(uw_edit curated/email_templates/club_join.json 'You joined.' 'You are now a member.')" "$uw_ruled" defer
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_plan_call p1 "$uw_line")"$'\n'"$(uw_plan_result p1 "$uw_line")" defer
+# No ruling named (a label, a button and an error included), words the human never said, a
+# file the line does not name, a quote too short, a rejected plan, and a withdrawal all ask.
+expect_wording "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" "" ask
+expect_wording "$(uw_edit "$V" '<p>Closed now</p>' '<label for="c">Club country</label>')" "" ask
+expect_wording "$(uw_edit src/services/clubService.ts 'return {' "if (!n) throw new ValidationError('Enter the club name.'); return {")" "" ask
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_human 'fix the club page')"$'\n'"$(uw_claude "$uw_line")" ask
+expect_wording "$(uw_edit src/public/js/club.js "'Saved.'" "'Your club is saved.'")" "$uw_ruled" ask
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_human "$uw_rule")"$'\n'"$(uw_claude "Wording from ruling: \"reasons are optional\" in $V")" ask
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_plan_call p1 "$uw_line")"$'\n'"$(uw_plan_rejected p1)" ask
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$uw_ruled"$'\n'"$(uw_human 'stop approving UI wording')" ask
+# A message that reaches the transcript as text blocks counts like any other the human
+# sent: it proves a ruling, answers yes to shown text, and withdraws a pre-approval.
+uw_blocks() { jq -cn --arg t "$1" '{type:"attachment",attachment:{type:"queued_command",prompt:[{type:"text",text:$t}],origin:{kind:"human"}}}'; }
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_blocks "$uw_rule")"$'\n'"$(uw_claude "$uw_line")" defer
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_claude 'AFTER: About this club. Apply?')"$'\n'"$(uw_blocks 'yes')" defer
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_human 'approve all ui wording')"$'\n'"$(uw_blocks 'stop approving UI wording')" ask
+# Asking to stop the prompts withdraws nothing.
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$uw_ruled"$'\n'"$(uw_human 'stop asking me about UI wording')" defer
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$uw_ruled"$'\n'"$(uw_human 'stop prompting me about ui wording')" defer
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$uw_ruled"$'\n'"$(uw_human 'stop the approval prompts for ui wording')" defer
+# A question or a complaint about approving grants nothing.
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_human 'why must I approve all ui wording?')" ask
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_human 'ask me before you touch all ui text')" ask
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_human 'do not make me approve ui wording that a ruling requires')" ask
+# Copy that opens with a word SQL also uses is copy.
+expect_wording "$(uw_edit src/services/clubService.ts "'Join this club'" "'Create a club and lead it'")" "" ask
+# The line is read however it is written up: quoted, bold, curly quotes, a full stop, an absolute path.
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_human "$uw_rule")"$'\n'"$(uw_claude "### 1) **Wording from ruling**: \"$uw_rule\" in $V")" defer
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_human "$uw_rule")"$'\n'"$(uw_claude "> **Wording from ruling:** “$uw_rule” in $uw_dir/$V.")" defer
+# A queued system notice proves no ruling.
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$(uw_enqueued "[Notice] $uw_rule")"$'\n'"$(uw_claude "$uw_line")" ask
+# Freestyle words ask in any file.
+expect_wording "$(uw_edit "$V" 'Club details' 'Freestyle tricks of this club')" "$uw_ruled" ask
+expect_wording "$(uw_edit "$V" 'Club details' 'Dexterity and ADD explained')" "$uw_ruled" ask
+expect_wording "$(uw_edit "$V" 'Club details' 'Freestyle tricks of this club')" "$(uw_human 'approve all ui wording')" ask
+# Freestyle wording asks whatever ruling is named for its file.
+mkdir -p "$uw_dir/src/views/freestyle"; printf '<h1>Old words</h1>\n' > "$uw_dir/src/views/freestyle/landing.hbs"
+uw_fs="Wording from ruling: \"$uw_rule\" in src/views/freestyle/landing.hbs"
+expect_wording "$(uw_edit src/views/freestyle/landing.hbs 'Old words' 'Stalls and sets explained')" "$(uw_plan_call p1 "$uw_fs")"$'\n'"$(uw_plan_result p1 "$uw_fs")" ask
+# An earlier session's ruling counts from the private checkout's last commit; a stand-in
+# git answers only for HEAD, so a read of the working file would find nothing.
+mkdir -p "$uw_dir/bin"
+printf '%s\n' '#!/bin/sh' 'case "$*" in' '  *ls-tree*HEAD*) printf "%s\n" user-story-testing/bad/rulings.json user-story-testing/t/rulings.json ;;' \
+  '  *"show HEAD:user-story-testing/bad/rulings.json") echo "{" ;;' \
+  '  *"show HEAD:user-story-testing/t/rulings.json") printf "%s" "$UW_RULINGS" ;;' '  *) exit 1 ;;' 'esac' > "$uw_dir/bin/git"
+chmod +x "$uw_dir/bin/git"
+uw_old="$(uw_claude "Wording from ruling: \"$uw_rule\" in $V")"
+uw_path="$PATH"; export PATH="$uw_dir/bin:$PATH"
+export UW_RULINGS="{\"rulings\":[{\"id\":\"x\",\"ruling\":\"Here $uw_rule.\"}]}"
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$uw_old" defer
+export UW_RULINGS='{"rulings":[]}'
+expect_wording "$(uw_edit "$V" 'Club details' 'About this club')" "$uw_old" ask
+export PATH="$uw_path"; unset UW_RULINGS
+uw_tf="$(mktemp)"; printf '%s\n' "$uw_ruled" > "$uw_tf"
+uw_out="$(jq -cn --argjson i "$(uw_edit "$V" '<button>Search</button>' '<button>Find a club</button>')" --arg t "$uw_tf" '{tool_input:$i,transcript_path:$t,session_id:"s1"}' | ".claude/hooks/$H")"
+rm -f "$uw_tf"
 case "$(printf '%s' "$uw_out" | jq -r '.systemMessage')" in
-  *'New text: "Find a club"'*) : ;;
-  *) echo "[hooks] FAIL ($H): technical wording passed without being announced" >&2; fail=1 ;;
+  *"under your ruling \"$uw_rule\". New text: \"Find a club\""*) : ;;
+  *) echo "[hooks] FAIL ($H): wording passed under a ruling without naming it and the text" >&2; fail=1 ;;
 esac
 # Out of scope: tests and docs defer.
 expect_file "$H" "$uw_dir/tests/x.test.ts" defer
@@ -1376,6 +1431,73 @@ expect "$H" "sed -n '1,5p' f.txt" defer
 expect "$H" "sed 's/a/b/g' f.txt" defer
 expect "$H" "sed 's/w/x/' f.txt" defer
 
+H=guard-outside-writes.sh
+
+# A command that creates a file or folder outside the project is denied, however the
+# path is spelled and wherever the command sits in a compound one.
+expect "$H" 'mkdir -p ~/.config/footbag' deny
+expect "$H" 'mkdir -p "$HOME/.config/footbag"' deny
+expect "$H" 'mkdir "${HOME}/new"' deny
+expect "$H" 'mkdir -m 700 /var/tmp/x' deny
+expect "$H" 'mkdir src/new ~/new' deny
+expect "$H" 'touch ../outside.txt' deny
+expect "$H" 'touch src/../../outside.txt' deny
+expect "$H" 'cat a.txt | tee ~/out.txt' deny
+expect "$H" 'cp README.md ~/copy.md' deny
+expect "$H" 'cp README.md ~/copy.md 2>/dev/null' deny
+expect "$H" 'cp -t ~/stash README.md' deny
+expect "$H" 'cp --target-directory=/var/tmp README.md' deny
+expect "$H" 'ln -s src ~/link' deny
+expect "$H" 'install -m 600 README.md /var/tmp/x' deny
+expect "$H" 'rsync -a src/ ~/src-copy/' deny
+expect "$H" 'ls src && mkdir ~/x' deny
+expect "$H" 'ls src
+mkdir ~/x' deny
+expect "$H" 'FOO=1 env mkdir ~/x' deny
+# A folder whose name only begins like an allowed one is still outside.
+expect "$H" 'mkdir ~/footbag-project-dev-old' deny
+expect "$H" "mkdir $(pwd)-copy" deny
+expect_reason "$H" 'mkdir ~/x' 'footbag-project-dev'
+expect_reason "$H" 'mkdir ~/x' 'scratchpad'
+# Inside the project, the project's own folder, the scratchpad and the discard device pass.
+expect "$H" 'mkdir -p src/new' defer
+expect "$H" "mkdir -p $(pwd)/src/new" defer
+expect "$H" 'mkdir -p ~/footbag-project-dev/private/x' defer
+expect "$H" 'mkdir -p /tmp/claude-1000/-proj/abc/scratchpad/x' defer
+expect "$H" 'cat a.txt | tee /tmp/claude-1000/s/1/scratchpad/out.txt' defer
+expect "$H" 'cat a.txt | tee /dev/null' defer
+expect "$H" 'cp src/a.ts src/b.ts' defer
+# Reading from outside is not a write, and a path named in text is not a target.
+expect "$H" 'cp ~/notes.txt src/notes.txt' defer
+expect "$H" 'ls ~/.cache' defer
+expect "$H" 'grep -rn "mkdir ~/x" scripts' defer
+expect "$H" 'echo "it is"; ls' defer
+# A file edit is held to the same places, plus Claude's own plan and memory files.
+expect_file "$H" "$HOME/notes.txt" deny
+expect_file "$H" "$HOME/.config/footbag/mark" deny
+expect_file "$H" "$HOME/.claude/settings.json" deny
+expect_file "$H" "$HOME/.claude/plans/../settings.json" deny
+expect_file "$H" "$HOME/footbag-project-dev-old/x" deny
+expect_file "$H" "/var/tmp/x" deny
+expect_file "$H" "$(pwd)/src/new.ts" defer
+expect_file "$H" "$HOME/footbag-project-dev/private/x" defer
+expect_file "$H" "$HOME/.claude/plans/a-plan.md" defer
+expect_file "$H" "$HOME/.claude/projects/-proj/memory/a.md" defer
+expect_file "$H" "/tmp/claude-1000/s/1/scratchpad/x.md" defer
+# The private checkout is reached through its link; a stand-in, since CI has none.
+ow_dir="$(mktemp -d)"
+mkdir -p "$ow_dir/proj" "$ow_dir/ops"
+ln -s "$ow_dir/ops" "$ow_dir/proj/footbag_private_repo"
+CLAUDE_PROJECT_DIR="$ow_dir/proj" expect_file "$H" "$ow_dir/proj/footbag_private_repo/GUIDE.md" defer
+CLAUDE_PROJECT_DIR="$ow_dir/proj" expect_file "$H" "$ow_dir/elsewhere/GUIDE.md" deny
+rm -rf "$ow_dir"
+# A notebook edit names its file in a field of its own.
+ow_nb="$(printf '{"tool_input":{"notebook_path":"%s/x.ipynb"}}' "$HOME" | ".claude/hooks/$H")"
+case "$ow_nb" in
+  *'"deny"'*) ;;
+  *) echo "[hooks] FAIL ($H): a notebook edit in the home folder was not denied" >&2; fail=1 ;;
+esac
+
 H=guard-find-exec.sh
 
 # find running a command per match — -exec/-execdir and interactive -ok/-okdir — is
@@ -2208,6 +2330,7 @@ expect_err2 guard-prod-ops.sh
 expect_err2 guard-find-exec.sh
 expect_err2 guard-rm.sh
 expect_err2 guard-readonly-bash.sh
+expect_err2 guard-outside-writes.sh
 expect_err2 guard-leading-cd.sh
 expect_err2 guard-shell-loop.sh
 expect_err2 guard-process-substitution.sh

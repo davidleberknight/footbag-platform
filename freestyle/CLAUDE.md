@@ -12,6 +12,9 @@ read only from `freestyle/inputs/` and `freestyle/symbolic_grammar/` (and
 
 ## Invariants
 
+- **Nothing is regenerated from an upstream source.** Type a correction into the committed file
+  the load reads; the Python is frozen except for fixes. The Emerging Vocabulary generator is the
+  exception, kept until version 2.
 - **No live fetch, no mirror.** The footbag.org move corpus is the committed
   `inputs/footbag_org_moves_snapshot.csv`, the final capture; it is never
   refreshed and the rebuild never scrapes. The `scripts/ci/check_no_live_pipeline_fetch.sh`
@@ -42,7 +45,7 @@ read only from `freestyle/inputs/` and `freestyle/symbolic_grammar/` (and
   `inputs/curated/records/records_master.csv` and
   `inputs/curated/records/consecutives_records.csv` have no producing pipeline and no
   export back out, so those CSVs and the loaded tables are the only two authoritative
-  copies. Which one to correct is in root `CLAUDE.md`.
+  copies. Correct the CSV; once production is live, `.claude/rules/db-write-safety.md` says.
 - **Read inputs from `freestyle/inputs/`.** When adding a loader input, put the
   file under `freestyle/inputs/` and reference it via `SCRIPT_DIR.parent` (the
   `freestyle/` root), not `legacy_data/`.

@@ -93,7 +93,7 @@ describe('the ADD breakdown sums to the stored ADD', () => {
   // the stored inconsistency is hidden instead of left visible to fix.
   it('does not rewrite a trick whose parts add up under neither reading', async () => {
     const { freestyleService } = await import('../../src/services/freestyleService');
-    const page = await freestyleService.getTrickDetailPage('unbalanced_compound');
+    const page = await freestyleService.getTrickDetailPage('unbalanced_compound', { isMaintainer: false, isMember: false });
     const parts = (page?.content?.heroFormula ?? [])
       .filter(token => !token.isOperator)
       .map(token => `${token.text}${token.weight ?? ''}`);

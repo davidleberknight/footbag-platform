@@ -24,6 +24,7 @@ import {
   insertWorkQueueItem,
 } from '../fixtures/factories';
 import { DAY_MS, isoDaysAgo } from '../fixtures/clock';
+import { expectLoggedError } from '../setup-env';
 import { WORK_QUEUE_TASK_TYPES, WORK_QUEUE_TOPICS } from '../../src/services/workQueueTaskTypes';
 
 /** The address a notification links an item by. */
@@ -453,6 +454,41 @@ describe('area digests in the digest pass', () => {
       ['admin_queue_digest', 'wq-a@example.com', `admin-queue-digest:<date>:${ADMIN_A}`],
       ['admin_queue_digest', 'wq-b@example.com', `admin-queue-digest:<date>:${ADMIN_B}`],
     ]);
+  });
+
+  // Defect caught: a digest that cannot be queued leaves only a warning, so the
+  // error alarm never fires and an administrator quietly stops hearing; or one
+  // failure costs everyone after it their digest.
+  it('reports each digest that cannot be queued as an error and still sends the rest', async () => {
+    allAreasOff();
+    seedAreaItems();
+    switchArea('finance', '1');
+    switchArea('membership', '1');
+    const { emailService } = await import('../../src/services/emailService');
+    const { logger } = await import('../../src/config/logger');
+    expectLoggedError('admin_queue_digest enqueue failed');
+    expectLoggedError('admin_queue_topic_digest enqueue failed');
+    const realSend = emailService.send.bind(emailService);
+    const spy = vi.spyOn(emailService, 'send').mockImplementation((input) => {
+      if (input.recipientMemberId === ADMIN_A || input.recipientEmail === FINANCE_ADDRESS) {
+        throw new Error('outbox unavailable');
+      }
+      return realSend(input);
+    });
+    const errors = vi.mocked(logger.error).mock;
+    const before = errors.calls.length;
+    try {
+      const result = svc.sendAdminQueueDigests();
+      expect(result.sent).toBe(1);
+      expect(result.topicDigests).toEqual({ membership: 1 });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(errors.calls.slice(before).map((c) => c[1])).toEqual([
+      { memberId: ADMIN_A, err: 'outbox unavailable' },
+      { topic: 'finance', err: 'outbox unavailable' },
+    ]);
+    expect(outboxRows().map((r) => r.recipient_email)).toEqual(['queue-membership@footbag.org', 'wq-b@example.com']);
   });
 
   // Defect caught: the area digest lists another area's items, a shared item, a

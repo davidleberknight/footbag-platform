@@ -5,7 +5,7 @@
  * A club's co-leaders are the ordinary path for these fields; this surface is
  * the backstop for when they cannot or will not use it. So the suite pins that
  * the correction obeys the co-leaders' own rules rather than a looser set, that
- * the reason is mandatory, that the audit row says an administrator made it and
+ * the reason is optional, that the audit row says an administrator made it and
  * carries each changed value before and after, that every current co-leader is
  * told, and that a hashtag move takes the club's public address with it.
  */
@@ -292,15 +292,18 @@ describe('the details preview writes nothing and reports what would move', () =>
     expect(res.text).toContain('Nothing would change');
   });
 
-  it('refuses a correction with no reason, on the record it came from', async () => {
+  // Defect caught: a correction with no reason is turned back, or its preview
+  // shows an empty reason line.
+  it('previews a correction with no reason, leaving the reason line out', async () => {
     const res = await request(createApp())
       .post(`/admin/clubs/${CLUB_ID}/content`)
       .set('Cookie', adminCookie())
       .type('form')
       .send(submission({ city: 'Auckland', reason: '   ' }));
 
-    expect(res.status).toBe(422);
-    expect(res.text).toContain('Enter the reason for this correction.');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`action="/admin/clubs/${CLUB_ID}/content/confirm"`);
+    expect(res.text).not.toContain('Reason:');
     expect(clubRow().city).toBe('Aukland');
   });
 
@@ -375,8 +378,10 @@ describe('the details preview writes nothing and reports what would move', () =>
   });
 });
 
-describe('the correction reason is cleaned before it is checked', () => {
+describe('the correction reason is optional, and cleaned before it is stored', () => {
   const CLEAN_ID = 'club-test-ac-clean';
+  const CLEAN_LEADER_ID = 'ac_clean_leader';
+  const NOTE_HEADING = "Administrator's note:";
 
   beforeAll(() => {
     insertClub(conn, {
@@ -390,28 +395,59 @@ describe('the correction reason is cleaned before it is checked', () => {
       region: null,
       country: 'New Zealand',
     });
+    insertMember(conn, {
+      id: CLEAN_LEADER_ID, slug: 'ac-clean-leader', display_name: 'Nia Leader',
+      login_email: 'ac-clean-leader@example.com',
+    });
+    insertClubLeader(conn, { id: 'cl-test-ac-clean', club_id: CLEAN_ID, member_id: CLEAN_LEADER_ID });
   });
 
-  // Defect caught: a reason that is only markup passes as a reason, so a
-  // correction lands with nothing reviewable; or a real reason is stored in the
-  // ledger and mailed to the co-leaders with its markup and control characters.
-  it('refuses a markup-only reason, then records a real one cleaned', async () => {
-    const confirm = (reason: string) => request(createApp())
+  // Defect caught: a reason that is only markup is stored as a blank one, or
+  // mailed to the co-leaders as an empty note; or a real reason is stored in
+  // the ledger and mailed with its markup and control characters.
+  it('stores a markup-only reason as none, then records a real one cleaned', async () => {
+    const confirm = (over: Record<string, string>) => request(createApp())
       .post(`/admin/clubs/${CLEAN_ID}/content/confirm`)
       .set('Cookie', adminCookie())
       .type('form')
-      .send(submission({ name: 'Napier Footbag', city: 'Napier', reason }));
+      .send(submission({ name: 'Napier Footbag', city: 'Napier', ...over }));
 
-    const refused = await confirm('<b></b>');
-    expect(refused.status).toBe(422);
-    expect(refused.text).toContain('Enter the reason for this correction.');
-    expect(clubRow(CLEAN_ID).city).toBe('Napeir');
-
-    const done = await confirm('Misspelled <b>city</b>\u0085 fixed');
-    expect(done.status).toBe(303);
+    expect((await confirm({ reason: '<b></b>' })).status).toBe(303);
     expect(clubRow(CLEAN_ID).city).toBe('Napier');
-    expect(auditRows('club.content_corrected', CLEAN_ID).map((a) => a.reason_text))
-      .toEqual(['Misspelled city fixed']);
+    expect(auditRows('club.content_corrected', CLEAN_ID).map((a) => a.reason_text)).toEqual([null]);
+    const unexplained = noticesTo(CLEAN_LEADER_ID).map((n) => n.body_text);
+    expect(unexplained).toHaveLength(1);
+    expect(unexplained.filter((body) => body.includes(NOTE_HEADING))).toEqual([]);
+
+    const done = await confirm({ description: 'A second look.', reason: 'Misspelled <b>city</b>\u0085 fixed' });
+    expect(done.status).toBe(303);
+    expect(auditRows('club.content_corrected', CLEAN_ID).filter((a) => a.reason_text === 'Misspelled city fixed'))
+      .toHaveLength(1);
+    expect(noticesTo(CLEAN_LEADER_ID).filter((n) => n.body_text.includes(`${NOTE_HEADING}\nMisspelled city fixed`)))
+      .toHaveLength(1);
+  });
+
+  // Defect caught: a hashtag move with no reason is refused, or lands with a
+  // blank reason in the ledger or an empty note in the co-leaders' email.
+  it('moves a hashtag with no reason, storing none and mailing none', async () => {
+    const move = (step: string) => request(createApp())
+      .post(`/admin/clubs/${CLEAN_ID}/${step}`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ hashtag_slug: 'ac_clean_moved', reason: '' });
+
+    const preview = await move('hashtag');
+    expect(preview.status).toBe(200);
+    expect(preview.text).not.toContain('Reason:');
+    expect((await move('hashtag/confirm')).status).toBe(303);
+    expect(clubTag(CLEAN_ID)).toBe('#club_new_zealand_ac_clean_moved');
+    expect(auditRows('club.hashtag_corrected', CLEAN_ID).map((a) => a.reason_text)).toEqual([null]);
+    const [auditId] = auditIds('club.hashtag_corrected', CLEAN_ID);
+    const aboutTheMove = conn.prepare(
+      'SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND idempotency_key = ?',
+    ).all(CLEAN_LEADER_ID, `club_record_corrected:${auditId}:${CLEAN_LEADER_ID}`) as Array<{ body_text: string }>;
+    expect(aboutTheMove).toHaveLength(1);
+    expect(aboutTheMove.filter((n) => n.body_text.includes(NOTE_HEADING))).toEqual([]);
   });
 });
 

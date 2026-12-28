@@ -68,7 +68,8 @@ describe('GET /history/:personId for a record merged into another player', () =>
     const old = await request(createApp()).get(`/history/${RETIRED_OF_CLAIMED}`);
     expect(old.status).toBe(301);
     const kept = await request(createApp()).get(old.headers.location);
-    expect(kept.status).toBe(301);
+    // Not permanent: the claim can end, and a browser keeps a 301 for good.
+    expect(kept.status).toBe(303);
     expect(kept.headers.location).toBe('/members/claims_kept');
     expect((await request(createApp()).get(kept.headers.location)).status).toBe(200);
   });

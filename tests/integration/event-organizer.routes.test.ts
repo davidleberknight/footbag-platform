@@ -48,7 +48,7 @@ function makeMember(id: string, tier: 'tier0' | 'tier1' | 'tier2' = 'tier1'): st
   return withDb((db) => {
     createMemberAtTier(db, {
       id, slug: id.replace(/-/g, '_'), tier,
-      memberOverrides: { display_name: `Member ${id}`, login_email: `${id}@example.com` },
+      memberOverrides: { display_name: `Member ${id}`, login_email: `${id}@example.com`, email_visibility: 'members' },
     });
     completeOnboarding(db, id);
     return id;
@@ -371,12 +371,13 @@ describe('organizers', () => {
     const base = `/events/${event.key}`;
     const onboarding = withDb((db) => createMemberAtTier(db, {
       id: 'eo-pending', slug: 'eo_pending', tier: 'tier1',
-      memberOverrides: { display_name: 'Member eo-pending', login_email: 'eo-pending@example.com', onboarding: 'none' },
+      memberOverrides: { display_name: 'Member eo-pending', login_email: 'eo-pending@example.com', onboarding: 'none', email_visibility: 'members' },
     }));
     const unlisted = (id: string, overrides: { searchable?: 0; is_deceased?: 1 }) => withDb((db) => {
       createMemberAtTier(db, {
         id, slug: id.replace(/-/g, '_'), tier: 'tier1',
-        memberOverrides: { display_name: `Member ${id}`, login_email: `${id}@example.com`, ...overrides },
+        // Their email shows, so being unlisted is the one thing left to refuse them for.
+        memberOverrides: { display_name: `Member ${id}`, login_email: `${id}@example.com`, email_visibility: 'members', ...overrides },
       });
       completeOnboarding(db, id);
       return id;
@@ -397,6 +398,10 @@ describe('organizers', () => {
       expect(organizersOf(event.id), label).toEqual([olive]);
     }
     expect(auditRows(event.id, 'event.organizer_assigned')).toHaveLength(0);
+    // Defect caught: the picker's own search reveals a member who opted out.
+    const searched = await post(olive, `${base}/organizers`, { member_id: '', pick: 'search:organizer', pick_q: 'eo-opted-out' });
+    expect(searched.status).toBe(200);
+    expect(searched.text).not.toMatch(new RegExp(`<button[^>]*name="member_id" value="${optedOut}"`));
   });
 
   // Defect caught: the manage page offers no way to find a co-organizer by

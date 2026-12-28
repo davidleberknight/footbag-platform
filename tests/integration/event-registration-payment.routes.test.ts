@@ -12,8 +12,10 @@
  * a changed one releases it. A withdrawal ends an open checkout first, and a
  * checkout paid after the withdrawal settles without reinstating it. A member
  * who withdrew a paid registration registers again as that type with no second
- * charge. The payments pause and the checkout throttle refuse before anything is
- * written.
+ * charge, whether the fee was paid online or to an organizer at the event. A
+ * payment for another type, or one that never went through, does not count
+ * toward a later registration. The payments pause and the checkout throttle
+ * refuse before anything is written.
  */
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 
@@ -498,13 +500,145 @@ describe('withdrawing and registering again', () => {
   it('releases the open checkout when the member switches to a free type', async () => {
     const m = makeMember();
     const ev = seedEvent({ attendee_free: true });
-    sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
     const free = await post(m, `/events/${ev.key}/register`, body({ type: 'attendee_supporter' }));
     expect(free.status).toBe(303);
     expect(free.headers.location).toBe(`/events/${ev.key}`);
     const reg = registrationOf(ev.id, m)!;
     expect(reg).toMatchObject({ status: 'confirmed', registration_type: 'attendee_supporter' });
-    expect(paymentById(reg.payment_id!).status).toBe('canceled');
+    expect(paymentsOf(m).map((p) => p.status)).toEqual(['canceled']);
+    expect(await (await stub()).openCheckoutUrl(sessionId)).toBeNull();
+  });
+});
+
+describe('a registration row used again after the organizers corrected it', () => {
+  // The organizers' Add Entrant, with the Paid at the event box as it posts.
+  async function addEntrant(ev: SeededEvent, memberId: string, paidAtEvent: boolean): Promise<void> {
+    const res = await post(organizer, `/events/${ev.key}/participants/add`, {
+      member_id: memberId, division: ev.singles, paid_at_event: paidAtEvent ? ['0', '1'] : '0',
+    });
+    expect(res.status).toBe(303);
+    expect(registrationOf(ev.id, memberId)).toMatchObject({ status: 'confirmed', registration_type: 'competitor' });
+  }
+
+  async function organizerCancels(ev: SeededEvent, memberId: string): Promise<void> {
+    const reg = registrationOf(ev.id, memberId)!;
+    const res = await post(organizer, `/events/${ev.key}/registrations/${reg.id}/cancel`, { confirmed: '1', reason: 'Entered by mistake' });
+    expect(res.status).toBe(303);
+    expect(registrationOf(ev.id, memberId)!.status).toBe('canceled');
+  }
+
+  async function memberWithdraws(ev: SeededEvent, memberId: string): Promise<void> {
+    expect((await post(memberId, `/events/${ev.key}/withdraw`, { confirmed: '1' })).status).toBe(303);
+    expect(registrationOf(ev.id, memberId)!.status).toBe('canceled');
+  }
+
+  function markOf(eventId: string, memberId: string) {
+    return withDb((db) => db.prepare(
+      'SELECT paid_at_event_at, paid_at_event_marked_by_member_id FROM registrations WHERE event_id = ? AND member_id = ?',
+    ).get(eventId, memberId) as { paid_at_event_at: string | null; paid_at_event_marked_by_member_id: string | null });
+  }
+
+  // The member's row on the organizers' participant list.
+  async function listedRow(ev: SeededEvent, memberId: string): Promise<string> {
+    const { text } = await get(organizer, `/events/${ev.key}/participants`);
+    const start = text.indexOf(`data-registration-id="${registrationOf(ev.id, memberId)!.id}"`);
+    expect(start).toBeGreaterThan(-1);
+    return text.slice(start, text.indexOf('</tr>', start));
+  }
+
+  // Defect caught: a competitor who paid the organizer in person, left and came
+  // back is sent to checkout and charged the whole fee a second time.
+  it.each([
+    ['the member withdrew', memberWithdraws],
+    ['an organizer canceled it', organizerCancels],
+  ])('charges nothing online for a fee paid at the event when %s and the member registers again', async (_how, leave) => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_fee: true });
+    await addEntrant(ev, m, true);
+    const mark = markOf(ev.id, m);
+    expect(mark).toMatchObject({ paid_at_event_at: expect.any(String), paid_at_event_marked_by_member_id: organizer });
+    await leave(ev, m);
+
+    const back = await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] }));
+    expect(back.status).toBe(303);
+    expect(back.headers.location).toBe(`/events/${ev.key}`);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'confirmed', registration_type: 'competitor', payment_id: null });
+    expect(markOf(ev.id, m)).toEqual(mark);
+    expect(paymentsOf(m)).toHaveLength(0);
+  });
+
+  // Defect caught: a spectator fee stands in for the competitor fee, so the
+  // organizers read Paid and nobody ever collects what the entry costs.
+  it('does not count a paid spectator fee toward the entry an organizer adds afterwards', async () => {
+    const m = makeMember();
+    const ev = seedEvent({ attendee_fee: true });
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ type: 'attendee_supporter' })));
+    await post(m, `/payments/checkout/${sessionId}/confirm`);
+    const spectatorPayment = registrationOf(ev.id, m)!.payment_id!;
+    expect(paymentById(spectatorPayment)).toMatchObject({ status: 'succeeded', amount_cents: ATTENDEE_FEE });
+    await organizerCancels(ev, m);
+
+    await addEntrant(ev, m, false);
+    expect(await listedRow(ev, m)).toContain('Not paid');
+    expect(paymentById(spectatorPayment).status).toBe('succeeded');
+
+    await memberWithdraws(ev, m);
+    sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const reg = registrationOf(ev.id, m)!;
+    expect(reg).toMatchObject({ status: 'pending', registration_type: 'competitor' });
+    expect(reg.payment_id).not.toBe(spectatorPayment);
+    expect(paymentById(reg.payment_id!)).toMatchObject({ status: 'pending', amount_cents: COMPETITOR_FEE });
+  });
+
+  // Defect caught: an entrant who owes the fee reads as Canceled on the list,
+  // from a checkout they abandoned before the organizer added them.
+  it('reads an entrant added after an expired checkout as not paid', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    await post(m, `/payments/checkout/${sessionId}/cancel`);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'canceled', cancel_reason: CHECKOUT_EXPIRED });
+
+    await addEntrant(ev, m, false);
+    expect(await listedRow(ev, m)).toContain('Not paid');
+    expect(paymentsOf(m).map((p) => p.status)).toEqual(['canceled']);
+  });
+
+  // Defect caught: an organizer adding back a competitor who paid online loses
+  // their payment, so they read as not paid and are asked for the fee again.
+  it('keeps the online payment of a competitor an organizer adds back', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    await post(m, `/payments/checkout/${sessionId}/confirm`);
+    const paidId = registrationOf(ev.id, m)!.payment_id;
+    await organizerCancels(ev, m);
+
+    await addEntrant(ev, m, false);
+    expect(registrationOf(ev.id, m)!.payment_id).toBe(paidId);
+    expect(await listedRow(ev, m)).not.toContain('Not paid');
+  });
+
+  // Defect caught: a competitor who paid just before being canceled, and was
+  // added back before the payment settled, still reads as not paid once the
+  // money has arrived, and is asked for the fee again.
+  it('counts a payment that settles after an organizer adds its competitor back', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const paid = (await stub()).buildSignedStubWebhookEvent(sessionId);
+    await organizerCancels(ev, m);
+    expect(paymentsOf(m).map((p) => p.status)).toEqual(['pending']);
+
+    await addEntrant(ev, m, false);
+    expect(await listedRow(ev, m)).toContain('Awaiting payment');
+    expect((await deliver(paid)).status).toBe(200);
+    expect(registrationOf(ev.id, m)!.status).toBe('confirmed');
+    expect(paymentsOf(m).map((p) => p.status)).toEqual(['succeeded']);
+    const row = await listedRow(ev, m);
+    expect(row).toContain('Paid');
+    expect(row).not.toContain('Not paid');
   });
 });
 
@@ -682,6 +816,37 @@ describe('registering or paying while the event is being canceled', () => {
     }
     expect(registrationOf(ev.id, m)).toBeUndefined();
     expect(paymentsOf(m)).toEqual([]);
+  });
+});
+
+describe('withdrawing while the results are published', () => {
+  // Defect caught: the results complete the event while the member's checkout
+  // is closing, and the withdrawal still lands on the completed event.
+  it('refuses the withdrawal and leaves the registration as it stood', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const real = await stub();
+    let closing = 0;
+    mod.setPaymentAdapterForTests({
+      ...real,
+      closeCheckoutSession: async (sessionId: string) => {
+        closing += 1;
+        withDb((db) => db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(ev.id));
+        return real.closeCheckoutSession(sessionId);
+      },
+    });
+    const mailed = mailCount('event_registration_withdrawn', organizer);
+    try {
+      expect((await post(m, `/events/${ev.key}/withdraw`, { confirmed: '1' })).status).toBe(303);
+    } finally {
+      mod.setPaymentAdapterForTests(real);
+    }
+    expect(closing).toBe(1);
+    expect(registrationOf(ev.id, m)).toMatchObject({ status: 'pending', cancel_reason: null });
+    expect(auditCount('event.registration_withdrawn', m)).toBe(0);
+    expect(mailCount('event_registration_withdrawn', organizer)).toBe(mailed);
   });
 });
 

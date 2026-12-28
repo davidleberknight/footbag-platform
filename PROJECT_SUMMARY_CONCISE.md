@@ -23,5 +23,5 @@ Which document to read for which need. Which source wins in a conflict is the au
 | Go-live gates, cutover sequencing, rollback, stakeholder coordination | GO_LIVE_PLAN.md (private GitHub repo) |
 | Freestyle tricks, dictionary, browse views and curated media | `docs/FREESTYLE.md`; the `footbag-freestyle-dictionary`, `freestyle-dictionary-surface` and `footbag-curated-media` skills |
 | Deployment, operations, infrastructure, CI/CD | DEVOPS_GUIDE.md and AWS_OPERATIONS.md (private GitHub repo, required for any AWS work); `docs/DEV_ONBOARDING.md` for new dev setup |
-| How this Claude Code harness works, or changing it | `docs/CLAUDE_CODE_GUIDE.md` and the `update-config` skill |
+| How this Claude Code harness works, or changing it | `docs/CLAUDE_CODE_GUIDE.md` and the `update-claude-harness` skill |
 | Big-picture human context or document relationships | `docs/PROJECT_SUMMARY.md` |

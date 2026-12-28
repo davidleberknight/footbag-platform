@@ -5,9 +5,9 @@
  *
  * An administrator lists every item whatever its state, writes a News item
  * after previewing it, edits a News item (an automatic one keeps the event it
- * was created for), never edits a Community post, hides an item with a reason
- * and restores it, and deletes one permanently with a reason. A Community
- * post's member is emailed on a hide or a delete. Every act writes one audit
+ * was created for), never edits a Community post, hides an item and restores
+ * it, and deletes one permanently. Hiding or deleting a member's post needs a
+ * reason, which the member is emailed; on any other item it is optional. Every act writes one audit
  * row; an edit records each changed value before and after.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -312,7 +312,10 @@ describe('hiding and restoring', () => {
     const refused = await post(`/admin/news/${id}/reject`, admin(), { reason: '' });
     expect(refused.status).toBe(422);
     expect(refused.text).toMatch(/id="news-hide-reason"[\s\S]*?class="form-field-error"/);
+    expect(refused.text).toMatch(/<[^>]*id="news-hide-reason"[^>]*\brequired\b/);
     expect(newsRow(id)!.is_public).toBe(1);
+    expect(audits(id, 'news.item.rejected')).toHaveLength(0);
+    expect(noticesTo(AUTHOR_ID, 'news_post_hidden')).toBe(0);
 
     const res = await post(`/admin/news/${id}/reject`, admin(), { reason: 'Opinion, not news.' });
     expect(res.status).toBe(303);
@@ -361,6 +364,30 @@ describe('hiding and restoring', () => {
     expect(newsRow(id)!.is_public).toBe(0);
     expect((db.prepare('SELECT COUNT(*) AS n FROM outbox_emails').get() as { n: number }).n).toBe(outboxBefore);
   });
+
+  // Defect caught: taking down an item no member wrote demands a reason nobody
+  // is sent, or records blank text where none was given.
+  it('hides and deletes a News item with no reason, recording none', async () => {
+    const id = insertNewsItem(db, { title: 'Quietly taken down', author_member_id: ADMIN_ID });
+    const page = await get(`/admin/news/${id}`, admin());
+    expect(page.text).toMatch(/<[^>]*id="news-hide-reason"/);
+    expect(page.text).not.toMatch(/<[^>]*id="news-hide-reason"[^>]*\brequired\b/);
+
+    expect((await post(`/admin/news/${id}/reject`, admin(), { reason: ' ' })).status).toBe(303);
+    expect(newsRow(id)!.is_public).toBe(0);
+    expect(audits(id, 'news.item.rejected').map((a) => a.reason_text)).toEqual([null]);
+
+    expect((await post(`/admin/news/${id}/delete`, admin(), { reason: '' })).status).toBe(303);
+    expect(newsRow(id)).toBeUndefined();
+    expect(audits(id, 'news.item.deleted').map((a) => a.reason_text)).toEqual([null]);
+  });
+
+  // Defect caught: an unknown item answers about its missing reason, as though
+  // it were there.
+  it('answers not found for an unknown item whatever reason is given', async () => {
+    expect((await post('/admin/news/news_nope/reject', admin(), { reason: '' })).status).toBe(404);
+    expect((await post('/admin/news/news_nope/delete', admin(), { reason: '' })).status).toBe(404);
+  });
 });
 
 describe('a member post\'s after-publication review', () => {
@@ -402,6 +429,8 @@ describe('deleting an item', () => {
     const refused = await post(`/admin/news/${id}/delete`, admin(), { reason: '' });
     expect(refused.status).toBe(422);
     expect(newsRow(id)).toBeDefined();
+    expect(audits(id, 'news.item.deleted')).toHaveLength(0);
+    expect(noticesTo(AUTHOR_ID, 'news_post_deleted')).toBe(0);
 
     const res = await post(`/admin/news/${id}/delete`, admin(), { reason: 'Spam.' });
     expect(res.status).toBe(303);

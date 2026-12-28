@@ -385,7 +385,10 @@ export function createApp(): express.Express {
     }
     next();
   });
-  app.use(express.urlencoded({ extended: false }));
+  // The form limit covers the longest form filled to its stated lengths, at the
+  // nine bytes a browser sends for one Japanese character, so a field just
+  // over its length is refused on its own form with the text kept.
+  app.use(express.urlencoded({ extended: false, limit: '500kb' }));
   app.use(cookieParser(config.sessionSecret));
 
   // ── CSRF: Origin-header pinning on state-changing requests (DD §3.3) ─────

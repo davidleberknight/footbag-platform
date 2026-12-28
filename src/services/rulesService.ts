@@ -121,7 +121,7 @@ export const rulesService = {
         sectionKey: 'rules',
         pageKey: 'rules_index',
         title: 'Footbag Rules',
-        intro: 'The official IFPA rules, by article. The X-Square rules are unofficial.',
+        intro: 'The official IFPA rules, by article, and the unofficial X-Square rules.',
       },
       content: {
         groups,

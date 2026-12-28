@@ -498,7 +498,7 @@ describe('an administrator asks the member a question', () => {
       .post(`/admin/work-queue/${itemId}/park`)
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ note: '' });
+      .send({ note: 'x'.repeat(5000) });
     expect(refused.status).toBe(422);
     expect(composerOf(refused.text)).toMatchObject({
       open: false, subject: 'About your old footbag.org records', kind: 'confirm_birth_date',

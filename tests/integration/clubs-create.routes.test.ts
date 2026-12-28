@@ -91,6 +91,8 @@ function formData(overrides: Record<string, string> = {}): string {
     contactEmail: 'info@milehigh.org',
     whatsapp: '',
     slug: 'denver',
+    // The creators here keep their email hidden, so each agrees to show it.
+    show_email: '1',
   };
   const merged = { ...defaults, ...overrides };
   return Object.entries(merged)

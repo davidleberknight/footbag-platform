@@ -12,7 +12,7 @@
       {{#if content.tierLabel}}
         <p class="m-0 mt-1 text-muted">Current membership: {{content.tierLabel}}</p>
       {{/if}}
-      <p class="m-0 mt-1 text-muted">Reason: {{content.reason}}</p>
+      {{#if content.reason}}<p class="m-0 mt-1 text-muted">Reason: {{content.reason}}</p>{{/if}}
     </div>
 
     <p>{{#if content.memberIsEmailed}}This grants the platform admin role, subscribes the member to the admin-alerts list, and emails them.{{else}}This grants the platform admin role and subscribes the member to the admin-alerts list. The member is not emailed.{{/if}} They will then be able to manage members, the work queue, and other administrators.</p>

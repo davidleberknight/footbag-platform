@@ -35,7 +35,10 @@
  *
  * Required patterns:
  *   - Member search uses the `members_searchable` view; never add WHERE clauses
- *     on top of `members_active` or the bare `members` table for search.
+ *     on top of `members_active` or the bare `members` table for search. A
+ *     member who turned search off is not found, nor is the historical record
+ *     they hold. The one wider search, over every live, onboarded member, serves
+ *     only an administrator's own forms (`includeUnlisted`).
  *   - `searchMembers` is authenticated Tier 0+ only; never callable from public
  *     routes. Minimum 2-character query; substring match on display name; 20-result
  *     cap with `hasMore` flag; no browse-all pagination. Letter case and accents
@@ -77,14 +80,25 @@
  *     to the explicit HoF/BAP exception; full members may view any member
  *     profile read-only. That exception publishes the honor record rather than
  *     the profile: an anonymous viewer sees display name, country, avatar,
- *     honor badges, the historical competition name, and the member-controlled
- *     competing-since year and competition results. Bio, city, region and the
+ *     honor badges, bio, the historical competition name, and the
+ *     member-controlled competing-since year and competition results. A bio
+ *     holding an email address, a phone number or a chat handle is withheld
+ *     whole from that viewer. City, region and the
  *     member's own external links are member-visible only, alongside club
  *     affiliations, media and gender. Contact fields never reach an anonymous
  *     page; the login email renders to member viewers only when the owner
  *     opted in (email_visibility 'members'); phone and WhatsApp render the
  *     same way, each gated by its own opt-in. Tier and Active Player badges
  *     are member-visible only.
+ *   - People must be able to reach a club co-leader and an event organizer, so
+ *     the contact email shows to members before either role is taken. This
+ *     service owns that rule for every path into a role: whether the email
+ *     shows (`contactEmailShown`), the member's own agreement to show it, with
+ *     their WhatsApp too if they choose (`agreeToContactInTx`, inside the
+ *     transaction that gives the role), the box a form asks it with
+ *     (`contactConsentView`), and the lock on the email choice while the member
+ *     co-leads a club or organizes an event that is not completed or canceled
+ *     (`contactEmailLocked`). Nobody agrees for somebody else.
  *   - The Active Player vouch is the one control another member's profile
  *     carries, and it renders only for a viewer who may use it: a signed-in
  *     Tier 2 or Tier 3 member, on the profile of a Tier 0 member who is not
@@ -166,7 +180,8 @@
  *   - a warning log line when member search is rate limited
  *   - outbox_emails enqueue: the notice telling a member an administrator
  *     corrected their profile, queued best-effort inside the correction's
- *     transaction and carrying what changed and why but never the values
+ *     transaction and carrying what changed and any reason given but never the
+ *     values
  *   - on PII purge, every customer record of the member's deleted at the
  *     payment provider (PaymentAdapter) and their address lifted off the mail
  *     provider's suppression list (through the communication service); the
@@ -181,6 +196,7 @@ import { account, publicPlayers, memberClubAffiliations, memberLinks, clubBootst
 import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
 import { toEventDatedItem, type EventListingRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
+import { biographyHasContactDetail } from '../lib/clubDescriptionPrivacy';
 import { formatDateRange } from '../lib/handlebarsHelpers';
 import { validateExternalUrl } from '../lib/externalUrlValidator';
 import { searchRefusalMeta } from '../lib/searchRefusal';
@@ -204,6 +220,7 @@ import { playerTagForMemberSlug, playerTagForName } from './slugify';
 import { buildAvatarUrl } from './avatarService';
 import { emailService } from './emailService';
 import { PageViewModel, TierBenefitNotice } from '../types/page';
+import type { PersonLinkViewer } from './personLink';
 import { groupPlayerResults, resultsHaveDetail, withEventGalleries } from './playerShaping';
 import type { PlayerEventGroup, PlayerHeroData } from '../types/playerProfile';
 import { assertAdministrator, isAdministrator } from './adminActGuards';
@@ -543,6 +560,8 @@ export interface AccountDeletionContent {
   hasMedia: boolean;
   /** A gift still being given, which ends with the account. */
   hasRecurringDonation: boolean;
+  /** A Hall of Fame or Big Add Posse member, whose public page outlives the account. */
+  isHonoree: boolean;
   /** An administrator is refused, and told where the role is handed over. */
   isAdministrator: boolean;
   adminRolesHref: string;
@@ -575,6 +594,8 @@ export interface ProfileEditContent extends OwnProfileContent, LocationPickers {
   // True while the member holds a co-leader (or organizer) role: contact-email
   // visibility is required at members-only and the control renders locked.
   emailVisibilityLocked: boolean;
+  /** A Hall of Fame or Big Add Posse member, whose bio anyone can read. */
+  bioIsPublic: boolean;
   legacyClaimCtaHref:  string | null;
   legacyClaimCtaLabel: string | null;
   /** Former surnames and old emails the member added while signing up: private,
@@ -720,9 +741,14 @@ function vouchOutcomeNotice(
   };
 }
 
+/** Whether the member holds an honor that keeps their page public for life. */
+function isHonoree(row: { is_hof: number; is_bap: number }): boolean {
+  return Boolean(row.is_hof) || Boolean(row.is_bap);
+}
+
 // What an anonymous viewer sees on the HoF/BAP exception is the honor record,
-// not the profile: display name, country, avatar, honor badges, the historical
-// competition name, and the member-controlled competing-since year and
+// not the profile: display name, country, avatar, honor badges, a bio holding no
+// contact detail, the historical competition name, and the member-controlled competing-since year and
 // results. Every other field below empties or nulls for that viewer, including
 // the city and region in heroData, which the facts strip under the hero reads.
 export interface PublicProfileContent {
@@ -733,7 +759,7 @@ export interface PublicProfileContent {
   /** Member-visible; null for the anonymous HoF/BAP render. */
   city: string | null;
   country: string | null;
-  /** Member-visible; empty for the anonymous HoF/BAP render. */
+  /** Empty for the anonymous HoF/BAP render when it holds a contact detail. */
   bio: string;
   avatarThumbUrl: string | null;
   hofMember: boolean;
@@ -864,6 +890,106 @@ const WHATSAPP_MESSAGE =
 export function whatsappDigits(value: string): string | null {
   const digits = value.replace(/[\s().+-]/g, '');
   return /^\d{7,15}$/.test(digits) ? digits : null;
+}
+
+/** What the person ticked on a form that gives them a role: show my email, show my WhatsApp. */
+export interface ContactConsent {
+  email: boolean;
+  whatsapp: boolean;
+}
+
+export const NO_CONTACT_CONSENT: ContactConsent = { email: false, whatsapp: false };
+
+/** Why a form was refused without the tick: what did not happen, why, and what to press next. */
+export const CONTACT_CONSENT_REFUSAL = {
+  createClub: 'Your club was not created, because your email is hidden and members need to be able to reach a club leader. '
+    + 'Tick the box to show your email to signed-in members, then press Create Club again.',
+  createEvent: 'Your event was not created, because your email is hidden and members need to be able to reach an event organizer. '
+    + 'Tick the box to show your email to signed-in members, then press Create Event again.',
+  volunteer: 'You are not a co-leader yet, because your email is hidden and members need to be able to reach a club leader. '
+    + 'Tick the box to show your email to signed-in members, then press Volunteer to Co-lead This Club again.',
+} as const;
+
+export type ContactRole = 'club leader' | 'event organizer';
+
+/** The box a form shows a member whose email is hidden; see the `contact-consent` partial. */
+export interface ContactConsentView {
+  emailLabel: string;
+  emailTicked: boolean;
+  /** The second box: only for a saved WhatsApp number that is hidden. */
+  offersWhatsapp: boolean;
+  whatsappTicked: boolean;
+  error: string | null;
+}
+
+interface ContactSettingsRow {
+  email_visibility: string;
+  whatsapp: string | null;
+  whatsapp_visible: number;
+}
+
+function contactSettings(memberId: string): ContactSettingsRow | undefined {
+  return account.findContactSettingsById.get(memberId) as ContactSettingsRow | undefined;
+}
+
+// Only a number the pages can turn into a chat link is worth offering to show.
+function hidesUsableWhatsapp(settings: ContactSettingsRow): boolean {
+  return settings.whatsapp_visible !== 1 && settings.whatsapp !== null && whatsappDigits(settings.whatsapp) !== null;
+}
+
+/** Whether signed-in members can see this member's contact email. */
+export function contactEmailShown(memberId: string): boolean {
+  return contactSettings(memberId)?.email_visibility === 'members';
+}
+
+/**
+ * The email choice is fixed at members-only while people may need to reach the
+ * member: while they co-lead a club, or organize an event that is not completed
+ * or canceled.
+ */
+export function contactEmailLocked(memberId: string): boolean {
+  return clubLeaders.memberCoLeadsAnyClub.get(memberId) !== undefined
+    || eventOrganizers.listOpenEventsForMember.get(memberId) !== undefined;
+}
+
+/**
+ * The box for a form that gives the member a role, holding what they ticked;
+ * null when their email already shows, because then there is nothing to ask.
+ */
+export function contactConsentView(
+  memberId: string, role: ContactRole, ticked: ContactConsent = NO_CONTACT_CONSENT, error: string | null = null,
+): ContactConsentView | null {
+  const settings = contactSettings(memberId);
+  if (!settings || settings.email_visibility === 'members') return null;
+  return {
+    emailLabel: `Show my email to signed-in members, so they can reach me about the ${role === 'club leader' ? 'club' : 'event'}`,
+    emailTicked: ticked.email,
+    offersWhatsapp: hidesUsableWhatsapp(settings),
+    whatsappTicked: ticked.whatsapp,
+    error,
+  };
+}
+
+/**
+ * Inside the transaction that gives a member a role: true when members can
+ * reach them, turning their own setting on if they agreed to it here. False
+ * writes nothing, and the caller gives no role. Recorded as the edit of their
+ * own profile that it is, naming the fields and never their values.
+ */
+export function agreeToContactInTx(memberId: string, consent: ContactConsent): boolean {
+  const settings = contactSettings(memberId);
+  if (settings?.email_visibility === 'members') return true;
+  if (!settings || !consent.email) return false;
+  const showWhatsapp = consent.whatsapp && hidesUsableWhatsapp(settings);
+  account.showContactToMembers.run(showWhatsapp ? 1 : 0, new Date().toISOString(), 'member', memberId);
+  auditProfileUpdate(memberId, showWhatsapp ? ['emailVisibility', 'whatsappVisible'] : ['emailVisibility']);
+  return true;
+}
+
+/** Why somebody else cannot be given a role while their email is hidden, and what to ask them. */
+export function contactHiddenRefusal(name: string, role: ContactRole): string {
+  return `${name} was not added, because their email is hidden and members need to be able to reach ${role === 'club leader' ? 'a' : 'an'} ${role}. `
+    + 'Ask them to open Edit Profile, set Contact email visibility to Members only and press Save. Then add them again.';
 }
 
 export interface PersonalDetailsFormFields {
@@ -1049,7 +1175,8 @@ function rowToContent(row: MemberProfileRow): OwnProfileContent {
   };
 }
 
-function fetchEventGroups(row: MemberProfileRow): PlayerEventGroup[] {
+/** `viewer` decides only where a teammate's name leads. */
+function fetchEventGroups(viewer: PersonLinkViewer, row: MemberProfileRow): PlayerEventGroup[] {
   // Results an organizer uploaded name the member directly. They are added to
   // the archive's, never in place of it: a member's first result on this site
   // must not hide everything they placed before it.
@@ -1103,7 +1230,7 @@ function fetchEventGroups(row: MemberProfileRow): PlayerEventGroup[] {
     merged.push(r);
   }
   return withEventGalleries(
-    groupPlayerResults(merged, { selfMemberId: row.id, selfPersonId: selfPersonId ?? row.historical_person_id ?? null }),
+    groupPlayerResults(viewer, merged, { selfMemberId: row.id, selfPersonId: selfPersonId ?? row.historical_person_id ?? null }),
     (tag) => mediaService.getEntityGalleryHref(tag),
   );
 }
@@ -1487,7 +1614,8 @@ export const memberService = {
     },
   ): PageViewModel<OwnProfileContent> {
     const row = fetchMemberBySlug(slug);
-    const eventGroups = fetchEventGroups(row);
+    // The owner's own profile exists only once they are a member.
+    const eventGroups = fetchEventGroups({ isMember: true }, row);
     const playerMedia = buildPlayerMediaView(slug, row.display_name);
     const heroData = buildMemberHeroData(row);
     const query = opts?.query;
@@ -1548,9 +1676,10 @@ export const memberService = {
    * see only the explicit HoF/BAP public exception; an authenticated
    * member may view any member profile. That exception publishes the honor
    * record, not the profile: an anonymous viewer sees display name, country,
-   * avatar, honor badges, the historical competition name, and the
-   * member-controlled competing-since year and results, and nothing else.
-   * Per-field gates: bio, city, the hero's city and region, and the member's
+   * avatar, honor badges, bio, the historical competition name, and the
+   * member-controlled competing-since year and results, and nothing else. A bio
+   * holding a contact detail is withheld from that viewer.
+   * Per-field gates: city, the hero's city and region, and the member's
    * external links are member-visible only; the login email appears only to
    * authenticated viewers of members who opted in (email_visibility
    * 'members'); phone and WhatsApp each render to authenticated viewers on
@@ -1582,7 +1711,9 @@ export const memberService = {
     const isBap = Boolean(row.is_bap);
     if (!viewer.authenticated && !isHof && !isBap) return null;
 
-    const eventGroups = row.show_competitive_results !== 0 ? fetchEventGroups(row) : [];
+    const eventGroups = row.show_competitive_results !== 0
+      ? fetchEventGroups({ isMember: viewer.authenticated }, row)
+      : [];
     // The facts strip under the hero is the only place a locality renders on
     // this page, and it reads heroData, so gating content.city alone would
     // change nothing on screen. City and region are member-only: the honor
@@ -1590,7 +1721,7 @@ export const memberService = {
     // nothing finer.
     const heroData = buildMemberHeroData(row, { withholdLocality: !viewer.authenticated });
     // Media crediting the member is member-visible like their uploads: the
-    // honor exception publishes the honor record and nothing more.
+    // honor exception publishes the honor record and bio and nothing more.
     const playerMedia = viewer.authenticated ? buildPlayerMediaView(slug, row.display_name) : null;
 
     const contactEmail =
@@ -1641,7 +1772,7 @@ export const memberService = {
         displayName:    row.display_name,
         city:           viewer.authenticated ? row.city : null,
         country:        row.country,
-        bio:            viewer.authenticated ? row.bio : '',
+        bio:            viewer.authenticated || !biographyHasContactDetail(row.bio ?? '') ? row.bio : '',
         avatarThumbUrl: buildAvatarUrl(row.avatar_thumb_key, row.avatar_media_id),
         hofMember:      isHof,
         bapMember:      isBap,
@@ -1742,6 +1873,7 @@ export const memberService = {
         mediaCount,
         hasMedia:       mediaCount > 0,
         hasRecurringDonation,
+        isHonoree: isHonoree(row),
         isAdministrator,
         adminRolesHref: '/admin/admin-roles',
         notice: opts.refusal
@@ -1799,6 +1931,7 @@ export const memberService = {
       row.legacy_member_id !== null,
       row.historical_person_id !== null,
     );
+    const emailVisibilityLocked = contactEmailLocked(row.id);
     return {
       seo:  { title: 'Edit Profile' },
       page: { sectionKey: 'members', pageKey: 'member_profile_edit', title: 'Edit Profile' },
@@ -1815,7 +1948,8 @@ export const memberService = {
         birthMonth: effectiveBirth.month,
         birthYear:  effectiveBirth.year,
         birthMonthOptions: birthMonthOptions(effectiveBirth.month),
-        emailVisibilityLocked: clubLeaders.memberCoLeadsAnyClub.get(row.id) != null,
+        emailVisibilityLocked,
+        bioIsPublic: isHonoree(row),
         legacyClaimCtaHref:  cta?.href  ?? null,
         legacyClaimCtaLabel: cta?.label ?? null,
         declaredAnchors: identityAccessService.listDeclaredAnchors(row.id),
@@ -1828,6 +1962,8 @@ export const memberService = {
         // discards the rewritten bio, the changed location and both visibility
         // toggles, and the member is told only about the URL.
         ...submittedOverlay(submitted),
+        // A locked control posts nothing, so the page shows what the save keeps.
+        ...(emailVisibilityLocked ? { emailVisibility: 'members' } : {}),
         error,
         fieldErrors,
         avatarError,
@@ -1857,7 +1993,7 @@ export const memberService = {
     // Per-member edit throttle; admins are exempt. An administrator correcting
     // somebody else's record is not throttled either: the throttle exists to
     // bound one member's own editing, and the correction is already bounded by
-    // being an administrator act that writes a reason.
+    // being an administrator act on the audit log.
     //
     // A save that changes nothing (most often the same form submitted twice)
     // spends no slot and reports the first save's success, even for a member
@@ -1897,11 +2033,9 @@ export const memberService = {
     let emailVis      = VALID_EMAIL_VISIBILITY.has(input.emailVisibility)
       ? input.emailVisibility
       : 'private';
-    // A held co-leader (or organizer) role requires contact-email visibility at
-    // members-only while the role is held; the form locks the control and this
-    // enforces it server-side regardless of what was posted.
-    const emailLocked = clubLeaders.memberCoLeadsAnyClub.get(row.id) != null;
-    if (emailLocked) emailVis = 'members';
+    // The form locks the control while a role needs the email to show; this
+    // holds it whatever was posted.
+    if (contactEmailLocked(row.id)) emailVis = 'members';
     const rawPhoneVis = Array.isArray(input.phoneVisible)
       ? input.phoneVisible[input.phoneVisible.length - 1]
       : input.phoneVisible;
@@ -2111,14 +2245,16 @@ export const memberService = {
    * words, so the only thing anyone else may do to it is empty it; nothing here
    * can put prose under their name. The correction records the text before and
    * after, with the reason, and the member is told what was cleared and why, in
-   * one transaction. A bio already empty is not an event and writes nothing.
+   * one transaction. The reason is required, because the member loses their own
+   * words and is told why. A bio already empty is not an event and writes nothing.
    * With `preview`, nothing is written and the current text is returned.
    */
   clearBioByAdministrator(
     slug: string,
-    actor: { memberId: string; reason: string },
+    actor: { memberId: string; reason: string | null },
     opts: { preview?: boolean } = {},
   ): { before: string; cleared: boolean } {
+    if (!actor.reason) throw new ValidationError('Enter the reason for this correction.');
     const row = fetchMemberBySlug(slug);
     const before = row.bio ?? '';
     if (before === '' || opts.preview) return { before, cleared: false };
@@ -2348,11 +2484,16 @@ export const memberService = {
    * `fullLocation` shows city and region beside the country, so two members
    * of one name can be told apart. Names spelled as typed come before names
    * found only once accents and special letters are converted.
+   * `includeUnlisted` also finds live, onboarded members who turned member
+   * search off: only an administrator's own page may pass it.
    */
   searchMembers(
     query: string,
     ctx: { actorMemberId: string; ip: string },
-    opts: { limit?: number; includeHistorical?: boolean; excludeMemberIds?: readonly string[]; fullLocation?: boolean } = {},
+    opts: {
+      limit?: number; includeHistorical?: boolean; excludeMemberIds?: readonly string[]; fullLocation?: boolean;
+      includeUnlisted?: boolean;
+    } = {},
   ): MemberSearchResult {
     const limit = opts.limit ?? SEARCH_LIMIT;
     const excluded = new Set(opts.excludeMemberIds ?? []);
@@ -2385,8 +2526,9 @@ export const memberService = {
     // Search current members
     // Excluded members are read and dropped, so the cap still counts only
     // members the caller can take.
+    const statement = opts.includeUnlisted ? account.searchMembersForAdministrator : account.searchMembers;
     const memberRows = (runSqliteRead('searchMembers', () =>
-      account.searchMembers.all(trimmed, limit + 1 + excluded.size),
+      statement.all(trimmed, limit + 1 + excluded.size),
     ) as MemberSearchRow[]).filter((r) => !excluded.has(r.id));
 
     // Search historical persons
@@ -2830,12 +2972,12 @@ function buildMemberLinksView(memberId: string): MemberLinkView[] {
  * Who is performing a profile write. Made explicit rather than inferred,
  * because the act is the same and only the authority and the accountability
  * differ: a member editing their own record is throttled and records field
- * names, and an administrator correcting somebody else's supplies a reason,
+ * names, and an administrator correcting somebody else's may give a reason,
  * records the values, and may not touch the member's own prose.
  */
 export type ProfileWriteActor =
   | { kind: 'self' }
-  | { kind: 'administrator'; memberId: string; reason: string };
+  | { kind: 'administrator'; memberId: string; reason: string | null };
 
 interface ProfileFieldChange {
   field: string;
@@ -2908,12 +3050,13 @@ function describeProfileChanges(fields: string[]): string {
  *
  * Queued inside the correction's transaction, so a rolled-back correction
  * cannot announce itself. The values themselves are not sent, only what
- * changed and why, because the address on file may be exactly what was wrong.
+ * changed and any reason given, because the address on file may be exactly what
+ * was wrong.
  */
 function notifyRecordCorrected(
   row: { id: string; display_name: string },
   whatChanged: string,
-  reason: string,
+  reason: string | null,
   correctionAuditId: string,
 ): void {
   emailService.sendActNotice({

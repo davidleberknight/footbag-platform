@@ -10,6 +10,7 @@
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'node:fs';
+import { totalmem } from 'node:os';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -18,10 +19,10 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 
 const SCRIPT = join(process.cwd(), 'scripts/test-targets.sh');
 const RUN_NOTE =
-  'start these together, each lane its own background call with its output in the scratchpad (heavy jobs queue for one machine-wide slot): the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish';
+  'start these together, each lane its own background call with its output in the scratchpad (big jobs queue for one machine-wide slot, small ones run side by side): the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish';
 
-function run(args: string[], script = SCRIPT, cwd = process.cwd()) {
-  const res = spawnSync('bash', [script, ...args], { cwd, encoding: 'utf8', ...SPAWN_GUARD });
+function run(args: string[], script = SCRIPT, cwd = process.cwd(), forks = '') {
+  const res = spawnSync('bash', [script, ...args], { cwd, env: { ...process.env, VITEST_MAX_FORKS: forks }, encoding: 'utf8', ...SPAWN_GUARD });
   const stdout = res.stdout ?? '';
   const lines = stdout.split('\n');
   const vitestLine = lines.find((l) => l.startsWith('VITEST: ')) ?? '';
@@ -29,7 +30,8 @@ function run(args: string[], script = SCRIPT, cwd = process.cwd()) {
     status: res.status,
     stdout,
     stderr: res.stderr ?? '',
-    tests: vitestLine ? vitestLine.replace('VITEST: npx vitest run --reporter=dot ', '').split(' ') : [],
+    vitestLine,
+    tests: vitestLine ? vitestLine.replace(/^VITEST: npx vitest run --reporter=dot (--maxWorkers=\d+ )?/, '').split(' ') : [],
     checks: lines.filter((l) => l.startsWith('CHECK: ')).map((l) => l.slice(7)),
     notes: lines.filter((l) => l.startsWith('NOTE: ')).map((l) => l.slice(6)),
   };
@@ -55,6 +57,25 @@ describe('test-targets.sh — argument guards', () => {
     const r = run(['--help']);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('Runs no test and changes nothing');
+  });
+});
+
+describe('test-targets.sh — how many files run at once', () => {
+  const files = listFiles('tests/unit', /\.test\.ts$/).map((f) => `tests/unit/${f}`);
+  const line = (count: number, forks = '') => run(files.slice(0, count), SCRIPT, process.cwd(), forks).vitestLine;
+  // Below this the machine's own limit is under three, and asking for three is refused.
+  const roomForThree = totalmem() / 1024 ** 3 >= 5.6;
+
+  // Defect caught: the usual run after a change queues behind every browser check,
+  // or a long one holds up every short one.
+  it.skipIf(!roomForThree)('asks for three at a time from four files to ten', () => {
+    for (const count of [4, 10]) expect(line(count), `${count} files`).toContain(' --maxWorkers=3 ');
+    for (const count of [3, 11]) expect(line(count), `${count} files`).not.toContain('--maxWorkers');
+  });
+
+  // Defect caught: a printed command the runner refuses on a machine set lower.
+  it('leaves the count alone where the limit in force is lower', () => {
+    expect(line(4, '2')).not.toContain('--maxWorkers');
   });
 });
 

@@ -3,9 +3,8 @@
  *
  * Owns: the per-club leadership page, admin assignment of a co-leader from the
  * member base (creating or reactivating the affiliation when absent), removal
- * of a co-leader back to ordinary member or full affiliation removal
- * (mandatory reason), and the five-co-leader cap, which is a hard limit with
- * no override. Resolving leadership for a bootstrapped club supersedes its
+ * of a co-leader back to ordinary member or full affiliation removal, and the
+ * five-co-leader cap, which is a hard limit with no override. Resolving leadership for a bootstrapped club supersedes its
  * remaining provisional club_bootstrap_leaders rows. Assigning a co-leader to
  * an inactive club revives it to 'active' in the same transaction (staffing a
  * club makes it a live club); an archived club is final and refuses the
@@ -22,21 +21,26 @@
  *     member who already co-leads three is refused with direction.
  *   - A member holds at most three current clubs, so assigning a member who
  *     already holds three others is refused.
+ *   - Members must be able to reach a co-leader, so assigning a member whose
+ *     contact email is hidden is refused, naming what to ask them. An
+ *     administrator never turns it on for them here.
  *   - A member holding any current club affiliation holds exactly one primary.
  *     An affiliation this service creates or reactivates is primary when the
  *     member held no other current club, and removing the primary promotes
  *     the earliest-joined survivor, so neither admin path can leave a member
  *     with a club but no primary club.
  *   - Every action writes one audit row with actor_type='admin',
- *     before/after values, and reason text; an assignment that revives a club
+ *     before/after values, and any reason given; an assignment that revives a club
  *     writes a second row recording the revival. The audit trail is the
  *     canonical history.
  *   - Assigning a member who already co-leads this club is a repeat and writes
  *     nothing: this admin's own standing assignment of them ends as the first
  *     submit did, and one someone else made ends informational. Assign and
  *     demote each return their ending and the sentence that reports it.
- *   - The reason is cleaned with the shared sanitizer before validation, so
- *     markup alone is no reason.
+ *   - The reason is optional and cleaned with the shared sanitizer, so markup
+ *     alone is no reason. When the club has no co-leader the assign form opens
+ *     with that as its reason, for the administrator to change or clear; a
+ *     form handed back after a submit keeps what was typed, a blank included.
  *   - The member assigned is chosen in the page's member picker, which
  *     searches the administrator's member lookup (AdminMemberService), so it
  *     reaches members who opted out of member search, and offers only
@@ -61,9 +65,10 @@ import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { MAX_COLEADERS_PER_CLUB, MAX_CURRENT_CLUBS_PER_MEMBER, memberAtColeadCap } from './clubCaps';
 import { promotePrimarySuccessorInTx } from './clubService';
 import { NotFoundError, ValidationError } from './serviceErrors';
-import { cleanUserText } from '../lib/textSanitizer';
+import { optionalReason } from '../lib/textSanitizer';
 import { PageViewModel } from '../types/page';
 import { adminMemberService } from './adminMemberService';
+import { contactEmailShown, contactHiddenRefusal } from './memberService';
 import { personLocation } from './countryUtils';
 import { PICKER_LIMIT, buildMemberPicker, type MemberPickerView, type PickIntent } from './memberPicker';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -72,6 +77,8 @@ import type { ActionEnding } from '../lib/actionOutcome';
 // The assign form, and the one picker on it.
 const ASSIGN_FORM_ID = 'assign-coleader-form';
 const PICKER_KEY = 'leader';
+const REASON_MAX = 500;
+const NO_COLEADER_REASON = 'The club had no co-leader.';
 
 interface AppointableRow {
   id: string; display_name: string; slug: string;
@@ -108,7 +115,8 @@ export interface ClubLeadershipContent {
   assignFormId: string;
   /** The picker choosing the member to assign. */
   leaderPicker: MemberPickerView;
-  /** The reason as typed, kept while the picker draws the page again. */
+  /** The reason as typed, kept while the picker draws the page again; on a
+   *  first view, the known reason when the club has no co-leader. */
   reasonValue: string;
   leadershipCount: number;
   /** The result of the last assign or demote, carried across its redirect. */
@@ -196,17 +204,19 @@ function getClubLeadershipPage(
   // count is the one the five-leader limit reads: a leader who has died or
   // deleted their account no longer counts.
   const currentLeaderCount = (clubLeaders.countByClubId.get(clubId) as { c: number }).c;
+  const needsLeader = currentLeaderCount === 0;
+  const isFirstView = !opts.form && !opts.errorMessage;
   return {
     seo:  { title: `Leadership: ${club.name}` },
     page: {
       sectionKey: '', pageKey: 'admin_club_leadership', title: `Leadership: ${club.name}`,
       instructions: {
         what: 'Shows a club\'s co-leaders, and assigns or removes one.',
-        how: 'Search for a member or choose one of the club\'s members, give a reason to assign them, or remove a co-leader with a reason.',
+        how: 'Search for a member or choose one of the club\'s members to assign, or remove a co-leader. Give a reason if you wish.',
         headsUp: [
           'A club has at most five co-leaders, and a member co-leads at most three clubs.',
           'Assigning a co-leader to an inactive club makes it active again. An archived club accepts no assignment, and a member who already holds three clubs cannot be assigned.',
-          'Assigning and removing both take a reason and are recorded in the audit log.',
+          'Assigning and removing are both recorded in the audit log, with any reason you give.',
           'Nobody is emailed.',
         ],
       },
@@ -216,26 +226,19 @@ function getClubLeadershipPage(
         clubId: club.id,
         clubKey: club.id,
         name: club.name,
-        needsLeader: currentLeaderCount === 0,
+        needsLeader,
         leaders,
         affiliatedMembers: affiliated,
         assignHref,
         assignFormId: ASSIGN_FORM_ID,
         leaderPicker,
-        reasonValue: opts.form?.reason ?? '',
+        reasonValue: opts.form?.reason ?? (needsLeader && isFirstView ? NO_COLEADER_REASON : ''),
         leadershipCount: currentLeaderCount,
         notice: opts.notice ?? null,
         errorMessage: opts.errorMessage ?? null,
       },
     },
   };
-}
-
-function requireReason(reason: string): string {
-  // Cleaned first, so markup alone is no reason.
-  const trimmed = cleanUserText(reason, 'single_line', 'reason');
-  if (!trimmed) throw new ValidationError('A reason is required.');
-  return trimmed;
 }
 
 // Every leadership write here is an admin action: the routes that call into
@@ -277,7 +280,7 @@ function assignLeader(
   memberId: string,
   reason: string,
 ): LeadershipChangeOutcome {
-  const trimmedReason = requireReason(reason);
+  const trimmedReason = optionalReason(reason, REASON_MAX);
   const club = loadClub(clubId);
   // Archiving is final: anyone wanting the club again creates a new one.
   if (club.status === 'archived') {
@@ -332,6 +335,10 @@ function assignLeader(
       );
     }
 
+    if (!contactEmailShown(member.id)) {
+      throw new ValidationError(contactHiddenRefusal(member.display_name, 'club leader'));
+    }
+
     clubLeaders.insertClubLeader.run(
       `cl_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
       now, adminMemberId, now, adminMemberId,
@@ -384,7 +391,8 @@ export interface ClubDemoteConfirmContent {
   memberName: string;
   memberRecordHref: string;
   mode: 'to_member' | 'remove_affiliation';
-  reason: string;
+  /** Null when none was given; the page then leaves its line out. */
+  reason: string | null;
   summary: string;
   confirmAction: string;
   confirmLabel: string;
@@ -405,7 +413,7 @@ function previewDemote(
   mode: 'to_member' | 'remove_affiliation',
   reason: string,
 ): PageViewModel<ClubDemoteConfirmContent> {
-  const trimmedReason = requireReason(reason);
+  const trimmedReason = optionalReason(reason, REASON_MAX);
   const club = loadClub(clubId);
   const row = clubLeaders.findLeaderRow.get(clubId, memberId) as { id: string; role: string } | undefined;
   if (!row) throw new NotFoundError('That member holds no leadership row at this club.');
@@ -444,7 +452,7 @@ function previewDemote(
 }
 
 /** Remove a co-leader row back to ordinary member, or remove the member's
- * affiliation entirely. Reason is mandatory. */
+ * affiliation entirely. */
 function demoteLeader(
   adminMemberId: string,
   clubId: string,
@@ -452,7 +460,7 @@ function demoteLeader(
   mode: 'to_member' | 'remove_affiliation',
   reason: string,
 ): LeadershipChangeOutcome {
-  const trimmedReason = requireReason(reason);
+  const trimmedReason = optionalReason(reason, REASON_MAX);
   loadClub(clubId);
   const row = clubLeaders.findLeaderRow.get(clubId, memberId) as { id: string; role: string } | undefined;
   if (!row) throw new NotFoundError('That member holds no leadership row at this club.');

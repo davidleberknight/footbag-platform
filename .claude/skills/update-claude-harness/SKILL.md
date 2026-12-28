@@ -1,9 +1,9 @@
 ---
-name: update-config
-description: "Change this repo's Claude Code harness: root and nested CLAUDE.md files, settings.json, hooks, permissions, env vars, MCP servers, rules, skills and agents. Use before any such edit, or when asked to review or audit the harness against current Claude Code docs."
+name: update-claude-harness
+description: "Decide where an instruction, rule, skill, hook or permission belongs, and change this repo's Claude Code harness: CLAUDE.md files, rules, skills, agents, hooks, settings.json, env vars, MCP servers. Use in plan mode and before any such edit, whenever a new or changed instruction needs a home, or when asked to review or audit the harness."
 ---
 
-# update-config (footbag-platform)
+# update-claude-harness (footbag-platform)
 
 A harness change follows `.claude/rules/claude-harness-governance.md` (it auto-loads on `.claude/**` and `CLAUDE.md` edits; if you have only grepped a path, Read it).
 
@@ -12,13 +12,15 @@ A harness change follows `.claude/rules/claude-harness-governance.md` (it auto-l
 Every line of a CLAUDE.md, rule or skill costs context and adherence. Before adding or keeping one:
 
 - Apply the removal test: would removing this cause Claude to make mistakes? If not, cut it. Do not restate default good practice.
-- Keep the root `CLAUDE.md` under 200 lines and to facts needed in every session; never cut the maintainer's stated intent from it without a ruling. A procedure goes in a skill; guidance for one area goes in a path-scoped rule (`paths:` frontmatter), which loads only when a matching file is read or edited. A rule without `paths:` loads every session.
+- Choose the home before drafting the text: take the first that fits, and name it in the plan with the reason.
+  1. Already stated or enforced by a hook, permission rule, skill or rule: add nothing, or correct it there.
+  2. Must hold every time: a setting or permission rule, a hook where neither can express it, or a CI check for what a script's code does. Instructions are advisory.
+  3. Matters only when one script or tool runs: that script's own output, as `scripts/test-targets.sh` does.
+  4. A procedure: a skill.
+  5. One kind of file: a path-scoped rule (`paths:` frontmatter). One folder: its nested `CLAUDE.md`. Either loads only when a matching file is opened.
+  6. Needed in every session, before any file is open: the root `CLAUDE.md`, or a rule without `paths:`, which costs the same. Keep the root file under 200 lines, and never cut the maintainer's stated intent from it without a ruling.
 - Keep each path-scoped rule under 40,000 characters, the per-file limit at a 200K-token context window; past it Claude receives only the start of the file.
-- Never restate what a hook, a permission rule, a skill or an always-loaded rule already enforces or states; point to it, or say nothing.
-- Put a point-of-use instruction in the output of the script or tool it governs (as `scripts/test-targets.sh` prints how to run its command), not in an always-loaded file.
-- Make anything that must hold every time a hook, not an instruction; instructions are advisory.
 - Read-only commands are allowed generally; no instruction asks permission for a read.
-- Emphasis (IMPORTANT, MUST) on at most one line Claude keeps skipping.
 - No history, incident stories or dated narration; state the rule in force.
 - Explore, Plan and any agent setting `omitClaudeMd` skip CLAUDE.md and the unscoped rules, and no fresh subagent sees the conversation or memory: a rule a subagent must follow goes in its prompt or its agent file.
 

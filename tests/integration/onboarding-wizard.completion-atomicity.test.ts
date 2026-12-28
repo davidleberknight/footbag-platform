@@ -73,6 +73,7 @@ function clubStepMember(tag: string): { memberId: string; legacyId: string } {
     slug: `atom_${stamp}`,
     login_email: `atom-${stamp}@example.com`,
     legacy_member_id: legacyId,
+    email_visibility: 'members',
   });
   insertMemberTierGrant(db, { member_id: memberId, new_tier_status: 'tier1', reason_code: 'purchase.tier1' });
   insertOnboardingTask(db, memberId, 'personal_details', 'completed');

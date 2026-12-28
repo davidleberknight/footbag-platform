@@ -11,7 +11,11 @@ import {
   PersonalDetailsFormState,
   readClaimTarget,
 } from '../services/memberOnboardingService';
-import { memberService, birthMonthOptions, type RegionOption } from '../services/memberService';
+import {
+  memberService, birthMonthOptions,
+  type ContactConsent, type ContactConsentView, type RegionOption,
+} from '../services/memberService';
+import { contactConsentFields, contactConsentFrom } from '../lib/contactConsentForm';
 import { handleControllerError, renderNotFound } from '../lib/controllerErrors';
 import { PageViewModel } from '../types/page';
 import {
@@ -47,6 +51,7 @@ const clubAffiliationsForm = z.object({
   insightNote: formOptionalText('Your note about clubs'),
   allCandidateIds: formList('The clubs offered'),
   selectedCandidateIds: formList('The club you picked'),
+  ...contactConsentFields,
 });
 
 const noClubsForm = z.object({ insightNote: formOptionalText('Your note about clubs') });
@@ -116,6 +121,8 @@ interface ClubAffiliationsCardContent {
   // are the step's only exits.
   noClubsHref:     string;
   card:            WizardCard | null;
+  // The box a leadership card carries while the person's email is hidden.
+  contactConsent:  ContactConsentView | null;
   // Set only when the step is already finished and the page is drawing solely
   // to carry the cap notice; it replaces the card and the no-club exit.
   continueHref:    string | null;
@@ -309,11 +316,12 @@ function renderClubAffiliationsCard(
     continueHref?: string | null;
     fieldErrors?: Record<string, string>;
     insightNote?: string;
+    consent?: ContactConsent;
   } = {},
 ): void {
   const memberId = req.user!.userId;
-  const { cards, isWrapUp, hadSuggestionMaterial, hasLeftInsight } =
-    memberOnboardingService.getClubAffiliationsView(memberId);
+  const { cards, contactConsent, isWrapUp, hadSuggestionMaterial, hasLeftInsight } =
+    memberOnboardingService.getClubAffiliationsView(memberId, opts.consent);
   const resolvedFlash = readClubResolvedFlash(req, res);
   // Banner text is service-shaped so the template never branches on the
   // decision code and the wording lives with the rest of the wizard copy.
@@ -338,6 +346,7 @@ function renderClubAffiliationsCard(
       submitHref:     '/register/wizard/club_affiliations/submit',
       noClubsHref:    '/register/wizard/club_affiliations/none',
       card:           cards.length > 0 ? cards[0] : null,
+      contactConsent,
       continueHref:   opts.continueHref ?? null,
       cardsTotal,
       cardsRemaining,
@@ -671,19 +680,22 @@ export const memberOnboardingController = {
         formError: parsed.message,
         fieldErrors: parsed.fieldErrors,
         insightNote: parsed.submitted.insightNote,
+        consent: contactConsentFrom({ ...parsed.submitted, ...parsed.submittedLists }),
         statusOverride: 422,
       });
       return;
     }
     const answer = parsed.data;
+    const consent = contactConsentFrom(answer);
     await dispatch<null>(req, res, next, 'club_affiliations', {
       action: () =>
-        memberOnboardingService.processClubAffiliationsSubmit(req.user!.userId, answer),
+        memberOnboardingService.processClubAffiliationsSubmit(req.user!.userId, answer, consent),
       renderValidationError: (result) => {
         renderClubAffiliationsCard(req, res, {
           formError:      result.message,
           statusOverride: 422,
           insightNote:    answer.insightNote,
+          consent,
         });
       },
     });

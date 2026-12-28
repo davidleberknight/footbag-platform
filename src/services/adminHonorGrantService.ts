@@ -48,7 +48,7 @@ import { findStandingOwnAct } from './auditService';
 import { PageViewModel } from '../types/page';
 import type { ActionEnding } from '../lib/actionOutcome';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
-import { cleanUserText } from '../lib/textSanitizer';
+import { cleanUserText, optionalReason } from '../lib/textSanitizer';
 import { formatUtcTimestamp } from '../lib/utcTimestamp';
 
 /** How a committed honor grant ended. The first submit and this admin's own
@@ -234,13 +234,17 @@ export interface HonorActionConfirmContent {
   slug: string;
   summary: string;
   facts: Array<{ label: string; value: string }>;
-  reason: string;
+  /** Null when a board change was given none. */
+  reason: string | null;
   hiddenFields: Array<{ name: string; value: string }>;
   confirmAction: string;
   confirmLabel: string;
   cancelHref: string;
 }
 
+const MAX_BOARD_REASON = 500;
+
+/** The reason for taking back an honor. A board change takes an optional one. */
 function requireReason(raw: string): string {
   // Cleaned before the check, so a reason that is only markup counts as empty.
   const reason = cleanUserText(raw, 'single_line', 'reason');
@@ -325,10 +329,10 @@ export const adminHonorGrantService = {
         instructions: {
           what: 'Grants or takes back the Hall of Fame and Big Add Posse honors, and puts directors on or takes them off the board.',
           why: 'Honors and board standing are never self-served, and each carries a membership tier only an administrator can confer.',
-          how: 'To grant an honor or put a director on the board, search for the member by name and choose them. To take back a grant or take a director off the board, give a reason on their row in the lists. Each is reviewed on a confirm page before it is written.',
+          how: 'To grant an honor or put a director on the board, search for the member by name and choose them. To take back a grant, or take a director off the board, use their row in the lists; taking back a grant needs a reason. Each is reviewed on a confirm page before it is written.',
           headsUp: [
             'A grant gives Tier 2 (a Tier 3 director stays at Tier 3) and emails the member a congratulation.',
-            'Putting a director on or off the board changes their tier and emails them, and the email includes your reason.',
+            'Putting a director on or off the board changes their tier and emails them, and the email includes any reason you give.',
             'Taking back a grant made in error leaves the tier alone and sends nothing.',
             'Every act is recorded in the audit log.',
           ],
@@ -490,7 +494,7 @@ export const adminHonorGrantService = {
     rawReason: string,
   ): PageViewModel<HonorActionConfirmContent> {
     const member = resolveMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_BOARD_REASON);
     const tier = getTierStatus(member.id);
 
     if (setting && tier.tier_status === 'tier3') {
@@ -531,7 +535,7 @@ export const adminHonorGrantService = {
         reason,
         hiddenFields: [
           { name: 'member_id', value: member.id },
-          { name: 'reason',     value: reason },
+          { name: 'reason',     value: reason ?? '' },
         ],
         confirmAction: setting
           ? '/admin/honor-grants/board/set/confirm'
@@ -550,7 +554,7 @@ export const adminHonorGrantService = {
    */
   applyBoardChange(actorId: string, memberId: string, setting: boolean, rawReason: string): HonorGrantOutcome {
     const member = resolveMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_BOARD_REASON);
     const onBoard = getTierStatus(member.id).tier_status === 'tier3';
     if (onBoard === setting) {
       const act = setting ? 'tier.governance_set' : 'tier.governance_removed';

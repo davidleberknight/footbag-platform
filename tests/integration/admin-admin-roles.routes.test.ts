@@ -483,32 +483,38 @@ describe('POST /admin/admin-roles/grant', () => {
     expect(readTier('ar_raise')).toBe('tier2');
   });
 
-  it('missing reason → 422', async () => {
-    const res = await request(createApp())
-      .post('/admin/admin-roles/grant')
-      .set('Cookie', adminCookie())
-      .type('form')
-      .send({ member_id: T2_ID, reason: '   ' });
-    expect(res.status).toBe(422);
-    expect(readMember(T2_ID).is_admin).toBe(0);
-  });
+  // Defect caught: an administrator cannot be added without inventing a reason,
+  // or the review page and the record show one that nobody gave.
+  it.each([['blank', '   '], ['only markup', '<script></script><b></b>']])(
+    'grants the role with a reason that is %s, holding none', async (kind, reason) => {
+      const id = `ar_unsaid_${kind.replace(' ', '_')}`;
+      const db = new BetterSqlite3(dbPath);
+      createMemberAtTier(db, { id, slug: id, tier: 'tier2', memberOverrides: { display_name: 'Una Said', real_name: 'Una Said', login_email: `${id}@example.com` } });
+      const form = await request(createApp()).get('/admin/admin-roles').set('Cookie', adminCookie());
+      expect(/<input[^>]*id="grant_reason"[^>]*>/.exec(form.text)?.[0]).toMatch(/^(?!.*required).*name="reason"/);
+
+      const preview = await grantForm({ member_id: id, reason });
+      expect(preview.status).toBe(200);
+      expect(preview.text).toContain('name="reason" value=""');
+      expect(preview.text).not.toContain('Reason:');
+
+      const res = await request(createApp())
+        .post('/admin/admin-roles/grant/confirm').set('Cookie', adminCookie())
+        .type('form').send({ member_id: id, reason });
+      expect(res.status).toBe(303);
+      expect(readMember(id).is_admin).toBe(1);
+      const rows = db.prepare(
+        "SELECT reason_text FROM audit_entries WHERE action_type = 'admin.role_granted' AND entity_id = ?",
+      ).all(id);
+      db.close();
+      expect(rows).toEqual([{ reason_text: null }]);
+      expect(countOutboxFor(id)).toBe(1);
+    },
+  );
 
   // Defect caught: markup, a control character or a run of spaces typed into
-  // the reason reaches the confirmation step and the audit trail as typed, or a
-  // reason that is only markup passes the required check and a member is made
-  // an administrator with no reason on the record.
-  it('carries a cleaned reason to the audit row, and refuses one that is only markup with nothing written', async () => {
-    const markupOnly = '<script></script><b></b>';
-    for (const path of ['/admin/admin-roles/grant', '/admin/admin-roles/grant/confirm']) {
-      const refused = await request(createApp())
-        .post(path).set('Cookie', adminCookie())
-        .type('form').send({ member_id: CLEAN_ID, reason: markupOnly });
-      expect(refused.status, path).toBe(422);
-    }
-    expect(readMember(CLEAN_ID).is_admin).toBe(0);
-    expect(countAudit('admin.role_granted', CLEAN_ID)).toBe(0);
-    expect(countOutboxFor(CLEAN_ID)).toBe(0);
-
+  // the reason reaches the confirmation step and the audit trail as typed.
+  it('carries a cleaned reason to the audit row', async () => {
     const dirty = '<b>Joining</b> the\u0085 admin   team.';
     const preview = await request(createApp())
       .post('/admin/admin-roles/grant').set('Cookie', adminCookie())

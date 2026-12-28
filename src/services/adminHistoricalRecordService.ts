@@ -14,7 +14,7 @@
  *     last competition years. This service writes the correction itself.
  *
  * The correction:
- *   - takes a reason and previews before it writes. On a record a member holds it
+ *   - takes an optional reason and previews before it writes. On a record a member holds it
  *     corrects the years only: the name and the country are corrected on the
  *     member, which writes both homes together, so they never disagree.
  *   - writes the record, everything the old name is carried to (personRename)
@@ -50,7 +50,7 @@ import { locationPickers, type SelectOption } from './memberService';
 import {
   applyPersonRenameInTx, personRenameAudit, personRenameLines, resolvePersonRename, type PersonRename,
 } from './personRename';
-import { cleanUserText } from '../lib/textSanitizer';
+import { cleanUserText, optionalReason } from '../lib/textSanitizer';
 import { NAME_MATCH_CONVERTED, convertedLast, typedQuery } from '../lib/nameSearch';
 import type { PageViewModel } from '../types/page';
 import type { PickerRecord, RecordSearchOutcome } from './memberPicker';
@@ -118,7 +118,7 @@ export interface AdminHistoricalRecordConfirmContent {
   noChangeMessage?: string | null;
   /** One sentence of caution, only on a correction that moves a hashtag. */
   caution?: string | null;
-  reason?: string;
+  reason?: string | null;
   hiddenFields?: Array<{ name: string; value: string }>;
 }
 
@@ -273,16 +273,6 @@ function readCorrectableRecord(personId: string): CorrectableRow {
   return row;
 }
 
-function requireReason(raw: string): string {
-  // Cleaned first, so markup alone is no reason and the cap counts what is stored.
-  const reason = cleanUserText(raw, 'single_line', 'reason');
-  if (!reason) throw new ValidationError('Enter the reason for this correction.');
-  if (reason.length > MAX_REASON) {
-    throw new ValidationError(`The reason must be ${MAX_REASON} characters or fewer.`);
-  }
-  return reason;
-}
-
 /**
  * The submitted facts, validated. A blank country or year clears it, since
  * many imported records never carried one. A country spelled as the record
@@ -336,14 +326,14 @@ function resolveRename(row: CorrectableRow, facts: CorrectedFacts): PersonRename
 
 function correctionHiddenFields(
   input: HistoricalRecordCorrectionInput,
-  reason: string,
+  reason: string | null,
 ): Array<{ name: string; value: string }> {
   return [
     { name: 'name',       value: input.name },
     { name: 'country',    value: input.country },
     { name: 'first_year', value: input.firstYear },
     { name: 'last_year',  value: input.lastYear },
-    { name: 'reason',     value: reason },
+    { name: 'reason',     value: reason ?? '' },
   ];
 }
 
@@ -556,7 +546,7 @@ export const adminHistoricalRecordService = {
         sectionKey: '', pageKey: 'admin_historical_record_correction', title,
         instructions: {
           what: 'Corrects the name, country and competition years on an imported record.',
-          how: 'Change what is wrong, give a reason, and review the correction before it is written.',
+          how: 'Change what is wrong, give a reason if you wish, and review the correction before it is written.',
           headsUp: [
             'Leaving the country or a year blank clears it.',
             'A corrected name also changes the results and records that carried the old name, and can move the person\'s player hashtag. The preview says so.',
@@ -587,7 +577,7 @@ export const adminHistoricalRecordService = {
     rawReason: string,
   ): PageViewModel<AdminHistoricalRecordConfirmContent> {
     const row = readCorrectableRecord(personId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const facts = validateFacts(row, input);
     const fields = changedFields(row, facts);
     const rename = resolveRename(row, facts);
@@ -640,7 +630,7 @@ export const adminHistoricalRecordService = {
     input: HistoricalRecordCorrectionInput,
     rawReason: string,
   ): { ending: Exclude<ActionEnding, 'refused'>; text: string } {
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     let personName = '';
     let changed = false;
 
@@ -683,7 +673,7 @@ export const adminHistoricalRecordService = {
     const changedText = `The record for ${personName} has been corrected, and the change is in the audit log.`;
     if (changed) return { ending: 'advance', text: changedText };
     const standing = findStandingOwnAct(actorId, CORRECTED, CORRECTED, 'historical_person', personId);
-    if (standing && (standing.reason_text ?? '') === reason) {
+    if (standing && (standing.reason_text || null) === reason) {
       return { ending: 'own_repeat', text: changedText };
     }
     return {

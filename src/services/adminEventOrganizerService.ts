@@ -21,6 +21,9 @@
  *     earlier organizer's row holds can block a new one.
  *   - An event has at most five current organizers, a hard limit: assigning a
  *     sixth is refused.
+ *   - Members must be able to reach an organizer, so assigning a member whose
+ *     contact email is hidden is refused, naming what to ask them. An
+ *     administrator never turns it on for them here.
  *   - The member assigned is chosen in the page's member picker, which
  *     searches the administrator's member lookup (AdminMemberService), so it
  *     reaches members who opted out of member search, and offers only live,
@@ -29,11 +32,12 @@
  *   - An organizer row outlives the member, matching club leadership, so "has
  *     an organizer" is decided by the current-organizer view, which leaves out
  *     deleted and deceased members, rather than by the row existing.
- *   - Both writes take a mandatory reason, as the sibling club-leadership
- *     surface does: an administrator changing who runs somebody else's event is
- *     reviewable only from a trail that says why.
+ *   - Both writes take an optional reason, as the sibling club-leadership
+ *     surface does. When the event has no organizer the assign form opens with
+ *     that as its reason, for the administrator to change or clear; a form
+ *     handed back after a submit keeps what was typed, a blank included.
  *   - The reason is cleaned with the shared text sanitizer before it is
- *     validated, so the length checks measure what is stored.
+ *     validated, so the length check measures what is stored.
  *   - Assignment and removal each keep the work-queue item honest in the same
  *     transaction as the change, so the queue can never disagree with the event.
  *   - Assigning someone who already organizes the event, or removing someone
@@ -57,6 +61,7 @@ import { NotFoundError, ValidationError } from './serviceErrors';
 import { PageViewModel } from '../types/page';
 import { cleanUserText } from '../lib/textSanitizer';
 import { adminMemberService } from './adminMemberService';
+import { contactEmailShown, contactHiddenRefusal } from './memberService';
 import { personLocation } from './countryUtils';
 import { PICKER_LIMIT, buildMemberPicker, type MemberPickerView, type PickIntent } from './memberPicker';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -67,8 +72,8 @@ const NEEDS_ORGANIZER_TASK = 'needs_organizer';
 const ASSIGN_FORM_ID = 'assign-organizer-form';
 const PICKER_KEY = 'organizer';
 const ORGANIZER_CAP = 5;
-const REASON_MIN = 3;
 const REASON_MAX = 500;
+const NO_ORGANIZER_REASON = 'The event had no organizer.';
 
 interface EventRow {
   id: string;
@@ -108,7 +113,8 @@ export interface AdminEventOrganizerDetailContent {
   assignFormId: string;
   /** The picker choosing the member to assign. */
   organizerPicker: MemberPickerView;
-  /** The reason as typed, kept while the picker draws the page again. */
+  /** The reason as typed, kept while the picker draws the page again; on a
+   *  first view, the known reason when the event has no organizer. */
   reasonValue: string;
   removeHref: string;
   queueHref: string;
@@ -140,17 +146,15 @@ function ownStandingAct(
   ) !== null;
 }
 
-function requireReason(reason: string): string {
-  // Cleaned before the checks, so a reason that is only markup is too short and
-  // the limit measures what the audit row will hold.
+/** The reason given, or null when there is none. */
+function reasonIfGiven(reason: string): string | null {
+  // Cleaned before the check, so a reason that is only markup is none and the
+  // limit measures what the audit row will hold.
   const trimmed = cleanUserText(reason, 'single_line', 'reason');
-  if (trimmed.length < REASON_MIN) {
-    throw new ValidationError('Give a reason for this change; it is kept on the record.');
-  }
   if (trimmed.length > REASON_MAX) {
     throw new ValidationError(`Keep the reason under ${REASON_MAX} characters.`);
   }
-  return trimmed;
+  return trimmed || null;
 }
 
 function loadEvent(eventId: string): EventRow {
@@ -210,6 +214,8 @@ export const adminEventOrganizerService = {
   ): PageViewModel<AdminEventOrganizerDetailContent> {
     const event = loadEvent(eventId);
     const organizers = shapeOrganizers(eventId);
+    const needsOrganizer = organizers.length === 0;
+    const isFirstView = !opts.form && !opts.errorMessage;
     const intent = opts.form?.intent ?? null;
     const organizerIds = new Set(organizers.map((o) => o.memberId));
     const chosenId = intent?.kind === 'choose' && intent.key === PICKER_KEY ? intent.memberId : opts.form?.memberId ?? '';
@@ -254,10 +260,10 @@ export const adminEventOrganizerService = {
         eyebrow:    event.title,
         instructions: {
           what: 'Shows who runs this event, and assigns or removes an organizer.',
-          how: 'Search for a member, choose them and give a reason to assign them, or give a reason beside an organizer to remove them.',
+          how: 'Search for a member and choose who to assign, or remove an organizer. Give a reason if you wish.',
           headsUp: [
             'An event has at most five organizers.',
-            'Both actions take a reason and are recorded in the audit log.',
+            'Both actions are recorded in the audit log, with any reason you give.',
             'Nobody is emailed.',
             'Removing the last organizer puts the event back in the queue.',
           ],
@@ -272,11 +278,11 @@ export const adminEventOrganizerService = {
         startDate:     event.start_date,
         organizers,
         hasOrganizers: organizers.length > 0,
-        needsOrganizer: organizers.length === 0,
+        needsOrganizer,
         assignHref,
         assignFormId:  ASSIGN_FORM_ID,
         organizerPicker,
-        reasonValue:   opts.form?.reason ?? '',
+        reasonValue:   opts.form?.reason ?? (needsOrganizer && isFirstView ? NO_ORGANIZER_REASON : ''),
         removeHref:    `/admin/events/${event.id}/organizers/remove`,
         queueHref:     '/admin/events/organizers',
         notice:        opts.notice ?? null,
@@ -295,10 +301,12 @@ export const adminEventOrganizerService = {
    * and one someone else made reports that nothing changed.
    */
   assignOrganizer(adminMemberId: string, eventId: string, memberId: string, reason: string): OrganizerChangeOutcome {
-    const trimmedReason = requireReason(reason);
+    const trimmedReason = reasonIfGiven(reason);
     const event = loadEvent(eventId);
     // The member chosen from the member search, by id: only a live, onboarded
-    // account can organize.
+    // account can organize. Nobody chosen is a form to finish, not a member
+    // who could not be found.
+    if (memberId.trim() === '') throw new ValidationError('Only a footbag.org member can organize an event. Search for them by name and choose them.');
     const member = eventOrganizers.findMember.get(memberId.trim()) as
       | { id: string; display_name: string; slug: string }
       | undefined;
@@ -320,6 +328,9 @@ export const adminEventOrganizerService = {
         throw new ValidationError(
           `This event already has ${ORGANIZER_CAP} organizers, the most an event can have.`,
         );
+      }
+      if (!contactEmailShown(member.id)) {
+        throw new ValidationError(contactHiddenRefusal(member.display_name, 'event organizer'));
       }
 
       eventOrganizers.insertRow.run(
@@ -354,7 +365,7 @@ export const adminEventOrganizerService = {
    * reported the same way as a repeated assignment.
    */
   removeOrganizer(adminMemberId: string, eventId: string, memberId: string, reason: string): OrganizerChangeOutcome {
-    const trimmedReason = requireReason(reason);
+    const trimmedReason = reasonIfGiven(reason);
     const event = loadEvent(eventId);
     const existing = eventOrganizers.findRow.get(eventId, memberId) as { id: string } | undefined;
     if (!existing) {

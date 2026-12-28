@@ -154,7 +154,7 @@ describe('POST /admin/email-templates/:key/edit', () => {
   it('writes the saved template back to its sidecar in the seeder\'s shape', async () => {
     const body = {
       subjectTemplate: 'A change to your gallery (sidecar check)',
-      bodyTemplate: 'Hi {memberName}, {whatChanged} on {galleryName}. Note: {note}',
+      bodyTemplate: 'Hi {memberName}, {whatChanged} on {galleryName}. {adminNote}',
       piiClassification: 'confidential',
       isEnabled: '1',
     };
@@ -403,7 +403,7 @@ describe('POST /admin/email-templates/:key/edit', () => {
   // resubmitted unchanged, and the save records an edit only because the
   // cleaner tidied it, so the trail claims a change nobody made.
   it('writes nothing when a template saved before cleaning is resubmitted unchanged', async () => {
-    const stored = 'Hi {leaderName},   \n\n\n\n{clubName}: {whatChanged}.\n\nNote: {note}';
+    const stored = 'Hi {leaderName},   \n\n\n\n{clubName}: {whatChanged}.\n\n{adminNote}';
     const db = new BetterSqlite3(dbPath);
     db.prepare('UPDATE email_templates SET body_template = ? WHERE template_key = ?')
       .run(stored, 'club_record_corrected');

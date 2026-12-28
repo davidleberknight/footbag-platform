@@ -8,7 +8,7 @@
  * works however many departed organizers' rows it still holds, and closes the
  * work-queue item that asked for one; removing the last live one queues the
  * event again rather than leaving it silently unrunnable; and every change takes
- * a reason that is kept on the record.
+ * an optional reason, kept on the record when given.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -53,7 +53,8 @@ function makeMember(slug: string, opts: { deletedAt?: string; isDeceased?: boole
       slug,
       display_name: slug,
       login_email:  `${slug}@example.com`,
-      deleted_at:   opts.deletedAt ?? null,
+      email_visibility: 'members',
+      deleted_at:  opts.deletedAt ?? null,
       is_deceased:  opts.isDeceased ? 1 : 0,
       deceased_at:  opts.isDeceased ? new Date().toISOString() : null,
     });
@@ -100,6 +101,12 @@ function auditCount(eventId: string, actionType: string): number {
   return withDb((db) => (db.prepare(
     'SELECT COUNT(*) AS c FROM audit_entries WHERE entity_id = ? AND action_type = ?',
   ).get(eventId, actionType) as { c: number }).c);
+}
+
+function reasonsOf(eventId: string, actionType: string): Array<string | null> {
+  return withDb((db) => (db.prepare(
+    'SELECT reason_text FROM audit_entries WHERE entity_id = ? AND action_type = ?',
+  ).all(eventId, actionType) as Array<{ reason_text: string | null }>).map((r) => r.reason_text));
 }
 
 async function remove(eventId: string, memberId: string, reason: string) {
@@ -315,26 +322,41 @@ describe('assigning an organizer', () => {
     expect(res.text).not.toContain(`value="${died}"`);
   });
 
-  it('refuses a change with no reason, and writes nothing', async () => {
-    makeMember('org_noreason');
+  // Defect caught: an administrator filling an empty event retypes what the
+  // site knows, a reason they cleared comes back and is recorded against them,
+  // or an event that has an organizer is recorded as having had none.
+  it('starts with the known reason only for an event with no organizer, and keeps it cleared', async () => {
+    const member = makeMember('org_noreason');
     const eventId = withDb((db) => insertEvent(db, { title: 'No Reason Given', start_date: '2099-09-09' }));
+    const shownReason = (html: string) => /id="assign_reason" name="reason" value="([^"]*)"/.exec(html)?.[1];
+    const page = () => request(createApp()).get(`/admin/events/${eventId}/organizers`).set('Cookie', adminCookie());
+    expect(shownReason((await page()).text)).toBe('The event had no organizer.');
 
-    const res = await assign(eventId, 'org_noreason', '');
-    expect(res.status).toBe(422);
-    expect(res.text).toContain('Give a reason');
-    expect(organizersOf(eventId)).toHaveLength(0);
+    const picked = await request(createApp())
+      .post(`/admin/events/${eventId}/organizers/assign`).set('Cookie', adminCookie()).type('form')
+      .send({ pick: `choose:organizer:${member}`, pick_q: '', member_id: '', reason: '' });
+    expect(picked.status).toBe(200);
+    expect(shownReason(picked.text)).toBe('');
+    const refused = await assignById(eventId, 'no_such_member', '');
+    expect(refused.status).toBe(404);
+    expect(shownReason(refused.text)).toBe('');
+
+    expect((await assignById(eventId, member, '')).status).toBe(303);
+    expect(organizersOf(eventId)).toEqual([{ member_id: member, role: 'organizer' }]);
+    expect(shownReason((await page()).text)).toBe('');
   });
 
   // Defect caught: markup, a control character or a run of spaces typed into
   // the reason reaches the audit trail as typed, or a reason that is only
-  // markup passes the required check and records an assignment with no reason.
-  it('records a cleaned reason, and refuses one that is only markup', async () => {
+  // markup is stored as a blank one.
+  it('records a cleaned reason, and one that is only markup as none', async () => {
     const member = makeMember('org_dirty_reason');
     const eventId = withDb((db) => insertEvent(db, { title: 'Dirty Reason Open', start_date: '2099-09-10' }));
+    const bareId = withDb((db) => insertEvent(db, { title: 'Markup Reason Open', start_date: '2099-09-11' }));
 
-    const refused = await assign(eventId, 'org_dirty_reason', '<script></script><b></b>');
-    expect(refused.status).toBe(422);
-    expect(organizersOf(eventId)).toHaveLength(0);
+    expect((await assign(bareId, 'org_dirty_reason', '<script></script><b></b>')).status).toBe(303);
+    expect(organizersOf(bareId)).toHaveLength(1);
+    expect(reasonsOf(bareId, 'event.organizer_assigned')).toEqual([null]);
 
     const res = await assign(eventId, 'org_dirty_reason', '<b>Volunteered</b> at\u0085 the   club\tmeeting.');
     expect(res.status).toBe(303);
@@ -343,6 +365,18 @@ describe('assigning an organizer', () => {
       "SELECT reason_text FROM audit_entries WHERE action_type = 'event.organizer_assigned' AND entity_id = ?",
     ).all(eventId) as { reason_text: string }[]);
     expect(audit).toEqual([{ reason_text: 'Volunteered at the club meeting.' }]);
+  });
+
+  // Defect caught: an administrator who presses Assign without choosing anyone
+  // gets a page-not-found answer instead of being told on the form to choose.
+  it('asks for a member on the form when none was chosen, and writes nothing', async () => {
+    const eventId = withDb((db) => insertEvent(db, { title: 'Nobody Chosen', start_date: '2099-10-09' }));
+    const res = await assignById(eventId, ' ', '');
+    expect(res.status).toBe(422);
+    expect(res.text).toMatch(/role="alert"[^>]*>[^<]*choose them/);
+    expect(res.text).toContain('id="assign-organizer-form"');
+    expect(organizersOf(eventId)).toHaveLength(0);
+    expect(auditCount(eventId, 'event.organizer_assigned')).toBe(0);
   });
 
   it('refuses a member nobody can find', async () => {
@@ -359,7 +393,7 @@ describe('assigning an organizer', () => {
     const eventId = withDb((db) => insertEvent(db, { title: 'Hidden Helper Open', start_date: '2099-10-12' }));
     const hidden = withDb((db) => {
       const id = insertMember(db, {
-        slug: 'org_hidden_pick', display_name: 'Quiet Helper', login_email: 'quiet.helper@example.com', searchable: 0,
+        slug: 'org_hidden_pick', display_name: 'Quiet Helper', login_email: 'quiet.helper@example.com', searchable: 0, email_visibility: 'members',
       });
       completeOnboarding(db, id);
       return id;
@@ -489,6 +523,20 @@ describe('removing an organizer', () => {
       "SELECT reason_text FROM audit_entries WHERE action_type = 'event.organizer_removed' AND entity_id = ?",
     ).get(eventId) as { reason_text: string } | undefined);
     expect(audit?.reason_text).toBe('Stepped down.');
+  });
+
+  // Defect caught: removing an organizer is refused for want of a reason, or
+  // records a blank one.
+  it('removes an organizer with no reason, storing none', async () => {
+    const member = makeMember('org_unexplained');
+    const eventId = withDb((db) => {
+      const e = insertEvent(db, { title: 'Unexplained Removal', start_date: '2099-12-13' });
+      insertEventOrganizer(db, e, member);
+      return e;
+    });
+    expect((await remove(eventId, member, ' ')).status).toBe(303);
+    expect(organizersOf(eventId)).toHaveLength(0);
+    expect(reasonsOf(eventId, 'event.organizer_removed')).toEqual([null]);
   });
 
   it('does not queue the event while somebody else is still running it', async () => {

@@ -77,8 +77,8 @@
           <input type="text" id="club_external_url" name="external_url" value="{{content.form.externalUrl}}" maxlength="2048" />
         </div>
         <div class="form-field">
-          <label for="content_reason">Reason (required)</label>
-          <input type="text" id="content_reason" name="reason" maxlength="500" required />
+          <label for="content_reason">Reason (optional)</label>
+          <input type="text" id="content_reason" name="reason" maxlength="500" />
         </div>
         <button type="submit" class="btn btn-primary">Review the Club Correction</button>
       </form>
@@ -97,8 +97,8 @@
           {{> hashtag-slug-help}}
         </div>
         <div class="form-field">
-          <label for="hashtag_reason">Reason (required)</label>
-          <input type="text" id="hashtag_reason" name="reason" maxlength="500" required />
+          <label for="hashtag_reason">Reason (optional)</label>
+          <input type="text" id="hashtag_reason" name="reason" maxlength="500" />
         </div>
         <button type="submit" class="btn btn-primary">Review the Hashtag Correction</button>
       </form>

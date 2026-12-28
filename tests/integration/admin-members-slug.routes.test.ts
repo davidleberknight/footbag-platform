@@ -207,14 +207,29 @@ describe('correcting a profile URL', () => {
     expect(slugOf(NO_LATIN_ID)).toBe('wang_wei');
   });
 
-  it('refuses a correction with no reason', async () => {
-    const res = await request(createApp())
-      .post(`/admin/members/${PLAIN_ID}/slug/confirm`)
-      .set('Cookie', adminCookie())
-      .type('form')
-      .send({ slug: 'percy_plainer', reason: '  ' });
-    expect(res.status).toBe(422);
-    expect(slugOf(PLAIN_ID)).toBe('percy_plain');
+  // Defect caught: a profile URL cannot be moved without inventing a reason, or
+  // the member's email shows a note nobody wrote.
+  it('makes a correction with no reason, holding none and emailing no note', async () => {
+    const id = db((conn) => insertMember(conn, {
+      id: 'sl_unsaid', slug: 'uma_unsaid', display_name: 'Uma Unsaid', real_name: 'Uma Unsaid',
+      given_names: 'Uma', family_name: 'Unsaid', login_email: 'sl-unsaid@example.com',
+    }));
+    const review = await request(createApp())
+      .post(`/admin/members/${id}/slug`).set('Cookie', adminCookie())
+      .type('form').send({ slug: 'uma_r_unsaid', reason: '  ' });
+    expect(review.status).toBe(200);
+    expect(review.text).toContain('name="reason" value=""');
+
+    expect((await correctSlug(id, 'uma_r_unsaid', '  ')).status).toBe(303);
+    expect(slugOf(id)).toBe('uma_r_unsaid');
+    expect(db((conn) => conn.prepare(
+      "SELECT reason_text FROM audit_entries WHERE action_type = 'member.slug_corrected' AND entity_id = ?",
+    ).all(id))).toEqual([{ reason_text: null }]);
+    const mail = db((conn) => conn.prepare(
+      "SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'member_record_corrected'",
+    ).all(id)) as Array<{ body_text: string }>;
+    expect(mail).toHaveLength(1);
+    expect(mail[0].body_text).not.toMatch(/note:|null/);
   });
 
   it('writes nothing when the URL is the one already held', async () => {

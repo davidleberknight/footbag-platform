@@ -16,6 +16,7 @@
  * The shapes are modelled on the documented examples, not captured from a run.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
@@ -54,6 +55,9 @@ const PROD_LISTING = [...PROD_GATES, ls('index.html', 500), ls('members/page.htm
 /** Staging before the run: an older page size, a key production no longer holds, its own gate pages. */
 const STAGING_LISTING = [...GATES, ls('index.html', 400), ls('retired.html', 50)];
 
+/** Every key production holds, for a listing that comes back empty though the objects answer. */
+const ALL_PRODUCTION = ['_gate/denied.html', '_gate/not-found.html', 'index.html', 'members/page.html'].map((k) => `${PROD}/${k}`);
+
 let root: string;
 let caseCount = 0;
 
@@ -89,8 +93,12 @@ interface RunOpts {
   invalidationWaitStatus?: number;
   /** `cloudfront create-invalidation` fails. */
   invalidationFails?: boolean;
-  /** Production's listing, in place of the published one. */
-  prodListing?: string[];
+  /** Run again where an earlier case left its buckets and home directory. */
+  after?: { dir: string };
+  /** Staging's listing, in place of the one behind production's. */
+  stagingBefore?: string[];
+  /** Push reports on this computer, each given as its path under archive-edits and its rows. */
+  reports?: Record<string, string[][]>;
   /** Objects added to each bucket before the run, by key. */
   prodObjects?: Record<string, S3Object>;
   stagingObjects?: Record<string, S3Object>;
@@ -98,6 +106,8 @@ interface RunOpts {
   copyChangesNothing?: boolean;
   /** Copying a single key reports a failure and exits 1. */
   copyFails?: boolean;
+  /** Keys a listing leaves out though the object is there, as bucket/key. */
+  unlisted?: string[];
   /** Keys whose checksum read is refused, as bucket/key. */
   checksumRefused?: string[];
   env?: Record<string, string>;
@@ -147,7 +157,7 @@ if (op === 's3api head-object') {
 } else if (op === 's3api list-objects-v2') {
   if (flag('--query') !== 'Contents[].[Key,Size,ETag]' || flag('--output') !== 'json') fail(64, 'unexpected listing shape');
   const objects = load(flag('--bucket'));
-  const keys = Object.keys(objects).sort();
+  const keys = Object.keys(objects).filter((k) => !cfg.unlisted.includes(flag('--bucket') + '/' + k)).sort();
   console.log(keys.length ? JSON.stringify(keys.map((k) => [k, objects[k].Size, etag(objects[k])]), null, 4) : 'null');
 } else if (op === 's3 sync') {
   const src = s3(args[2]).bucket;
@@ -192,7 +202,7 @@ if (op === 's3api head-object') {
 `;
 
 function run(args: string[], opts: RunOpts = {}) {
-  const dir = path.join(root, `case-${++caseCount}`);
+  const dir = opts.after?.dir ?? path.join(root, `case-${++caseCount}`);
   const home = path.join(dir, 'home');
   fs.mkdirSync(path.join(home, 'AWS'), { recursive: true });
   const key = path.join(home, 'AWS', 'archive-signing-key-staging.pem');
@@ -202,6 +212,12 @@ function run(args: string[], opts: RunOpts = {}) {
   const edgeCalls = path.join(dir, 'edge-calls.log');
   // Both stand-ins also append here, so a case can read which one ran first.
   const order = path.join(dir, 'order.log');
+  for (const log of [calls, edgeCalls, order]) fs.rmSync(log, { force: true });
+  for (const [name, rows] of Object.entries(opts.reports ?? {})) {
+    const report = path.join(home, 'footbag-project-dev', 'private', 'archive-edits', name);
+    fs.mkdirSync(path.dirname(report), { recursive: true });
+    fs.writeFileSync(report, `# target=staging\n${rows.map((r) => `${r.join('\t')}\n`).join('')}`);
+  }
   const stagingBucket = opts.stagingBucket ?? STAGING;
   const bucketFile = (bucket: string) => path.join(dir, `bucket-${bucket}.json`);
   const seed = (bucket: string, lines: string[], extra: Record<string, S3Object> = {}) => {
@@ -212,12 +228,15 @@ function run(args: string[], opts: RunOpts = {}) {
     }
     fs.writeFileSync(bucketFile(bucket), JSON.stringify({ ...objects, ...extra }));
   };
-  seed(PROD, opts.prodListing ?? PROD_LISTING, opts.prodObjects);
-  if (stagingBucket !== PROD) seed(stagingBucket, STAGING_LISTING, opts.stagingObjects);
+  if (!opts.after) {
+    seed(PROD, PROD_LISTING, opts.prodObjects);
+    if (stagingBucket !== PROD) seed(stagingBucket, opts.stagingBefore ?? STAGING_LISTING, opts.stagingObjects);
+  }
   const prodBefore = fs.readFileSync(bucketFile(PROD), 'utf8');
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
     missing: opts.missing ?? [],
     checksumRefused: opts.checksumRefused ?? [],
+    unlisted: opts.unlisted ?? [],
     syncChangesNothing: opts.syncChangesNothing,
     syncFails: opts.syncFails,
     copyChangesNothing: opts.copyChangesNothing,
@@ -273,8 +292,9 @@ function run(args: string[], opts: RunOpts = {}) {
   const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []);
   const staging = JSON.parse(fs.readFileSync(bucketFile(stagingBucket), 'utf8')) as Record<string, S3Object>;
   return {
+    dir,
     status,
-    out,
+    out: out.replace(/\r/g, ''),
     awsCalls: read(calls),
     edgeCalls: read(edgeCalls),
     order: read(order),
@@ -340,8 +360,9 @@ describe('sync-archive-to-staging.sh refuses before it copies anything', () => {
   it('refuses a dry run when production lists no landing page row, though the landing page answers', () => {
     // Defect caught: a listing that came back empty, or in a shape the parser
     // does not read, taken for an empty production, so --delete empties staging.
-    const res = run(['--dry-run'], { prodListing: [] });
+    const res = run(['--dry-run'], { unlisted: ALL_PRODUCTION });
     expect(res.status).toBe(1);
+    expect(res.out).not.toContain('has no landing page');
     expect(res.out).toContain('nothing was copied');
     expect(syncs(res.awsCalls)).toEqual([]);
   });
@@ -355,6 +376,108 @@ describe('sync-archive-to-staging.sh refuses before it copies anything', () => {
     expect(res.out).toContain('nothing was copied, deleted, or invalidated');
     expect(syncs(res.awsCalls)).toEqual([]);
     expect(invalidations(res.awsCalls)).toEqual([]);
+  });
+});
+
+/** Staging holding exactly what production holds, beside its own gate pages. */
+const MATCHING = [...GATES, ...PROD_LISTING.filter((l) => !l.includes(' _gate/'))];
+
+describe('sync-archive-to-staging.sh: when staging already matches', () => {
+  it.each([[[]], [['--dry-run']]])('ends at once, asking, copying and refreshing nothing (%j)', (args) => {
+    // Run with no terminal, so a question would fail it.
+    // Defect caught: every run refreshing the whole site, or asking for an APPLY that changes nothing.
+    const res = run(args, { stagingBefore: MATCHING });
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain('Nothing to copy');
+    expect(syncs(res.awsCalls)).toEqual([]);
+    expect(invalidations(res.awsCalls)).toEqual([]);
+    expect(res.edgeCalls).toEqual([]);
+  });
+
+  it.each([
+    ['a page staging lacks', MATCHING.filter((l) => !l.endsWith('members/page.html'))],
+    ['a page only staging has', [...MATCHING, ls('extra.html')]],
+    ['a page of another size', [...MATCHING.filter((l) => !l.endsWith('index.html')), ls('index.html', 1)]],
+  ])('does not take staging for matching with %s', (_what, stagingBefore) => {
+    const res = run([], { stagingBefore });
+    expect(res.status).toBe(1);
+    expect(res.out).not.toContain('Nothing to copy');
+    expect(res.out).toContain('no terminal to confirm on');
+  });
+
+  it.each([
+    ['content of the same size that differs', { Size: 13, body: 'staging wrote', modified: 5 }, { Size: 13, body: 'production ok' }],
+    ['content nothing stored can compare',
+      { Size: 20 * MB, body: 'staging film', partSize: 5 * MB, checksum: 'composite', modified: 5 },
+      { Size: 20 * MB, body: 'production film', partSize: 5 * MB, checksum: 'composite' }],
+  ] as Array<[string, S3Object, S3Object]>)('does not take staging for matching where the only difference is %s', (_what, onStaging, onProduction) => {
+    // Defect caught: a page edited on staging left there for good, the run saying staging matches.
+    const res = run([], { stagingBefore: MATCHING, stagingObjects: { 'x.html': onStaging }, prodObjects: { 'x.html': onProduction } });
+    expect(res.status).toBe(1);
+    expect(res.out).not.toContain('Nothing to copy');
+    expect(res.out).toContain('no terminal to confirm on');
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['the copy ended in an error', { syncFails: true }],
+    ['the refresh was refused', { invalidationFails: true }],
+    ['the edge proof failed', { edgeStatus: 1 }],
+  ] as Array<[string, RunOpts]>)('finishes a run that stopped after its copy because %s, without asking again', (_why, stop) => {
+    // Defect caught: staging's archive right and its site serving old pages for a
+    // year, with every later run saying there is nothing to do.
+    const first = run([], { typed: 'APPLY\n', ...stop });
+    expect(first.status).toBe(1);
+    const second = run([], { after: first });
+    // Defect caught: a note to itself kept in a folder nobody agreed to.
+    expect(fs.existsSync(path.join(first.dir, 'home', '.config'))).toBe(false);
+    expect(second.status, second.out).toBe(0);
+    expect(syncs(second.awsCalls)).toEqual([]);
+    expect(invalidations(second.awsCalls)).toHaveLength(1);
+    expect(second.edgeCalls).toHaveLength(1);
+    const third = run([], { after: first });
+    expect(third.status, third.out).toBe(0);
+    expect(invalidations(third.awsCalls)).toEqual([]);
+  });
+});
+
+describe('sync-archive-to-staging.sh: pages published only to staging', () => {
+  it('names each one the copy would undo, before it asks, and no other', () => {
+    // Defect caught: a correction tried on staging wiped by a routine copy with nobody told.
+    const etag = (body: string) => `"${createHash('md5').update(body).digest('hex')}"`;
+    const row = (key: string, body: string) => ['change', key, 'v1', '"before"', 'v2', etag(body)];
+    const page = (body: string): S3Object => ({ Size: 13, body, modified: 5 });
+    const res = run([], {
+      prodObjects: {
+        'mine.html': page('production ok'), 'replaced.html': page('production ok'), 'agreed.html': page('both the same'),
+        'withdrawn.html': page('production ok'),
+        'unreported.html': page('production ok'),
+        // Uploaded in parts with no checksum of the whole, so nothing can compare it.
+        'parts.html': { Size: 13, body: 'production ok', partSize: 5 * MB, checksum: 'composite' },
+      },
+      stagingObjects: {
+        'mine.html': page('my correction'),
+        'parts.html': page('my correction'),
+        'new.html': page('my new page  '),
+        // Published from here once, and since replaced by someone else.
+        'replaced.html': page('someone else '),
+        'agreed.html': page('both the same'),
+      },
+      reports: {
+        'publish-1/staging/state/push-1.tsv': [row('mine.html', 'my correction'), row('replaced.html', 'my older text'), row('agreed.html', 'both the same')],
+        'publish-2/staging/state/push-2.tsv': [row('new.html', 'my new page  '), row('parts.html', 'my correction')],
+        'old/staging/state/push-3.tsv': [
+          ['delete', 'withdrawn.html', 'v1', '"before"', 'v2', '-'],
+          // Withdrawn by a run that died before it could say so.
+          ['# intent', 'delete', 'unreported.html', 'v1', '"before"', '-'],
+          // Gone from production too, and put back on staging since: the copy undoes neither.
+          ['delete', 'gone-from-both.html', 'v1', '"before"', 'v2', '-'],
+          ['delete', 'agreed.html', 'v1', '"before"', 'v2', '-'],
+        ],
+      },
+    });
+    expect(res.out).toMatch(/this UNDOES them: 5\n {2}mine\.html\n {2}new\.html\n {2}parts\.html\n {2}unreported\.html\n {2}withdrawn\.html\n(?! )/);
+    expect(res.out.indexOf('UNDOES')).toBeLessThan(res.out.indexOf('no terminal to confirm on'));
+    expect(syncs(res.awsCalls)).toEqual([]);
   });
 });
 
@@ -513,8 +636,9 @@ describe.skipIf(!HAS_PTY_DRIVER)('sync-archive-to-staging.sh: an applied run, dr
   });
 
   it('refuses an applied run when production lists nothing, leaving staging as it was', () => {
-    const res = run([], { typed: 'APPLY\n', prodListing: [] });
+    const res = run([], { typed: 'APPLY\n', unlisted: ALL_PRODUCTION });
     expect(res.status).toBe(1);
+    expect(res.out).not.toContain('has no landing page');
     expect(res.out).toContain('nothing was copied');
     expect(syncs(res.awsCalls)).toEqual([]);
     expect(res.stagingListing).toEqual(STAGING_LISTING);
@@ -523,8 +647,9 @@ describe.skipIf(!HAS_PTY_DRIVER)('sync-archive-to-staging.sh: an applied run, dr
   it('refuses when production lists pages but no landing page row', () => {
     // Defect caught: a count above zero taken as enough, so a truncated or
     // mis-parsed listing without the landing page still replaces staging.
-    const res = run([], { typed: 'APPLY\n', prodListing: [...PROD_GATES, ls('members/page.html', 700)] });
+    const res = run([], { typed: 'APPLY\n', unlisted: [`${PROD}/index.html`] });
     expect(res.status).toBe(1);
+    expect(res.out).not.toContain('has no landing page');
     expect(syncs(res.awsCalls)).toEqual([]);
   });
 
@@ -588,10 +713,10 @@ describe.skipIf(!HAS_PTY_DRIVER)('sync-archive-to-staging.sh: an applied run, dr
     expect(res.edgeCalls).toEqual([]);
   });
 
-  it("withholds the invalidation when one of staging's gate pages is gone after the sync", () => {
-    const res = run([], { typed: 'APPLY\n', missing: [`${STAGING}/_gate/not-found.html`] });
+  it.each([['_gate/denied.html'], ['_gate/not-found.html']])("withholds the invalidation when staging's gate page %s is gone after the sync", (gate) => {
+    const res = run([], { typed: 'APPLY\n', missing: [`${STAGING}/${gate}`] });
     expect(res.status).toBe(1);
-    expect(res.out).toContain('gate page is missing after the sync: _gate/not-found.html');
+    expect(res.out).toContain(`gate page is missing after the sync: ${gate}`);
     expect(invalidations(res.awsCalls)).toEqual([]);
   });
 

@@ -841,8 +841,8 @@ describe('verify-dev-tester-role-denials.sh — the terraform state boundary', (
 describe('verify-dev-tester-role-denials.sh — the Legacy Archive', () => {
   it('fails when staging capture is readable outside the governed fetch', () => {
     // Defect caught: the staging wildcard read hands any dev-and-tester the
-    // real capture, with its old member contact details, without the
-    // encrypted-disk attestation or the replace-on-fetch the fetch enforces.
+    // real capture, with its old member contact details, without the typed
+    // consent or the one standing copy the fetch enforces.
     const r = run({ stagingArchiveCaptureReadable: true });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/staging archive capture: s3:GetObject came back allowed/);

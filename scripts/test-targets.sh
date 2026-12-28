@@ -1147,7 +1147,17 @@ done
 
 if [ "${#TESTS[@]}" -gt 0 ]; then
   mapfile -t TESTS < <(printf '%s\n' "${TESTS[@]}" | sort -u)
-  echo "VITEST: npx vitest run --reporter=dot ${TESTS[*]}"
+  # Three files at a time keeps a run of up to ten a small job, so it does not queue
+  # behind a browser check. A machine whose own limit is lower refuses the
+  # request: one set lower by hand, or with less memory than its 2 GB reserve and
+  # three workers' 1.2 GB each.
+  at_once=""
+  if [ "${#TESTS[@]}" -gt 3 ] && [ "${#TESTS[@]}" -le 10 ] \
+      && [[ "${VITEST_MAX_FORKS:-3}" =~ ^([3-9]|[1-9][0-9]+)$ ]] && [ -r /proc/meminfo ] \
+      && [ "$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)" -ge 5872026 ]; then
+    at_once="--maxWorkers=3 "
+  fi
+  echo "VITEST: npx vitest run --reporter=dot ${at_once}${TESTS[*]}"
 fi
 if [ "${#SPECS[@]}" -gt 0 ]; then
   mapfile -t SPECS < <(printf '%s\n' "${SPECS[@]}" | sort -u)
@@ -1176,7 +1186,7 @@ for c in "${CHECKS[@]+"${CHECKS[@]}"}"; do echo "CHECK: $c"; done
 # A targeted run takes a minute or more; in the foreground it blocks every other
 # piece of work until it ends.
 if [ "${#TESTS[@]}" -gt 0 ] || [ "${#CHECKS[@]}" -gt 0 ]; then
-  echo "NOTE: start these together, each lane its own background call with its output in the scratchpad (heavy jobs queue for one machine-wide slot): the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish"
+  echo "NOTE: start these together, each lane its own background call with its output in the scratchpad (big jobs queue for one machine-wide slot, small ones run side by side): the VITEST command; the browser checks, one after the other; the remaining checks, one after another. Keep working until they finish"
 fi
 for n in "${NOTES[@]+"${NOTES[@]}"}"; do echo "NOTE: $n"; done
 exit 0

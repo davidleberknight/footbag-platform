@@ -420,7 +420,7 @@ export const adminWorkQueueController = {
 
   /** POST /admin/work-queue/:id/park
    *
-   * Set an item aside with a reason. It leaves the working queue, the digests
+   * Set an item aside, with any reason given. It leaves the working queue, the digests
    * and the escalation sweep, and waits on the parked page until the member
    * answers or an administrator takes it back. */
   park(req: Request, res: Response, next: NextFunction): void {
@@ -632,7 +632,7 @@ export const adminWorkQueueController = {
         return;
       }
       if (err instanceof NotFoundError) {
-        renderGone(req, res, filtersOf(req), 'No member with that id.');
+        renderGone(req, res, filtersOf(req), 'That queue item is no longer open.');
         return;
       }
       handleControllerError(err, res, next, 'admin work queue controller');
@@ -664,7 +664,7 @@ export const adminWorkQueueController = {
         return;
       }
       if (err instanceof NotFoundError) {
-        renderGone(req, res, filtersOf(req), 'No member with that id.');
+        renderGone(req, res, filtersOf(req), 'That queue item is no longer open.');
         return;
       }
       if (err instanceof RateLimitedError) {

@@ -24,8 +24,8 @@
         <form method="POST" action="/admin/clubs/{{../content.club.clubId}}/leadership/demote" class="form-block">
           <input type="hidden" name="member_id" value="{{memberId}}" />
           <div class="form-field">
-            <label for="demote_reason_{{memberId}}">Reason (required)</label>
-            <input id="demote_reason_{{memberId}}" name="reason" required maxlength="500" />
+            <label for="demote_reason_{{memberId}}">Reason (optional)</label>
+            <input id="demote_reason_{{memberId}}" name="reason" maxlength="500" />
           </div>
           <div class="form-field">
             <label for="demote_mode_{{memberId}}">Action</label>
@@ -45,8 +45,8 @@
     <form method="POST" action="{{content.club.assignHref}}" id="{{content.club.assignFormId}}" class="form-block">
       {{> member-picker content.club.leaderPicker}}
       <div class="form-field">
-        <label for="assign_reason">Reason (required)</label>
-        <input id="assign_reason" name="reason" value="{{content.club.reasonValue}}" required maxlength="500" />
+        <label for="assign_reason">Reason (optional)</label>
+        <input id="assign_reason" name="reason" value="{{content.club.reasonValue}}" maxlength="500" />
       </div>
       <button type="submit" class="btn btn-primary">Assign</button>
     </form>

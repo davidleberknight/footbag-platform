@@ -48,7 +48,7 @@ function makeMember(id: string, tier: 'tier0' | 'tier1' | 'tier2'): string {
   return withDb((db) => {
     createMemberAtTier(db, {
       id, slug: id.replace(/-/g, '_'), tier,
-      memberOverrides: { display_name: `Member ${id}`, login_email: `${id}@example.com` },
+      memberOverrides: { display_name: `Member ${id}`, login_email: `${id}@example.com`, email_visibility: 'members' },
     });
     completeOnboarding(db, id);
     return id;

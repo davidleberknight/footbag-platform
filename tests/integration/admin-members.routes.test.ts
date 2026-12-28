@@ -18,8 +18,9 @@ import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   insertMember, createMemberAtTier, createTestSessionJwt, insertPersonaNamedGallery,
-  insertActivePlayerGrant,
+  insertActivePlayerGrant, insertWorkQueueItem,
 } from '../fixtures/factories';
+import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 
 const { dbPath } = setTestEnv('3421');
 
@@ -71,6 +72,12 @@ function readAudit(actionType: string, entityId: string): Array<{ reason_text: s
     `SELECT reason_text, metadata_json FROM audit_entries
      WHERE action_type = ? AND entity_id = ? ORDER BY occurred_at`,
   ).all(actionType, entityId)) as Array<{ reason_text: string | null; metadata_json: string | null }>;
+}
+
+function tierOf(memberId: string): string | undefined {
+  return (db((conn) => conn.prepare(
+    'SELECT tier_status FROM member_tier_current WHERE member_id = ?',
+  ).get(memberId)) as { tier_status: string } | undefined)?.tier_status;
 }
 
 async function correctName(
@@ -389,14 +396,28 @@ describe('the name correction', () => {
     expect(readAudit('member.name_corrected', UNCHANGED_ID)).toHaveLength(0);
   });
 
-  it('refuses a correction with no reason', async () => {
-    const res = await request(createApp())
-      .post(`/admin/members/${RULES_ID}/name/confirm`)
-      .set('Cookie', adminCookie())
-      .type('form')
-      .send({ given_names: 'Rhea', family_name: 'Rules', display_name: 'Rhea Rules', reason: '  ' });
-    expect(res.status).toBe(422);
-    expect(res.text).toContain('Enter the reason');
+  // Defect caught: a misspelled name cannot be put right without inventing a
+  // reason, or the review page and the member's email show one nobody gave.
+  it('corrects a name with no reason, from the review to the record and the member\'s email', async () => {
+    const id = db((conn) => insertMember(conn, {
+      id: 'am_name_unsaid', slug: 'am_nan_unsaid', display_name: 'Nan Unsiad', real_name: 'Nan Unsiad',
+      given_names: 'Nan', family_name: 'Unsiad', login_email: 'am-unsaid@example.com',
+    }));
+    const names = { given_names: 'Nan', family_name: 'Unsaid', display_name: 'Nan Unsaid', reason: '  ' };
+    const review = await request(createApp())
+      .post(`/admin/members/${id}/name`).set('Cookie', adminCookie()).type('form').send(names);
+    expect(review.status).toBe(200);
+    expect(review.text).toContain('name="reason" value=""');
+    expect(review.text).not.toContain('Reason:');
+
+    expect(await correctName(id, names)).toBe(303);
+    expect(readNames(id).display_name).toBe('Nan Unsaid');
+    expect(readAudit('member.name_corrected', id).map((r) => r.reason_text)).toEqual([null]);
+    const mail = db((conn) => conn.prepare(
+      `SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'member_record_corrected'`,
+    ).all(id)) as Array<{ body_text: string }>;
+    expect(mail).toHaveLength(1);
+    expect(mail[0].body_text).not.toMatch(/note:|null/);
   });
 
   it('holds a corrected name to every rule a name meets at registration', async () => {
@@ -540,36 +561,68 @@ describe('the tier change', () => {
     expect(readAudit('tier.admin_override', DIRECTOR_ID)).toHaveLength(0);
   });
 
-  it('refuses a tier change with no reason', async () => {
-    const res = await request(createApp())
-      .post(`/admin/members/${TIER_ID}/tier/confirm`)
-      .set('Cookie', adminCookie())
-      .type('form')
-      .send({ tier: 'tier1', reason: '' });
-    expect(res.status).toBe(422);
+  // Defect caught: a member's tier is taken down with nothing to tell them why,
+  // or the review lets through an act the write then refuses.
+  it('refuses to lower a tier with no reason, at the review and at the write', async () => {
+    const before = readAudit('tier.admin_override', TIER_ID).length;
+    for (const path of ['tier', 'tier/confirm']) {
+      const res = await request(createApp())
+        .post(`/admin/members/${TIER_ID}/${path}`)
+        .set('Cookie', adminCookie())
+        .type('form')
+        .send({ tier: 'tier1', reason: '' });
+      expect(res.status, path).toBe(422);
+      expect(res.text, path).toContain('Enter the reason for this correction.');
+    }
+    expect(tierOf(TIER_ID)).toBe('tier2');
+    expect(readAudit('tier.admin_override', TIER_ID)).toHaveLength(before);
+  });
+
+  // Defect caught: a raise is held back for a reason nobody needs, or sending
+  // the tier already held with none is reported as a recorded change.
+  it('raises a tier with no reason, and answers that nothing would change when sent again', async () => {
+    const id = db((conn) => createMemberAtTier(conn, {
+      id: 'am_tier_unsaid', slug: 'am_tier_unsaid', tier: 'tier0',
+      memberOverrides: { display_name: 'Ty Unsaid', real_name: 'Ty Unsaid', login_email: 'am-ty@example.com' },
+    }));
+    const send = (path: string) => request(createApp())
+      .post(`/admin/members/${id}/${path}`).set('Cookie', adminCookie())
+      .type('form').send({ tier: 'tier1', reason: '' });
+    const button = `action="/admin/members/${id}/tier/confirm"`;
+
+    expect((await send('tier')).text).toContain(button);
+    const raised = await send('tier/confirm');
+    expect(raised.status).toBe(303);
+    expect(flashValueOf(raised)).toMatch(/:tier_changed$/);
+    expect(tierOf(id)).toBe('tier1');
+    expect(readAudit('tier.admin_override', id).map((r) => r.reason_text)).toEqual([null]);
+
+    const review = await send('tier');
+    expect(review.status).toBe(200);
+    expect(review.text).toContain('The member already holds this tier. Nothing would change.');
+    expect(review.text).not.toContain(button);
+    const again = await send('tier/confirm');
+    expect(again.status).toBe(303);
+    const landed = await request(createApp())
+      .get(`/admin/members/${id}`).set('Cookie', `${adminCookie()}; ${flashCookieOf(again)}`);
+    expect(landed.text).toContain('The member already holds this tier. Nothing would change.');
+    expect(readAudit('tier.admin_override', id)).toHaveLength(1);
   });
 
   // Defect caught: markup, a control character or a run of spaces typed into
   // the reason reaches the confirmation step and the tier ledger as typed, or a
-  // reason that is only markup passes the required check and a tier change is
-  // previewed or written with no reason behind it.
+  // reason that is only markup passes as one and a tier is lowered with no
+  // reason behind it.
   it('carries a cleaned reason from the preview to the ledger, and refuses one that is only markup', async () => {
-    const tierOf = (): string | undefined => (db((conn) => conn.prepare(
-      'SELECT tier_status FROM member_tier_current WHERE member_id = ?',
-    ).get(TIER_CLEAN_ID)) as { tier_status: string } | undefined)?.tier_status;
     const markupOnly = '<script></script><b></b>';
-
-    const refusedPreview = await request(createApp())
-      .post(`/admin/members/${TIER_CLEAN_ID}/tier`).set('Cookie', adminCookie())
-      .type('form').send({ tier: 'tier1', reason: markupOnly });
-    expect(refusedPreview.status).toBe(422);
-
-    const refused = await request(createApp())
-      .post(`/admin/members/${TIER_CLEAN_ID}/tier/confirm`).set('Cookie', adminCookie())
-      .type('form').send({ tier: 'tier1', reason: markupOnly });
-    expect(refused.status).toBe(422);
-    expect(tierOf()).toBe('tier0');
-    expect(readAudit('tier.admin_override', TIER_CLEAN_ID)).toHaveLength(0);
+    for (const path of ['tier', 'tier/confirm']) {
+      const refused = await request(createApp())
+        .post(`/admin/members/${AP_PAID_ID}/${path}`).set('Cookie', adminCookie())
+        .type('form').send({ tier: 'tier0', reason: markupOnly });
+      expect(refused.status, path).toBe(422);
+    }
+    expect(tierOf(AP_PAID_ID)).toBe('tier1');
+    expect(readAudit('tier.admin_override', AP_PAID_ID)).toHaveLength(0);
 
     const dirty = '<b>Payment</b> fixed\u0085 at the   desk.';
     const preview = await request(createApp())
@@ -582,7 +635,7 @@ describe('the tier change', () => {
       .post(`/admin/members/${TIER_CLEAN_ID}/tier/confirm`).set('Cookie', adminCookie())
       .type('form').send({ tier: 'tier1', reason: dirty });
     expect(res.status).toBe(303);
-    expect(tierOf()).toBe('tier1');
+    expect(tierOf(TIER_CLEAN_ID)).toBe('tier1');
     expect(readAudit('tier.admin_override', TIER_CLEAN_ID).map((r) => r.reason_text))
       .toEqual(['Payment fixed at the desk.']);
     const ledger = db((conn) => conn.prepare(
@@ -711,6 +764,40 @@ describe('the Active Player expiry correction', () => {
     expect(current.e).toBe(expiresAt);
   });
 
+  // Defect caught: an administrator must invent a reason to lengthen a standing,
+  // or one is cut short or ended with nothing to tell the member why.
+  it('lengthens a standing with no reason, and refuses to shorten or end one at the review and at the write', async () => {
+    const id = db((conn) => insertMember(conn, {
+      id: 'am_ap_unsaid', slug: 'am_ap_unsaid', display_name: 'Ap Unsaid', real_name: 'Ap Unsaid',
+      login_email: 'am-ap-unsaid@example.com',
+    }));
+    const send = (path: string, expiresOn: string) => request(createApp())
+      .post(`/admin/members/${id}/${path}`).set('Cookie', adminCookie())
+      .type('form').send({ expires_on: expiresOn, reason: '' });
+    const expiry = () => (db((conn) => conn.prepare(
+      'SELECT active_player_expires_at AS e FROM member_active_player_current WHERE member_id = ?',
+    ).get(id)) as { e: string | null }).e?.slice(0, 10);
+    const first = isoDaysFromNow(100).slice(0, 10);
+    const later = isoDaysFromNow(200).slice(0, 10);
+
+    for (const date of [first, later]) {
+      expect((await send('active-player', date)).status, date).toBe(200);
+      expect((await send('active-player/confirm', date)).status, date).toBe(303);
+    }
+    expect(expiry()).toBe(later);
+    expect(readAudit('active_player.admin_correction', id).map((r) => r.reason_text)).toEqual([null, null]);
+
+    for (const date of [first, '']) {
+      for (const path of ['active-player', 'active-player/confirm']) {
+        const refused = await send(path, date);
+        expect(refused.status, `${path} ${date}`).toBe(422);
+        expect(refused.text, `${path} ${date}`).toContain('Enter the reason for this correction.');
+      }
+    }
+    expect(expiry()).toBe(later);
+    expect(readAudit('active_player.admin_correction', id)).toHaveLength(2);
+  });
+
   it('refuses text that is not a date', async () => {
     const res = await request(createApp())
       .post(`/admin/members/${AP_ID}/active-player/confirm`)
@@ -718,6 +805,85 @@ describe('the Active Player expiry correction', () => {
       .type('form')
       .send({ expires_on: 'next tuesday', reason: 'error correction' });
     expect(res.status).toBe(422);
+  });
+});
+
+describe('the reason boxes on the record', () => {
+  const inputTag = (html: string, id: string): string => new RegExp(`<input[^>]*id="${id}"[^>]*>`).exec(html)?.[0] ?? '';
+  const boxValue = (html: string, id: string): string | undefined => / value="([^"]*)"/.exec(inputTag(html, id))?.[1];
+
+  // Defect caught: the browser refuses to send a form whose reason the site
+  // does not need.
+  it('lets a form be sent without a reason where one may be left out, and not where the act always needs one', async () => {
+    const res = await request(createApp()).get(`/admin/members/${REPEAT_ID}`).set('Cookie', adminCookie());
+    for (const id of ['name_reason', 'slug_reason', 'tier_reason', 'ap_reason', 'p_reason']) {
+      expect(inputTag(res.text, id), id).toContain('name="reason"');
+      expect(inputTag(res.text, id), id).not.toContain('required');
+    }
+    for (const id of ['login_email_reason', 'delete_reason', 'restrict_reason', 'd_reason']) {
+      expect(inputTag(res.text, id), id).toContain('required');
+    }
+  });
+
+  const MESSAGE = 'I now go by Rita Rebound.';
+  function contactRequest(over: Partial<Parameters<typeof insertWorkQueueItem>[1]> = {}): string {
+    return db((conn) => insertWorkQueueItem(conn, {
+      task_type: 'member_contact_request', entity_type: 'member', entity_id: REPEAT_ID,
+      opened_at: '2026-12-03T23:30:00.000Z', reason_text: `Display name correction: ${MESSAGE}`, ...over,
+    }));
+  }
+  async function boxes(requestId: string): Promise<{ name?: string; slug?: string; html: string }> {
+    const res = await request(createApp())
+      .get(`/admin/members/${REPEAT_ID}?request=${encodeURIComponent(requestId)}`).set('Cookie', adminCookie());
+    expect(res.status).toBe(200);
+    return { name: boxValue(res.text, 'name_reason'), slug: boxValue(res.text, 'slug_reason'), html: res.text };
+  }
+  const ASKED = 'Requested by the member through the contact form on 3 December 2026.';
+
+  // Defect caught: an administrator answering a member's request has to type
+  // that they asked, the wrong form says so, or the member's message is shown.
+  it('starts the form the member asked for with their request, never their message', async () => {
+    const forName = await boxes(contactRequest());
+    expect(forName).toMatchObject({ name: ASKED, slug: '' });
+    expect(forName.html).not.toContain(MESSAGE);
+    expect(await boxes(contactRequest({ reason_text: `Profile URL correction: ${MESSAGE}` })))
+      .toMatchObject({ name: '', slug: ASKED });
+  });
+
+  // Defect caught: a correction is recorded as asked for by a member who never
+  // asked for it.
+  it('fills nothing from a closed request, another member\'s, another kind, or an id that names none', async () => {
+    const ids: Record<string, string> = {
+      closed: contactRequest({ status: 'resolved', resolved_at: '2026-12-04T00:00:00.000Z', resolved_by_member_id: ADMIN_ID }),
+      'another member': contactRequest({ entity_id: MEMBER_ID }),
+      'another category': contactRequest({ reason_text: `Question about my membership: ${MESSAGE}` }),
+      'another task': contactRequest({ task_type: 'member_link_help_request' }),
+      unknown: 'no-such-item',
+    };
+    for (const [kind, id] of Object.entries(ids)) {
+      const page = await boxes(id);
+      expect(page, kind).toMatchObject({ name: '', slug: '' });
+      expect(page.html, kind).not.toContain('form-error-banner');
+    }
+  });
+
+  // Defect caught: an administrator empties the box, the name is refused, and
+  // the words they removed are back and recorded.
+  it('keeps the box as it was sent when the form comes back, even empty', async () => {
+    const id = contactRequest();
+    const names = { given_names: 'Rita', family_name: 'Repeat', display_name: '' };
+    for (const reason of ['', 'Seen on their passport.']) {
+      const res = await request(createApp())
+        .post(`/admin/members/${REPEAT_ID}/name?request=${id}`).set('Cookie', adminCookie())
+        .type('form').send({ ...names, family_name: 'R'.repeat(200), reason });
+      expect(res.status).toBe(422);
+      expect(boxValue(res.text, 'name_reason')).toBe(reason);
+    }
+    const { adminMemberService } = await import('../../src/services/adminMemberService');
+    const page = adminMemberService.getMemberRecordPage(REPEAT_ID, {
+      requestId: id, refusal: { form: 'name', values: { ...names, reason: '' } },
+    });
+    expect(page.content.reasons.name).toBe('');
   });
 });
 

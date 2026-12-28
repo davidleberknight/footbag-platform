@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { marked } from 'marked';
+import { assetUrl } from './assetVersion';
 
 export interface RulesCategoryFrontmatter {
   category: string;
@@ -85,6 +86,12 @@ function addAnchorIds(html: string): string {
   );
 }
 
+// Markdown cannot call the template asset helper, so a figure's address gets
+// its version token here; without it a replaced figure is served stale.
+function versionImageUrls(html: string): string {
+  return html.replace(/<img src="(\/img\/[^"?]+)"/g, (_match, src: string) => `<img src="${assetUrl(src)}"`);
+}
+
 function buildCache(): Map<string, ParsedRulePage> {
   const map = new Map<string, ParsedRulePage>();
   if (!fs.existsSync(RULES_DIR)) return map;
@@ -101,7 +108,7 @@ function buildCache(): Map<string, ParsedRulePage> {
     for (const { headingText, segment } of splitByH1(body)) {
       const slug = slugifyHeading(headingText);
       const rawHtml = marked.parse(segment, { async: false }) as string;
-      const html = addAnchorIds(rawHtml);
+      const html = versionImageUrls(addAnchorIds(rawHtml));
       map.set(`${category}/${slug}`, {
         category,
         categoryLabel,

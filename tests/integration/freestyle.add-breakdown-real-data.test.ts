@@ -185,7 +185,7 @@ beforeAll(async () => {
   }
 
   for (const trick of tricks) {
-    const page = await freestyleService.getTrickDetailPage(trick.slug);
+    const page = await freestyleService.getTrickDetailPage(trick.slug, { isMaintainer: false, isMember: false });
     const weights = (page?.content?.heroFormula ?? [])
       .map(token => token.weight)
       .filter((weight): weight is string => !!weight);
@@ -202,7 +202,7 @@ beforeAll(async () => {
   const { REVIEW_NOTICE_LINES } = await import('../../src/services/freestyleService');
   const aspectOfLine = new Map(Object.entries(REVIEW_NOTICE_LINES).map(([a, l]) => [l, a]));
   for (const [slug] of REVIEW_ASPECT_SAMPLES) {
-    const page = await freestyleService.getTrickDetailPage(slug);
+    const page = await freestyleService.getTrickDetailPage(slug, { isMaintainer: false, isMember: false });
     const line = page?.content?.reviewNotice?.line ?? null;
     reviewAspectSeen.set(slug, line === null ? null : (aspectOfLine.get(line) ?? `unknown line: ${line}`));
   }
@@ -222,7 +222,7 @@ beforeAll(async () => {
   const emerging = JSON.stringify(freestyleService.getObservationalLayerPage().content);
   for (const slug of HELD_OUT_TRICKS) {
     try {
-      await freestyleService.getTrickDetailPage(slug);
+      await freestyleService.getTrickDetailPage(slug, { isMaintainer: false, isMember: false });
       heldOutWithPage.push(slug);
     } catch (err) {
       if (!(err instanceof NotFoundError)) throw err;
@@ -232,7 +232,7 @@ beforeAll(async () => {
   }
 
   for (const slug of HELD_PROSE_TRICKS) {
-    const page = await freestyleService.getTrickDetailPage(slug);
+    const page = await freestyleService.getTrickDetailPage(slug, { isMaintainer: false, isMember: false });
     if (page?.content?.dictEntry?.description || page?.content?.ux2Pilot?.hasTechniqueNotes) {
       heldProseShown.push(slug);
     }

@@ -15,8 +15,8 @@
 
     <form method="POST" action="{{content.action}}" class="form-block">
       <div class="form-field">
-        <label for="news-delete-reason">Reason</label>
-        <textarea id="news-delete-reason" name="reason" rows="3" maxlength="500" required>{{content.reasonValue}}</textarea>
+        <label for="news-delete-reason">Reason{{#unless content.reasonRequired}} (optional){{/unless}}</label>
+        <textarea id="news-delete-reason" name="reason" rows="3" maxlength="500"{{#if content.reasonRequired}} required{{/if}}>{{content.reasonValue}}</textarea>
         {{#if content.reasonError}}<p class="form-field-error" role="alert">{{content.reasonError}}</p>{{/if}}
       </div>
       <div class="form-actions">

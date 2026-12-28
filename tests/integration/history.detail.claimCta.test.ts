@@ -251,8 +251,8 @@ describe('GET /history/:personId — claimed-record dispatch', () => {
     db.close();
 
     const res = await request(createApp()).get(`/history/${hpId}`);
-    // Canonical-identity redirect (permanent).
-    expect(res.status).toBe(301);
+    // Not permanent: the claim can end, and a browser keeps a 301 for good.
+    expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/members/hof_claimant');
   });
 

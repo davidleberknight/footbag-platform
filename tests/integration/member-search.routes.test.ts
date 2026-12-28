@@ -366,10 +366,39 @@ describe('GET /members/<slug>?q= — member search on personal home', () => {
       .get(`/members/${SEARCHER_SLUG}?q=quietlink`)
       .set('Cookie', searcherCookie());
     expect(res.status).toBe(200);
-    expect(res.text).toContain('/history/person-quiet-001');
+    // Turning search off covers the record the member holds: finding the record
+    // would find the member.
+    expect(res.text).not.toContain('/history/person-quiet-001');
+    expect(res.text).not.toContain('Quietlink Optout');
     expect(res.text).not.toContain('quietlink_optout_member');
     // Control: a search-eligible linked member's slug does surface.
     expect(res.text).toContain('/members/quietlink_visible_member');
+  });
+
+  // Defect caught: a player's public record drops out of search because of an
+  // account that has ended or never started, whose search setting nobody can
+  // change any more.
+  it('keeps finding a record whose holder with search off has died, deleted the account or never finished signing up', async () => {
+    const BetterSqlite3 = (await import('better-sqlite3')).default;
+    const db = new BetterSqlite3(dbPath);
+    const holders = [
+      ['died', { is_deceased: 1 }],
+      ['deleted', { deleted_at: '2025-01-01T00:00:00.000Z' }],
+      ['unfinished', { onboarding: 'none' }],
+    ] as const;
+    for (const [state, overrides] of holders) {
+      const person = insertHistoricalPerson(db, { person_id: `person-ended-${state}`, person_name: `Endedholder ${state}` });
+      insertFreestyleRecord(db, { person_id: person, display_name: `Endedholder ${state}` });
+      insertMember(db, { slug: `ended_${state}`, searchable: 0, historical_person_id: person, ...overrides });
+    }
+    db.close();
+    const res = await request(createApp())
+      .get(`/members/${SEARCHER_SLUG}?q=endedholder`)
+      .set('Cookie', searcherCookie());
+    expect(res.status).toBe(200);
+    for (const [state] of holders) {
+      expect(res.text, state).toContain(`/history/person-ended-${state}`);
+    }
   });
 
   // Defect caught: a searcher who spells a historical player's name exactly as

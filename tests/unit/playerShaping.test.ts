@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { groupPlayerResults, resultsHaveDetail, PlayerResultRow } from '../../src/services/playerShaping';
 
+const MEMBER = { isMember: true };
+
 function makeRow(overrides: Partial<PlayerResultRow> = {}): PlayerResultRow {
   return {
     event_id:                 'evt-1',
@@ -17,19 +19,21 @@ function makeRow(overrides: Partial<PlayerResultRow> = {}): PlayerResultRow {
     score_text:               null,
     participant_display_name: 'Alice',
     participant_person_id:    'person-alice',
+    participant_has_public_page: 1,
     participant_member_slug:  null,
+    participant_is_honoree:   null,
     ...overrides,
   };
 }
 
 describe('groupPlayerResults', () => {
   it('returns empty array for empty input', () => {
-    expect(groupPlayerResults([], {})).toEqual([]);
+    expect(groupPlayerResults(MEMBER,[], {})).toEqual([]);
   });
 
   it('groups a single row into one event with one result', () => {
     const rows = [makeRow()];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result).toHaveLength(1);
     expect(result[0].eventKey).toBe('event_2025_test');
@@ -43,33 +47,33 @@ describe('groupPlayerResults', () => {
 
   it('strips leading # from event_tag_normalized', () => {
     const rows = [makeRow({ event_tag_normalized: '#event_2025_worlds' })];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
     expect(result[0].eventKey).toBe('event_2025_worlds');
   });
 
   it('handles event_tag_normalized without leading #', () => {
     const rows = [makeRow({ event_tag_normalized: 'event_2025_worlds' })];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
     expect(result[0].eventKey).toBe('event_2025_worlds');
   });
 
   it('excludes self by selfPersonId', () => {
     const rows = [makeRow({ participant_person_id: 'person-self' })];
-    const result = groupPlayerResults(rows, { selfPersonId: 'person-self' });
+    const result = groupPlayerResults(MEMBER,rows, { selfPersonId: 'person-self' });
 
     expect(result[0].results[0].teammates).toHaveLength(0);
   });
 
   it('excludes self by selfMemberId', () => {
     const rows = [makeRow({ participant_member_id: 'member-self' })];
-    const result = groupPlayerResults(rows, { selfMemberId: 'member-self' });
+    const result = groupPlayerResults(MEMBER,rows, { selfMemberId: 'member-self' });
 
     expect(result[0].results[0].teammates).toHaveLength(0);
   });
 
   it('does not exclude when selfPersonId does not match', () => {
     const rows = [makeRow({ participant_person_id: 'person-other' })];
-    const result = groupPlayerResults(rows, { selfPersonId: 'person-self' });
+    const result = groupPlayerResults(MEMBER,rows, { selfPersonId: 'person-self' });
 
     expect(result[0].results[0].teammates).toHaveLength(1);
   });
@@ -79,7 +83,7 @@ describe('groupPlayerResults', () => {
       makeRow({ event_tag_normalized: '#event_2025_a', event_title: 'Event A' }),
       makeRow({ event_tag_normalized: '#event_2025_b', event_title: 'Event B' }),
     ];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result).toHaveLength(2);
     expect(result[0].eventTitle).toBe('Event A');
@@ -91,7 +95,7 @@ describe('groupPlayerResults', () => {
       makeRow({ participant_display_name: 'Alice', participant_person_id: 'p-a' }),
       makeRow({ participant_display_name: 'Bob', participant_person_id: 'p-b' }),
     ];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result[0].results).toHaveLength(1);
     expect(result[0].results[0].teammates).toHaveLength(2);
@@ -103,7 +107,7 @@ describe('groupPlayerResults', () => {
       makeRow({ discipline_name: 'Freestyle', placement: 1 }),
       makeRow({ discipline_name: 'Net', placement: 1 }),
     ];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result[0].results).toHaveLength(2);
     expect(result[0].results[0].disciplineName).toBe('Freestyle');
@@ -115,7 +119,7 @@ describe('groupPlayerResults', () => {
       makeRow({ placement: 1, participant_display_name: 'Alice', participant_person_id: 'p-a' }),
       makeRow({ placement: 2, participant_display_name: 'Bob', participant_person_id: 'p-b' }),
     ];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result[0].results).toHaveLength(2);
   });
@@ -125,28 +129,28 @@ describe('groupPlayerResults', () => {
       makeRow({ participant_display_name: 'Alice', participant_person_id: 'p-a' }),
       makeRow({ participant_display_name: 'Alice', participant_person_id: 'p-a' }),
     ];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result[0].results[0].teammates).toHaveLength(1);
   });
 
   it('resolves teammate playerHref from member slug', () => {
     const rows = [makeRow({ participant_member_slug: 'alice_smith', participant_person_id: 'p-a' })];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result[0].results[0].teammates[0].playerHref).toBe('/members/alice_smith');
   });
 
   it('resolves teammate playerHref from person ID when no slug', () => {
     const rows = [makeRow({ participant_member_slug: null, participant_person_id: 'person-123' })];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result[0].results[0].teammates[0].playerHref).toBe('/history/person-123');
   });
 
   it('sets teammate playerHref to undefined when neither slug nor person ID', () => {
     const rows = [makeRow({ participant_member_slug: null, participant_person_id: null })];
-    const result = groupPlayerResults(rows, {});
+    const result = groupPlayerResults(MEMBER,rows, {});
 
     expect(result[0].results[0].teammates[0].playerHref).toBeUndefined();
   });
@@ -184,7 +188,7 @@ describe('groupPlayerResults', () => {
           participant_member_slug:  null,
         }),
       ];
-      const result = groupPlayerResults(rows, { selfPersonId: 'person-jindrich' });
+      const result = groupPlayerResults(MEMBER,rows, { selfPersonId: 'person-jindrich' });
 
       expect(result).toHaveLength(1);
       expect(result[0].results).toHaveLength(1);
@@ -214,7 +218,7 @@ describe('groupPlayerResults', () => {
           participant_member_slug:  null,
         }),
       ];
-      const result = groupPlayerResults(rows, { selfPersonId: 'person-milan' });
+      const result = groupPlayerResults(MEMBER,rows, { selfPersonId: 'person-milan' });
 
       expect(result[0].results[0].teammates).toHaveLength(0);
       expect(result[0].results[0].detailPrefix).toBe('');
@@ -242,7 +246,7 @@ describe('groupPlayerResults', () => {
           participant_member_slug:  null,
         }),
       ];
-      const result = groupPlayerResults(rows, { selfPersonId: 'person-tomas' });
+      const result = groupPlayerResults(MEMBER,rows, { selfPersonId: 'person-tomas' });
 
       // Doubles partner without person_id is still a legitimate teammate.
       expect(result[0].results[0].teammates).toHaveLength(1);
@@ -271,7 +275,7 @@ describe('groupPlayerResults', () => {
           participant_person_id:    'person-beta',
         }),
       ];
-      const result = groupPlayerResults(rows, { selfPersonId: 'person-alpha' });
+      const result = groupPlayerResults(MEMBER,rows, { selfPersonId: 'person-alpha' });
 
       expect(result[0].results[0].teammates).toHaveLength(1);
       expect(result[0].results[0].teammates[0].name).toBe('Performer Beta');
@@ -285,7 +289,7 @@ describe('resultsHaveDetail', () => {
   it('drops the partner-and-score column for a singles career with no scores', () => {
     // Defect caught: an empty column on every row of a singles player's one
     // results table.
-    const groups = groupPlayerResults([
+    const groups = groupPlayerResults(MEMBER,[
       makeRow({ event_tag_normalized: '#event_2025_a' }),
       makeRow({ event_tag_normalized: '#event_2025_b' }),
     ], self);
@@ -295,13 +299,13 @@ describe('resultsHaveDetail', () => {
   it('keeps the column when a later event has the only score or partner', () => {
     // Defect caught: the column decided from the first event alone, so a score
     // or partner further down the one table has no column to sit in.
-    const scored = groupPlayerResults([
+    const scored = groupPlayerResults(MEMBER,[
       makeRow({ event_tag_normalized: '#event_2025_a' }),
       makeRow({ event_tag_normalized: '#event_2025_b', score_text: '42.5' }),
     ], self);
     expect(resultsHaveDetail(scored)).toBe(true);
 
-    const partnered = groupPlayerResults([
+    const partnered = groupPlayerResults(MEMBER,[
       makeRow({ event_tag_normalized: '#event_2025_a' }),
       makeRow({ event_tag_normalized: '#event_2025_b', team_type: 'doubles' }),
       makeRow({

@@ -15,14 +15,14 @@
  * a pseudo-terminal; the refusals run with no terminal.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
-import { attestEncryptedDisk } from '../fixtures/diskAttestation';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'archive-edit.sh');
@@ -73,7 +73,23 @@ def add_version(key, src, ct, etag=None):
 def maybe_refuse(op):
     if os.environ.get('FAKE_REFUSE') == '%s %s' % (cmd, key):
         fail('PreconditionFailed', op, 'At least one of the pre-conditions you specified did not hold', 254)
+# FAKE_KILL="<command> <key>": that write lands, then the script and this call
+# die at once, as they would when the machine loses power.
+def script_pids():
+    pid, found = os.getppid(), []
+    while pid > 1:
+        argv = open('/proc/%d/cmdline' % pid, 'rb').read().split(bytes(1))
+        if len(argv) > 1 and argv[1].endswith(b'archive-edit.sh'):
+            found.append(pid)
+        pid = int(open('/proc/%d/stat' % pid).read().rsplit(')', 1)[1].split()[1])
+    return found
+def maybe_kill():
+    if os.environ.get('FAKE_KILL') == '%s %s' % (cmd, key):
+        for pid in reversed(script_pids()):
+            os.kill(pid, 9)
+        os._exit(137)
 def maybe_lose_answer():
+    maybe_kill()
     if os.environ.get('FAKE_LOSE_ANSWER') == '%s %s' % (cmd, key):
         sys.stderr.write('Read timeout on endpoint URL: "https://%s.s3.amazonaws.com/%s"\n' % (opt('--bucket'), key))
         sys.exit(255)
@@ -97,12 +113,24 @@ if cmd == 'ssm get-parameter':
     print(state['param'])
 elif cmd == 's3api list-objects-v2':
     keys = sorted(k for k in state['objects'] if current(k))
+    if 'Size' in opt('--query'):
+        keys = [[k, os.path.getsize(current(k)['blob']), current(k)['etag']] for k in keys]
     print(json.dumps(keys or None))
+elif cmd == 's3api list-object-versions':
+    if os.environ.get('FAKE_HISTORY_FAIL'):
+        fail('AccessDenied', 'ListObjectVersions', 'Access Denied')
+    # Each version's number stands for the time it was written.
+    rows = [dict(Key=k, ETag=x['etag'], VersionId=x['v'], LastModified='%08d' % int(x['v'][1:]))
+        for k, vs in state['objects'].items() if k.startswith(opt('--prefix')) for x in vs]
+    print(json.dumps({'Versions': [r for r in rows if r['ETag']], 'DeleteMarkers': [r for r in rows if not r['ETag']]}))
 elif cmd == 's3api get-object':
     cur = current(key)
+    wanted = opt('--version-id')
+    if wanted is not None:
+        cur = next((x for x in state['objects'].get(key, []) if x['v'] == wanted and x['blob']), None)
     if cur is None:
         fail('NoSuchKey', 'GetObject', 'The specified key does not exist.')
-    out = [a for a in args[2:] if not a.startswith('--') and a not in (opt('--bucket'), key, opt('--query'), opt('--output'))][0]
+    out = [a for a in args[2:] if not a.startswith('--') and a not in (opt('--bucket'), key, opt('--query'), opt('--output'), opt('--if-match'), wanted)][0]
     shutil.copyfile(cur['blob'], out)
     version = 'None' if state.get('unversioned') else cur['v']
     print('%s\t%s\t%d' % (cur['etag'], version, os.path.getsize(cur['blob'])))
@@ -195,6 +223,10 @@ const edgeCalls = () => {
   const f = path.join(work, 'edge-calls.log');
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : [];
 };
+/** What the edge proof was last told each page must serve: an ETag, or absent. */
+const expectedPages = () => Object.fromEntries(
+  fs.readFileSync(path.join(work, 'expected-pages.tsv'), 'utf8').split('\n').filter(Boolean).map((l) => l.split('\t')));
+const md5 = (body: string) => `"${createHash('md5').update(body).digest('hex')}"`;
 const logLines = (name: string) => {
   const f = path.join(work, name);
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : [];
@@ -224,7 +256,13 @@ beforeEach(() => {
     'esac',
   ].join('\n') + '\n');
   // The edge proof stand-in logs each call, and fails when FAKE_EDGE_FAIL is set.
-  writeExec(path.join(bin, 'edge'), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(path.join(work, 'edge-calls.log'))}\n[[ -z "\${FAKE_EDGE_FAIL:-}" ]]\n`);
+  // It keeps the last list of pages it was told to expect.
+  writeExec(path.join(bin, 'edge'), [
+    '#!/usr/bin/env bash',
+    `printf '%s\\n' "$*" >> ${JSON.stringify(path.join(work, 'edge-calls.log'))}`,
+    `prev=""; for a in "$@"; do [[ "$prev" == --expect-pages ]] && cp "$a" ${JSON.stringify(path.join(work, 'expected-pages.tsv'))}; prev="$a"; done`,
+    '[[ -z "${FAKE_EDGE_FAIL:-}" ]]',
+  ].join('\n') + '\n');
   // The ffmpeg the platform's own video transcode finds on the PATH. It answers
   // -version the way ffmpeg does ("ffmpeg version <release> Copyright ...") with
   // FAKE_FFMPEG_VERSION, and otherwise logs its arguments and writes its last
@@ -445,6 +483,15 @@ describe('archive-edit.sh pull', () => {
     expect(callsOf('s3api get-object').map((c) => c[c.indexOf('--key') + 1])).toEqual(['news/item.html']);
   });
 
+  it('leaves nothing behind when the address matches no page, so the same command can be corrected', () => {
+    // Defect caught: one mistyped address blocking the folder for good.
+    const bad = run(['pull', '--target', 'staging', '--prefix', 'nwes/', '--dest', dest()]);
+    expect(bad.status).toBe(1);
+    expect(fs.existsSync(path.join(dest(), 'state'))).toBe(false);
+    const good = run(['pull', '--target', 'staging', '--prefix', 'news/', '--dest', dest()]);
+    expect(good.status, good.out).toBe(0);
+  });
+
   it('refuses an unversioned bucket, where no edit could be rolled back', () => {
     const s = readState();
     s.unversioned = true;
@@ -631,8 +678,8 @@ describe('archive-edit.sh check', () => {
 
 describe('archive-edit.sh push', () => {
   /** Pull, make the standard edit, and check it. */
-  function prepared() {
-    expect(pull().status).toBe(0);
+  function prepared(target = 'staging') {
+    expect(pull('--target', target).status).toBe(0);
     fs.writeFileSync(tree('news/item.html'), PAGE('item, corrected'));
     fs.writeFileSync(tree('news/added.html'), PAGE('<a href="item.html">item</a>'));
     fs.rmSync(tree('news/old.html'));
@@ -673,7 +720,7 @@ describe('archive-edit.sh push', () => {
     expect(inv).toHaveLength(1);
     const paths = inv[0].slice(inv[0].indexOf('--paths') + 1, inv[0].indexOf('--query')).sort();
     expect(paths).toEqual(['/news/added.html', '/news/index.html', '/news/item.html', '/news/old.html']);
-    expect(edgeCalls()).toEqual(['--target staging']);
+    expect(edgeCalls()).toEqual([expect.stringMatching(/^--target staging --expect-pages \S+$/)]);
 
     // Defect caught: a push whose replaced versions are lost, so it cannot be rolled back.
     const reports = fs.readdirSync(path.join(dest(), 'state')).filter((f) => /^push-.*\.tsv$/.test(f));
@@ -798,7 +845,7 @@ describe('archive-edit.sh push', () => {
     expect(again.status, again.out).toBe(0);
     expect(callsOf('s3api put-object')).toHaveLength(3);
     expect(invalidatedPaths()).toEqual([ALL_PUSHED, ALL_PUSHED]);
-    expect(edgeCalls()).toEqual(['--target staging']);
+    expect(edgeCalls()).toEqual([expect.stringMatching(/^--target staging --expect-pages \S+$/)]);
 
     // Defect caught: a finished invalidation repeated on every later push.
     const third = push(list);
@@ -836,9 +883,68 @@ describe('archive-edit.sh push', () => {
     expect(invalidatedPaths().at(-1)).toEqual([...ALL_PUSHED, '/news/photo.jpg'].sort());
   });
 
-  it('refuses with no terminal to confirm on, even with the accept flag exported, and writes nothing', () => {
+  it.skipIf(!HAS_PTY_DRIVER)('shows every changed line against the page being replaced before asking, and tells the edge proof what to expect', () => {
+    const list = prepared('production');
+    const res = runAtTerminal(['push', '--target', 'production', '--dest', dest(), '--delete-list', list]);
+    expect(res.status, res.out).toBe(0);
+    const shown = res.out.slice(0, res.out.indexOf('Type APPLY')).replace(/\r/g, '');
+    // Defect caught: a person approving file names, not what changes on the page.
+    expect(shown).toContain('-<html><head><meta charset="utf-8"></head><body>item</body></html>');
+    expect(shown).toContain('+<html><head><meta charset="utf-8"></head><body>item, corrected</body></html>');
+    // Defect caught: a push called proved when nobody read the changed pages.
+    expect(expectedPages()).toEqual({
+      'news/added.html': md5(PAGE('<a href="item.html">item</a>')),
+      'news/index.html': md5(PAGE('<a href="item.html">item</a><a href="added.html">added</a>')),
+      'news/item.html': md5(PAGE('item, corrected')),
+      'news/old.html': 'absent',
+    });
+  });
+
+  it('pushes to staging without asking', () => {
+    // Defect caught: a confirmation in front of the environment meant for trying things.
     const list = prepared();
-    const res = run(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list], { ASSUME_YES: 'yes' });
+    const res = run(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list]);
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).not.toContain('Type APPLY');
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected'));
+  });
+
+  it('says when only the line endings differ, and gives sizes for a picture', () => {
+    // Defect caught: a whole page rewritten by an editor and shown as no visible change.
+    expect(pull().status).toBe(0);
+    fs.writeFileSync(tree('news/item.html'), PAGE('item').replace('\n', '\r\n'));
+    fs.writeFileSync(tree('news/photo.jpg'), Buffer.concat([JPEG, Buffer.from(' changed')]));
+    expect(run(['check', '--dest', dest()]).status).toBe(0);
+    const res = run(['push', '--target', 'staging', '--dest', dest()]);
+    expect(res.out).toMatch(/line endings/i);
+    expect(res.out).toContain(`${JPEG.length} bytes`);
+  });
+
+  it('never says the archive holds an edit that something has since replaced', () => {
+    // Defect caught: a staging copy that replaced the edit, and a push that says it is there.
+    const list = prepared();
+    const again = () => run(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list]);
+    expect(again().status).toBe(0);
+    seed('news/item.html', PAGE('copied over it'));
+    const res = again();
+    expect(res.status).toBe(1);
+    expect(res.out).not.toContain('Nothing to push');
+    expect(res.out).toContain('news/item.html');
+    expect(bucketBody('news/item.html')).toBe(PAGE('copied over it'));
+  });
+
+  it('refuses before any write when the signing key the proof needs is missing', () => {
+    // Defect caught: a change live with no way to prove it, found only afterwards.
+    const list = prepared();
+    const res = run(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list, '--signing-key', path.join(work, 'none.pem')]);
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('none.pem');
+    expect(callsOf('s3api put-object')).toEqual([]);
+  });
+
+  it('refuses on production with no terminal to confirm on, even with the accept flag exported, and writes nothing', () => {
+    const list = prepared('production');
+    const res = run(['push', '--target', 'production', '--dest', dest(), '--delete-list', list], { ASSUME_YES: 'yes' });
     expect(res.status).toBe(1);
     expect(res.out).toContain('no terminal to confirm on');
     expect(callsOf('s3api put-object')).toEqual([]);
@@ -846,9 +952,10 @@ describe('archive-edit.sh push', () => {
   });
 
   it.skipIf(!HAS_PTY_DRIVER)('writes nothing when the operator types anything but APPLY', () => {
-    const list = prepared();
-    const res = runAtTerminal(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list], 'yes\n');
+    const list = prepared('production');
+    const res = runAtTerminal(['push', '--target', 'production', '--dest', dest(), '--delete-list', list], 'yes\n');
     expect(res.status).toBe(1);
+    expect(res.out).toContain('Not confirmed');
     expect(callsOf('s3api put-object')).toEqual([]);
   });
 
@@ -944,6 +1051,119 @@ describe('archive-edit.sh rollback', () => {
     expect(callsOf('s3api copy-object')).toEqual([]);
     expect(bucketBody('news/old.html')).toBeNull();
   });
+
+  /** Correct one page and push it from a folder of its own; returns the report. */
+  function pushEdit(name: string, body: string, extra: Record<string, string> = {}) {
+    const d = path.join(work, name);
+    const p = run(['pull', '--target', 'staging', '--prefix', 'news/item.html', '--dest', d]);
+    expect(p.status, p.out).toBe(0);
+    fs.writeFileSync(path.join(d, 'tree', 'news', 'item.html'), body);
+    expect(run(['check', '--dest', d]).status).toBe(0);
+    const res = run(['push', '--target', 'staging', '--dest', d], extra);
+    const report = fs.readdirSync(path.join(d, 'state')).find((f) => /^push-.*Z\.tsv$/.test(f)) ?? 'no-report';
+    return { res, dir: d, report: path.join(d, 'state', report) };
+  }
+  const undo = (report: string, extra: Record<string, string> = {}) =>
+    run(['rollback', '--target', 'staging', '--report', report], extra);
+  const invalidations = () => callsOf('cloudfront create-invalidation').length;
+
+  it.each([
+    ['the cache refresh failed', { FAKE_INVALIDATION_FAIL: '1' }],
+    ['the edge proof failed', { FAKE_EDGE_FAIL: '1' }],
+    ['the machine stopped as the page was restored', { FAKE_KILL: 's3api copy-object news/item.html' }],
+  ] as Array<[string, Record<string, string>]>)('finishes the refresh on the next run when %s, and then stops repeating it', (_when, broken) => {
+    // Defect caught: a withdrawn mistake still served from the cache for a year
+    // while the undo says there is nothing left to do, or refuses to run again.
+    const { report } = pushEdit('one', PAGE('mistake'));
+    expect(undo(report, broken).status).not.toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+    const before = invalidations();
+    const again = undo(report);
+    expect(again.status, again.out).toBe(0);
+    expect(invalidations()).toBe(before + 1);
+    expect(expectedPages()).toEqual({ 'news/item.html': '"seed-v4"' });
+    const third = undo(report);
+    expect(third.status, third.out).toBe(0);
+    expect(third.out).toContain('Nothing to roll back');
+    expect(invalidations()).toBe(before + 1);
+  });
+
+  it('undoes two edits of one page in turn', () => {
+    // Defect caught: the first edit stuck live because undoing the second one
+    // gave the page a new version number.
+    const first = pushEdit('one', PAGE('first'));
+    const second = pushEdit('two', PAGE('second'));
+    const b2 = undo(second.report);
+    expect(b2.status, b2.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('first'));
+    const b1 = undo(first.report);
+    expect(b1.status, b1.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+  });
+
+  it('undoes a write that landed just before the machine stopped', () => {
+    // Defect caught: an edit live with a record that says nothing was written.
+    const { report } = pushEdit('one', PAGE('mistake'), { FAKE_KILL: 's3api put-object news/item.html' });
+    expect(bucketBody('news/item.html')).toBe(PAGE('mistake'));
+    const back = undo(report);
+    expect(back.status, back.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+  });
+
+  it('leaves alone a page whose write was refused, and still undoes the rest of that push', () => {
+    // Defect caught: an undo refused outright because of a page this push never changed.
+    const d = path.join(work, 'mixed');
+    expect(run(['pull', '--target', 'staging', '--prefix', 'news/', '--dest', d]).status).toBe(0);
+    fs.writeFileSync(path.join(d, 'tree', 'news', 'index.html'), PAGE('index, corrected'));
+    fs.writeFileSync(path.join(d, 'tree', 'news', 'item.html'), PAGE('item, corrected'));
+    expect(run(['check', '--dest', d]).status).toBe(0);
+    seed('news/item.html', PAGE('someone else'));
+    expect(run(['push', '--target', 'staging', '--dest', d]).status).toBe(1);
+    const report = fs.readdirSync(path.join(d, 'state')).find((f) => /^push-.*Z\.tsv$/.test(f))!;
+    const back = undo(path.join(d, 'state', report));
+    expect(back.status, back.out).toBe(0);
+    expect(bucketBody('news/index.html')).toBe(PAGE('<a href="old.html">old</a><a href="item.html">item</a>'));
+    expect(bucketBody('news/item.html')).toBe(PAGE('someone else'));
+  });
+
+  it('prints an undo command that works as printed', () => {
+    // Defect caught: a person with a live mistake pasting a command that is refused.
+    const { res } = pushEdit('one', PAGE('mistake'));
+    const line = res.out.match(/^\s*(bash scripts\/archive-edit\.sh rollback .*)$/m)?.[1];
+    expect(line, res.out).toBeTruthy();
+    const back = spawnSync('bash', ['-c', line!], { cwd: REPO_ROOT, env: { ...process.env, ...env() }, encoding: 'utf-8', input: '', ...SPAWN_GUARD });
+    expect(back.status, `${back.stdout}${back.stderr}`).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('tells the edge proof what each page must serve after an undo', () => {
+    // Defect caught: an undo called proved without anyone reading the page.
+    const report = pushed();
+    expect(undo(report).status).toBe(0);
+    expect(expectedPages()).toEqual({
+      'news/added.html': 'absent', 'news/index.html': '"seed-v3"', 'news/item.html': '"seed-v4"', 'news/old.html': '"seed-v5"',
+    });
+  });
+
+  it('refuses an undo before any write when the signing key the proof needs is missing', () => {
+    // Defect caught: a page put back with no way to prove it, found only afterwards.
+    const { report } = pushEdit('one', PAGE('mistake'));
+    const res = run(['rollback', '--target', 'staging', '--report', report, '--signing-key', path.join(work, 'none.pem')]);
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('none.pem');
+    expect(bucketBody('news/item.html')).toBe(PAGE('mistake'));
+  });
+
+  it('asks before undoing on production, and changes nothing with nobody to answer', () => {
+    // Defect caught: the page members read changed by a run nobody confirmed.
+    const { report } = pushEdit('one', PAGE('live edit'));
+    fs.writeFileSync(report, fs.readFileSync(report, 'utf8').replace('# target=staging', '# target=production'));
+    const res = run(['rollback', '--target', 'production', '--report', report]);
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('About to roll back');
+    expect(res.out).toContain('no terminal to confirm on');
+    expect(bucketBody('news/item.html')).toBe(PAGE('live edit'));
+  });
 });
 
 describe('archive-edit.sh preview', () => {
@@ -969,7 +1189,6 @@ describe('archive-edit.sh --edit: a named edit in the project folder', () => {
 
   beforeEach(() => {
     fs.mkdirSync(home());
-    attestEncryptedDisk(home());
   });
 
   /** Download, correct and check the page in one environment's folder. */
@@ -984,8 +1203,8 @@ describe('archive-edit.sh --edit: a named edit in the project folder', () => {
 
   it('takes a plain name with a target, in place of --dest', () => {
     // Defect caught: a name that climbs out of the private folder, or an edit
-    // whose environment is guessed.
-    for (const name of ['../out', 'a/b', '.hidden', 'Name With Space', 'archive-copy']) {
+    // whose environment is guessed; or a name the publish command deletes by.
+    for (const name of ['../out', 'a/b', '.hidden', 'Name With Space', 'archive-copy', 'publish-mine']) {
       expect(run(['pull', '--target', 'staging', '--edit', name, '--prefix', 'news/'], E()).status, name).toBe(2);
     }
     expect(run(['check', '--edit', 'my-fix'], E()).status).toBe(2);
@@ -1256,13 +1475,1089 @@ describe('archive-edit.sh --edit: a named edit in the project folder', () => {
     // staging goes on serving the old page and nothing says so.
     corrected('staging');
     expect(push('staging', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    // The stand-in keeps one bucket; the two environments each have their own.
+    const stagingBucket = readState();
     corrected('production');
     const res = push('production');
     expect(res.status, res.out).toBe(0);
     expect(fs.existsSync(page('staging'))).toBe(true);
     expect(res.out).toContain('push it to staging again');
+    writeState(stagingBucket);
     const again = push('staging');
     expect(again.status, again.out).toBe(0);
     expect(fs.existsSync(path.join(editDir('staging'), 'tree'))).toBe(false);
+  });
+});
+
+describe.skipIf(!HAS_PTY_DRIVER)('archive-edit.sh publish: one page in one command', () => {
+  const home = () => path.join(work, 'home');
+  const edits = () => path.join(home(), 'footbag-project-dev', 'private', 'archive-edits');
+  const mine = () => path.join(work, 'my page.html');
+  /** What was last downloaded into the copy of the archive: this page, as it then was. */
+  const record = () => path.join(home(), 'footbag-project-dev', 'private', 'archive-copy', '.footbag-copy', 'record.jsonl');
+  const E = (extra: Record<string, string> = {}) => ({ HOME: home(), ...extra });
+  const args =(target = 'staging', key = 'news/item.html') => ['publish', '--target', target, '--key', key, '--file', mine()];
+  /** A publish asks on either site, so a person is always there to type. */
+  const typing = (what: string[], extra: Record<string, string> = {}) => runAtTerminal(what, 'APPLY\n', E(extra));
+  const staging = (extra: Record<string, string> = {}) => typing(args(), extra);
+  const production = (typed: string, extra: Record<string, string> = {}) => runAtTerminal(args('production'), typed, E(extra));
+  const files = () => (fs.existsSync(edits()) ? fs.readdirSync(edits(), { recursive: true, withFileTypes: true }) : [])
+    .filter((f) => f.isFile()).map((f) => path.join(f.parentPath, f.name));
+  /** The undo records of the publishes that wrote. */
+  const reports = () => files().filter((f) => /push-[^/]*Z\.tsv$/.test(f));
+  const undo = (report: string) => run(['rollback', '--target', 'staging', '--report', report], E());
+  const STALE = 'The live page changed after you last downloaded it';
+  const UNKNOWN = 'no downloaded copy of the live page to compare with';
+  const TRIED = 'This exact file was published to staging from this computer';
+  const UNTRIED = 'This file was not published to staging from this computer';
+
+  beforeEach(() => {
+    fs.mkdirSync(home());
+    fs.mkdirSync(path.dirname(record()), { recursive: true });
+    const etag = JSON.parse(readState().objects['news/item.html'].at(-1).etag as string);
+    fs.writeFileSync(record(), `${JSON.stringify({ key: 'news/item.html', etag, md5: '', stat: [] })}\n`);
+    fs.writeFileSync(mine(), PAGE('item, corrected'));
+  });
+
+  it('publishes to staging in one go, shows the change, and leaves only the undo record', () => {
+    const res = staging();
+    expect(res.status, res.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected'));
+    expect(res.out).toContain('+<html><head><meta charset="utf-8"></head><body>item, corrected</body></html>');
+    // Defect caught: a warning on every publish, which teaches the reader to skip it.
+    expect(res.out).not.toContain(STALE);
+    expect(res.out).not.toContain(UNKNOWN);
+    // Defect caught: old members' pages left on the machine.
+    expect(files()).toHaveLength(1);
+    expect(files()).toEqual(reports());
+    expect(fs.readFileSync(mine(), 'utf8')).toBe(PAGE('item, corrected'));
+    const put = callsOf('s3api put-object')[0];
+    expect(put[put.indexOf('--if-match') + 1]).toBe('"seed-v4"');
+
+    const back = undo(reports()[0]);
+    expect(back.status, back.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('asks one question on production, after showing the change', () => {
+    // Defect caught: the disk and download questions in front of a one-page fix,
+    // or the change shown only after it was approved.
+    const res = production('APPLY\n');
+    expect(res.status, res.out).toBe(0);
+    expect(res.out.match(/Type (APPLY|yes)|Type yes or no/g)).toHaveLength(1);
+    expect(res.out.slice(0, res.out.indexOf('Type APPLY'))).toContain('item, corrected</body>');
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected'));
+    expect(files()).toEqual(reports());
+  });
+
+  it('needs a target, a key and a file, and takes no folder', () => {
+    for (const bad of [
+      ['publish', '--key', 'news/item.html', '--file', mine()],
+      ['publish', '--target', 'staging', '--file', mine()],
+      ['publish', '--target', 'staging', '--key', 'news/item.html'],
+      [...args(), '--edit', 'x'],
+      [...args(), '--dest', dest()],
+    ]) expect(run(bad, E()).status, bad.join(' ')).toBe(2);
+    expect(calls()).toEqual([]);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['APPLY is not typed on production', () => production('no\n')],
+    ['APPLY is not typed on staging', () => runAtTerminal(args(), 'no\n', E())],
+    ['production has nobody to ask', () => run(args('production'), E())],
+    ['staging has nobody to ask', () => run(args(), E())],
+    ['the archive has no such page', () => typing(args('staging', 'news/itme.html'))],
+    ['the page is one Terraform owns', () => typing(args('staging', '_gate/denied.html'))],
+    ['the page fails its check', () => { fs.writeFileSync(mine(), PAGE('<script>alert(1)</script>')); return staging(); }],
+    ['the archive is not yet edited this way', () => { writeState({ ...readState(), param: 'crawl' }); return staging(); }],
+    ['the file is not there', () => { fs.rmSync(mine()); return staging(); }],
+  ] as Array<[string, () => { status: number | null; out: string }]>)('changes nothing and leaves nothing behind when %s', (_why, attempt) => {
+    // Defect caught: a refused publish that wrote, or left members' pages on the machine.
+    const res = attempt();
+    expect(res.status, res.out).toBe(1);
+    expect(callsOf('s3api put-object')).toEqual([]);
+    expect(callsOf('cloudfront create-invalidation')).toEqual([]);
+    expect(files()).toEqual([]);
+  });
+
+  it('says there is nothing to publish when the archive already holds the file', () => {
+    fs.writeFileSync(mine(), PAGE('item'));
+    const res = staging();
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain('Nothing to publish');
+    expect(callsOf('s3api put-object')).toEqual([]);
+    expect(files()).toEqual([]);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['is not the one last downloaded', STALE, () => {}],
+    ['was never downloaded', UNKNOWN, () => fs.rmSync(record())],
+  ])('warns when the live page %s and was not published here, and only then', (_why, warning, given) => {
+    // Defect caught: details someone removed put back by an old copy, with no word said.
+    given();
+    seed('news/item.html', PAGE('details removed'));
+    const res = production('no\n');
+    const at = res.out.indexOf(warning);
+    expect(at, res.out).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(res.out.indexOf('Type APPLY'));
+    expect(staging().status).toBe(0);
+    fs.writeFileSync(mine(), PAGE('item, corrected again'));
+    const next = staging();
+    expect(next.status, next.out).toBe(0);
+    expect(next.out).not.toContain(warning);
+  });
+
+  it('publishes nothing when the record of what was downloaded is damaged', () => {
+    // Defect caught: a damaged record read as an empty one, so a page changed since is not named.
+    fs.writeFileSync(record(), `{broken\n${fs.readFileSync(record(), 'utf8')}`);
+    const res = staging();
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('could not be read');
+    expect(callsOf('s3api put-object')).toEqual([]);
+  });
+
+  it('refuses to overwrite a change made since it fetched the page', () => {
+    // Defect caught: someone else's correction lost to a write that landed on top of it.
+    const real = path.join(bin, 'aws-real');
+    const raced = path.join(work, 'raced');
+    fs.renameSync(path.join(bin, 'aws'), real);
+    writeExec(path.join(bin, 'race.py'), [
+      'import json, os',
+      "here = os.environ['STUB_STATE']; p = os.path.join(here, 'state.json'); s = json.load(open(p))",
+      "b = os.path.join(here, 'blobs', 'raced'); open(b, 'w').write('someone else')",
+      "s['objects']['news/item.html'].append({'v': 'v99', 'etag': '\"other\"', 'blob': b, 'ct': 'text/html'})",
+      "json.dump(s, open(p, 'w'))",
+    ].join('\n') + '\n');
+    writeExec(path.join(bin, 'aws'), [
+      '#!/usr/bin/env bash',
+      `if [[ "$2" == put-object && ! -e "${raced}" ]]; then touch "${raced}"; python3 "${path.join(bin, 'race.py')}"; fi`,
+      `exec "${real}" "$@"`,
+    ].join('\n') + '\n');
+    const res = staging();
+    expect(res.status).toBe(1);
+    expect(bucketBody('news/item.html')).toBe('someone else');
+    // Defect caught: members' pages left on the machine by a publish that wrote nothing.
+    expect(files()).toEqual([]);
+  });
+
+  it('keeps the undo record when nobody can tell whether the write landed', () => {
+    // Defect caught: a page changed on the site and the only record that undoes it deleted.
+    const res = staging({ FAKE_LOSE_ANSWER: 's3api put-object news/item.html', FAKE_HEAD_FAIL: '1' });
+    expect(res.status).toBe(1);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected'));
+    expect(reports()).toHaveLength(1);
+    const back = undo(reports()[0]);
+    expect(back.status, back.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('says on production whether staging had this exact file, and does not count one that was undone', () => {
+    // Defect caught: an untried or rejected page going live while the person
+    // believes it was tried.
+    expect(production('no\n').out).toContain(UNTRIED);
+    expect(staging().status).toBe(0);
+    const report = reports()[0];
+    seed('news/item.html', PAGE('item'));
+    expect(production('no\n').out).toContain(TRIED);
+    fs.writeFileSync(mine(), PAGE('a different correction'));
+    expect(production('no\n').out).toContain(UNTRIED);
+
+    fs.writeFileSync(mine(), PAGE('item, corrected'));
+    seed('news/item.html', PAGE('item, corrected'));
+    const s = readState();
+    s.objects['news/item.html'].at(-1).etag = md5(PAGE('item, corrected'));
+    writeState(s);
+    expect(undo(report).status).toBe(0);
+    expect(production('no\n').out).toContain(UNTRIED);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('does not call a file tried on staging when only production ever had it', () => {
+    // Defect caught: a page never tried on staging going live again as a tried one.
+    expect(production('APPLY\n').status).toBe(0);
+    seed('news/item.html', PAGE('item'));
+    const res = production('no\n');
+    expect(res.out).toContain(UNTRIED);
+    expect(res.out).not.toContain(TRIED);
+  });
+
+  it('names a command that finishes a publish whose proof failed, and that command clears up', () => {
+    // Defect caught: the old page still served and no way to finish but a fresh edit.
+    const res = staging({ FAKE_EDGE_FAIL: '1' });
+    expect(res.status).toBe(1);
+    expect(res.out).not.toContain('The site now serves this page');
+    const name = res.out.match(/bash scripts\/archive-edit\.sh push --target staging --edit (publish-[a-z0-9-]+)/)![1];
+    const again = run(['push', '--target', 'staging', '--edit', name], E());
+    expect(again.status, again.out).toBe(0);
+    expect(callsOf('s3api put-object')).toHaveLength(1);
+    expect(files()).toHaveLength(1);
+    expect(files()).toEqual(reports());
+  });
+
+  it.each([
+    ['its refresh failed', { FAKE_INVALIDATION_FAIL: '1' }],
+    ['the machine stopped as the page was written', { FAKE_KILL: 's3api put-object news/item.html' }],
+  ] as Array<[string, Record<string, string>]>)('refreshes and proves the page when the same publish is run again after %s', (_why, broken) => {
+    // Defect caught: a repeat that says all is done while the site serves the old page for a year.
+    expect(staging(broken).status).not.toBe(0);
+    const again = staging();
+    expect(again.status, again.out).toBe(0);
+    expect(expectedPages()).toEqual({ 'news/item.html': md5(PAGE('item, corrected')) });
+    expect(callsOf('s3api put-object')).toHaveLength(1);
+    expect(files()).toEqual(reports());
+    // The undo it prints is the first run's, and it works.
+    const report = again.out.match(/To undo: bash scripts\/archive-edit\.sh rollback --target staging --report (\S+)/)![1];
+    expect(undo(report).status).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+  });
+
+  it('does not call the page served when the refresh of an already published file fails', () => {
+    // Defect caught: a repeat that claims the site is right without having read it.
+    fs.writeFileSync(mine(), PAGE('item'));
+    const res = staging({ FAKE_EDGE_FAIL: '1' });
+    expect(res.status).toBe(1);
+    expect(res.out).not.toContain('The site now serves this page');
+
+    // The same for a page whose fingerprint is its content's, which a proof can vouch for.
+    fs.writeFileSync(mine(), PAGE('item, corrected'));
+    expect(staging().out).toContain('The site now serves this page');
+    const again = staging({ FAKE_EDGE_FAIL: '1' });
+    expect(again.status).toBe(1);
+    expect(again.out).not.toContain('The site now serves this page');
+  });
+
+  it.each([['FAKE_KILL'], ['FAKE_LOSE_ANSWER']])('finishes an undo whose restored copy S3 gave a new fingerprint (%s)', (how) => {
+    // Defect caught: a large file, uploaded in parts, whose undo refuses to
+    // finish because it takes its own restored copy for someone else's change.
+    writeExec(path.join(bin, 'aws'), STUB_AWS.replace("src['ct'], src['etag'])", "src['ct'], None)"));
+    expect(staging().status).toBe(0);
+    const first = run(['rollback', '--target', 'staging', '--report', reports()[0]], E({ [how]: 's3api copy-object news/item.html' }));
+    // A restore whose answer was lost is recognised in the same run.
+    if (how === 'FAKE_LOSE_ANSWER') expect(first.status, first.out).toBe(0);
+    const again = undo(reports()[0]);
+    expect(again.status, again.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+    expect(expectedPages()).toEqual({ 'news/item.html': md5(PAGE('item')) });
+  });
+
+  it.each([
+    ['is undone', () => undo(reports()[0])],
+    ['is replaced by a newer publish', () => { fs.writeFileSync(mine(), PAGE('third')); return staging(); }],
+  ] as Array<[string, () => { status: number | null; out: string }]>)('deletes the pages of an unproved publish once it %s', (_how, next) => {
+    // Defect caught: old members' pages left on the machine with nothing left to delete them.
+    expect(staging({ FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    const res = next();
+    expect(res.status, res.out).toBe(0);
+    expect(files().filter((f) => f.includes('/tree/'))).toEqual([]);
+    expect(reports().length).toBeGreaterThan(0);
+  });
+
+  it('refuses before any write when the distribution to refresh cannot be found', () => {
+    // Defect caught: a page live in the archive with no way to refresh or prove it.
+    const tf = path.join(bin, 'terraform');
+    writeExec(tf, fs.readFileSync(tf, 'utf8').replace('archive_distribution_id) echo EDISTSTUB', 'archive_distribution_id) exit 1'));
+    expect(staging().status).toBe(1);
+    expect(callsOf('s3api put-object')).toEqual([]);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['its proof on staging failed', () => { staging({ FAKE_EDGE_FAIL: '1' }); seed('news/item.html', PAGE('item')); }],
+    ['its proof on staging failed and another version was then published over it', () => {
+      staging({ FAKE_EDGE_FAIL: '1' });
+      fs.writeFileSync(mine(), PAGE('third'));
+      staging();
+      seed('news/item.html', PAGE('item'));
+      fs.writeFileSync(mine(), PAGE('item, corrected'));
+    }],
+    ['its undo on staging stopped part way', () => {
+      staging();
+      run(['rollback', '--target', 'staging', '--report', reports()[0]], E({ FAKE_KILL: 's3api copy-object news/item.html' }));
+    }],
+  ] as Array<[string, () => void]>)('does not call a file tried on staging when %s', (_why, before) => {
+    // Defect caught: a page nobody saw on staging going live as a tried one.
+    before();
+    expect(production('no\n').out).toContain(UNTRIED);
+  });
+
+  it('repeats the flags it was given in the commands it prints', () => {
+    // Defect caught: a finishing or undo command that is refused for want of the key.
+    const pem = path.join(work, 'mine.pem');
+    fs.writeFileSync(pem, 'x');
+    const res = typing([...args(), '--signing-key', pem], { FAKE_EDGE_FAIL: '1' });
+    expect(res.out).toMatch(new RegExp(`push --target staging --edit \\S+ --signing-key ${pem}`));
+    expect(res.out).toMatch(new RegExp(`rollback --target staging --report \\S+ --signing-key ${pem}`));
+    const again = typing([...args(), '--signing-key', pem]);
+    expect(again.out).toMatch(new RegExp(`To undo: .* --report \\S+ --signing-key ${pem}`));
+    fs.writeFileSync(mine(), PAGE('as an operator'));
+    const named = typing([...args(), '--profile', 'footbag-operator']);
+    expect(named.out).toMatch(/To undo: .* --report \S+ --profile footbag-operator/);
+  });
+
+  it('refuses an undo and a push before any write when the distribution to refresh cannot be found', () => {
+    // Defect caught: a page changed in the archive while members go on being served the other one.
+    expect(staging().status).toBe(0);
+    const d = path.join(work, 'named');
+    expect(run(['pull', '--target', 'staging', '--prefix', 'news/index.html', '--dest', d]).status).toBe(0);
+    fs.writeFileSync(path.join(d, 'tree', 'news', 'index.html'), PAGE('index, corrected'));
+    expect(run(['check', '--dest', d]).status).toBe(0);
+    const tf = path.join(bin, 'terraform');
+    writeExec(tf, fs.readFileSync(tf, 'utf8').replace('archive_distribution_id) echo EDISTSTUB', 'archive_distribution_id) exit 1'));
+    expect(undo(reports()[0]).status).toBe(1);
+    expect(callsOf('s3api copy-object')).toEqual([]);
+    expect(run(['push', '--target', 'staging', '--dest', d]).status).toBe(1);
+    expect(callsOf('s3api put-object')).toHaveLength(1);
+  });
+
+  it('leaves alone a publish of the same page that has not reached its write', () => {
+    // Defect caught: a second publish losing its files under it when the first one finishes.
+    const other = path.join(edits(), 'publish-20261101t000000z-1', 'staging');
+    fs.mkdirSync(path.join(other, 'tree', 'news'), { recursive: true });
+    fs.mkdirSync(path.join(other, 'state'));
+    fs.writeFileSync(path.join(other, 'tree', 'news', 'item.html'), PAGE('theirs'));
+    const res = staging();
+    expect(res.status, res.out).toBe(0);
+    expect(fs.existsSync(path.join(other, 'tree', 'news', 'item.html'))).toBe(true);
+  });
+
+  it('does not offer an undo that was already used', () => {
+    // Defect caught: the command that puts the old page back naming a record that no longer does.
+    expect(staging({ FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    run(['rollback', '--target', 'staging', '--report', reports()[0]], E({ FAKE_EDGE_FAIL: '1' }));
+    // Another computer publishes the same page meanwhile.
+    fs.mkdirSync(path.join(work, 'elsewhere'));
+    expect(staging({ HOME: path.join(work, 'elsewhere') }).status).toBe(0);
+    const res = staging();
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain('The site now serves this page');
+    expect(res.out).not.toContain('To undo:');
+  });
+
+  it('shows the changed lines whatever the case of the extension, and changes the eye cannot see', () => {
+    // Defect caught: a change published with nothing on the screen to read.
+    seed('news/Page.Html', PAGE('old text'));
+    fs.writeFileSync(mine(), PAGE('new text'));
+    expect(typing(args('staging', 'news/Page.Html')).out).toContain('new text</body>');
+
+    seed('news/item.html', PAGE('it\x07em'));
+    fs.writeFileSync(mine(), PAGE('item'));
+    expect(staging().out).toContain('it?em</body>');
+
+    seed('news/item.html', `${PAGE('a').replace('\n', '\r\n')}<p>b</p>\n`);
+    fs.writeFileSync(mine(), `${PAGE('a')}<p>b</p>\r\n`);
+    expect(staging().out).toMatch(/line endings/i);
+  });
+});
+
+describe.skipIf(!HAS_PTY_DRIVER)('archive-edit.sh publish: everything changed in the copy of the archive', () => {
+  const home = () => path.join(work, 'home');
+  const priv = (...parts: string[]) => path.join(home(), 'footbag-project-dev', 'private', ...parts);
+  const crawl = () => path.join(work, 'crawl');
+  const E = (extra: Record<string, string> = {}) => ({ HOME: home(), ...extra });
+  /** The person writes this file in their copy. */
+  const put = (key: string, body: string | Buffer) => {
+    fs.mkdirSync(path.dirname(priv('archive-copy', key)), { recursive: true });
+    fs.writeFileSync(priv('archive-copy', key), body);
+  };
+  const inCopy = (key: string) => fs.readFileSync(priv('archive-copy', key), 'utf8');
+  const RECORD = ['archive-copy', '.footbag-copy', 'record.jsonl'];
+  /** The copy as a finished download of these pages leaves it: each page and the line that records it. */
+  const downloaded = (pages: Array<{ key: string; body: string | Buffer; etag: string }>) => {
+    fs.mkdirSync(path.dirname(priv(...RECORD)), { recursive: true });
+    fs.writeFileSync(priv(...RECORD), pages.map(({ key, body, etag }) => {
+      put(key, body);
+      const s = fs.statSync(priv('archive-copy', key), { bigint: true });
+      const sum = createHash('md5').update(body).digest('hex');
+      return `{"key": "${key}", "etag": ${etag}, "md5": "${sum}", "stat": [${s.size}, ${s.mtimeNs}, ${s.ctimeNs}]}\n`;
+    }).join(''));
+  };
+  const typing = (target: string, typed: string, extra: Record<string, string> = {}) => {
+    const res = runAtTerminal(['publish', '--target', target], typed, E(extra));
+    return { ...res, out: res.out.replace(/\r/g, '') };
+  };
+  const publish = (target = 'staging', extra: Record<string, string> = {}) => typing(target, 'APPLY\n', extra);
+  const onProduction = (typed: string, extra: Record<string, string> = {}) => typing('production', typed, extra);
+  const under = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }) : [])
+    .filter((f) => !f.isDirectory()).map((f) => path.relative(dir, path.join(f.parentPath, f.name))).sort();
+  /** What still counts as changed in the copy and not published, as the script reads it. */
+  const waiting = () => {
+    const r = spawnSync('python3', [path.join(REPO_ROOT, 'scripts/lib/archive_copy_state.py'), 'edits', '--copy', priv('archive-copy')], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout.split('\0').filter((l) => /^[ENL]/.test(l)).map((l) => l.split('\t')[2]).sort();
+  };
+  const kept = () => under(priv('archive-edits'));
+  /** The undo commands a run ends with, in the order it gives them. */
+  const undos = (out: string) => [...out.matchAll(/To undo: bash scripts\/archive-edit\.sh rollback --target (\S+) --report (\S+)/g)]
+    .map((m) => ['rollback', '--target', m[1], '--report', m[2]]);
+  const FRONT = PAGE('<a href="news/">news</a>');
+  const NEWS = PAGE('<a href="old.html">old</a><a href="item.html">item</a>');
+  /** Two changed pages, a new one, and one whose change the archive already holds. */
+  const editPages = () => {
+    put('news/item.html', PAGE('item, corrected'));
+    put('news/old.html', PAGE('old, corrected'));
+    put('news/2027/new.html', PAGE('<a href="../item.html">item</a>'));
+    put('index.html', FRONT);
+  };
+  const ALL = ['index.html', 'news/2027/new.html', 'news/item.html', 'news/old.html'];
+  const expectOriginal = () => {
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+    expect(bucketBody('news/old.html')).toBe(PAGE('old'));
+    expect(bucketBody('news/2027/new.html')).toBeNull();
+    expect(bucketBody('index.html')).toBe(FRONT);
+  };
+
+  beforeEach(() => {
+    for (const [key, body] of [['index.html', FRONT], ['news/index.html', NEWS], ['news/item.html', PAGE('item')], ['news/old.html', PAGE('old')]]) {
+      fs.mkdirSync(path.dirname(path.join(crawl(), key)), { recursive: true });
+      fs.writeFileSync(path.join(crawl(), key), body);
+    }
+    const etag = (key: string) => readState().objects[key].at(-1).etag as string;
+    downloaded([
+      // The front page as it was before the archive's present one.
+      { key: 'index.html', body: PAGE('older front page'), etag: '"older"' },
+      { key: 'news/index.html', body: NEWS, etag: etag('news/index.html') },
+      { key: 'news/item.html', body: PAGE('item'), etag: etag('news/item.html') },
+      { key: 'news/old.html', body: PAGE('old'), etag: etag('news/old.html') },
+      { key: 'news/photo.jpg', body: JPEG, etag: etag('news/photo.jpg') },
+    ]);
+  });
+
+  it('writes only what differs, proves the whole set, and one command undoes all of it', () => {
+    // Defect caught: a changed page left unpublished, or a set that cannot be undone.
+    editPages();
+    const res = publish();
+    expect(res.status, res.out).toBe(0);
+    expect(callsOf('s3api put-object').map((c) => c[c.indexOf('--key') + 1]).sort())
+      .toEqual(['news/2027/new.html', 'news/item.html', 'news/old.html']);
+    expect(Object.keys(expectedPages()).sort()).toEqual(ALL);
+    expect(expectedPages()['news/2027/new.html']).toBe(md5(PAGE('<a href="../item.html">item</a>')));
+    expect(res.out).toMatch(/NEW +news\/2027\/new\.html/);
+    expect(res.out).not.toMatch(/NEW +news\/item\.html/);
+    expect(res.out).toMatch(/already live +index\.html/);
+    expect(res.out).toContain('+<html><head><meta charset="utf-8"></head><body>old, corrected</body></html>');
+    // Defect caught: a page tried on staging counted as published, so production
+    // never gets it, or members' pages left behind.
+    expect(waiting()).toEqual(ALL);
+    expect(kept()).toHaveLength(1);
+    expect(kept()[0]).toMatch(/push-[^/]*Z\.tsv$/);
+
+    expect(undos(res.out)).toHaveLength(1);
+    const back = run(undos(res.out)[0], E());
+    expect(back.status, back.out).toBe(0);
+    expectOriginal();
+  });
+
+  it('publishes a set that holds nothing but new files', () => {
+    put('news/2027/new.html', PAGE('new'));
+    const res = publish();
+    expect(res.status, res.out).toBe(0);
+    expect(bucketBody('news/2027/new.html')).toBe(PAGE('new'));
+  });
+
+  it('finds an edit that leaves a page the same length, and not a page only saved again', () => {
+    // Defect caught: a corrected digit never published, or a page opened and saved listed as changed.
+    put('news/item.html', PAGE('itym'));
+    put('news/old.html', PAGE('old'));
+    const res = publish();
+    expect(res.status, res.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('itym'));
+    expect(res.out).not.toContain('news/old.html');
+  });
+
+  it('asks once on production, then counts the pages as published and keeps them in the copy and beside the undo report', () => {
+    // Defect caught: a published page still taken for an edit, later replacing a newer correction.
+    editPages();
+    put('.notes.txt', 'mine');
+    for (const key of ['.trash/old.html', 'news/item.html.bak', 'news/item.html~', 'news/item.swp']) put(key, PAGE('an editor backup'));
+    // Emacs marks a page it has open with a link that leads nowhere.
+    fs.symlinkSync('me@host.123', priv('archive-copy', 'news', '.#item.html'));
+    const res = onProduction('APPLY\n');
+    expect(res.status, res.out).toBe(0);
+    expect(res.out.match(/Type (APPLY|yes)/g)).toHaveLength(1);
+    const before = res.out.slice(0, res.out.indexOf('Type APPLY'));
+    expect(before).toContain('item, corrected</body>');
+    expect(before).toMatch(/NEW +news\/2027\/new\.html/);
+    // Defect caught: an editor's own files published, or left out with nothing said.
+    expect(before).toMatch(/Left out.*\n {2}\.notes\.txt\n {2}\.trash\/old\.html\n {2}news\/\.#item\.html\n {2}news\/item\.html\.bak\n {2}news\/item\.html~\n {2}news\/item\.swp\n/);
+    expect(waiting()).toEqual([]);
+    expect(inCopy('news/item.html')).toBe(PAGE('item, corrected'));
+    expect(inCopy('.notes.txt')).toBe('mine');
+    const published = path.join(path.dirname(path.dirname(undos(res.out)[0][4])), 'published');
+    expect(under(published)).toEqual(ALL);
+    expect(fs.readFileSync(path.join(published, 'news/item.html'), 'utf8')).toBe(PAGE('item, corrected'));
+    expect(kept()).toHaveLength(ALL.length + 1);
+  });
+
+  it.each(['staging', 'production'])('shows every change on %s before it asks, and writes nothing without a typed APPLY', (target) => {
+    // Defect caught: a set live on either site before anyone has read what it changes.
+    editPages();
+    const long = Array.from({ length: 300 }, (_, n) => `line ${n + 1} of the correction`);
+    put('news/old.html', PAGE(`${long.join('\n')}\nold, corrected`));
+    const refused = typing(target, 'no\n');
+    expect(refused.status, refused.out).toBe(1);
+    const before = refused.out.slice(0, refused.out.indexOf('Type APPLY'));
+    for (const shown of ['-<html><head><meta charset="utf-8"></head><body>old</body></html>', 'old, corrected</body>', 'item, corrected</body>', 'New file news/2027/new.html']) {
+      expect(before).toContain(shown);
+    }
+    expect(long.filter((line) => !before.includes(line))).toEqual([]);
+    const nobody = run(['publish', '--target', target], E());
+    expect(nobody.status, nobody.out).toBe(1);
+    expect(callsOf('s3api put-object')).toEqual([]);
+    expect(callsOf('cloudfront create-invalidation')).toEqual([]);
+    expect(waiting()).toEqual(ALL);
+    expect(kept()).toEqual([]);
+  });
+
+  it('never moves a file named with --file', () => {
+    // Defect caught: the person's own working copy taken away from where they keep it.
+    const mine = path.join(work, 'mine.html');
+    fs.writeFileSync(mine, PAGE('item, corrected'));
+    const res = runAtTerminal(['publish', '--target', 'production', '--key', 'news/item.html', '--file', mine], 'APPLY\n', E());
+    expect(res.status, res.out).toBe(0);
+    expect(fs.existsSync(mine)).toBe(true);
+  });
+
+  it.each([
+    ['news/bad.html', () => put('news/bad.html', PAGE('<script>alert(1)</script>'))],
+    ['news/notes.docx', () => put('news/notes.docx', 'x')],
+    ['_gate/denied.html', () => put('_gate/denied.html', PAGE('denied'))],
+    ['news/linked.html', () => fs.symlinkSync(path.join(work, 'elsewhere.html'), priv('archive-copy', 'news', 'linked.html'))],
+  ] as Array<[string, () => void]>)('publishes nothing of the set when one file is bad, and names it (%s)', (bad, plant) => {
+    // Defect caught: half a set live, or a refusal that does not say which file to fix.
+    fs.writeFileSync(path.join(work, 'elsewhere.html'), PAGE('private'));
+    editPages();
+    plant();
+    const res = publish();
+    expect(res.status, res.out).toBe(1);
+    const errors = res.out.slice(res.out.search(/ERROR/));
+    expect(errors).toContain(bad);
+    expect(errors).not.toContain('news/old.html');
+    expect(callsOf('s3api put-object')).toEqual([]);
+    expect(callsOf('cloudfront create-invalidation')).toEqual([]);
+    expect(kept()).toEqual([]);
+    expect(waiting()).toContain('news/item.html');
+  });
+
+  it('says nothing is changed, and reaches nothing, when no page is edited or one is only missing', () => {
+    // Defect caught: a page deleted from the copy withdrawn from the archive, or
+    // success reported as if something had been published.
+    fs.rmSync(priv('archive-copy', 'news/old.html'));
+    put('.DS_Store', 'x');
+    const res = publish();
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain('Nothing to publish');
+    expect(res.out).toContain('1 page(s) are missing from your copy. That withdraws nothing');
+    expect(calls()).toEqual([]);
+  });
+
+  it('refuses, naming the download, when there is no copy or nothing records what was downloaded into it', () => {
+    // Defect caught: a hundred thousand unrecorded pages all taken for new ones.
+    editPages();
+    fs.rmSync(priv(...RECORD));
+    for (const prepare of [() => {}, () => fs.rmSync(priv('archive-copy'), { recursive: true })]) {
+      prepare();
+      const res = publish();
+      expect(res.status, res.out).toBe(1);
+      expect(res.out).toContain('bash scripts/fetch-archive-copy.sh');
+    }
+    expect(calls()).toEqual([]);
+  });
+
+  it('refuses a copy that is a link', () => {
+    // Defect caught: whatever a link points at published to the archive.
+    editPages();
+    fs.renameSync(priv('archive-copy'), path.join(work, 'shared'));
+    fs.symlinkSync(path.join(work, 'shared'), priv('archive-copy'));
+    const res = publish();
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('is a link');
+    expect(calls()).toEqual([]);
+  });
+
+  it('does not overwrite a page changed during the run, and undoes what it had written', () => {
+    // Defect caught: someone else's correction lost to a set that landed on top of it.
+    editPages();
+    const real = path.join(bin, 'aws-real');
+    fs.renameSync(path.join(bin, 'aws'), real);
+    writeExec(path.join(bin, 'race.py'), [
+      'import json, os',
+      "here = os.environ['STUB_STATE']; p = os.path.join(here, 'state.json'); s = json.load(open(p))",
+      "b = os.path.join(here, 'blobs', 'raced'); open(b, 'w').write('someone else')",
+      "s['objects']['news/old.html'].append({'v': 'v99', 'etag': '\"other\"', 'blob': b, 'ct': 'text/html'})",
+      "json.dump(s, open(p, 'w'))",
+    ].join('\n') + '\n');
+    writeExec(path.join(bin, 'aws'), [
+      '#!/usr/bin/env bash',
+      `if [[ "$2" == put-object && "$*" == *news/old.html* ]]; then python3 "${path.join(bin, 'race.py')}"; fi`,
+      `exec "${real}" "$@"`,
+    ].join('\n') + '\n');
+    const res = publish();
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(/news\/old\.html: not written/);
+    expect(res.out).not.toContain('The site now serves this page');
+    expect(bucketBody('news/old.html')).toBe('someone else');
+    const report = kept().find((f) => /push-[^/]*Z\.tsv$/.test(f))!;
+    const back = run(['rollback', '--target', 'staging', '--report', priv('archive-edits', report)], E());
+    expect(back.status, back.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+    expect(bucketBody('news/2027/new.html')).toBeNull();
+    expect(bucketBody('news/old.html')).toBe('someone else');
+  });
+
+  it('finishes a publish that stopped part way, and its undo commands put everything back', () => {
+    // Defect caught: pages written before the stop never refreshed, or left out of the undo.
+    editPages();
+    expect(publish('staging', { FAKE_KILL: 's3api put-object news/item.html' }).status).not.toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected'));
+    expect(bucketBody('news/old.html')).toBe(PAGE('old'));
+    const again = publish();
+    expect(again.status, again.out).toBe(0);
+    expect(callsOf('s3api put-object')).toHaveLength(3);
+    expect(Object.keys(expectedPages()).sort()).toEqual(ALL);
+    expect(kept().filter((f) => f.includes('/tree/'))).toEqual([]);
+    expect(undos(again.out)).toHaveLength(2);
+    for (const undo of undos(again.out)) {
+      const back = run(undo, E());
+      expect(back.status, back.out).toBe(0);
+    }
+    expectOriginal();
+  });
+
+  it('counts nothing as published until production is proved, then the same command does', () => {
+    // Defect caught: a page dropped from the set while the site still serves the old one.
+    editPages();
+    const failed = onProduction('APPLY\n', { FAKE_EDGE_FAIL: '1' });
+    expect(failed.status).toBe(1);
+    expect(failed.out).toContain('running the same command again: bash scripts/archive-edit.sh publish --target production');
+    expect(waiting()).toEqual(ALL);
+    const again = onProduction('APPLY\n');
+    expect(again.status, again.out).toBe(0);
+    expect(callsOf('s3api put-object')).toHaveLength(3);
+    expect(waiting()).toEqual([]);
+    expect(undos(again.out)).toHaveLength(1);
+    expect(under(path.join(path.dirname(path.dirname(undos(again.out)[0][4])), 'published'))).toEqual(ALL);
+    expect(kept().filter((f) => f.includes('/tree/'))).toEqual([]);
+  });
+
+  it('repeats the flags it was given in the command that finishes an unproved publish', () => {
+    // Defect caught: a finishing command that is refused for want of the key.
+    const pem = path.join(work, 'mine.pem');
+    fs.writeFileSync(pem, 'x');
+    put('news/item.html', PAGE('item, corrected'));
+    for (const already of [false, true]) {
+      const res = runAtTerminal(['publish', '--target', 'staging', '--signing-key', pem], 'APPLY\n', E({ FAKE_EDGE_FAIL: '1' }));
+      expect(res.status, res.out).toBe(1);
+      expect(callsOf('s3api put-object')).toHaveLength(1);
+      expect(res.out, `already live: ${already}`).toContain(`bash scripts/archive-edit.sh publish --target staging --signing-key ${pem}`);
+    }
+  });
+
+  it('counts pages production already held as published, and leaves nothing behind but the copy', () => {
+    // Defect caught: a page someone else published kept as an edit for ever, or
+    // dropped from the set while the site still serves the old one.
+    put('index.html', FRONT);
+    expect(onProduction('APPLY\n', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    expect(waiting()).toEqual(['index.html']);
+    const res = onProduction('APPLY\n');
+    expect(res.status, res.out).toBe(0);
+    expect(waiting()).toEqual([]);
+    expect(inCopy('index.html')).toBe(FRONT);
+    expect(kept()).toEqual([]);
+  });
+
+  it('still counts as an edit a page edited again while the publish ran', () => {
+    // Defect caught: a newer correction taken as published when it never was, then
+    // lost to the next download.
+    editPages();
+    const edge = path.join(bin, 'edge');
+    writeExec(edge, `${fs.readFileSync(edge, 'utf8').trimEnd()} && echo newer > ${JSON.stringify(priv('archive-copy', 'news/item.html'))}\n`);
+    const res = onProduction('APPLY\n');
+    expect(waiting()).toEqual(['news/item.html']);
+    expect(inCopy('news/item.html')).toBe('newer\n');
+    expect(res.out).toMatch(/news\/item\.html changed in .* while this ran/);
+    // Defect caught: the unpublished newer text kept as the record of what went live.
+    const published = path.join(path.dirname(path.dirname(undos(res.out)[0][4])), 'published');
+    expect(fs.readFileSync(path.join(published, 'news/item.html'), 'utf8')).toBe(PAGE('item, corrected'));
+  });
+
+  it('keeps in the copy the picture that went live, which is encoded again on its way out', () => {
+    // Defect caught: every published picture looking edited for ever.
+    put('news/photo.jpg', Buffer.concat([JPEG, Buffer.from('new')]));
+    const res = onProduction('APPLY\n');
+    expect(res.status, res.out).toBe(0);
+    expect(waiting()).toEqual([]);
+    expect(inCopy('news/photo.jpg')).toBe(bucketBody('news/photo.jpg'));
+    expect(inCopy('news/photo.jpg')).toMatch(/ENCODED$/);
+  });
+
+  it('refreshes the pages of an unproved publish even after a download took them as production\'s', () => {
+    // Defect caught: a page right in the archive and served the old way for a year,
+    // because nothing counts it as an edit any more.
+    put('news/item.html', PAGE('item, corrected'));
+    expect(onProduction('APPLY\n', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    downloaded([{ key: 'news/item.html', body: PAGE('item, corrected'), etag: md5(PAGE('item, corrected')) }]);
+    for (const key of ['index.html', 'news/index.html', 'news/old.html', 'news/photo.jpg']) fs.rmSync(priv('archive-copy', key));
+    expect(waiting()).toEqual([]);
+    const again = onProduction('APPLY\n');
+    expect(again.status, again.out).toBe(0);
+    expect(expectedPages()).toEqual({ 'news/item.html': md5(PAGE('item, corrected')) });
+    expect(kept().some((f) => f.endsWith('invalidation-pending.txt'))).toBe(false);
+    expect(onProduction('').out).toContain('Nothing to publish');
+  });
+
+  it('leaves an unproved publish alone once its page is no longer changed in the copy', () => {
+    // Defect caught: a page the person put back, or took out of the copy, published
+    // or refused because an earlier run once wrote it.
+    put('news/item.html', PAGE('item, corrected'));
+    put('news/old.html', PAGE('old, corrected'));
+    expect(publish('staging', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    const wrote = callsOf('s3api put-object').length;
+    put('news/item.html', PAGE('item'));
+    fs.rmSync(priv('archive-copy', 'news/old.html'));
+    const again = publish();
+    expect(again.status, again.out).toBe(0);
+    expect(callsOf('s3api put-object')).toHaveLength(wrote);
+  });
+
+  it('keeps the record of a set not yet proved when only one of its files is published again', () => {
+    // Defect caught: the other files of that set never refreshed, with nothing left that says so.
+    editPages();
+    expect(publish('staging', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    const mine = path.join(work, 'mine.html');
+    fs.writeFileSync(mine, PAGE('item, corrected'));
+    expect(runAtTerminal(['publish', '--target', 'staging', '--key', 'news/item.html', '--file', mine], 'APPLY\n', E()).status).toBe(0);
+    expect(kept().some((f) => f.endsWith('invalidation-pending.txt'))).toBe(true);
+    const again = publish();
+    expect(again.status, again.out).toBe(0);
+    expect(kept().some((f) => f.endsWith('invalidation-pending.txt'))).toBe(false);
+  });
+
+  it('takes a picture it published before as already live, not as changed', () => {
+    // Defect caught: a picture, re-encoded on its way out, whose interrupted publish
+    // can never be finished because it always looks different.
+    put('news/photo.jpg', Buffer.concat([JPEG, Buffer.from('new')]));
+    expect(publish('staging', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    const again = publish();
+    expect(again.status, again.out).toBe(0);
+    expect(callsOf('s3api put-object')).toHaveLength(1);
+    expect(Object.keys(expectedPages())).toEqual(['news/photo.jpg']);
+    expect(undos(again.out)).toHaveLength(1);
+  });
+
+  /** Puts back what a page first held, as the other site's archive would hold it. */
+  const asDownloaded = (key: string) => {
+    const s = readState();
+    s.objects[key].push({ ...s.objects[key][0], v: `v${++s.counter}` });
+    writeState(s);
+  };
+
+  it('names a page this computer published to production after it was downloaded, when the edit is of the older one', () => {
+    // Defect caught: the person's own later correction, sent with --file, put back
+    // to the old text without a word because it was theirs.
+    const mine = path.join(work, 'mine.html');
+    fs.writeFileSync(mine, PAGE('item, details removed'));
+    expect(runAtTerminal(['publish', '--target', 'production', '--key', 'news/item.html', '--file', mine], 'APPLY\n', E()).status).toBe(0);
+    put('news/item.html', PAGE('item, corrected'));
+    expect(onProduction('no\n').out).toMatch(/This is so for:\n {2}news\/item\.html\n/);
+  });
+
+  it('says nothing of a page tried on staging twice', () => {
+    // Defect caught: a warning on every second try, which teaches the reader to skip it.
+    put('news/item.html', PAGE('item, corrected'));
+    expect(publish().out).not.toContain('This is so for');
+    put('news/item.html', PAGE('item, corrected again'));
+    const again = publish();
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).not.toContain('This is so for');
+  });
+
+  it('names the pages that changed since they were downloaded, and says of each whether staging had it', () => {
+    // Defect caught: one stale or untried page hidden among many good ones.
+    put('news/item.html', PAGE('item, corrected'));
+    expect(publish().status).toBe(0);
+    asDownloaded('news/item.html');
+    seed('news/old.html', PAGE('details removed'));
+    put('news/old.html', PAGE('old, corrected'));
+    const out = onProduction('no\n').out;
+    expect(out).toMatch(/changed after you last downloaded it.*This is so for:\n {2}news\/old\.html\n(?! )/);
+    // Defect caught: the warning printed after the lines it asks the reader to take care over.
+    expect(out.slice(0, out.indexOf('details removed</body>'))).toMatch(/This is so for:\n {2}news\/old\.html\n/);
+    expect(out).toContain('This exact file was published to staging from this computer: news/item.html');
+    expect(out).toContain('This file was not published to staging from this computer: news/old.html');
+  });
+
+  it('refreshes every file of the set at the edge, those already live included', () => {
+    // Defect caught: a page an interrupted run wrote, still served the old way for a year.
+    editPages();
+    const res = publish();
+    expect(res.status, res.out).toBe(0);
+    const asked = callsOf('cloudfront create-invalidation').flat();
+    for (const key of ALL) expect(asked).toContain(`/${key}`);
+  });
+
+  it('asks on production before it refreshes files already live, and does nothing without APPLY', () => {
+    // Defect caught: the live site refreshed and the edit counted as published on any answer.
+    put('index.html', FRONT);
+    const res = onProduction('no\n');
+    expect(res.status, res.out).toBe(1);
+    expect(callsOf('cloudfront create-invalidation')).toEqual([]);
+    expect(waiting()).toEqual(['index.html']);
+    expect(kept()).toEqual([]);
+  });
+
+  // Root reads a folder whatever its mode, so the case cannot be set up as root.
+  if (process.getuid?.() === 0 && process.env.CI) {
+    throw new Error('this suite must not run as root in CI: the unreadable-folder case would be skipped');
+  }
+  it.skipIf(process.getuid?.() === 0)('publishes nothing when part of the copy cannot be read', () => {
+    // Defect caught: a file left out of the set with the run reported as a success.
+    editPages();
+    fs.chmodSync(priv('archive-copy', 'news'), 0o000);
+    try {
+      const res = publish();
+      expect(res.status, res.out).toBe(1);
+      expect(res.out).toContain('news');
+      expect(calls()).toEqual([]);
+    } finally {
+      fs.chmodSync(priv('archive-copy', 'news'), 0o700);
+    }
+  });
+
+  it('carries an edit from the download through staging and production, and back by one undo', () => {
+    // Two archives behind the stand-in: staging's calls go to a store of their own.
+    // Defect caught: a step that leaves the copy in a state the next one misreads.
+    fs.rmSync(priv('archive-copy'), { recursive: true });
+    const PROD = 'footbag-production-archive';
+    const stagingStore = path.join(work, 'stub-staging');
+    fs.cpSync(stubState, stagingStore, { recursive: true });
+    fs.renameSync(path.join(bin, 'aws'), path.join(bin, 'aws-real'));
+    writeExec(path.join(bin, 'aws'), `#!/usr/bin/env bash\nif [[ " $* " == *" ${BUCKET} "* ]]; then export STUB_STATE=${JSON.stringify(stagingStore)}; fi\nexec "${path.join(bin, 'aws-real')}" "$@"\n`);
+    writeExec(path.join(bin, 'terraform'), `#!/usr/bin/env bash\ncase "\${*: -1}" in\n  archive_bucket_name) [[ "$*" == *terraform/production* ]] && echo ${PROD} || echo ${BUCKET} ;;\n  archive_distribution_id) echo EDISTSTUB ;;\n  *) exit 1 ;;\nesac\n`);
+    const onStaging = (key: string) => fs.readFileSync(JSON.parse(fs.readFileSync(path.join(stagingStore, 'state.json'), 'utf8')).objects[key].at(-1).blob, 'utf8');
+    const download = (typed: string) => {
+      const r = spawnAtTerminal(`bash ${JSON.stringify(path.join(REPO_ROOT, 'scripts/fetch-archive-copy.sh'))} </dev/null; echo "EXIT=$?"`,
+        { cwd: work, env: env(E({ FETCH_ARCHIVE_CAPTURE_DIR: crawl() })), typed });
+      expect(r.stdout).toContain('EXIT=0');
+      return r.stdout;
+    };
+
+    download('yes\n');
+    expect(waiting()).toEqual([]);
+    put('news/item.html', PAGE('item, corrected'));
+
+    const tried = publish('staging');
+    expect(tried.status, tried.out).toBe(0);
+    expect(onStaging('news/item.html')).toBe(PAGE('item, corrected'));
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+    expect(download('')).toContain('waiting to publish: 1');
+
+    const live = publish('production');
+    expect(live.status, live.out).toBe(0);
+    expect(live.out).toContain('This exact file was published to staging from this computer: news/item.html');
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected'));
+    expect(download('')).toContain('Nothing to move');
+    expect(publish('production').out).toContain('Nothing to publish');
+
+    expect(undos(live.out)).toHaveLength(1);
+    const back = runAtTerminal(undos(live.out)[0], 'APPLY\n', E());
+    expect(back.status, back.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+    download('');
+    expect(inCopy('news/item.html')).toBe(PAGE('item'));
+    expect(waiting()).toEqual([]);
+  });
+
+  /** Runs every undo command a publish printed, in order, and expects the archive as it began. */
+  const undoesAll = (out: string) => {
+    for (const undo of undos(out)) {
+      const back = run(undo, E());
+      expect(back.status, back.out).toBe(0);
+    }
+    expectOriginal();
+  };
+
+  it.each([
+    ['one page both runs wrote', 's3api put-object news/item.html'],
+    ['the page the stop came at', 's3api put-object news/2027/new.html'],
+  ])('undoes the whole way back when a file was edited again after a stop: %s', (_which, stop) => {
+    // Defect caught: an undo that stops at the half-done version, or commands
+    // refused because they are printed in the wrong order.
+    editPages();
+    expect(publish('staging', { FAKE_KILL: stop }).status).not.toBe(0);
+    put('news/2027/new.html', PAGE('corrected again'));
+    const again = publish();
+    expect(again.status, again.out).toBe(0);
+    expect(undos(again.out)).toHaveLength(2);
+    undoesAll(again.out);
+  });
+
+  it('undoes the whole way back after two stops, each run\'s undo before the one it built on', () => {
+    // Defect caught: undo commands refused because the oldest is printed first.
+    editPages();
+    expect(publish('staging', { FAKE_KILL: 's3api put-object news/item.html' }).status).not.toBe(0);
+    put('news/2027/new.html', PAGE('corrected again'));
+    expect(publish('staging', { FAKE_KILL: 's3api put-object news/2027/new.html' }).status).not.toBe(0);
+    const again = publish();
+    expect(again.status, again.out).toBe(0);
+    expect(undos(again.out)).toHaveLength(3);
+    undoesAll(again.out);
+  });
+
+  it('undoes the whole way back when one page was corrected again after each unproved publish', () => {
+    // Defect caught: the page left at the first correction by commands said to undo all of it.
+    for (const text of ['first', 'second']) {
+      put('news/item.html', PAGE(text));
+      expect(onProduction('APPLY\n', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    }
+    put('news/item.html', PAGE('third'));
+    const again = onProduction('APPLY\n');
+    expect(again.status, again.out).toBe(0);
+    expect(undos(again.out)).toHaveLength(3);
+    for (const undo of undos(again.out)) {
+      const back = runAtTerminal(undo, 'APPLY\n', E());
+      expect(back.status, back.out).toBe(0);
+    }
+    expectOriginal();
+  });
+
+  it('says so before asking when production withdrew a page the person edited', () => {
+    // Defect caught: a page removed at someone's request put back as if it were new.
+    const s = readState();
+    s.objects['news/old.html'].push({ v: `v${++s.counter}`, etag: null, blob: null, ct: null });
+    writeState(s);
+    put('news/old.html', PAGE('old, corrected'));
+    put('news/2027/new.html', PAGE('new'));
+    const out = onProduction('no\n').out;
+    expect(out.slice(0, out.indexOf('Type APPLY'))).toMatch(/publishing puts back something that was removed\. This is so for:\n {2}news\/old\.html\n(?! )/);
+  });
+
+  it('undoes the whole way back when an undo was itself stopped and the set published again', () => {
+    // Defect caught: a page left changed because the first run's report was dropped.
+    editPages();
+    expect(publish('staging', { FAKE_EDGE_FAIL: '1' }).status).toBe(1);
+    const report = priv('archive-edits', kept().find((f) => /push-[^/]*Z\.tsv$/.test(f))!);
+    run(['rollback', '--target', 'staging', '--report', report], E({ FAKE_KILL: 's3api copy-object news/item.html' }));
+    const again = publish();
+    expect(again.status, again.out).toBe(0);
+    undoesAll(again.out);
+  });
+
+  it('gives a stopped run\'s undo even when another program now has its process id', () => {
+    // Defect caught: after a restart, half the undo silently missing.
+    editPages();
+    expect(publish('staging', { FAKE_KILL: 's3api put-object news/item.html' }).status).not.toBe(0);
+    const [name] = fs.readdirSync(priv('archive-edits'));
+    const other = spawn('sleep', ['300']);
+    try {
+      fs.renameSync(priv('archive-edits', name), priv('archive-edits', name.replace(/\d+$/, String(other.pid))));
+      const again = publish();
+      expect(again.status, again.out).toBe(0);
+      undoesAll(again.out);
+    } finally {
+      other.kill();
+    }
+  });
+
+  it('names no undo when the first write was refused, because nothing was written', () => {
+    // Defect caught: an undo command naming a report the run then deletes.
+    put('news/item.html', PAGE('item, corrected'));
+    writeExec(path.join(bin, 'aws'), STUB_AWS.replace("conditions(key, 'PutObject')", "fail('PreconditionFailed', 'PutObject', 'x')"));
+    const res = publish();
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('news/item.html: not written');
+    expect(res.out).not.toContain('rollback --target');
+    expect(kept()).toEqual([]);
+  });
+});
+
+describe('archive-edit.sh rollback of a push that stopped before one of its writes', () => {
+  /** Two pages pushed; the machine stops as the second write is about to go out, or just after it landed. */
+  function stopped(landed: boolean, undoing: Record<string, string> = {}) {
+    const d = path.join(work, 'mixed');
+    expect(run(['pull', '--target', 'staging', '--prefix', 'news/', '--dest', d]).status).toBe(0);
+    fs.writeFileSync(path.join(d, 'tree', 'news', 'index.html'), PAGE('index, corrected'));
+    fs.writeFileSync(path.join(d, 'tree', 'news', 'item.html'), PAGE('item, corrected'));
+    expect(run(['check', '--dest', d]).status).toBe(0);
+    writeExec(path.join(bin, 'aws'), STUB_AWS.replace(
+      "elif cmd == 's3api put-object':\n",
+      "elif cmd == 's3api put-object':\n    if os.environ.get('KILL_BEFORE') == key:\n        for pid in reversed(script_pids()):\n            os.kill(pid, 9)\n        os._exit(137)\n",
+    ));
+    run(['push', '--target', 'staging', '--dest', d], landed ? { FAKE_KILL: 's3api put-object news/item.html' } : { KILL_BEFORE: 'news/item.html' });
+    expect(bucketBody('news/index.html')).toBe(PAGE('index, corrected'));
+    expect(bucketBody('news/item.html')).toBe(PAGE(landed ? 'item, corrected' : 'item'));
+    seed('news/item.html', PAGE('someone else'));
+    const report = fs.readdirSync(path.join(d, 'state')).find((f) => /^push-.*Z\.tsv$/.test(f))!;
+    return run(['rollback', '--target', 'staging', '--report', path.join(d, 'state', report)], undoing);
+  }
+
+  it.each([
+    ['leaves the page alone when the delete was never sent', false],
+    ['refuses the whole undo when the delete landed and someone put a page back', true],
+  ])('for a page the push was withdrawing, %s', (_what, landed) => {
+    // Defect caught: a live mistake that cannot be undone because of a delete that
+    // never happened, or a page someone put back treated as if this push never touched it.
+    const d = path.join(work, 'withdraw');
+    expect(run(['pull', '--target', 'staging', '--prefix', 'news/', '--dest', d]).status).toBe(0);
+    fs.writeFileSync(path.join(d, 'tree', 'news', 'index.html'), PAGE('index, corrected'));
+    fs.rmSync(path.join(d, 'tree', 'news', 'old.html'));
+    const list = path.join(work, 'withdraw.txt');
+    fs.writeFileSync(list, 'news/old.html\n');
+    const c = run(['check', '--dest', d, '--delete-list', list]);
+    expect(c.status, c.out).toBe(0);
+    writeExec(path.join(bin, 'aws'), STUB_AWS.replace(
+      "elif cmd == 's3api delete-object':\n",
+      "elif cmd == 's3api delete-object':\n    if os.environ.get('KILL_BEFORE') == key:\n        for pid in reversed(script_pids()):\n            os.kill(pid, 9)\n        os._exit(137)\n",
+    ));
+    run(['push', '--target', 'staging', '--dest', d, '--delete-list', list],
+      landed ? { FAKE_KILL: 's3api delete-object news/old.html' } : { KILL_BEFORE: 'news/old.html' });
+    expect(bucketBody('news/index.html')).toBe(PAGE('index, corrected'));
+    seed('news/old.html', PAGE('someone else'));
+    const report = fs.readdirSync(path.join(d, 'state')).find((f) => /^push-.*Z\.tsv$/.test(f))!;
+    const res = run(['rollback', '--target', 'staging', '--report', path.join(d, 'state', report)]);
+    expect(res.status, res.out).toBe(landed ? 1 : 0);
+    expect(bucketBody('news/index.html') === PAGE('index, corrected')).toBe(landed);
+    expect(bucketBody('news/old.html')).toBe(PAGE('someone else'));
+  });
+
+  it('refuses the whole undo when the page history cannot be read', () => {
+    // Defect caught: a failed read taken for proof that this push never wrote the page.
+    const res = stopped(true, { FAKE_HISTORY_FAIL: '1' });
+    expect(res.status).toBe(1);
+    expect(bucketBody('news/index.html')).toBe(PAGE('index, corrected'));
+    expect(bucketBody('news/item.html')).toBe(PAGE('someone else'));
+  });
+
+  it('undoes what the push wrote and leaves alone the page it never wrote', () => {
+    // Defect caught: a live mistake that cannot be undone because of a page this push never touched.
+    const res = stopped(false);
+    expect(res.status, res.out).toBe(0);
+    expect(bucketBody('news/index.html')).not.toBe(PAGE('index, corrected'));
+    expect(bucketBody('news/item.html')).toBe(PAGE('someone else'));
+  });
+
+  it('refuses the whole undo when the page was written and then changed by someone else', () => {
+    // Defect caught: a later correction by someone else treated as if there were nothing to weigh.
+    const res = stopped(true);
+    expect(res.status).toBe(1);
+    expect(bucketBody('news/index.html')).toBe(PAGE('index, corrected'));
+    expect(bucketBody('news/item.html')).toBe(PAGE('someone else'));
+  });
+});
+
+describe('archive-edit.sh push reports', () => {
+  it('never writes one push report over another', () => {
+    // Defect caught: two pushes in one second, and the first one's undo record gone.
+    fs.writeFileSync(path.join(work, 'pathbin', 'date'), '#!/usr/bin/env bash\n[[ "$*" == *%dT%H* ]] && { echo 20261101T000000Z; exit 0; }\nexec /usr/bin/date "$@"\n', { mode: 0o755 });
+    const d = path.join(work, 'twice');
+    expect(run(['pull', '--target', 'staging', '--prefix', 'news/item.html', '--dest', d]).status).toBe(0);
+    const edit = (body: string) => {
+      fs.writeFileSync(path.join(d, 'tree', 'news', 'item.html'), body);
+      expect(run(['check', '--dest', d]).status).toBe(0);
+      return run(['push', '--target', 'staging', '--dest', d]);
+    };
+    expect(edit(PAGE('one')).status).toBe(0);
+    const report = path.join(d, 'state', 'push-20261101T000000Z.tsv');
+    const kept = fs.readFileSync(report, 'utf8');
+    expect(edit(PAGE('two')).status).toBe(1);
+    expect(fs.readFileSync(report, 'utf8')).toBe(kept);
+    expect(bucketBody('news/item.html')).toBe(PAGE('one'));
   });
 });

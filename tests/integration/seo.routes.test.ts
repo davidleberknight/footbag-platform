@@ -139,7 +139,7 @@ describe('GET /sitemap.xml', () => {
     expect(statuses['person-seo-unhonoured']).toBe(200);
     expect(listed('person-seo-unhonoured')).toBe(false);
     // A claimed honoree record redirects to the member profile, so it is not a page to list.
-    expect(statuses['person-seo-claimed']).toBe(301);
+    expect(statuses['person-seo-claimed']).toBe(303);
     expect(listed('person-seo-claimed')).toBe(false);
     // A record outside the canonical scope is never listed, honoured or not.
     expect(res.text).not.toContain(`<loc>${ORIGIN}/history/person-seo-noncanonical</loc>`);

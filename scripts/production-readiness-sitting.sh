@@ -293,8 +293,8 @@ SECTION="$(section_of "$PASS")"
 #   {MIGRATION}                a probe migration made fresh for this run
 #   {PROBE_CLEANUP<id>}        a migration removing step <id>'s probe table
 #   {EVIDENCE_DIR}             a new folder for exported evidence:
-#                              ~/footbag-evidence/<target>-<UTC time>, not yet
-#                              made, outside the repository
+#                              readiness-evidence/<target>-<UTC time> in the
+#                              private checkout, gitignored there, not yet made
 # fallback: offered, when the step fails, as one more command to finish it.
 # act: (read+act only) the instruction shown before the read, as a seventh field.
 
@@ -479,7 +479,7 @@ PRODUCTION_STEPS=(
   # proved on a disposable member the proof creates and deletes.
   'p08h|once|tty|log|scripts/rehearse-bulk-send.sh --target production --scenario success --count 50 --raw-probe'
   'p08i|once|cred|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --suppression-proof'
-  'p10a|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on the CloudFront distribution address, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard, claiming their own past results in it: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour.'
+  'p10a|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on the CloudFront distribution address, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard, claiming their own past results in it: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour. Never paste it, or the output it is printed in, into a chat or an email; if that happens, run the same script with cleanup, then p10b again.'
   'p10b|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p10c|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p10d|read|cred|stdout=6\. First admin +DONE|scripts/bringup-status.sh --target production --profile footbag-operator'
@@ -876,7 +876,7 @@ PRODUCTION_PASS4_STEPS=(
   # administrator's own records would be kept as test data.
   'p4-10c|once|cred|log|scripts/restart-host.sh --target production'
   'p5-1a|read|cred|-|scripts/verify-host-env.sh --target production'
-  'p5-2|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p4-8a}||First administrator. On preview, register the first administrator at /register as an ordinary member, verify their email, finish the sign-up wizard, claim step included, and check that their member page shows their own historical record: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the final load is verified and through the wizard. Next, p5-2a mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim on preview.'
+  'p5-2|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p4-8a}||First administrator. On preview, register the first administrator at /register as an ordinary member, verify their email, finish the sign-up wizard, claim step included, and check that their member page shows their own historical record: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the final load is verified and through the wizard. Next, p5-2a mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim on preview. Never paste it, or the output it is printed in, into a chat or an email; if that happens, run the same script with cleanup, then p5-2a again.'
   'p5-2a|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p5-2b|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   # The wizard and the record match came before the claim, at p5-2; this only
@@ -2213,9 +2213,11 @@ resolve_word() {
       [[ -n "$key" ]] || { echo "no routine backup was found in ${bucket}" >&2; return 1; }
       printf '%s' "$key" ;;
     '{EVIDENCE_DIR}')
-      # The evidence export refuses a folder that exists or one inside the
-      # repository, so each run gets a new one, named for when it was made.
-      key="${HOME}/footbag-evidence/${TARGET}-$(date -u +%Y%m%dT%H%M%SZ)"
+      # The export holds request logs and member data, so it goes in the private
+      # checkout, where this folder is gitignored. The export refuses a folder
+      # that exists, so each run gets a new one, named for when it was made.
+      [[ -d "${ROOT}/footbag_private_repo" ]] || { echo "the private operations checkout, where exported evidence is kept, is not linked here" >&2; return 1; }
+      key="${ROOT}/footbag_private_repo/readiness-evidence/${TARGET}-$(date -u +%Y%m%dT%H%M%SZ)"
       [[ ! -e "$key" ]] || { echo "the evidence folder ${key} already exists" >&2; return 1; }
       printf '%s' "$key" ;;
     '{'*) echo "unknown placeholder ${word}" >&2; return 1 ;;

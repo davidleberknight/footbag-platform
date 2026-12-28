@@ -20,6 +20,10 @@ The purpose of the following rules is to provide guidelines to best describe how
 
 The footbag net court dimensions are the same for both singles and doubles play. The court dimensions are 20 feet in width divided in half by the center line and 44 feet in length divided in half by the net, making four equal serving quadrants. For each side, the right hand serving quadrant will be considered the "even" side, and the left hand serving quadrant will be considered the "odd" side.
 
+**Figure 2 - Net Court Dimensions**
+
+<p><img src="/img/rules/figure-2.jpg" alt="Figure 2 - Net Court Dimensions" width="400" height="223"></p>
+
 ### 302.02. Net Height and Stanchion Placement
 
 The net height is five feet and is measured at center court. Net stanchions should be as close as possible, but just outside the net court boundaries; net stanchions are out of bounds. (A net mesh of one inch is recommended so that the footbag may not pass through.)
@@ -356,6 +360,28 @@ In a consolation pool/bracket format, the loser(s) of the second or subsequent (
   b) when two "let" serves occur successively, or
   c) when a serving player commits a service-line foul.
 
+## 306. Pool Format (round robin) Worksheet Examples
+
+**Figure 3 - Pool Competition Worksheet**
+
+<p><img src="/img/rules/figure-3.jpg" alt="Figure 3 - Pool Competition Worksheet" width="400" height="478"></p>
+
+**Figure 4 - Example Pool Layout**
+
+<p><img src="/img/rules/figure-4.jpg" alt="Figure 4 - Example Pool Layout" width="355" height="199"></p>
+
 ## 307. Single- and Double-Elimination Bracket Examples
 
 Shown on the following pages are 5 to 8 person and 9 to 16 person brackets, with placements for each seed. If there are fewer players than bracket slots, fill the lowest seeds (highest numbers) with byes, and move the byes as you would a player that loses. If a division has more than 16 players, pool format is highly recommended.
+
+**Figure 5 - Five to Eight (5 to 8) Person Double-Elimination Bracket**
+
+<p><img src="/img/rules/figure-5.jpg" alt="Figure 5 - Five to Eight (5 to 8) Person Double-Elimination Bracket" width="650" height="774"></p>
+
+**Figure 6 - Nine to Sixteen (9 to 16) Person Double-Elimination Bracket**
+
+<p><img src="/img/rules/figure-6.jpg" alt="Figure 6 - Nine to Sixteen (9 to 16) Person Double-Elimination Bracket" width="640" height="801"></p>
+
+**Figure 7 - Footbag Net Scorecard**
+
+<p><img src="/img/rules/figure-7.jpg" alt="Figure 7 - Footbag Net Scorecard" width="300" height="385"></p>

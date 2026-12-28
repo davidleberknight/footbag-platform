@@ -115,15 +115,22 @@
  *     be recorded, and when an organizer may say the event was not held. Listings,
  *     reminders and the results deadline count days in UTC.
  *   - Public archive year derives from `events.start_date`; year archives are not paginated.
- *   - `participantHref` set via `personHref(participant_member_slug,
- *     participant_historical_person_id)`; templates render plain name when null.
+ *   - `participantHref` set via `personHref` for the page's viewer: the profile when they
+ *     can open it, else the public history page; templates render plain name when null.
  *   - SQLite busy/locked failures translate to temporary-unavailable for controller-level
  *     safe handling.
  *   - The canonical public event page is one route and one template; render emphasis is
  *     expressed through page-model fields (e.g. `primarySection`), not alternate URLs.
  *   - The public event page names the current organizers to everyone and shows their
- *     email to signed-in members only: holding the role makes it member-visible. The
- *     email is absent from the view model for a signed-out visitor.
+ *     email to signed-in members only: by role until the event is completed or
+ *     canceled, then only where the organizer's own setting shows it. Their WhatsApp
+ *     shows to members only where they chose to show it. Both are absent from the view
+ *     model for a signed-out visitor or a registrant still onboarding.
+ *   - Members must be able to reach an organizer. Creating an event is refused while
+ *     the creator's email is hidden, unless they agree on the form to show it, which
+ *     the creating transaction applies through MemberService (audited there as an edit
+ *     of their profile). A co-organizer whose email is hidden is not added: only they
+ *     can choose to show it.
  *   - Registration: any signed-in member registers themselves, one row per member
  *     per event, reused when they register again after withdrawing. It is open while
  *     the event is `reg_open`, its organizers have not stopped online registration
@@ -134,13 +141,22 @@
  *     `pending` registration and sends the member to checkout, and only the
  *     webhook-confirmed payment confirms it. Submitting the same registration
  *     again returns to its open checkout; a changed one releases that checkout
- *     and opens another. A member who withdrew a registration they paid for, and
- *     was not refunded, registers again as the same type with no new charge.
+ *     and opens another. A member whose paid registration was canceled registers
+ *     again as the same type with no new charge, whether they paid online and
+ *     were not refunded or paid an organizer at the event. A registration
+ *     confirmed again on its old row keeps the row's online payment only where it
+ *     succeeded for the same type; any other payment is left on record, unlinked.
  *     A competitor enters at least one division; a doubles entry names its
  *     partner, a live onboarded member other than the registrant, chosen by
  *     name from the member search and posted by member id, or is ticked as
- *     looking for a partner and names nobody. Gender eligibility is checked
+ *     looking for a partner and names nobody. A partner who has turned member
+ *     search off is still taken where their own confirmed entry in that division
+ *     names the entrant, or the entrant's stored entry already holds them; the
+ *     organizers' entry forms follow the same rule. Gender eligibility is checked
  *     between the two member profiles.
+ *   - An administrator's Add Entrant and Edit Entry, on the administrator's own
+ *     pages only, find and take any live, onboarded member, search off included.
+ *     An administrator using an organizer's page finds what an organizer finds.
  *   - Doubles pairing: each partner holds their own registration, and an entry
  *     is a pair only when the partner's confirmed entry in the same division
  *     names the entrant back. The pairing is derived on read, never stored.
@@ -154,16 +170,18 @@
  *     chooses or changes the partner on their own doubles entries, at no
  *     charge. The audit row names the field and no value.
  *   - A partner left behind: when a member's entry stops naming a partner (by
- *     withdrawal, registering again or a partner change), that partner's
- *     standing entry naming the member is cleared to looking for a partner and
- *     they are emailed. The audit row says which entries changed and whom they
- *     named.
+ *     withdrawal, registering again, a partner change, or an organizer or
+ *     administrator canceling the registration), that partner's standing entry
+ *     naming the member is cleared to looking for a partner and they are
+ *     emailed. The audit row says who made the change, which entries changed
+ *     and whom they named.
  *   - What is deleted stays readable in the audit log: a removed division with
  *     the entries it took, and a deleted event with its divisions and
  *     organizers. A sanction request sent again records each changed answer.
- *   - Withdrawal: the member cancels their own registration up to the same cutoff;
- *     the canceled row keeps its entries, and every current organizer is emailed.
- *     A registration waiting at checkout ends that checkout first.
+ *   - Withdrawal: the member cancels their own registration up to the same cutoff,
+ *     and never once the event is completed; the canceled row keeps its entries,
+ *     and every current organizer is emailed. A registration waiting at checkout
+ *     ends that checkout first.
  *   - The event page shows every visitor how many confirmed registrations each
  *     division has. A signed-in member also sees who is registered (confirmed
  *     registrations only, no contact details) and their own registration.
@@ -198,8 +216,8 @@
  *     is the registration's cancellation. Each save is audited with the
  *     entry's ids before and after and emails the member, and any old partner
  *     whose entry it left with no partner, naming who made the change. An
- *     administrator does the same on any event through the same rules, giving
- *     a reason, which the emails carry, and confirming a preview first.
+ *     administrator does the same on any event through the same rules, with an
+ *     optional reason, which the emails carry, and confirming a preview first.
  *   - A confirmed registration whose type carries a fee reads to its
  *     organizers as not paid until a payment succeeds or the fee is marked
  *     paid at the event.
@@ -217,7 +235,10 @@
  *     once the event is canceled.
  *   - Administrator corrections reach any field of any event, its sanction once
  *     it has opened, divisions with confirmed entries, and a registration's
- *     attendance. Each takes a reason, previews before it writes, writes nothing
+ *     attendance. Each takes an optional reason, required when it revokes the
+ *     sanction, clears the description or removes a division that has entries,
+ *     because someone loses something and is emailed why. Each previews before
+ *     it writes, refusing there what the write would refuse, writes nothing
  *     when nothing changes, records each changed value before and after, and
  *     emails the current organizers. Taking an attendance mark back leaves the
  *     Active Player grant it caused, which is corrected on the member record.
@@ -305,7 +326,8 @@
  *     event.registration_withdrawn, event.registration_status_changed,
  *     event.registration_closed (by an organizer, or by the deadline job as the
  *     system, either way with the cutoff date), event.registration_canceled,
- *     event.registration_partner_changed (the member's own doubles partner),
+ *     event.registration_partner_changed (the member's own doubles partner, and
+ *     each entry left without its partner, by whoever caused it),
  *     event.registration_added, event.registration_corrected, event.canceled,
  *     event.deleted, event.participants_emailed, event.corrected,
  *     event.description_cleared, event.division_corrected,
@@ -392,7 +414,11 @@ import { medalClass } from './playerShaping';
 import { COUNTRY_CHOICE_MESSAGE } from './memberLocationRules';
 import { actNoticeQueued, emailService } from './emailService';
 import { eventItemText, newsService } from './newsService';
-import { locationPickers, memberService } from './memberService';
+import {
+  CONTACT_CONSENT_REFUSAL, NO_CONTACT_CONSENT, agreeToContactInTx, contactConsentView, contactEmailShown,
+  contactHiddenRefusal, locationPickers, memberService, whatsappDigits,
+  type ContactConsent, type ContactConsentView,
+} from './memberService';
 import {
   PICKER_LIMIT, buildMemberPicker, pickerSearchOutcome,
   type MemberPickerView, type PickIntent, type PickerMember, type PickerSearchOutcome,
@@ -423,7 +449,7 @@ import {
 } from './membershipPrompt';
 import { logger } from '../config/logger';
 import { describeError } from '../lib/logRedaction';
-import { personHref } from './personLink';
+import { personHref, type PersonLinkViewer } from './personLink';
 import { runSqliteRead } from './sqliteRetry';
 import { PageViewModel, type TierBenefitNotice } from '../types/page';
 import { buildTierBenefitNotice } from './tierBenefitNotice';
@@ -663,8 +689,12 @@ export interface EventRegistrationBlock {
 /** One current organizer on the public event page. */
 export interface EventOrganizerView {
   name: string;
-  /** Present only for a signed-in member viewer: holding the role makes it member-visible. */
+  /** Present only for a signed-in member viewer: by role until the event is
+   *  over, then by the organizer's own setting. */
   contactEmail?: string;
+  /** Present only for a signed-in member viewer, where the organizer shows it. */
+  whatsappHref?: string;
+  whatsappLabel?: string;
 }
 
 /**
@@ -818,7 +848,7 @@ function disciplineSortKey(category: string | null, name: string | null, isAggre
   return [catPriority, divPriority, name ?? ''];
 }
 
-function groupPublicResultRows(resultRows: PublicEventResultRow[]): PublicResultSection[] {
+function groupPublicResultRows(viewer: PersonLinkViewer, resultRows: PublicEventResultRow[]): PublicResultSection[] {
   type MutablePlacement = {
     placement: number;
     medalClass: string;
@@ -874,10 +904,12 @@ function groupPublicResultRows(resultRows: PublicEventResultRow[]): PublicResult
       section.placements.push(placement);
     }
 
-    const participantHref = personHref(
-      row.participant_member_slug,
-      row.participant_historical_person_id,
-    );
+    const participantHref = personHref(viewer, {
+      memberSlug: row.participant_member_slug,
+      memberIsHonoree: row.participant_is_honoree,
+      personId: row.participant_historical_person_id,
+      personHasPublicPage: row.participant_has_public_page,
+    });
 
     placement.participants.push({
       participantDisplayName: row.participant_display_name,
@@ -920,12 +952,13 @@ export function isFeaturedPromoCurrent(endDate: string, nowIso: string): boolean
 
 
 function toPublicEventPage(
+  viewer: PersonLinkViewer,
   eventRow: PublicEventDetailRow,
   disciplineRows: PublicEventDisciplineRow[],
   resultRows: PublicEventResultRow[],
   media: EntityMediaBlock | null,
 ): PublicEventPage {
-  const resultSections = groupPublicResultRows(resultRows);
+  const resultSections = groupPublicResultRows(viewer, resultRows);
   const hasResults = resultSections.length > 0;
   const placementCount = resultSections.reduce(
     (sum, section) => sum + section.placements.length,
@@ -1025,6 +1058,8 @@ export interface CreateEventContent {
   guidelinesHref: string;
   /** The fixed part of the hashtag, `#event_{year}_`, the year from the first day once given. */
   slugPrefix: string;
+  /** The box shown while the creator's email is hidden. */
+  contactConsent: ContactConsentView | null;
 }
 
 export type CreateEventResult =
@@ -1371,7 +1406,7 @@ export interface EntryFormContent {
   hasDivisions: boolean;
   /** Offered only when the event has fees. */
   paidAtEvent: { checked: boolean } | null;
-  /** An administrator's reason, carrying what was typed; null for an organizer. */
+  /** An administrator's optional reason, carrying what was typed; null for an organizer. */
   reasonField: { value: string } | null;
   errorMessage: string | null;
   /** The held entry's edit page, beside a refusal to add a member already registered. */
@@ -2063,12 +2098,14 @@ function registrationFeeCents(
 }
 
 /**
- * The type a member already paid for on this row and has not been refunded, or
- * null. Registering again after withdrawing that registration charges nothing,
- * so it is the only type offered then.
+ * The type a member already paid for on this row, or null: online and not
+ * refunded, or to an organizer at the event. Registering again after that
+ * registration was canceled charges nothing, so it is the only type offered
+ * then.
  */
 function paidTypeHeld(own: OwnRegistrationRow | undefined): RegistrationType | null {
-  return own && own.status === 'canceled' && own.payment_status === 'succeeded' ? own.registration_type : null;
+  if (!own || own.status !== 'canceled') return null;
+  return own.payment_status === 'succeeded' || own.paid_at_event_at !== null ? own.registration_type : null;
 }
 
 /**
@@ -2103,6 +2140,13 @@ function sameRegistration(
     && (s.enters_as_amateur === 1) === e.amateur));
 }
 
+// The entries a member's registration holds while it stands; a canceled one holds none.
+function standingSelections(own: OwnRegistrationRow | undefined): SelectionRow[] {
+  return own && own.status !== 'canceled'
+    ? eventRegistrations.listSelectionsForRegistration.all(own.id) as SelectionRow[]
+    : [];
+}
+
 // The registration form as the member submitted the registration they hold.
 function heldRegistrationInput(own: OwnRegistrationRow): RegistrationInput {
   const held = eventRegistrations.listSelectionsForRegistration.all(own.id) as SelectionRow[];
@@ -2121,11 +2165,12 @@ function heldRegistrationInput(own: OwnRegistrationRow): RegistrationInput {
 // A doubles division's partner picker on a form where the member chooses
 // their own partner: the member a Choose just named, else the one the form
 // carried, else, on a fresh form, the first member whose entry names them
-// there. An id the search could not offer is dropped, so the form never shows
-// or posts back a partner the save refuses.
+// there. An id the save would refuse is dropped, so the form never shows or
+// posts back such a partner.
 function ownPartnerPicker(
   formId: string, formAction: string, d: { id: string; name: string }, memberId: string,
   carried: RegistrationInput['partners'] | undefined, help: DoublesHelp, picker: PickerRequest | undefined,
+  findPartner: PartnerFinder,
 ): MemberPickerView {
   const key = `partner-${d.id}`;
   const intent = picker?.intent ?? null;
@@ -2134,7 +2179,7 @@ function ownPartnerPicker(
     : carried
       ? carried.find((p) => p.divisionId === d.id)?.memberId ?? ''
       : help.namedBy.get(d.id)?.[0]?.memberId ?? '';
-  const partner = chosenId !== '' ? findSearchableMember(chosenId) : null;
+  const partner = findPartner(d.id, chosenId);
   return buildMemberPicker({
     formId,
     formAction,
@@ -2327,6 +2372,35 @@ function findSearchableMember(memberId: string): MemberRow | null {
   return (eventRegistrations.findSearchableMemberById.get(id) as MemberRow | undefined) ?? null;
 }
 
+// A live, onboarded member by id, member search or not: whom an administrator
+// may enter, and the wider read behind a partner already known to an entry.
+function findLiveMember(memberId: string): MemberRow | null {
+  const id = memberId.trim();
+  if (!id) return null;
+  return (eventRegistrations.findMemberById.get(id) as MemberRow | undefined) ?? null;
+}
+
+/** The partner a posted id may name in one division, or null for one the form refuses. */
+type PartnerFinder = (divisionId: string, chosenId: string) => MemberRow | null;
+
+/**
+ * Who a member or an organizer may name as an entrant's partner: a member the
+ * search offers, and in one division also a member whose own confirmed entry
+ * there names the entrant or whom the entrant's stored entry there already
+ * holds. Those two are known to the entry already, so turning search off never
+ * breaks a pair.
+ */
+function partnerFinder(eventId: string, entrantId: string | null, held: readonly SelectionRow[]): PartnerFinder {
+  const known = new Set(held.filter((s) => s.partner_member_id !== null).map((s) => `${s.discipline_id}|${s.partner_member_id}`));
+  if (entrantId !== null) {
+    for (const r of eventRegistrations.listConfirmedEntriesNamingMember.all(eventId, entrantId) as Array<{
+      discipline_id: string; member_id: string;
+    }>) known.add(`${r.discipline_id}|${r.member_id}`);
+  }
+  return (divisionId, chosenId) => findSearchableMember(chosenId)
+    ?? (known.has(`${divisionId}|${chosenId.trim()}`) ? findLiveMember(chosenId) : null);
+}
+
 /**
  * How a doubles entry stands against its partner's own entry: naming nobody
  * (looking for a partner), a pair (the partner's confirmed entry in the same
@@ -2369,20 +2443,19 @@ function pairingNoteFor(pairing: Pairing | undefined, partnerName: string | null
 /**
  * The partner a member's own doubles entry names, from the picker's choice or
  * the looking-for-a-partner tick: null when ticked with no partner chosen.
- * Refuses an entry with neither, the member themselves, and anyone the member
- * search would not offer.
+ * Refuses an entry with neither, the member themselves, and anyone
+ * `findPartner` does not take.
  */
 function resolveOwnPartner(
-  division: { id: string; name: string }, memberId: string, chosenId: string, looking: boolean,
+  division: { id: string; name: string }, memberId: string, chosenId: string, looking: boolean, findPartner: PartnerFinder,
 ): MemberRow | null {
   if (chosenId.trim() === '') {
     if (looking) return null;
     throw new ValidationError(`Choose a partner for ${division.name}, or tick I'm looking for a partner.`);
   }
   if (chosenId.trim() === memberId) throw new ValidationError(`Your ${division.name} partner has to be someone else.`);
-  // Only a member the partner search can offer is a partner; any other id the
-  // form carries is refused as if no member had been chosen.
-  const partner = findSearchableMember(chosenId);
+  // Any other id the form carries is refused as if no member had been chosen.
+  const partner = findPartner(division.id, chosenId);
   if (!partner) {
     throw new ValidationError(`Your ${division.name} partner must be a footbag.org member. Search for them by name and choose them.`);
   }
@@ -2425,13 +2498,15 @@ export interface PickerRequest {
 }
 
 // The member search a picker runs, only when its intent is that picker's search.
+// `includeUnlisted` is for an administrator's own form alone.
 function runPickerSearch(
   picker: PickerRequest | undefined, key: string, actorMemberId: string, excludeMemberIds: readonly string[],
+  includeUnlisted = false,
 ): PickerSearchOutcome | null {
   if (!picker || picker.intent?.kind !== 'search' || picker.intent.key !== key) return null;
   return pickerSearchOutcome(memberService.searchMembers(
     picker.query, { actorMemberId, ip: picker.ip },
-    { limit: PICKER_LIMIT, includeHistorical: false, excludeMemberIds, fullLocation: true },
+    { limit: PICKER_LIMIT, includeHistorical: false, excludeMemberIds, fullLocation: true, includeUnlisted },
   ));
 }
 
@@ -2782,20 +2857,48 @@ function cleanReason(raw: string): string {
   return cleaned.status === 'ok' ? cleaned.text : '';
 }
 
-/** The reason an act whose motive the audit trail needs must carry. */
-function requireReason(raw: string): string {
+/** The reason given for an act that may go without one, or null when there is none. */
+function reasonIfGiven(raw: string): string | null {
   const cleaned = sanitizeUserText(raw ?? '', 'single_line');
   if (cleaned.status !== 'ok') {
     throw new ValidationError(INVALID_TEXT_ENCODING_MESSAGE, { fieldErrors: { reason: INVALID_TEXT_ENCODING_MESSAGE } });
-  }
-  if (cleaned.text === '') {
-    throw new ValidationError('Enter a reason.', { fieldErrors: { reason: 'Enter a reason.' } });
   }
   if (cleaned.text.length > REASON_MAX) {
     const message = `The reason can be at most ${REASON_MAX} characters.`;
     throw new ValidationError(message, { fieldErrors: { reason: message } });
   }
-  return cleaned.text;
+  return cleaned.text || null;
+}
+
+/** The reason an act that takes something from someone must carry. */
+function requireReason(raw: string): string {
+  const reason = reasonIfGiven(raw);
+  if (!reason) throw new ValidationError('Enter a reason.', { fieldErrors: { reason: 'Enter a reason.' } });
+  return reason;
+}
+
+/**
+ * The reason for a correction of an event's details. Revoking the sanction or
+ * emptying the description takes something from the organizers, who are owed
+ * the reason; any other correction may go without one.
+ */
+function detailsCorrectionReason(
+  raw: string,
+  before: { sanction_status: string; description: string },
+  after: { sanctionStatus: string; description: string },
+): string | null {
+  const revokesSanction = before.sanction_status === 'approved' && after.sanctionStatus !== 'approved';
+  const clearsDescription = before.description !== '' && after.description === '';
+  return revokesSanction || clearsDescription ? requireReason(raw) : reasonIfGiven(raw);
+}
+
+/**
+ * The reason for removing a division: owed while a member stands to lose an
+ * entry in it. A canceled registration keeps its entries on record, but its
+ * member loses nothing and is told nothing.
+ */
+function divisionRemovalReason(raw: string, entries: Array<{ status: string }>): string | null {
+  return entries.some((e) => e.status !== 'canceled') ? requireReason(raw) : reasonIfGiven(raw);
 }
 
 const PAID_AT_EVENT = 'Paid at the event';
@@ -3355,7 +3458,7 @@ export class EventService {
     });
   }
 
-  getPublicEventDetail(eventKey: string): PublicEventPage {
+  getPublicEventDetail(eventKey: string, viewer: PersonLinkViewer): PublicEventPage {
     const normalizedStoredTag = normalizePublicEventKeyToStoredTag(eventKey);
     const rows = runSqliteRead('getPublicEventDetail', () => {
       const eventRow = publicEvents.getByStandardTag.get(normalizedStoredTag) as PublicEventDetailRow | undefined;
@@ -3375,7 +3478,7 @@ export class EventService {
     // The media block shows only when media carries the event's hashtag.
     const galleryHref = mediaService.getEntityGalleryHref(normalizedStoredTag);
     const media = galleryHref ? { galleryHref, buttonLabel: 'View Event Gallery' } : null;
-    return toPublicEventPage(rows.eventRow, rows.disciplineRows, rows.resultRows, media);
+    return toPublicEventPage(viewer, rows.eventRow, rows.disciplineRows, rows.resultRows, media);
   }
 
   /** The hand-authored featured card, or null once its event has finished.
@@ -3481,7 +3584,7 @@ export class EventService {
     viewer: { isMember: boolean; memberId?: string; onboardingMemberId?: string } = { isMember: false },
     opts: { notice?: OutcomeNoticeView | null } = {},
   ): PageViewModel<EventDetailContent> {
-    const detail = this.getPublicEventDetail(eventKey);
+    const detail = this.getPublicEventDetail(eventKey, viewer);
     const isUpcoming = detail.event.status === 'reg_open' || detail.event.status === 'closed';
     if (isUpcoming) {
       const counts = new Map(
@@ -3502,12 +3605,20 @@ export class EventService {
     const organizerRows = runSqliteRead('listEventPageOrganizers', () =>
       eventOrganizers.listForEventPage.all(detail.event.eventId) as Array<{
         member_id: string; display_name: string; login_email: string | null;
+        email_visibility: string; whatsapp: string | null; whatsapp_visible: number;
       }>);
-    const organizers: EventOrganizerView[] = organizerRows.map((r) => (
-      viewer.isMember && r.login_email
-        ? { name: r.display_name, contactEmail: r.login_email }
-        : { name: r.display_name }
-    ));
+    const isOver = detail.event.status === 'completed' || detail.event.status === 'canceled';
+    const organizers: EventOrganizerView[] = organizerRows.map((r) => {
+      const organizer: EventOrganizerView = { name: r.display_name };
+      if (!viewer.isMember) return organizer;
+      if (r.login_email && (!isOver || r.email_visibility === 'members')) organizer.contactEmail = r.login_email;
+      const digits = r.whatsapp_visible === 1 && r.whatsapp ? whatsappDigits(r.whatsapp) : null;
+      if (digits) {
+        organizer.whatsappHref = `https://wa.me/${digits}`;
+        organizer.whatsappLabel = r.whatsapp!;
+      }
+      return organizer;
+    });
     const year = detail.event.startDate.slice(0, 4);
     // The back link names the page that lists this event: a year page lists
     // completed events only, so an event still to come belongs to the events landing.
@@ -3668,8 +3779,9 @@ export class EventService {
     const tshirt = input?.tshirtSize ?? '';
     const formAction = `${base}/register`;
     const help = doublesHelpFor(event.id, memberId);
+    const findPartner = partnerFinder(event.id, memberId, standingSelections(own));
     const partnerPicker = (d: DivisionRow): MemberPickerView =>
-      ownPartnerPicker(REGISTER_FORM_ID, formAction, d, memberId, input?.partners, help, picker);
+      ownPartnerPicker(REGISTER_FORM_ID, formAction, d, memberId, input?.partners, help, picker, findPartner);
     const page: PageViewModel<RegisterEventContent> = {
       seo: { title: `Register for ${event.title}`, noindex: true },
       page: { sectionKey: 'events', pageKey: 'event_register', title: `Register for ${event.title}` },
@@ -3780,11 +3892,12 @@ export class EventService {
       const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
       const chosen = divisions.filter((d) => input.divisionIds.includes(d.id));
       if (chosen.length === 0) throw new ValidationError('Choose at least one competition to enter.');
+      const findPartner = partnerFinder(event.id, memberId, standingSelections(own));
       for (const division of chosen) {
         let partnerMember: MemberRow | null = null;
         if (division.team_type === 'doubles') {
           const chosenId = input.partners.find((p) => p.divisionId === division.id)?.memberId ?? '';
-          partnerMember = resolveOwnPartner(division, memberId, chosenId, input.lookingDivisionIds.includes(division.id));
+          partnerMember = resolveOwnPartner(division, memberId, chosenId, input.lookingDivisionIds.includes(division.id), findPartner);
         }
         const refusal = checkDivisionEligibility(division, self.gender, partnerMember && { gender: partnerMember.gender });
         if (refusal) throw new ValidationError(refusal);
@@ -3911,7 +4024,8 @@ export class EventService {
 
   /**
    * Withdraw the member's own registration, after confirmation, up to the
-   * registration cutoff. Every current organizer is told.
+   * registration cutoff and never once the event is completed. Every current
+   * organizer is told.
    */
   async withdrawRegistration(
     memberId: string, eventKey: string, confirmed: boolean,
@@ -3924,6 +4038,9 @@ export class EventService {
       const repeat = own?.cancel_reason === WITHDRAWN_BY_MEMBER;
       return { branch: repeat ? 'own_repeat' : 'not_registered', eventTitle: event.title };
     }
+    // Published results name who competed, so nobody leaves them, even where
+    // the cutoff day has not ended.
+    assertManageable(event);
     const now = new Date().toISOString();
     if (now.slice(0, 10) > registrationCutoff(event)) {
       throw new ValidationError('Registration has closed. To withdraw now, contact an organizer.');
@@ -3941,6 +4058,9 @@ export class EventService {
     const self = eventRegistrations.findMemberById.get(memberId) as MemberRow | undefined;
     const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string }>;
     transaction(() => {
+      // The results may have been published, or the event canceled, while the
+      // checkout was closing. The closed checkout then settles by its webhook.
+      assertManageable(this.requirePublicEvent(eventKey));
       const before = eventRegistrations.listSelectionsForRegistration.all(own.id) as SelectionRow[];
       eventRegistrations.cancel.run(WITHDRAWN_BY_MEMBER, now, now, memberId, own.id);
       // The canceled row keeps its entries; a partner whose own entry named
@@ -4004,6 +4124,7 @@ export class EventService {
     const base = `/events/${encodeURIComponent(eventKey)}`;
     const formAction = `${base}/registration/partner`;
     const help = doublesHelpFor(event.id, memberId);
+    const findPartner = partnerFinder(event.id, memberId, doubles);
     const carried = form?.input.partners ?? doubles
       .filter((s) => s.partner_member_id !== null)
       .map((s) => ({ divisionId: s.discipline_id, memberId: s.partner_member_id ?? '' }));
@@ -4011,7 +4132,7 @@ export class EventService {
       ?? doubles.filter((s) => s.partner_member_id === null).map((s) => s.discipline_id);
     const divisions = doubles.map((s) => {
       const d = { id: s.discipline_id, name: s.division_name, team_type: s.team_type };
-      const partnerPicker = ownPartnerPicker(PARTNER_FORM_ID, formAction, d, memberId, carried, help, picker);
+      const partnerPicker = ownPartnerPicker(PARTNER_FORM_ID, formAction, d, memberId, carried, help, picker, findPartner);
       // A chosen partner is the answer, so the looking tick clears.
       return {
         id: d.id,
@@ -4056,11 +4177,12 @@ export class EventService {
     if (!self) throw new NotFoundError('Member not found.');
     const after = new Map<string, string | null>();
     const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
+    const findPartner = partnerFinder(event.id, memberId, doubles);
     for (const s of doubles) {
       const division = divisions.find((d) => d.id === s.discipline_id);
       if (!division) continue;
       const chosenId = input.partners.find((p) => p.divisionId === s.discipline_id)?.memberId ?? '';
-      const partner = resolveOwnPartner(division, memberId, chosenId, input.lookingDivisionIds.includes(s.discipline_id));
+      const partner = resolveOwnPartner(division, memberId, chosenId, input.lookingDivisionIds.includes(s.discipline_id), findPartner);
       const refusal = checkDivisionEligibility(division, self.gender, partner && { gender: partner.gender });
       if (refusal) throw new ValidationError(refusal);
       after.set(s.discipline_id, partner?.id ?? null);
@@ -4091,15 +4213,18 @@ export class EventService {
   }
 
   /**
-   * A member's own doubles entries stopped naming a partner (they withdrew,
-   * registered again with someone else, or changed partner): each such
-   * partner whose standing entry named this member there is left looking for
-   * a partner, and is told. Call inside the transaction that made the change,
-   * after it. `after` maps each division to the partner it now names.
+   * A member's doubles entries stopped naming a partner (they withdrew,
+   * registered again with someone else, changed partner, or were canceled):
+   * each such partner whose standing entry named this member there is left
+   * looking for a partner, and is told. Call inside the transaction that made
+   * the change, after it. `after` maps each division to the partner it now
+   * names. `actor` is whoever made the change, the member unless given: it is
+   * recorded on the entries and in the audit row.
    */
   private releaseLeftPartnersInTx(
     event: EventRow, memberId: string, before: readonly SelectionRow[],
     after: ReadonlyMap<string, string | null>, now: string,
+    actor: { memberId: string; type: 'member' | 'admin' } = { memberId, type: 'member' },
   ): void {
     let entrantName: string | null = null;
     const cleared: Array<{ registration_id: string; division_id: string; member_id: string }> = [];
@@ -4107,7 +4232,7 @@ export class EventService {
       if (s.partner_member_id === null || (after.get(s.discipline_id) ?? null) === s.partner_member_id) continue;
       const theirs = eventRegistrations.findForMember.get(event.id, s.partner_member_id) as OwnRegistrationRow | undefined;
       if (!theirs || theirs.status === 'canceled') continue;
-      if (eventRegistrations.clearPartnerOnEntry.run(now, memberId, theirs.id, s.discipline_id, memberId).changes === 0) continue;
+      if (eventRegistrations.clearPartnerOnEntry.run(now, actor.memberId, theirs.id, s.discipline_id, memberId).changes === 0) continue;
       cleared.push({ registration_id: theirs.id, division_id: s.discipline_id, member_id: s.partner_member_id });
       const partner = eventRegistrations.findMemberById.get(s.partner_member_id) as MemberRow | undefined;
       if (!partner) continue;
@@ -4129,8 +4254,8 @@ export class EventService {
     if (cleared.length > 0) {
       appendAuditEntry({
         actionType: 'event.registration_partner_changed',
-        actorType: 'member',
-        actorMemberId: memberId,
+        actorType: actor.type,
+        actorMemberId: actor.memberId,
         entityType: 'event',
         entityId: event.id,
         metadata: {
@@ -4193,9 +4318,12 @@ export class EventService {
 
   /** The free or the sanctioned creation form, empty or carrying what was typed. */
   getCreateEventPage(
-    actorSlug: string,
+    actor: { userId: string; slug: string },
     kind: CreateEventKind,
-    form?: { values: EventFormValues; fieldErrors?: Record<string, string>; message?: string; tone?: 'no' | 'info' },
+    form?: {
+      values: EventFormValues; consent: ContactConsent;
+      fieldErrors?: Record<string, string>; message?: string; tone?: 'no' | 'info';
+    },
   ): PageViewModel<CreateEventContent> {
     const values = form?.values ?? emptyEventForm();
     const isSanctionedForm = kind === 'sanctioned';
@@ -4209,7 +4337,7 @@ export class EventService {
       },
       content: {
         formAction: isSanctionedForm ? '/events/create/sanctioned' : '/events/create/free',
-        cancelHref: `/members/${encodeURIComponent(actorSlug)}`,
+        cancelHref: `/members/${encodeURIComponent(actor.slug)}`,
         values,
         fieldErrors: form?.fieldErrors ?? {},
         errorMessage: form?.message ?? null,
@@ -4219,6 +4347,9 @@ export class EventService {
         timeZoneOptions: timeZoneOptions(values.timeZone),
         guidelinesHref: SANCTION_GUIDELINES_PATH,
         slugPrefix: `#event_${/^\d{4}-/.test(values.startDate) ? values.startDate.slice(0, 4) : 'YYYY'}_`,
+        contactConsent: contactConsentView(
+          actor.userId, 'event organizer', form?.consent, form?.fieldErrors?.show_email ?? null,
+        ),
       },
     };
   }
@@ -4228,7 +4359,9 @@ export class EventService {
    * one transaction. A free event opens for registration at once and emails its
    * organizers; a sanctioned one waits in draft for its sanction request.
    */
-  createEvent(actorMemberId: string, submitted: EventFormValues): CreateEventResult {
+  createEvent(
+    actorMemberId: string, submitted: EventFormValues, consent: ContactConsent = NO_CONTACT_CONSENT,
+  ): CreateEventResult {
     if (!hasTier1Benefits(actorMemberId)) {
       throw new ForbiddenError(`Creating an event is a ${TIER_NAMES.tier1} benefit.`);
     }
@@ -4273,6 +4406,8 @@ export class EventService {
         if (!fieldErrors.title) fieldErrors.slug = 'We could not make a hashtag from the title. Please enter one.';
       }
     }
+
+    if (!consent.email && !contactEmailShown(actorMemberId)) fieldErrors.show_email = CONTACT_CONSENT_REFUSAL.createEvent;
 
     if (Object.keys(fieldErrors).length > 0) {
       throw new ValidationError('Please fix the errors below.', { fieldErrors });
@@ -4329,6 +4464,9 @@ export class EventService {
           details.competitorFeeCents, details.attendeeFeeCents,
           tagId,
         );
+        if (!agreeToContactInTx(actorMemberId, consent)) {
+          throw new ValidationError('Please fix the errors below.', { fieldErrors: { show_email: CONTACT_CONSENT_REFUSAL.createEvent } });
+        }
         eventOrganizers.insertRow.run(
           `eorg_${newId()}`, now, actorMemberId, now, actorMemberId,
           eventId, actorMemberId, 'organizer', now,
@@ -4849,6 +4987,9 @@ export class EventService {
       const count = (eventOrganizers.countLiveForEvent.get(event.id) as { c: number }).c;
       if (count >= ORGANIZER_CAP) {
         throw new ValidationError(`This event already has ${ORGANIZER_CAP} organizers, the most an event can have.`);
+      }
+      if (!contactEmailShown(member.id)) {
+        throw new ValidationError(contactHiddenRefusal(member.display_name, 'event organizer'));
       }
       eventOrganizers.insertRow.run(
         rowId, now, actorMemberId, now, actorMemberId,
@@ -5975,6 +6116,10 @@ export class EventService {
     transaction(() => {
       canceled = eventRegistrations.cancel.run(reason, now, now, actor.memberId, reg.id).changes === 1;
       if (!canceled) return;
+      // The canceled row keeps its entries; a partner whose own entry named
+      // this member is left looking for a partner, and told, as on a withdrawal.
+      const entries = eventRegistrations.listSelectionsForRegistration.all(reg.id) as SelectionRow[];
+      this.releaseLeftPartnersInTx(event, reg.member_id, entries, new Map(), now, { memberId: actor.memberId, type: actorType });
       if (release && reg.payment_id) {
         paymentService.releaseEventRegistrationCheckoutInTx(
           reg.payment_id, actor.memberId, 'released by the registration being canceled', actorType,
@@ -6013,7 +6158,7 @@ export class EventService {
   // divisions, recording a fee paid at the table. Each is one method with two
   // doors, as cancellation is: an organizer on an event they organize, found
   // by key, who saves at once; and an administrator on any event, found by id,
-  // who gives a reason and confirms a preview first. Corrections are open from
+  // who may give a reason and confirms a preview first. Corrections are open from
   // the start of registration, for each division until that division has
   // results, whatever the deadline or the online-registration switch says. A
   // registration made here is confirmed at once and never sent to checkout.
@@ -6025,7 +6170,7 @@ export class EventService {
     const event = this.requireOrganizedEvent(eventKey, organizerId);
     this.assertCorrectionsOpen(event);
     const base = eventBasePath(event);
-    const content = this.entryFormContent(event, organizerId, null, form, picker, {
+    const content = this.entryFormContent(event, { kind: 'organizer', memberId: organizerId }, null, form, picker, {
       formId: PARTICIPANT_ADD_FORM_ID,
       formAction: `${base}/participants/add`,
       cancelHref: `${base}/participants`,
@@ -6049,7 +6194,7 @@ export class EventService {
     const entry = this.requireEditableEntry(event, registrationId);
     this.assertCorrectionsOpen(event);
     const base = eventBasePath(event);
-    const content = this.entryFormContent(event, organizerId, entry, form, picker, {
+    const content = this.entryFormContent(event, { kind: 'organizer', memberId: organizerId }, entry, form, picker, {
       formId: PARTICIPANT_EDIT_FORM_ID,
       formAction: `${base}/participants/${encodeURIComponent(entry.reg.id)}/edit`,
       cancelHref: `${base}/participants`,
@@ -6081,7 +6226,7 @@ export class EventService {
     const base = `/admin/events/${encodeURIComponent(event.id)}`;
     return {
       eventTitle: event.title,
-      content: this.entryFormContent(event, adminMemberId, entry, form, picker, {
+      content: this.entryFormContent(event, { kind: 'admin', memberId: adminMemberId }, entry, form, picker, {
         formId: entry ? PARTICIPANT_EDIT_FORM_ID : PARTICIPANT_ADD_FORM_ID,
         formAction: entry ? `${base}/registrations/${encodeURIComponent(entry.reg.id)}/edit` : `${base}/registrations/add`,
         cancelHref: base,
@@ -6102,7 +6247,7 @@ export class EventService {
     return result;
   }
 
-  /** An administrator adds a member to any event, with a reason, after a preview. */
+  /** An administrator adds a member to any event, with an optional reason, after a preview. */
   adminAddEntrant(adminMemberId: string, eventId: string, input: EntryInput, rawReason: string, confirmed: boolean): AddEntrantResult {
     return this.addEntrantAs({ kind: 'admin', memberId: adminMemberId }, this.requireEventById(eventId), input, rawReason, confirmed);
   }
@@ -6117,7 +6262,7 @@ export class EventService {
     return result;
   }
 
-  /** An administrator changes any entry, with a reason, after a preview. */
+  /** An administrator changes any entry, with an optional reason, after a preview. */
   adminCorrectEntry(
     adminMemberId: string, eventId: string, registrationId: string, input: EntryInput, rawReason: string, confirmed: boolean,
   ): CorrectEntryResult {
@@ -6183,16 +6328,34 @@ export class EventService {
       : `${eventBasePath(event)}/participants/${encodeURIComponent(registrationId)}/edit`;
   }
 
+  // Whom Add Entrant takes: on the administrator's page any live, onboarded
+  // member; on the organizers' page, whoever uses it, a member the search offers.
+  private findEntrant(actor: EventActor, memberId: string): MemberRow | null {
+    return actor.kind === 'admin' ? findLiveMember(memberId) : findSearchableMember(memberId);
+  }
+
+  // Whom either entry form takes as a partner, by the same two pages.
+  private entryPartnerFinder(
+    actor: EventActor, event: EventRow, entrantId: string | null, held: readonly SelectionRow[],
+  ): PartnerFinder {
+    return actor.kind === 'admin'
+      ? (_divisionId, chosenId) => findLiveMember(chosenId)
+      : partnerFinder(event.id, entrantId, held);
+  }
+
   // The divisions and partners an entry names, checked as the member's own
   // registration checks them: at least one division, and for a doubles one a
-  // partner who is a member the search offers, never the entrant, eligible by
+  // partner the actor's own form could show, never the entrant, eligible by
   // gender with the entrant. A doubles division may be left with no partner,
   // which the participant list flags. An Amateur choice the entrant made
   // stays with the divisions they keep. An unchanged entry in a division that
   // has results is taken as stored, so a partner who can no longer be chosen
   // does not stop a correction to another division.
-  private resolveEntry(event: EventRow, entrant: MemberRow, input: EntryInput, held: readonly SelectionRow[]): ResolvedEntry[] {
+  private resolveEntry(
+    actor: EventActor, event: EventRow, entrant: MemberRow, input: EntryInput, held: readonly SelectionRow[],
+  ): ResolvedEntry[] {
     const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
+    const findPartner = this.entryPartnerFinder(actor, event, entrant.id, held);
     const chosen = divisions.filter((d) => input.divisionIds.includes(d.id));
     if (chosen.length === 0) throw new ValidationError('Choose at least one competition to enter.');
     const withResults = divisionIdsWithResults(event.id);
@@ -6213,7 +6376,7 @@ export class EventService {
           if (chosenId === entrant.id) {
             throw new ValidationError(`${entrant.display_name}'s ${division.name} partner has to be someone else.`);
           }
-          partner = findSearchableMember(chosenId);
+          partner = findPartner(division.id, chosenId);
           if (!partner) {
             throw new ValidationError(`The ${division.name} partner must be a footbag.org member. Search for them by name and choose them.`);
           }
@@ -6266,7 +6429,7 @@ export class EventService {
   private addEntrantAs(
     actor: EventActor, event: EventRow, input: EntryInput, rawReason: string, confirmed: boolean,
   ): AddEntrantResult {
-    const entrant = findSearchableMember(input.memberId);
+    const entrant = this.findEntrant(actor, input.memberId);
     if (!entrant) throw new ValidationError(ENTRANT_NEEDED);
     const own = eventRegistrations.findForMember.get(event.id, entrant.id) as OwnRegistrationRow | undefined;
     if (own && own.status !== 'canceled') {
@@ -6274,7 +6437,7 @@ export class EventService {
       // entry submitted again is the first submit's success when this actor's
       // add is what stands, and a state found in place otherwise.
       const held = eventRegistrations.listSelectionsForRegistration.all(own.id) as SelectionRow[];
-      const entries = this.resolveEntry(event, entrant, input, held);
+      const entries = this.resolveEntry(actor, event, entrant, input, held);
       const paid = hasFees(event) ? input.paidAtEvent : false;
       if (own.status === 'confirmed' && own.registration_type === 'competitor'
         && sameSnapshot(heldSnapshot(held, own.paid_at_event_at), resolvedSnapshot(entries, paid))) {
@@ -6297,11 +6460,11 @@ export class EventService {
       };
     }
     this.assertCorrectionsOpen(event);
-    const entries = this.resolveEntry(event, entrant, input, []);
+    const entries = this.resolveEntry(actor, event, entrant, input, []);
     const paid = hasFees(event) && input.paidAtEvent;
     const after = resolvedSnapshot(entries, paid);
     this.assertClosedDivisionsKept(event, null, after);
-    const reason = actor.kind === 'admin' ? requireReason(rawReason) : null;
+    const reason = actor.kind === 'admin' ? reasonIfGiven(rawReason) : null;
     if (!confirmed) {
       return {
         branch: 'needs_confirmation', memberName: entrant.display_name, eventTitle: event.title,
@@ -6362,7 +6525,7 @@ export class EventService {
     actor: EventActor, event: EventRow, registrationId: string, input: EntryInput, rawReason: string, confirmed: boolean,
   ): CorrectEntryResult {
     const { reg, entrant, held } = this.requireEditableEntry(event, registrationId);
-    const entries = this.resolveEntry(event, entrant, input, held);
+    const entries = this.resolveEntry(actor, event,entrant, input, held);
     // Paid at the event is offered only where a fee applies; elsewhere the
     // mark stands as it is.
     const paid = hasFees(event) ? input.paidAtEvent : reg.paid_at_event_at !== null;
@@ -6387,7 +6550,7 @@ export class EventService {
     }
     this.assertCorrectionsOpen(event);
     this.assertClosedDivisionsKept(event, before, after);
-    const reason = actor.kind === 'admin' ? requireReason(rawReason) : null;
+    const reason = actor.kind === 'admin' ? reasonIfGiven(rawReason) : null;
     if (!confirmed) {
       return {
         branch: 'needs_confirmation', memberName: entrant.display_name, eventTitle: event.title,
@@ -6483,7 +6646,7 @@ export class EventService {
   // one, Paid at the event where a fee applies, and an administrator's reason.
   // A division that has results shows the entry as stored, whatever was typed.
   private entryFormContent(
-    event: EventRow, actorId: string,
+    event: EventRow, actor: EventActor,
     entry: { reg: EventRegistrationRow; entrant: MemberRow; held: SelectionRow[] } | null,
     form: EntryFormState | undefined, picker: PickerRequest | undefined,
     frame: {
@@ -6507,7 +6670,7 @@ export class EventService {
     let entrantId: string | null = entry?.entrant.id ?? null;
     if (!entry) {
       const chosenId = intent?.kind === 'choose' && intent.key === 'entrant' ? intent.memberId : input.memberId;
-      const chosen = chosenId.trim() !== '' ? findSearchableMember(chosenId) : null;
+      const chosen = this.findEntrant(actor, chosenId);
       entrantId = chosen?.id ?? null;
       entrantPicker = buildMemberPicker({
         formId: frame.formId,
@@ -6522,11 +6685,12 @@ export class EventService {
         intent,
         openOnLoad: true,
         query: picker?.query ?? '',
-        search: runPickerSearch(picker, 'entrant', actorId, []),
+        search: runPickerSearch(picker, 'entrant', actor.memberId, [], actor.kind === 'admin'),
         notFoundHint: WALK_UP_HINT,
       });
     }
 
+    const findPartner = this.entryPartnerFinder(actor, event, entrantId, entry?.held ?? []);
     const partnerPicker = (d: DivisionRow): MemberPickerView => {
       const key = `partner-${d.id}`;
       const chosenId = intent?.key === key && intent.kind === 'choose'
@@ -6534,7 +6698,7 @@ export class EventService {
         : intent?.key === key && intent.kind === 'remove'
           ? ''
           : input.partners.find((p) => p.divisionId === d.id)?.memberId ?? '';
-      const partner = chosenId.trim() !== '' ? findSearchableMember(chosenId) : null;
+      const partner = findPartner(d.id, chosenId);
       return buildMemberPicker({
         formId: frame.formId,
         formAction: frame.formAction,
@@ -6548,7 +6712,7 @@ export class EventService {
         intent,
         openOnLoad: false,
         query: picker?.query ?? '',
-        search: runPickerSearch(picker, key, actorId, entrantId ? [entrantId] : []),
+        search: runPickerSearch(picker, key, actor.memberId, entrantId ? [entrantId] : [], actor.kind === 'admin'),
         notFoundHint: WALK_UP_HINT,
         canRemove: entry !== null,
       });
@@ -7314,7 +7478,7 @@ export class EventService {
     const row = (eventRegistrations.listConfirmedForAttendance.all(event.id) as AttendanceCandidateRow[])
       .find((r) => r.id === registrationId);
     if (!row) throw new NotFoundError('Registration not found.');
-    const reason = requireReason(rawReason);
+    const reason = reasonIfGiven(rawReason);
     const was = row.attended_at !== null;
     if (was === attended) return { outcome: 'unchanged', changes: [] };
     if (attended && (!ATTENDANCE_STATUSES.includes(event.status) || !lastDayHasCome(event))) {
@@ -7425,9 +7589,11 @@ export class EventService {
   //
   // The backstop for what an organizer's own surfaces do not reach: any field
   // on any event, the sanction state, and divisions whose entries are
-  // confirmed. Each takes a reason, previews before it writes, writes nothing
-  // when nothing changes, records every changed value before and after, and
-  // emails the event's current organizers.
+  // confirmed. Each takes an optional reason, required when it revokes the
+  // sanction, clears the description or removes a division that has entries.
+  // Each previews before it writes, writes nothing when nothing changes,
+  // records every changed value before and after, and emails the event's
+  // current organizers.
 
   /**
    * Correct an event's details, fees and, once it has opened, its sanction
@@ -7438,7 +7604,6 @@ export class EventService {
     rawReason: string, opts: { preview: boolean },
   ): EventCorrection {
     const event = this.requireEventById(eventId);
-    const reason = requireReason(rawReason);
     const sanctionEditable = SANCTION_CORRECTABLE_STATUSES.includes(event.status);
     const nextSanction = sanctionEditable && (sanctionState === 'approved' || sanctionState === 'none')
       ? sanctionState
@@ -7469,10 +7634,14 @@ export class EventService {
     changes.note('attendee_fee_cents', event.attendee_fee_cents, details.attendeeFeeCents);
     changes.note('sanction_status', event.sanction_status, nextSanction);
     changes.note('payment_enabled', event.payment_enabled, paymentEnabled);
+    const after = { sanctionStatus: nextSanction, description: details.description };
+    detailsCorrectionReason(rawReason, event, after);
     if (opts.preview || changes.isEmpty()) return changes.result(opts.preview);
 
     const now = new Date().toISOString();
     transaction(() => {
+      // Asked again of the event as the write finds it.
+      const reason = detailsCorrectionReason(rawReason, this.requireEventById(event.id), after);
       eventWrites.correctEvent.run(
         details.title, details.description, details.startDate, details.endDate,
         details.startTime, details.endTime, details.timeZone,
@@ -7534,7 +7703,7 @@ export class EventService {
     rawReason: string, opts: { preview: boolean },
   ): EventCorrection {
     const event = this.requireEventById(eventId);
-    const reason = requireReason(rawReason);
+    const reason = reasonIfGiven(rawReason);
     const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
     const existing = divisions.find((d) => d.id === input.divisionId);
     if (!existing) throw new ValidationError('That competition is no longer on this event.');
@@ -7575,13 +7744,14 @@ export class EventService {
 
   /**
    * Remove a division, including one whose entries are confirmed. Its entries
-   * go with it; the preview counts them and the audit row names each one.
+   * go with it; the preview counts them and the audit row names each one. With
+   * entries that still stand the reason is required, because each member entered
+   * is emailed it.
    */
   removeDivisionAsAdmin(
     adminMemberId: string, eventId: string, divisionId: string, rawReason: string, opts: { preview: boolean },
   ): EventCorrection {
     const event = this.requireEventById(eventId);
-    const reason = requireReason(rawReason);
     const division = (eventWrites.listDivisions.all(event.id) as DivisionRow[]).find((d) => d.id === divisionId);
     const changes = new CorrectionChanges(event.currency);
     if (!division) return changes.result(opts.preview);
@@ -7593,13 +7763,22 @@ export class EventService {
         ? 'This competition has 1 result. Correct or remove it first.'
         : `This competition has ${resultCount} results. Correct or remove them first.`);
     }
-    const entries = eventRegistrations.listSelectionsForDivision.all(division.id) as Array<{
-      id: string; registration_id: string; member_id: string; status: string;
-    }>;
     changes.note('division', division.name, null);
-    changes.note('division_entries', entries.length, 0);
-    if (opts.preview) return changes.result(true);
+    // The entries and the reason they call for, read together: the write reads
+    // them inside its transaction, so an entry made meanwhile still needs one.
+    const readEntries = () => {
+      const entries = eventRegistrations.listSelectionsForDivision.all(division.id) as Array<{
+        id: string; registration_id: string; member_id: string; status: string;
+      }>;
+      changes.note('division_entries', entries.length, 0);
+      return { entries, reason: divisionRemovalReason(rawReason, entries) };
+    };
+    if (opts.preview) {
+      readEntries();
+      return changes.result(true);
+    }
     transaction(() => {
+      const { entries, reason } = readEntries();
       eventRegistrations.deleteSelectionsForDivision.run(division.id);
       eventWrites.deleteDivision.run(division.id, event.id);
       const auditId = appendAuditEntry({
@@ -7669,7 +7848,7 @@ export class EventService {
     };
   }
 
-  private notifyOrganizersOfCorrectionInTx(event: EventRow, whatChanged: string, note: string, auditId: string): void {
+  private notifyOrganizersOfCorrectionInTx(event: EventRow, whatChanged: string, note: string | null, auditId: string): void {
     const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string; display_name: string }>;
     for (const o of organizers) {
       emailService.sendActNotice({

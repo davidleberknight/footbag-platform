@@ -101,7 +101,9 @@ beforeAll(async () => {
     [ONLOOKER, 'roster_onlooker', 'Olive Onlooker'],
     [FARAWAY,  'roster_faraway',  'Fern Faraway'],
   ] as const) {
-    insertMember(db, { id, slug, display_name: name, login_email: `${slug}@example.com`, country: 'USA' });
+    insertMember(db, {
+      id, slug, display_name: name, login_email: `${slug}@example.com`, country: 'USA', email_visibility: 'members',
+    });
     completeOnboarding(db, id);
   }
   // Creating a club needs Tier 1 benefits.

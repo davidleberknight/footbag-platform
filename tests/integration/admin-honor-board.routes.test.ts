@@ -333,11 +333,40 @@ describe('board standing', () => {
     })).status).toBe(303);
   });
 
-  it('refuses a board change with no reason', async () => {
-    const res = await post('/admin/honor-grants/board/set/confirm', {
-      member_id: BOARD_T0_ID, reason: '  ',
-    });
-    expect(res.status).toBe(422);
+  // Defect caught: an election or the end of a term cannot be entered without
+  // inventing a reason, or the member's email prints an empty reason line.
+  it('sets and clears board standing with no reason, holding none and emailing no reason line', async () => {
+    const id = 'hb_board_unsaid';
+    db((conn) => insertMember(conn, {
+      id, slug: id, display_name: 'Bea Unsaid', real_name: 'Bea Unsaid', login_email: 'hb-unsaid@example.com',
+    }));
+    for (const [act, action, tier] of [
+      ['set', 'tier.governance_set', 'tier3'], ['remove', 'tier.governance_removed', 'tier1'],
+    ] as const) {
+      expect((await post(`/admin/honor-grants/board/${act}`, { member_id: id, reason: '  ' })).status, act).toBe(200);
+      expect((await post(`/admin/honor-grants/board/${act}/confirm`, { member_id: id, reason: '  ' })).status, act).toBe(303);
+      expect(tierOf(id), act).toBe(tier);
+      expect(db((conn) => conn.prepare(
+        'SELECT reason_text FROM audit_entries WHERE action_type = ? AND entity_id = ?',
+      ).all(action, id)), act).toEqual([{ reason_text: null }]);
+    }
+    const mail = db((conn) => conn.prepare(
+      "SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'tier_change_notice'",
+    ).all(id)) as Array<{ body_text: string }>;
+    expect(mail).toHaveLength(2);
+    for (const m of mail) expect(m.body_text).not.toMatch(/Reason:|null/);
+  });
+
+  // Defect caught: an honor is taken off a member with no record of why.
+  it('refuses to take back an honour with no reason, at the review and at the write', async () => {
+    for (const path of ['/admin/honor-grants/remove', '/admin/honor-grants/remove/confirm']) {
+      const res = await post(path, { member_id: HOF_ID, honor: 'hof', reason: '  ' });
+      expect(res.status, path).toBe(422);
+    }
+    expect(honourRow(HOF_ID).is_hof).toBe(1);
+    expect(db((conn) => conn.prepare(
+      "SELECT id FROM audit_entries WHERE action_type = 'tier.hof_grant_removed' AND entity_id = ?",
+    ).all(HOF_ID))).toEqual([]);
   });
 
   it('shows the tier the member will return to before the standing is set', async () => {

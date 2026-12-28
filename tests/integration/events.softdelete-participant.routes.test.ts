@@ -15,6 +15,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
+  createTestSessionJwt,
   insertMember,
   insertTag,
   insertEvent,
@@ -89,18 +90,22 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('GET /events/:eventKey — soft-deleted result participants', () => {
+  // A signed-in member reads the page: a visitor cannot open an ordinary
+  // member's profile, so for them neither name is a link.
+  const asMember = () => request(createApp())
+    .get(`/events/${EVENT_KEY}`)
+    .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: ACTIVE_MEMBER_ID })}`);
+
   it('does not surface a soft-deleted member slug as a profile link', async () => {
-    const app = createApp();
-    const res = await request(app).get(`/events/${EVENT_KEY}`);
+    const res = await asMember();
     expect(res.status).toBe(200);
     expect(res.text).not.toContain(`/members/${DELETED_SLUG}`);
   });
 
   it('still surfaces the active member slug as a profile link', async () => {
-    const app = createApp();
-    const res = await request(app).get(`/events/${EVENT_KEY}`);
+    const res = await asMember();
     expect(res.status).toBe(200);
-    expect(res.text).toContain(`/members/${ACTIVE_SLUG}`);
+    expect(res.text).toContain(`<a href="/members/${ACTIVE_SLUG}">Active Event Participant</a>`);
   });
 
   it('still shows the display name recorded on the soft-deleted participant row', async () => {

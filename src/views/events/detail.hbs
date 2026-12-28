@@ -52,7 +52,7 @@
           <div class="section-heading"><h2>Organizers</h2></div>
           <ul>
             {{#each content.organizers}}
-              <li>{{this.name}}{{#if this.contactEmail}}, <a href="mailto:{{this.contactEmail}}">{{this.contactEmail}}</a>{{/if}}</li>
+              <li>{{this.name}}{{#if this.contactEmail}}, <a href="mailto:{{this.contactEmail}}">{{this.contactEmail}}</a>{{/if}}{{#if this.whatsappHref}}, <a class="external-link" href="{{this.whatsappHref}}" target="_blank" rel="noopener noreferrer">WhatsApp {{this.whatsappLabel}}{{externalLinkIcon}}</a>{{/if}}</li>
             {{/each}}
           </ul>
         </div>

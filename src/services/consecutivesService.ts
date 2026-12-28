@@ -8,7 +8,8 @@
  *     The official records are the consecutive-kicks records, so they live here.
  *
  * Rendering contract:
- *   - getConsecutivesPage() returns PageViewModel<ConsecutivesContent>.
+ *   - getConsecutivesPage(viewer) returns PageViewModel<ConsecutivesContent>; the viewer decides
+ *     only where a record holder's name leads.
  *   - Orientation first: the explainer (with the featured timed-consecutives clip, an upright
  *     video shown in a portrait frame, when its site media slot is seeded) and
  *     the competitions sentence, followed by a link to browse every #consecutives clip once a
@@ -18,7 +19,7 @@
  *     shown or linked here.
  *   - Record holders link per the standard person-link rule (personHref). The records name
  *     holders as text, so a name links only when exactly one historical person carries that
- *     exact name and that person's page is public; otherwise it renders as plain text.
+ *     exact name and the viewer can open that person's page; otherwise it renders as plain text.
  *
  * Visibility:
  *   - Public official historical records only. Derived aggregates carry a scope caveat or are
@@ -30,7 +31,7 @@ import { runSqliteRead } from './sqliteRetry';
 import { SiteVideo, loadSiteVideo } from './siteMediaService';
 import { hashtagBrowseLink } from './mediaService';
 import { sportHashtag } from './sportCategories';
-import { personHref } from './personLink';
+import { personHref, type PersonLinkViewer } from './personLink';
 import { PageViewModel } from '../types/page';
 
 export interface ConsecutiveRecordViewModel {
@@ -91,13 +92,13 @@ type HolderLinks = (name: string | null) => string | null;
 
 /**
  * The records name their holders as text, not as people. A holder's name links
- * only when exactly one historical person carries that exact name and their
- * page is public; no match, more than one, or a page only members may see
- * leaves the name as plain text. Nothing is matched loosely: a spelling or
+ * only when exactly one historical person carries that exact name and the
+ * viewer can open their page; no match, or more than one, leaves the name as
+ * plain text for everyone. Nothing is matched loosely: a spelling or
  * nickname difference is corrected in the records themselves, never guessed
  * here, so a link can stop appearing but can never point at the wrong person.
  */
-function buildHolderLinks(matches: ConsecutiveHolderMatchRow[]): HolderLinks {
+function buildHolderLinks(viewer: PersonLinkViewer, matches: ConsecutiveHolderMatchRow[]): HolderLinks {
   const byName = new Map<string, ConsecutiveHolderMatchRow[]>();
   for (const m of matches) {
     const list = byName.get(m.person_name) ?? [];
@@ -109,8 +110,10 @@ function buildHolderLinks(matches: ConsecutiveHolderMatchRow[]): HolderLinks {
     const found = byName.get(name);
     if (!found || found.length !== 1) return null;
     const [only] = found;
-    if (only.source_scope !== 'CANONICAL') return null;
-    return personHref(only.member_slug, only.person_id);
+    return personHref(viewer, {
+      memberSlug: only.member_slug, memberIsHonoree: only.member_is_honoree,
+      personId: only.person_id, personHasPublicPage: only.person_has_public_page,
+    });
   };
 }
 
@@ -175,7 +178,7 @@ function groupBySubsection(rows: ConsecutiveKicksRow[], links: HolderLinks): Con
 }
 
 export const consecutivesService = {
-  getConsecutivesPage(): PageViewModel<ConsecutivesContent> {
+  getConsecutivesPage(viewer: PersonLinkViewer): PageViewModel<ConsecutivesContent> {
     const worldRows = runSqliteRead('consecutiveKicksRecords.listWorldRecords', () =>
       consecutiveKicksRecords.listWorldRecords.all() as ConsecutiveKicksRow[],
     );
@@ -189,7 +192,7 @@ export const consecutivesService = {
       consecutiveKicksRecords.listMilestones.all() as ConsecutiveKicksRow[],
     );
 
-    const links = buildHolderLinks(runSqliteRead('consecutiveKicksRecords.listHolderNameMatches', () =>
+    const links = buildHolderLinks(viewer, runSqliteRead('consecutiveKicksRecords.listHolderNameMatches', () =>
       consecutiveKicksRecords.listHolderNameMatches.all() as ConsecutiveHolderMatchRow[],
     ));
 

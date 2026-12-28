@@ -193,7 +193,7 @@ describe('what each action says about emailing the member', () => {
     { path: 'bio/clear', answers: { reason: REASON }, promise: 'the member is emailed the reason', done: 'the member has been emailed your reason' },
     { path: 'claim/undo', answers: { reason: REASON }, promise: 'They are emailed your reason.', done: 'the member has been emailed your reason' },
     { path: 'restrict', answers: { reason: REASON }, promise: 'The member is emailed your reason, that the IFPA board', done: 'has been emailed your reason' },
-    { path: 'restrict/lift', answers: { reason: REASON }, promise: 'The member is emailed that the restriction is lifted', done: 'has been emailed your reason' },
+    { path: 'restrict/lift', answers: { reason: REASON }, promise: 'The member is emailed that the restriction is lifted', done: 'can sign in again and has been emailed.' },
   ];
 
   function reachable(slug: string, over: Parameters<typeof insertMember>[1] = {}): string {

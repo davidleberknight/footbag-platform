@@ -38,7 +38,7 @@ let n = 0;
 function creator(): string {
   n += 1;
   const id = `kick-creator-${n}`;
-  createMemberAtTier(db, { id, slug: `kick_creator_${n}`, tier: 'tier1', memberOverrides: { login_email: `${id}@example.com` } });
+  createMemberAtTier(db, { id, slug: `kick_creator_${n}`, tier: 'tier1', memberOverrides: { login_email: `${id}@example.com`, email_visibility: 'members' } });
   completeOnboarding(db, id);
   return id;
 }

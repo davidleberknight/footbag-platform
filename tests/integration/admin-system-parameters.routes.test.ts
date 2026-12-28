@@ -5,9 +5,9 @@
  * An admin-only surface over the runtime-mutable configuration store. The
  * store is append-only and effective-dated, so a change is a new row
  * superseding the old one and the current value is the latest row whose start
- * date has arrived. Every change carries the acting administrator and a
- * required reason, and appends one audit entry in the same transaction as the
- * configuration row. Values are validated against the safe range for their key
+ * date has arrived. Every change carries the acting administrator and any
+ * reason given, which a price change requires, and appends one audit entry in
+ * the same transaction as the configuration row. Values are validated against the safe range for their key
  * before anything is stored. Membership prices are changed by scheduling a new
  * one from a start date, never by editing an entry that already exists. The
  * three emergency switches are displayed read-only, because the application
@@ -463,32 +463,36 @@ describe('POST /admin/system-parameters validation', () => {
     expect(res.text).toContain('fewer days before expiry than the first reminder');
   });
 
-  it('refuses a change with no reason', async () => {
-    const before = configRows('outbox_retention_days').length;
-    const res = await request(createApp())
-      .post('/admin/system-parameters')
-      .set('Cookie', admin())
-      .type('form')
-      .send(saveBody({ outbox_retention_days: '120', reason: '   ' }));
+  // Defect caught: a change with no reason is refused, or fails on the
+  // configuration row, which always holds one, or the trail claims a reason
+  // the administrator never gave. Only markup typed counts as none.
+  it('saves a change with no reason, saying none was given on the row and none in the trail', async () => {
+    const page = await request(createApp()).get('/admin/system-parameters').set('Cookie', admin());
+    const form = page.text.split('action="/admin/system-parameters"')[1]?.split('</form>')[0] ?? '';
+    const box = /<(?:input|textarea)[^>]*name="reason"[^>]*>/.exec(form)?.[0];
+    expect(box).toBeDefined();
+    expect(box).not.toContain('required');
 
-    expect(res.status).toBe(422);
-    expect(res.text).toContain('say why the value is changing');
-    expect(configRows('outbox_retention_days').length).toBe(before);
+    for (const [value, reason] of [['120', '   '], ['121', '<script></script><b></b>']]) {
+      const res = await request(createApp())
+        .post('/admin/system-parameters').set('Cookie', admin()).type('form')
+        .send(saveBody({ outbox_retention_days: value, reason }));
+      expect(res.status, value).toBe(303);
+      expect(currentValue('outbox_retention_days'), value).toBe(value);
+      expect(configRows('outbox_retention_days').filter((r) => r.value_json === value).map((r) => r.reason_text), value)
+        .toEqual(['No reason given.']);
+    }
+    expect(auditRowsFor('outbox_retention_days').filter((r) => r.reason_text === null)).toHaveLength(2);
+    expect(auditRowsFor('outbox_retention_days').map((r) => r.reason_text)).not.toContain('No reason given.');
+
+    // Leave the value as the other cases expect it.
+    await request(createApp()).post('/admin/system-parameters').set('Cookie', admin()).type('form')
+      .send(saveBody({ reason: 'Back to the default.' }));
   });
 
   // Defect caught: markup, a control character or a run of spaces typed into
-  // the reason reaches the configuration row and the audit trail as typed, or
-  // a reason that is only markup passes the required check and a value changes
-  // with no reason on the record.
-  it('stores a cleaned reason, and refuses one that is only markup with nothing written', async () => {
-    const refused = await request(createApp())
-      .post('/admin/system-parameters').set('Cookie', admin()).type('form')
-      .send(saveBody({ ballot_retention_days: '2600', reason: '<script></script><b></b>' }));
-    expect(refused.status).toBe(422);
-    expect(refused.text).toContain('say why the value is changing');
-    expect(configRows('ballot_retention_days').map((r) => r.value_json)).not.toContain('2600');
-    expect(auditRowsFor('ballot_retention_days')).toHaveLength(0);
-
+  // the reason reaches the configuration row and the audit trail as typed.
+  it('stores a cleaned reason', async () => {
     const res = await request(createApp())
       .post('/admin/system-parameters').set('Cookie', admin()).type('form')
       .send(saveBody({ ballot_retention_days: '2600', reason: '<b>Longer</b> hold\u0085 for   recounts.' }));

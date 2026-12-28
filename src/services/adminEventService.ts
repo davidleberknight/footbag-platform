@@ -21,8 +21,9 @@
  *
  * Required patterns:
  *   - Every page sits behind the admin gate at the route.
- *   - Every correction previews before it writes and takes a reason; the
- *     preview writes nothing.
+ *   - Every correction previews before it writes, and the preview writes
+ *     nothing. Which corrections need a reason is EventService's to decide, for
+ *     the preview and the write alike.
  *
  * Persistence: reads events, event_disciplines, event_organizers and
  *   registrations; writes nothing itself.
@@ -39,6 +40,7 @@ import { locationPickers } from './memberService';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import { timeZoneOptions } from '../lib/placeTime';
+import { cleanUserText } from '../lib/textSanitizer';
 
 const LOOKUP_LIMIT = 50;
 
@@ -116,7 +118,8 @@ export interface AdminEventRecordContent {
     editHref: string | null;
     /** The member's administrator record, where their Active Player standing is corrected. */
     memberRecordHref: string;
-    cancelAction: string;
+    /** Canceling the registration; null once the event is completed or canceled. */
+    cancelAction: string | null;
     attendedLabel: string | null;
     /** Marking or unmarking attendance, on a confirmed registration. */
     attendance: { action: string; setTo: 'yes' | 'no'; summary: string; buttonLabel: string } | null;
@@ -137,7 +140,8 @@ export interface AdminEventConfirmContent {
   changes: EventCorrection['changes'];
   hasChanges: boolean;
   noChangeMessage: string | null;
-  reason: string;
+  /** Null when none was given; the page then leaves its line out. */
+  reason: string | null;
   summary: string;
   hiddenFields: Array<{ name: string; value: string }>;
   confirmAction: string;
@@ -213,7 +217,8 @@ function confirmPage(title: string, content: AdminEventConfirmContent): PageView
       title,
       instructions: { what: 'Review this before it is written.' },
     },
-    content,
+    // Shown as it will be stored, so a box holding only spaces shows no reason.
+    content: { ...content, reason: cleanUserText(content.reason ?? '', 'single_line', 'reason') || null },
   };
 }
 
@@ -278,9 +283,9 @@ export const adminEventService = {
         instructions: {
           what: 'One event\'s record, and the corrections and cancellations an administrator can make on it.',
           why: 'An event\'s organizers keep their own event; this covers what they cannot reach, such as a competition with confirmed entries, the sanction itself, or an event nobody is left to run.',
-          how: 'Open a correction, change what is wrong, give a reason, and review it before it is written.',
+          how: 'Open a correction, change what is wrong, give a reason if you wish, and review it before it is written.',
           headsUp: [
-            'Every correction is recorded with each value before and after, and the event\'s organizers are emailed with your reason.',
+            'Every correction is recorded with each value before and after, and the event\'s organizers are emailed with any reason you give.',
             'Canceling the event or a registration emails the people it affects, with your reason.',
             'Payments are not changed here: refunds go through the Treasurer.',
           ],
@@ -338,7 +343,7 @@ export const adminEventService = {
             ? `${base}/registrations/${encodeURIComponent(r.id)}/edit`
             : null,
           memberRecordHref: `/admin/members/${encodeURIComponent(r.member_id)}`,
-          cancelAction: `${base}/registrations/${encodeURIComponent(r.id)}/cancel`,
+          cancelAction: isTerminal ? null : `${base}/registrations/${encodeURIComponent(r.id)}/cancel`,
           attendedLabel: r.attended_at ? 'Attended' : null,
           attendance: r.status === 'confirmed'
             ? {
@@ -368,7 +373,7 @@ export const adminEventService = {
         instructions: {
           what: `Correct the parts of a competition of ${found.eventTitle}.`,
           why: 'An organizer cannot change a competition once a registration in it is confirmed.',
-          how: 'Choose the corrected parts, give a reason, and review the change before it is written.',
+          how: 'Choose the corrected parts, give a reason if you wish, and review the change before it is written.',
           headsUp: ['The competition\'s name is generated from its parts, and every entry in it stays.'],
         },
       },
@@ -400,8 +405,8 @@ export const adminEventService = {
 
   /**
    * The administrator's Add Entrant (`registrationId` null) or Edit Entry
-   * form on any event: the organizers' form, with a reason, previewed before
-   * it writes.
+   * form on any event: the organizers' form, with an optional reason, previewed
+   * before it writes.
    */
   getEntryPage(
     adminMemberId: string, eventId: string, registrationId: string | null, form?: EntryFormState, picker?: PickerRequest,
@@ -417,8 +422,8 @@ export const adminEventService = {
         eyebrow: found.eventTitle,
         instructions: {
           what: 'Add a member to this event or change an entry when its organizers cannot.',
-          how: 'Search for the member by name, choose the competitions and any doubles partner, and give a reason. You confirm before anything is saved.',
-          headsUp: ['The member is emailed.', 'The reason is kept in the audit log.'],
+          how: 'Search for the member by name, choose the competitions and any doubles partner, and give a reason if you wish. You confirm before anything is saved.',
+          headsUp: ['The member is emailed.', 'Any reason you give is kept in the audit log.'],
         },
         ...entrySearchRefusal(found.content),
       },
@@ -460,7 +465,7 @@ export const adminEventService = {
       hasChanges: opts.changes.length > 0,
       noChangeMessage: null,
       reason: opts.reason,
-      summary: 'The people it affects are emailed with the reason you give here.',
+      summary: 'The people it affects are emailed with any reason you give.',
       hiddenFields: opts.hiddenFields,
       confirmAction: opts.confirmAction,
       confirmLabel: opts.confirmLabel,

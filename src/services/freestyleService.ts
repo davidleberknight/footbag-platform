@@ -74,7 +74,7 @@ import { PUBLIC_FREESTYLE_RECORD_CONFIDENCES } from './freestyleRecordVisibility
 
 /** The record whose progression the records page shows, by the maintainer's ruling. */
 const FEARLESS_RECORD_NAME = 'Unique Fearless';
-import { personHref } from './personLink';
+import { personHref, type PersonLinkViewer } from './personLink';
 import { PLAYER_TAG_PREFIX, slugifyForTag } from './slugify';
 import { SPORT_MEDIA_HASHTAGS } from './sportCategories';
 import { VideoMedia, expandVideoFromMediaItem } from './videoMedia';
@@ -247,14 +247,17 @@ import {
  * "<name> holds the most trick records, with <n>." or, for a tie, "<a> and <b>
  * hold the most trick records, with <n> each." Rows arrive highest count first.
  */
-function recordLeaderSegments(rows: FreestyleLeaderRow[]): SportSectionProseSegment[] {
+function recordLeaderSegments(viewer: PersonLinkViewer, rows: FreestyleLeaderRow[]): SportSectionProseSegment[] {
   if (rows.length === 0) return [];
   const top = rows[0].record_count;
   const leaders = rows.filter(r => r.record_count === top);
   const segments: SportSectionProseSegment[] = [];
   leaders.forEach((r, i) => {
     if (i > 0) segments.push({ text: i === leaders.length - 1 ? ' and ' : ', ' });
-    const href = personHref(r.holder_member_slug, r.person_id);
+    const href = personHref(viewer, {
+      memberSlug: r.holder_member_slug, memberIsHonoree: r.holder_is_honoree,
+      personId: r.person_id, personHasPublicPage: r.holder_has_public_page,
+    });
     segments.push(href ? { text: r.holder_name, href } : { text: r.holder_name });
   });
   segments.push({
@@ -1174,11 +1177,12 @@ export interface TerminalDerivedView {
 
 /** Who is reading a trick-detail page.
  *
- *  The page is public and identical for every reader except the structural
+ *  The page is public and identical for every reader except where a record
+ *  holder's name leads, which follows the person-link rule, and the structural
  *  panel, which is curator material rather than teaching material. Shaping
  *  it here rather than hiding it in the template keeps it out of the response a
  *  reader receives, instead of merely out of what the browser paints. */
-export interface TrickDetailViewer {
+export interface TrickDetailViewer extends PersonLinkViewer {
   isMaintainer: boolean;
 }
 
@@ -2865,7 +2869,7 @@ export interface ModifierStubContent {
 // Shaping helpers
 // ---------------------------------------------------------------------------
 
-function groupByType(rows: FreestyleRecordRow[]): FreestyleRecordGroup[] {
+function groupByType(viewer: PersonLinkViewer, rows: FreestyleRecordRow[]): FreestyleRecordGroup[] {
   const resolveActiveSlug = buildActiveTrickSlugResolver();
   const trickAdds = buildActiveTrickAddsLookup();
   const trickNames = buildActiveTrickNameLookup();
@@ -2878,7 +2882,7 @@ function groupByType(rows: FreestyleRecordRow[]): FreestyleRecordGroup[] {
   return Array.from(groupMap.entries()).map(([recordType, typeRows]) => ({
     recordType,
     label:   labelForType(recordType),
-    records: typeRows.map(r => shapeFreestyleRecord(r, resolveActiveSlug, trickAdds, trickNames)),
+    records: typeRows.map(r => shapeFreestyleRecord(viewer, r, resolveActiveSlug, trickAdds, trickNames)),
   }));
 }
 
@@ -5221,18 +5225,18 @@ interface JobsNotationArticleContent {
 }
 
 export const freestyleService = {
-  getRecordsPage(): PageViewModel<FreestyleRecordsContent> {
+  getRecordsPage(viewer: PersonLinkViewer): PageViewModel<FreestyleRecordsContent> {
     const rows = runSqliteRead('freestyleRecords.listPublic', () =>
       freestyleRecords.listPublic.all() as FreestyleRecordRow[],
     );
 
-    const groups = groupByType(rows);
+    const groups = groupByType(viewer, rows);
     const holderSet = new Set(rows.map(r => r.person_id ?? r.holder_name));
     const shapedRecords = groups.flatMap(g => g.records);
     const fearlessProgression = (runSqliteRead('freestyleRecords.listProgressionByTrickName', () =>
       freestyleRecords.listProgressionByTrickName.all(FEARLESS_RECORD_NAME) as FreestyleRecordRow[],
     )).map((row): FreestyleRecordProgressionStep => {
-      const shaped = shapeFreestyleRecord(row);
+      const shaped = shapeFreestyleRecord(viewer, row);
       const standing = row.superseded_by == null
         && (PUBLIC_FREESTYLE_RECORD_CONFIDENCES as readonly string[]).includes(row.confidence);
       return {
@@ -5246,7 +5250,7 @@ export const freestyleService = {
     const leaderRows = runSqliteRead('freestyleRecords.listLeaders', () =>
       freestyleRecords.listLeaders.all() as FreestyleLeaderRow[],
     );
-    const leaderSegments = recordLeaderSegments(leaderRows);
+    const leaderSegments = recordLeaderSegments(viewer, leaderRows);
     const curatorReviewCount = shapedRecords.filter(r => r.reviewNote != null).length;
 
     return {
@@ -5356,7 +5360,7 @@ export const freestyleService = {
    */
   getTrickDetailPage(
     rawSlug: string,
-    viewer: TrickDetailViewer = { isMaintainer: false },
+    viewer: TrickDetailViewer,
   ): PageViewModel<FreestyleTrickContent> {
     // An active canonical trick always renders at its own slug: the alias
     // override must not fire when the raw slug is itself an active trick, or an
@@ -5448,7 +5452,7 @@ export const freestyleService = {
     const earlierRows = allTrickRows.filter(r => r.superseded_by);
     // A record's name is never a link here: the reader is already on its trick's page.
     const shapeRow = (r: FreestyleRecordRow, statusLabel: string | null): FreestyleTrickRecordRowViewModel => (
-      { ...shapeFreestyleRecord(r, undefined, pageTrickAdds), trickHref: null, statusLabel });
+      { ...shapeFreestyleRecord(viewer, r, undefined, pageTrickAdds), trickHref: null, statusLabel });
     const trickRecordRows: FreestyleTrickRecordRowViewModel[] = [
       ...currentRows.map(r => shapeRow(r, null)),
       ...earlierRows.map(r => shapeRow(r, 'Earlier record')),
@@ -6082,7 +6086,7 @@ export const freestyleService = {
     };
   },
 
-  getFreestyleCompetitionPage(): PageViewModel<FreestyleCompetitionContent> {
+  getFreestyleCompetitionPage(viewer: PersonLinkViewer): PageViewModel<FreestyleCompetitionContent> {
     // Competition formats: static beginner prose.
     const formats: FreestyleFormatViewModel[] = COMPETITION_FORMATS.map(f => ({
       key:   f.key,
@@ -6099,7 +6103,10 @@ export const freestyleService = {
       return {
         rank: i + 1, name: r.person_name, country,
         value: r.world_titles, detail: country ?? '',
-        profileHref: personHref(r.member_slug, r.person_id),
+        profileHref: personHref(viewer, {
+          memberSlug: r.member_slug, memberIsHonoree: r.member_is_honoree,
+          personId: r.person_id, personHasPublicPage: r.person_has_public_page,
+        }),
       };
     });
 
@@ -6137,7 +6144,7 @@ export const freestyleService = {
     };
   },
 
-  getFreestylePartnershipsPage(): PageViewModel<FreestylePartnershipsContent> {
+  getFreestylePartnershipsPage(viewer: PersonLinkViewer): PageViewModel<FreestylePartnershipsContent> {
     const rows = runSqliteRead('freestylePartnerships.listTopPartnerships', () =>
       freestylePartnerships.listTopPartnerships.all() as FreestylePartnershipRow[],
     );
@@ -6150,7 +6157,7 @@ export const freestyleService = {
         span = first === last ? String(first) : `${first}–${last}`;
       }
       return {
-        ...shapePartnershipPair(r),
+        ...shapePartnershipPair(viewer, r),
         appearanceCount: r.appearance_count,
         winCount:        r.win_count,
         podiumCount:     r.podium_count,

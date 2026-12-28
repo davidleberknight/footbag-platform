@@ -88,7 +88,7 @@ member, by name. The field shows who is chosen; Choose or Change opens a search 
 showing at most five names with location, each with a Choose button (or the form's own verb where
 choosing completes the action). Every picker control posts back to the form, which re-renders and
 saves nothing until the form's own submit. The service accepts only a member the picker could
-offer, never a typed member id, slug or profile URL; a confirm page carries the chosen member in a
+offer, or a doubles partner who has named this member or whom the entry already holds, never a typed member id, slug or profile URL; a confirm page carries the chosen member in a
 hidden field. A lookup that finds a member or a member's record asks for a name, or a login email or
 legacy username where an admin has one; a search for an old footbag.org account also takes its old
 id.
@@ -147,7 +147,8 @@ An action that permanently loses a member's data or stops money (cancelling a re
 deleting an account) goes through a server-rendered confirm page that states the consequence in body
 colour under a `.notice notice-warn` caution and ends in the final button, the pattern of the club
 leave-confirm page. An administrator's action takes no confirm step unless its story asks for one. A browser confirm dialog is never the only guard, because the page must work
-without JavaScript. A typed reason is asked for only where the audit trail needs one.
+without JavaScript. An administrator's typed reason is optional except in the three cases the design
+decisions name.
 
 No decorative arrows and the resting-underline rule: DESIGN_DECISIONS "Link and Disclosure
 Affordances". No link renders at `color: inherit` without an underline cue. A control's label is
@@ -169,7 +170,8 @@ There is no fifth treatment and no page-local message class; a surface that fits
 is a design question to raise.
 
 An outcome that changed nothing because the desired state already held from another act is
-informational, never success; a refusal is never green. The actor's own repeat of an act that
+informational, never success; a refusal is never green. A refusal says in plain words what did not
+happen, why, and what to do next, naming the page, field and button as they appear on screen. The actor's own repeat of an act that
 already landed shows the first submit's success message.
 
 The tone is decided where the message is chosen and travels with it: across a redirect in the flash

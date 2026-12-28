@@ -1716,7 +1716,8 @@ function getCleanupQueuePage(filter?: CleanupQueueFilter): PageViewModel<Cleanup
     content: {
       itemGroups,
       duplicates,
-      totalItems: items.length + duplicates.length,
+      totalItems: items.length + duplicates.length + ruleDemotions.length + residue.length + candidates.length
+        + junkCandidates.length + candidateFlags.length,
       ruleDemotions,
       ruleDemotionCount: ruleDemotions.length,
       residue,

@@ -90,6 +90,11 @@
  *   - A Yes about a club the member says is not active anymore keeps the answer and the
  *     activity signal and does nothing else: no membership, no leadership, no club created
  *     or revived. A member with no other club reaches the wrap-up landing.
+ *   - Members must be able to reach a co-leader, so a leadership card carries a box to
+ *     show the person's email to members while it is hidden. The card is never refused for
+ *     want of it: the tick is held with the answer, and at completion ClubService makes
+ *     them a co-leader and turns the setting on together, or a member only without it.
+ *     The setting is untouched until then, and agreeing on one card covers the next.
  *   - A membership card confirmed as still active whose club has no live clubs row yet promotes its candidate when
  *     onboarding completes, which creates the club; every refusal is checked and the
  *     candidate's web address validated when the member answers. Where that club's country writes its
@@ -164,7 +169,10 @@ import { appendAuditEntry, type AuditAppendInput } from './auditService';
 import { logger } from '../config/logger';
 import { BirthDateParts } from '../lib/birthDate';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
-import { memberService } from './memberService';
+import {
+  NO_CONTACT_CONSENT, contactConsentView, contactEmailShown, memberService,
+  type ContactConsent,
+} from './memberService';
 import { clubService } from './clubService';
 import { IndistinctClubError, type PossibleDuplicate } from './clubDuplicates';
 import { subdivisionsForCountry } from './countryUtils';
@@ -559,6 +567,8 @@ type HeldClubAnswer =
       promotion: HeldPromotion | null;
       /** The listed club the member says the card's old record is. */
       sameClubId?: string | null;
+      /** A leadership card's boxes: the agreement to be reachable as a co-leader. */
+      contactConsent?: ContactConsent;
       heldAt: string;
     }
   | { kind: 'disambiguation'; selectedId: string | null; allIds: string[]; heldAt: string }
@@ -1139,6 +1149,10 @@ function listWizardCardsForMember(memberId: string): WizardCard[] {
     }
   }
 
+  // Said only to someone who is shown the box.
+  const emailBoxNote = contactEmailShown(memberId) ? ''
+    : ' You will also be added as a member if you leave the email box unticked, because members need to be able to reach a club leader.'
+      + " You can volunteer to co-lead later from the club's page.";
   const leaderships: WizardLeadershipCard[] = leadershipRows.map((r) => {
     const { structural, modifiers } = readSignalsForCandidate(r.candidate_id);
     const classified = classifyBootstrapLeader(structural, modifiers);
@@ -1157,7 +1171,7 @@ function listWizardCardsForMember(memberId: string): WizardCard[] {
       isLeadership:        true as const,
       isDisambiguation:    false as const,
       questionLabel:       `Were you a leader or organizer of ${r.club_name}?`,
-      consequencesNote:    `The old footbag.org site listed you as a contact for ${r.club_name}. Confirming makes you a co-leader of the club and brings it back to active if it is inactive. Leading a club needs Tier 1 or higher, or an Active Player period you already hold, so without one, or if you already co-lead three clubs, you will be added as a member instead.`,
+      consequencesNote:    `The old footbag.org site listed you as a contact for ${r.club_name}. Confirming makes you a co-leader of the club and brings it back to active if it is inactive. Leading a club needs Tier 1 or higher, or an Active Player period you already hold, so without one, or if you already co-lead three clubs, you will be added as a member instead.${emailBoxNote}`,
       candidateId:         r.candidate_id,
       clubId:              r.club_id,
       clubName:            r.club_name,
@@ -1376,6 +1390,7 @@ function submitLeadershipResponse(
   candidateId: string,
   userDecision: 'confirm' | 'correct' | 'decline',
   activitySignal: ActivitySignal | null,
+  contactConsent: ContactConsent,
 ): ClubAffiliationsResult {
   const leader = clubBootstrapLeaders.findById.get(candidateId) as
     | ClubBootstrapLeaderRow
@@ -1457,11 +1472,11 @@ function submitLeadershipResponse(
 
   // 'confirm' OR 'correct': auto-promote regardless of classification.
   // claimLeadership inserts a flat co-leader row, or falls through to
-  // affiliate-only when the club is at the cap or the member already co-leads
-  // three clubs. Admins can later add affiliate-only members as co-leaders or
+  // affiliate-only when the club is at the cap, the member already co-leads
+  // three clubs, or they keep their email hidden. Admins can later add affiliate-only members as co-leaders or
   // reshape leadership via A_* admin powers. The promote writes, the audit row
   // and the task completion share the caller's transaction.
-  const promote = clubService.claimLeadershipInTx(candidateId, memberId);
+  const promote = clubService.claimLeadershipInTx(candidateId, memberId, contactConsent);
   appendAuditEntry({
     // Promoted means a co-leader seat; an answer that only made them a member
     // is a confirmation like any other.
@@ -1599,7 +1614,9 @@ function applyClubCard(
   const clubName = resolvedCard?.clubName ?? 'that club';
   const result = card === 'membership'
     ? submitMembershipResponse(memberId, candidateId, userDecision, activitySignal, placement)
-    : submitLeadershipResponse(memberId, candidateId, userDecision, activitySignal);
+    : submitLeadershipResponse(
+      memberId, candidateId, userDecision, activitySignal, answer.contactConsent ?? NO_CONTACT_CONSENT,
+    );
   // The note is invited once per member and stored with the answer, keyed to
   // the club the answer resolved to; a membership answer on a candidate with no
   // live club yet keys it to the candidate, stamped with the club id if the
@@ -2371,6 +2388,7 @@ function promoteIfUnmappedInTx(memberId: string, affiliationId: string, promotio
 async function processClubAffiliationsSubmit(
   memberId: string,
   body: Record<string, unknown>,
+  contactConsent: ContactConsent = NO_CONTACT_CONSENT,
 ): Promise<WizardActionResult<ClubAffiliationsFormState>> {
   // The step order holds on every request: a club answer posted directly while
   // an earlier step is still owed (personal details or the claim step) would
@@ -2500,6 +2518,7 @@ async function processClubAffiliationsSubmit(
       insightNote,
       promotion,
       sameClubId,
+      ...(kindRaw === 'leadership' ? { contactConsent } : {}),
       heldAt: new Date().toISOString(),
     });
   } catch (err) {
@@ -2586,11 +2605,16 @@ export const memberOnboardingService = {
   listWizardCardsForMember: (memberId: string): WizardCard[] =>
     withHeldAnswers(memberId, () => listWizardCardsForMember(memberId)),
   // Everything the club step's page reads, in one replay of the held answers.
-  getClubAffiliationsView: (memberId: string) =>
+  getClubAffiliationsView: (memberId: string, ticked: ContactConsent = NO_CONTACT_CONSENT) =>
     withHeldAnswers(memberId, () => {
       const cards = listWizardCardsForMember(memberId);
       return {
         cards,
+        // Read with the earlier answers in place, so agreeing on one card is
+        // not asked for again on the next.
+        contactConsent: cards[0]?.kind === 'leadership'
+          ? contactConsentView(memberId, 'club leader', ticked)
+          : null,
         isWrapUp: cards.length === 0,
         hadSuggestionMaterial: memberHadClubSuggestionMaterial(memberId),
         hasLeftInsight: memberHasLeftClubInsight(memberId),

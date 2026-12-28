@@ -8,7 +8,7 @@
  *   - HoF / BAP induction on Tier 0/1/2 grants Tier 2; on Tier 3 updates underlying
  *   - governance_removed reverts to the underlying tier in force, which a claim or its undoing may have moved
  *   - DB CHECK rejection when governance rows omit underlying tier columns
- *   - Admin override writes a correct row with mandatory reason text
+ *   - Admin override writes a correct row, its reason mandatory only to lower a tier
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -551,7 +551,7 @@ describe('removeGovernanceTier3', () => {
     const [removedAudit] = auditRowsFor(id, 'tier.governance_removed');
     const notice = outboxFor(id).find((m) => m.idempotency_key === `tier_change_notice:${removedAudit.id}:${id}`);
     expect(notice?.body_text).toBe(renderSidecarTemplate('tier_change_notice', {
-      tierLabel: 'Tier 2 IFPA Organizer Member', reasonText: '',
+      tierLabel: 'Tier 2 IFPA Organizer Member', reasonLine: '',
     }).bodyText);
   });
 });
@@ -612,12 +612,12 @@ describe('board standing tells the member their tier changed', () => {
     const byKey = new Map(outboxFor(id).map((m) => [m.idempotency_key, m]));
     expect(byKey.get(`tier_change_notice:${setAudit.id}:${id}`)?.body_text).toBe(
       renderSidecarTemplate('tier_change_notice', {
-        tierLabel: 'Tier 3 IFPA Director', reasonText: 'Elected to the board.',
+        tierLabel: 'Tier 3 IFPA Director', reasonLine: '\nReason: Elected to the board.',
       }).bodyText,
     );
     expect(byKey.get(`tier_change_notice:${removedAudit.id}:${id}`)?.body_text).toBe(
       renderSidecarTemplate('tier_change_notice', {
-        tierLabel: 'Tier 2 IFPA Organizer Member', reasonText: 'Term ended.',
+        tierLabel: 'Tier 2 IFPA Organizer Member', reasonLine: '\nReason: Term ended.',
       }).bodyText,
     );
   });
@@ -1173,10 +1173,34 @@ describe('adminOverride', () => {
     });
   });
 
-  it('rejects an empty reason text', () => {
+  // Defect caught: an administrator cannot raise a tier without inventing a
+  // reason, or the member's email prints an empty reason line.
+  it('raises a tier with an empty reason text, holding none and emailing no reason line', () => {
+    for (const reason of ['', '   ', null]) {
+      const id = freshMember();
+      expect(mts.adminOverride(ADMIN_ID, id, 'tier1', reason)).toEqual({ status: 'changed' });
+      expect(tierGrants(id).at(-1)).toMatchObject({ new_tier_status: 'tier1', reason_text: null });
+      expect(auditReasons(id, 'tier.admin_override')).toEqual([null]);
+      expect(outboxFor(id).map((m) => m.body_text)).toEqual([
+        renderSidecarTemplate('tier_change_notice', { tierLabel: 'Tier 1 IFPA Member', reasonLine: '' }).bodyText,
+      ]);
+    }
+  });
+
+  // Defect caught: a member's tier is taken down and neither they nor the
+  // record is told why.
+  it('refuses to lower a tier with an empty reason text, writing nothing', () => {
     const id = freshMember();
-    expect(() => mts.adminOverride(ADMIN_ID, id, 'tier1', '')).toThrow(/required/);
-    expect(() => mts.adminOverride(ADMIN_ID, id, 'tier1', '   ')).toThrow(/required/);
+    mts.adminOverride(ADMIN_ID, id, 'tier2', null);
+    for (const lower of ['tier1', 'tier0'] as const) {
+      for (const reason of ['', '   ', null]) {
+        expect(() => mts.adminOverride(ADMIN_ID, id, lower, reason), lower).toThrow(/required/);
+      }
+    }
+    expect(mts.getTierStatus(id).tier_status).toBe('tier2');
+    expect(tierGrants(id)).toHaveLength(1);
+    expect(auditReasons(id, 'tier.admin_override')).toHaveLength(1);
+    expect(outboxFor(id)).toHaveLength(1);
   });
 
   it('stores the reason cleaned, and refuses one that is only markup without writing', () => {
@@ -1216,7 +1240,7 @@ describe('adminOverride', () => {
 
     const expected = renderSidecarTemplate('tier_change_notice', {
       tierLabel: 'Tier 2 IFPA Organizer Member',
-      reasonText: 'complimentary access',
+      reasonLine: '\nReason: complimentary access',
     });
     const mail = outboxFor(id);
     expect(mail).toHaveLength(1);
@@ -1236,6 +1260,29 @@ describe('adminOverride', () => {
     expect(tierGrants(id).at(-1)).toMatchObject({ change_type: 'correct', new_tier_status: 'tier1' });
     expect(outboxFor(id)).toHaveLength(0);
   });
+
+  // Defect caught: recording the tier already held, with nothing to say about
+  // it, pads the ledger and the audit log with an act that did nothing.
+  it('a same-tier correction with no reason writes nothing', () => {
+    const id = freshMember();
+    mts.applyPurchaseGrant(id, id, freshPayment(id, 'tier1'), 'tier1');
+    const before = tierGrants(id).length;
+
+    expect(mts.adminOverride(ADMIN_ID, id, 'tier1', '  ')).toEqual({ status: 'unchanged' });
+
+    expect(tierGrants(id)).toHaveLength(before);
+    expect(auditReasons(id, 'tier.admin_override')).toEqual([]);
+    expect(outboxFor(id)).toHaveLength(0);
+  });
+
+  function auditReasons(memberId: string, actionType: string): Array<string | null> {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const rows = db.prepare(
+      'SELECT reason_text FROM audit_entries WHERE entity_id = ? AND action_type = ?',
+    ).all(memberId, actionType) as Array<{ reason_text: string | null }>;
+    db.close();
+    return rows.map((r) => r.reason_text);
+  }
 });
 
 describe('DB-level governance integrity guards', () => {

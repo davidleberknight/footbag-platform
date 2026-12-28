@@ -18,7 +18,7 @@ Scope is the convention-gate decision's: document accuracy, service file-header 
 the accuracy of every operational file a go-live document names (a script and its remote half,
 Terraform, Docker, the go-live code), its header and comments against its code. Test, legacy
 and freestyle-tree comments, and scripts no go-live document names, are held by the comment
-rule and the conventions gate; the harness by the `update-config` review.
+rule and the conventions gate; the harness by the `update-claude-harness` review.
 
 ## How it is built
 

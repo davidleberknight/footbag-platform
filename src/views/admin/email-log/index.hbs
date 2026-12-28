@@ -68,8 +68,8 @@
         <form method="POST" action="{{reviewHref}}" class="form-block">
           {{> email-log-listing-fields}}
           <div class="form-field">
-            <label for="review-note-{{id}}">What you did about it</label>
-            <textarea id="review-note-{{id}}" name="note" rows="2" maxlength="{{@root.content.reviewNoteMaxLength}}" required placeholder="Internal note; the message is not resent">{{submittedNote}}</textarea>
+            <label for="review-note-{{id}}">What you did about it (optional)</label>
+            <textarea id="review-note-{{id}}" name="note" rows="2" maxlength="{{@root.content.reviewNoteMaxLength}}" placeholder="Internal note; the message is not resent">{{submittedNote}}</textarea>
           </div>
           <p class="card-meta fs-sm">This message will not be sent again. Marking it reviewed records that you looked and settles it; it does not resend anything, and the failure stays on the health page.</p>
           <button type="submit" class="btn btn-outline btn-sm">Mark Reviewed</button>

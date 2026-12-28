@@ -179,6 +179,17 @@ describe('the confirmation refuses without a reason', () => {
     expect(notices(TARGET_ID)).toHaveLength(0);
   });
 
+  // Defect caught: the member's words are cleared by some other door with
+  // nothing to tell them why.
+  it('is refused by the clear itself, not only by the page', async () => {
+    const { memberService } = await import('../../src/services/memberService');
+    expect(() => memberService.clearBioByAdministrator('bc-target', { memberId: ADMIN_ID, reason: null }))
+      .toThrow('Enter the reason for this correction.');
+    expect(bioOf(TARGET_ID)).toBe(BIO);
+    expect(corrections(TARGET_ID)).toHaveLength(0);
+    expect(notices(TARGET_ID)).toHaveLength(0);
+  });
+
   it('refuses a crafted clear on a deleted account, writing nothing', async () => {
     const res = await post(`/admin/members/${DELETED_ID}/bio/clear/confirm`, { reason: REASON });
     expect(res.status).toBe(422);

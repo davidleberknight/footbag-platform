@@ -15,7 +15,7 @@
  * Pure functions over rows the caller has read; no database access here.
  */
 import { FreestyleRecordRow } from '../db/db';
-import { personHref } from './personLink';
+import { personHref, type PersonLinkViewer } from './personLink';
 import { parseVideoLink } from '../lib/videoPlatforms';
 
 /** The one plain name for each freestyle record type, public and admin alike. */
@@ -214,7 +214,9 @@ export function recordCountValue(
   return row.value_numeric ?? (row.value_text?.trim() || null);
 }
 
+/** `viewer` decides only where the holder's name leads. */
 export function shapeFreestyleRecord(
+  viewer: PersonLinkViewer,
   row: FreestyleRecordRow,
   resolveActiveSlug?: (slug: string) => string | null,
   trickAdds?: (slug: string) => number | null,
@@ -227,7 +229,10 @@ export function shapeFreestyleRecord(
   return {
     id:              row.id,
     holderName:      row.holder_name,
-    holderHref:      personHref(row.holder_member_slug, row.person_id),
+    holderHref:      personHref(viewer, {
+      memberSlug: row.holder_member_slug, memberIsHonoree: row.holder_is_honoree,
+      personId: row.person_id, personHasPublicPage: row.holder_has_public_page,
+    }),
     trickName:       recordTrickNameFor(row.trick_name, !!reviewNote, trickNames),
     trickHref:       reviewNote ? null : trickHrefFor(row.trick_name, resolveActiveSlug),
     sortName:        row.sort_name,

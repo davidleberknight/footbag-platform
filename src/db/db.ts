@@ -112,7 +112,8 @@ const PUBLIC_BLOG_VISIBLE = `n.news_type = 'blog_post' AND n.is_public = 1 AND n
 // A blog post with its author, read through the onboarded-member surface.
 const PUBLIC_BLOG_SELECT = `
     SELECT n.id, n.title, n.body, n.published_at, n.address_slug,
-           m.display_name AS author_display_name, m.slug AS author_slug
+           m.display_name AS author_display_name, m.slug AS author_slug,
+           (m.is_hof = 1 OR m.is_bap = 1) AS author_is_honoree
     FROM news_items AS n
     JOIN members_onboarded AS m ON m.id = n.author_member_id`;
 
@@ -154,6 +155,35 @@ function standingHonorGrantSql(memberExpr: string): string {
 function notErasedSql(alias: string): string {
   return `NOT EXISTS (SELECT 1 FROM erasure_log el WHERE el.entity_type = 'member'
     AND el.entity_id = ${alias}.id AND el.erasure_kind = 'account_pii_purge')`;
+}
+
+// The members a person's name can lead to: the account finished onboarding and
+// its record stands. That is a live member, or a Hall of Fame or Big Add Posse
+// honoree whatever became of the account, because an honoree's profile goes on
+// publishing. Join it on `id` or `historical_person_id`; `is_honoree` says
+// whether a visitor can open that profile too. A record has at most one such
+// member, because a claim is refused on a record an honoree has ever held.
+const PERSON_LINK_MEMBERS_SQL = `(
+      SELECT lm.id, lm.slug, lm.historical_person_id,
+             (lm.is_hof = 1 OR lm.is_bap = 1) AS is_honoree
+      FROM members_of_record AS lm
+      WHERE lm.slug IS NOT NULL
+        AND (lm.is_system = 1
+             OR (SELECT COUNT(*) FROM member_onboarding_tasks AS lt
+                  WHERE lt.member_id = lm.id AND lt.state = 'completed') = 3)
+    )`;
+
+// The page of the historical person aliased `alias` is public. Only a canonical
+// record's is; a provisional record's, or an unresolved name's, opens for
+// members alone. NULL when the alias matched no record.
+function publicRecordSql(alias: string): string {
+  return `(${alias}.source_scope = 'CANONICAL')`;
+}
+
+// The same answer for the record whose id is `personIdSql`, for a statement that
+// does not otherwise read the record.
+function publicRecordByIdSql(personIdSql: string): string {
+  return `(SELECT ${publicRecordSql('pub_hp')} FROM historical_persons AS pub_hp WHERE pub_hp.person_id = ${personIdSql})`;
 }
 
 // The historical person aliased `alias` has a page worth linking: a result, a
@@ -310,8 +340,12 @@ export interface PublicEventResultRow {
   participant_order: number;
   member_id: string | null;
   participant_member_slug: string | null;
+  /** 1 when that member is an honoree, whose profile everyone can open. */
+  participant_is_honoree: number | null;
   participant_display_name: string;
   participant_historical_person_id: string | null;
+  /** 1 when that record's page is public; otherwise only members can open it. */
+  participant_has_public_page: number | null;
   participant_is_amateur: number;
 }
 
@@ -344,7 +378,11 @@ export interface PublicPlayerResultRow {
   participant_order: number;
   participant_display_name: string;
   participant_person_id: string | null;
+  /** 1 when that record's page is public; otherwise only members can open it. */
+  participant_has_public_page: number | null;
   participant_member_slug: string | null;
+  /** 1 when that member is an honoree, whose profile everyone can open. */
+  participant_is_honoree: number | null;
   event_tag_normalized: string;
 }
 
@@ -611,8 +649,10 @@ export const publicEvents = {
       erp.participant_order,
       erp.member_id,
       COALESCE(m_linked.slug, m_via_hp.slug) AS participant_member_slug,
+      COALESCE(m_linked.is_honoree, m_via_hp.is_honoree) AS participant_is_honoree,
       erp.display_name AS participant_display_name,
       erp.historical_person_id AS participant_historical_person_id,
+      ${publicRecordByIdSql('erp.historical_person_id')} AS participant_has_public_page,
       -- Entered this prize-money division as an Amateur, on a confirmed registration.
       EXISTS (
         SELECT 1 FROM registrations AS r
@@ -628,12 +668,10 @@ export const publicEvents = {
       ON ed.id = ere.discipline_id
     INNER JOIN event_result_entry_participants AS erp
       ON erp.result_entry_id = ere.id
-    LEFT JOIN members_onboarded AS m_linked
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_linked
       ON m_linked.id = erp.member_id
-      AND m_linked.deleted_at IS NULL
-    LEFT JOIN members_onboarded AS m_via_hp
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_via_hp
       ON m_via_hp.historical_person_id = erp.historical_person_id
-      AND m_via_hp.deleted_at IS NULL
     WHERE
       e.id = ?
       AND e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL})
@@ -665,7 +703,9 @@ export interface HistoricalPersonSearchRow {
 }
 
 export const publicPlayers = {
-  // Params: the name as typed; limit.
+  // Leaves out a record held by a live, onboarded member who turned search off:
+  // finding the record finds the member. An ended or unfinished account hides
+  // nothing. Params: the name as typed; limit.
   get searchByName() { return db.prepare(`
     SELECT
       name_match(hp.person_name, ?) AS match_rank,
@@ -683,9 +723,14 @@ export const publicPlayers = {
     FROM historical_persons AS hp
     LEFT JOIN members_searchable AS m ON m.historical_person_id = hp.person_id
     LEFT JOIN member_membership_status_current AS s ON s.member_id = m.id
-    WHERE hp.source_scope = 'CANONICAL'
+    WHERE ${publicRecordSql('hp')}
       AND match_rank > 0
       AND ${historyPageSql('hp')}
+      AND NOT EXISTS (
+        SELECT 1 FROM members_onboarded AS holder
+        WHERE holder.historical_person_id = hp.person_id
+          AND holder.searchable = 0 AND holder.is_deceased = 0
+      )
     ORDER BY match_rank = 1, hp.person_name COLLATE NOCASE, hp.person_id
     LIMIT ?
   `); },
@@ -694,20 +739,19 @@ export const publicPlayers = {
   // Add Posse records. Every canonical record is a public page, but record
   // pages are reached by link rather than listed as a directory, so only the
   // honorees are offered to crawlers; a non-canonical row is never a public
-  // page at all. A record claimed by a live Hall of Fame or Big Add Posse member
-  // redirects to that member's profile, which the sitemap never lists, so it is
-  // left out too. Ordered by id so the sitemap is stable between builds rather
-  // than reshuffling on every regeneration.
+  // page at all. A record held by a Hall of Fame or Big Add Posse member, whatever
+  // became of the account, redirects to that member's profile, which the sitemap
+  // never lists, so it is left out too. Ordered by id so the sitemap is stable
+  // between builds rather than reshuffling on every regeneration.
   get listPublicDetailIds() { return db.prepare(`
     SELECT hp.person_id
     FROM historical_persons AS hp
-    WHERE hp.source_scope = 'CANONICAL'
+    WHERE ${publicRecordSql('hp')}
       AND (hp.hof_member = 1 OR hp.bap_member = 1)
       AND NOT EXISTS (
-        SELECT 1 FROM members_onboarded AS m
+        SELECT 1 FROM ${PERSON_LINK_MEMBERS_SQL} AS m
         WHERE m.historical_person_id = hp.person_id
-          AND m.deleted_at IS NULL
-          AND (m.is_hof = 1 OR m.is_bap = 1)
+          AND m.is_honoree = 1
       )
     ORDER BY hp.person_id
   `); },
@@ -725,7 +769,7 @@ export const publicPlayers = {
       hp.hof_member,
       hp.hof_induction_year,
       hp.is_deceased,
-      hp.source_scope
+      ${publicRecordSql('hp')} AS has_public_page
     FROM historical_persons AS hp
     LEFT JOIN event_result_entry_participants AS erp
       ON erp.historical_person_id = hp.person_id
@@ -763,7 +807,9 @@ export const publicPlayers = {
       erp_co.participant_order,
       erp_co.display_name         AS participant_display_name,
       erp_co.historical_person_id AS participant_person_id,
-      COALESCE(m_co_linked.slug, m_co_via_hp.slug) AS participant_member_slug
+      ${publicRecordByIdSql('erp_co.historical_person_id')} AS participant_has_public_page,
+      COALESCE(m_co_linked.slug, m_co_via_hp.slug) AS participant_member_slug,
+      COALESCE(m_co_linked.is_honoree, m_co_via_hp.is_honoree) AS participant_is_honoree
     FROM event_result_entry_participants AS erp_me
     JOIN event_result_entries AS ere
       ON ere.id = erp_me.result_entry_id
@@ -775,12 +821,10 @@ export const publicPlayers = {
       ON ed.id = ere.discipline_id
     JOIN event_result_entry_participants AS erp_co
       ON erp_co.result_entry_id = ere.id
-    LEFT JOIN members_onboarded AS m_co_linked
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_co_linked
       ON m_co_linked.id = erp_co.member_id
-      AND m_co_linked.deleted_at IS NULL
-    LEFT JOIN members_onboarded AS m_co_via_hp
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_co_via_hp
       ON m_co_via_hp.historical_person_id = erp_co.historical_person_id
-      AND m_co_via_hp.deleted_at IS NULL
     WHERE erp_me.historical_person_id = ?
     ORDER BY
       e.start_date DESC,
@@ -789,11 +833,11 @@ export const publicPlayers = {
       ere.placement ASC,
       erp_co.participant_order ASC
   `); },
+  // The member whose profile stands for this record, if any.
   get findLinkedMemberSlug() { return db.prepare(`
-    SELECT m.slug, m.is_hof, m.is_bap
-    FROM members_onboarded AS m
-    WHERE m.deleted_at IS NULL
-      AND m.historical_person_id = ?
+    SELECT m.slug, m.is_honoree
+    FROM ${PERSON_LINK_MEMBERS_SQL} AS m
+    WHERE m.historical_person_id = ?
     LIMIT 1
   `); },
 
@@ -1908,8 +1952,8 @@ export const clubLeaders = {
     SELECT COUNT(*) AS c FROM club_leaders_current WHERE club_id = ?
   `); },
 
-  // Does this member co-lead any club? A co-leader's contact email is visible
-  // to members while the role is held, so this gates hiding it.
+  // Does this member co-lead any club? A co-leader agreed to show their contact
+  // email to members, so this gates hiding it while the role is held.
   get memberCoLeadsAnyClub() { return db.prepare(`
     SELECT 1 AS x FROM club_leaders WHERE member_id = ? LIMIT 1
   `); },
@@ -2588,8 +2632,12 @@ export interface FreestyleRecordRow {
   id: string;
   record_type: string;
   person_id: string | null;
+  /** 1 when that record's page is public; otherwise only members can open it. */
+  holder_has_public_page: number | null;
   holder_name: string;
   holder_member_slug: string | null;
+  /** 1 when that member is an honoree, whose profile everyone can open. */
+  holder_is_honoree: number | null;
   trick_name: string | null;
   sort_name: string | null;
   adds_count: number | null;
@@ -2613,8 +2661,10 @@ export const freestyleRecords = {
       fr.id,
       fr.record_type,
       fr.person_id,
+      ${publicRecordSql('hp')} AS holder_has_public_page,
       COALESCE(hp.person_name, fr.display_name) AS holder_name,
       m.slug AS holder_member_slug,
+      m.is_honoree AS holder_is_honoree,
       fr.trick_name,
       fr.sort_name,
       fr.adds_count,
@@ -2630,9 +2680,8 @@ export const freestyleRecords = {
     FROM freestyle_records AS fr
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = fr.person_id
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = fr.person_id
-      AND m.deleted_at IS NULL
     WHERE fr.confidence IN (${PUBLIC_FREESTYLE_RECORD_CONFIDENCE_SQL})
       AND fr.superseded_by IS NULL
       AND (fr.person_id IS NOT NULL OR fr.display_name IS NOT NULL)
@@ -2656,8 +2705,10 @@ export const freestyleRecords = {
       fr.id,
       fr.record_type,
       fr.person_id,
+      ${publicRecordSql('hp')} AS holder_has_public_page,
       COALESCE(hp.person_name, fr.display_name) AS holder_name,
       m.slug AS holder_member_slug,
+      m.is_honoree AS holder_is_honoree,
       fr.trick_name,
       fr.sort_name,
       fr.adds_count,
@@ -2673,9 +2724,8 @@ export const freestyleRecords = {
     FROM freestyle_records AS fr
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = fr.person_id
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = fr.person_id
-      AND m.deleted_at IS NULL
     WHERE fr.person_id = ?
       AND fr.confidence IN (${PUBLIC_FREESTYLE_RECORD_CONFIDENCE_SQL})
       AND fr.superseded_by IS NULL
@@ -2686,8 +2736,10 @@ export const freestyleRecords = {
   get listLeaders() { return db.prepare(`
     SELECT
       fr.person_id,
+      ${publicRecordSql('hp')} AS holder_has_public_page,
       COALESCE(hp.person_name, fr.display_name) AS holder_name,
       MAX(m.slug)                                AS holder_member_slug,
+      MAX(m.is_honoree)                          AS holder_is_honoree,
       COUNT(*)                                   AS record_count,
       MAX(fr.value_numeric)                      AS top_value,
       MAX(CASE WHEN fr.value_numeric = (
@@ -2700,9 +2752,8 @@ export const freestyleRecords = {
     FROM freestyle_records AS fr
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = fr.person_id
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = fr.person_id
-      AND m.deleted_at IS NULL
     WHERE fr.confidence IN (${PUBLIC_FREESTYLE_RECORD_CONFIDENCE_SQL})
       AND fr.superseded_by IS NULL
       AND (fr.person_id IS NOT NULL OR fr.display_name IS NOT NULL)
@@ -2715,8 +2766,10 @@ export const freestyleRecords = {
       fr.id,
       fr.record_type,
       fr.person_id,
+      ${publicRecordSql('hp')} AS holder_has_public_page,
       COALESCE(hp.person_name, fr.display_name) AS holder_name,
       m.slug AS holder_member_slug,
+      m.is_honoree AS holder_is_honoree,
       fr.trick_name,
       fr.sort_name,
       fr.adds_count,
@@ -2732,9 +2785,8 @@ export const freestyleRecords = {
     FROM freestyle_records AS fr
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = fr.person_id
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = fr.person_id
-      AND m.deleted_at IS NULL
     WHERE fr.trick_name = ?
       AND fr.confidence IN (${PUBLIC_FREESTYLE_RECORD_CONFIDENCE_SQL})
       AND fr.superseded_by IS NULL
@@ -2750,8 +2802,10 @@ export const freestyleRecords = {
       fr.id,
       fr.record_type,
       fr.person_id,
+      ${publicRecordSql('hp')} AS holder_has_public_page,
       COALESCE(hp.person_name, fr.display_name) AS holder_name,
       m.slug AS holder_member_slug,
+      m.is_honoree AS holder_is_honoree,
       fr.trick_name,
       fr.sort_name,
       fr.adds_count,
@@ -2768,9 +2822,8 @@ export const freestyleRecords = {
     FROM freestyle_records AS fr
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = fr.person_id
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = fr.person_id
-      AND m.deleted_at IS NULL
     WHERE fr.trick_name = ?
       AND fr.confidence IN ('verified', 'probable', 'provisional')
       AND (fr.person_id IS NOT NULL OR fr.display_name IS NOT NULL)
@@ -2782,8 +2835,10 @@ export const freestyleRecords = {
       fr.id,
       fr.record_type,
       fr.person_id,
+      ${publicRecordSql('hp')} AS holder_has_public_page,
       COALESCE(hp.person_name, fr.display_name) AS holder_name,
       m.slug AS holder_member_slug,
+      m.is_honoree AS holder_is_honoree,
       fr.trick_name,
       fr.sort_name,
       fr.adds_count,
@@ -2800,9 +2855,8 @@ export const freestyleRecords = {
     FROM freestyle_records AS fr
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = fr.person_id
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = fr.person_id
-      AND m.deleted_at IS NULL
     WHERE fr.trick_name = ?
       AND fr.confidence IN (${PUBLIC_FREESTYLE_RECORD_CONFIDENCE_SQL})
       AND (fr.person_id IS NOT NULL OR fr.display_name IS NOT NULL)
@@ -2818,8 +2872,10 @@ export const freestyleRecords = {
       fr.id,
       fr.record_type,
       fr.person_id,
+      ${publicRecordSql('hp')} AS holder_has_public_page,
       COALESCE(hp.person_name, fr.display_name) AS holder_name,
       m.slug AS holder_member_slug,
+      m.is_honoree AS holder_is_honoree,
       fr.trick_name,
       fr.sort_name,
       fr.adds_count,
@@ -2836,9 +2892,8 @@ export const freestyleRecords = {
     FROM freestyle_records AS fr
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = fr.person_id
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = fr.person_id
-      AND m.deleted_at IS NULL
     WHERE fr.confidence IN (${PUBLIC_FREESTYLE_RECORD_CONFIDENCE_SQL})
       AND (fr.person_id IS NOT NULL OR fr.display_name IS NOT NULL)
     ORDER BY fr.value_numeric DESC
@@ -2849,8 +2904,10 @@ export const freestyleRecords = {
       fr.id,
       fr.record_type,
       fr.person_id,
+      ${publicRecordSql('hp')} AS holder_has_public_page,
       COALESCE(hp.person_name, fr.display_name) AS holder_name,
       m.slug AS holder_member_slug,
+      m.is_honoree AS holder_is_honoree,
       fr.trick_name,
       fr.sort_name,
       fr.adds_count,
@@ -2866,9 +2923,8 @@ export const freestyleRecords = {
     FROM freestyle_records AS fr
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = fr.person_id
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = fr.person_id
-      AND m.deleted_at IS NULL
     WHERE fr.confidence IN (${PUBLIC_FREESTYLE_RECORD_CONFIDENCE_SQL})
       AND fr.superseded_by IS NULL
       AND fr.achieved_date IS NOT NULL
@@ -2960,8 +3016,12 @@ export const historicalPersonLookup = {
 
 export interface FreestyleLeaderRow {
   person_id: string | null;
+  /** 1 when that record's page is public; otherwise only members can open it. */
+  holder_has_public_page: number | null;
   holder_name: string;
   holder_member_slug: string | null;
+  /** 1 when that member is an honoree, whose profile everyone can open. */
+  holder_is_honoree: number | null;
   record_count: number;
   top_value: number;
   top_trick: string | null;
@@ -4118,7 +4178,8 @@ export const freestyleTrickModifierLinks = {
 // record, by member account or by both, so a player is the record where one is
 // known, directly or through the account's own link, and the account otherwise.
 // Deleted and still-onboarding accounts resolve to nothing, so such a player keeps
-// only the name the result recorded, as on the event's page. An account-only
+// only the name the result recorded, as on the event's page; a deleted honoree's
+// account still resolves, because their profile goes on publishing. An account-only
 // player has no person_id and no country: neither is public. That player's name is
 // the one on the latest result, which keeps two spellings one player.
 const FREESTYLE_CREDITED_PLAYERS_SQL = `
@@ -4127,23 +4188,23 @@ const FREESTYLE_CREDITED_PLAYERS_SQL = `
       e.title AS event_title, e.start_date, ed.division_class,
       COALESCE(hp.person_id, 'member:' || erp.member_id) AS player_key,
       hp.person_id,
+      ${publicRecordSql('hp')} AS person_has_public_page,
       COALESCE(hp.person_name, FIRST_VALUE(erp.display_name) OVER (
         PARTITION BY hp.person_id, erp.member_id ORDER BY e.start_date DESC, erp.id DESC
       )) AS player_name,
       hp.country,
-      COALESCE(m_via_hp.slug, m_linked.slug) AS member_slug
+      COALESCE(m_via_hp.slug, m_linked.slug) AS member_slug,
+      COALESCE(m_via_hp.is_honoree, m_linked.is_honoree) AS member_is_honoree
     FROM event_result_entry_participants AS erp
     JOIN event_result_entries AS ere ON ere.id = erp.result_entry_id
     JOIN events AS e ON e.id = ere.event_id
     JOIN event_disciplines AS ed ON ed.id = ere.discipline_id
-    LEFT JOIN members_onboarded AS m_linked
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_linked
       ON m_linked.id = erp.member_id
-      AND m_linked.deleted_at IS NULL
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = COALESCE(erp.historical_person_id, m_linked.historical_person_id)
-    LEFT JOIN members_onboarded AS m_via_hp
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_via_hp
       ON m_via_hp.historical_person_id = hp.person_id
-      AND m_via_hp.deleted_at IS NULL
     WHERE (erp.historical_person_id IS NOT NULL OR erp.member_id IS NOT NULL)
       AND e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL})
       AND ed.discipline_category = 'freestyle'
@@ -4160,13 +4221,18 @@ const FREESTYLE_CREDITED_PLAYERS_SQL = `
 export interface FreestylePartnershipRow {
   /** Null for a player known only by a member account. */
   person_id_a:      string | null;
+  /** 1 when that record's page is public; otherwise only members can open it. */
+  person_has_public_page_a: number | null;
   person_name_a:    string;
   country_a:        string | null;
   member_slug_a:    string | null;
+  member_is_honoree_a: number | null;
   person_id_b:      string | null;
+  person_has_public_page_b: number | null;
   person_name_b:    string;
   country_b:        string | null;
   member_slug_b:    string | null;
+  member_is_honoree_b: number | null;
   appearance_count: number;
   win_count:        number;
   podium_count:     number;
@@ -4195,13 +4261,17 @@ export const freestylePartnerships = {
     )
     SELECT
       a.person_id        AS person_id_a,
+      a.person_has_public_page AS person_has_public_page_a,
       a.player_name      AS person_name_a,
       a.country          AS country_a,
       MAX(a.member_slug) AS member_slug_a,
+      MAX(a.member_is_honoree) AS member_is_honoree_a,
       b.person_id        AS person_id_b,
+      b.person_has_public_page AS person_has_public_page_b,
       b.player_name      AS person_name_b,
       b.country          AS country_b,
       MAX(b.member_slug) AS member_slug_b,
+      MAX(b.member_is_honoree) AS member_is_honoree_b,
       COUNT(*)                                             AS appearance_count,
       SUM(CASE WHEN a.placement = 1 THEN 1 ELSE 0 END)     AS win_count,
       SUM(CASE WHEN a.placement <= 3 THEN 1 ELSE 0 END)    AS podium_count,
@@ -4236,9 +4306,12 @@ export const freestylePartnerships = {
 export interface FreestyleWorldChampionRow {
   /** Null for a player known only by a member account. */
   person_id:    string | null;
+  /** 1 when that record's page is public; otherwise only members can open it. */
+  person_has_public_page: number | null;
   person_name:  string;
   country:      string | null;
   member_slug:  string | null;
+  member_is_honoree: number | null;
   world_titles: number;
 }
 
@@ -4252,9 +4325,11 @@ export const freestyleCompetition = {
     )
     SELECT
       person_id,
+      person_has_public_page,
       player_name       AS person_name,
       country,
       MAX(member_slug)  AS member_slug,
+      MAX(member_is_honoree) AS member_is_honoree,
       COUNT(DISTINCT result_entry_id) AS world_titles
     FROM credited
     WHERE COALESCE(division_class, 'open') NOT IN ('intermediate', 'novice')
@@ -4300,8 +4375,10 @@ export interface ConsecutiveKicksRow {
 export interface ConsecutiveHolderMatchRow {
   person_name: string;
   person_id: string;
-  source_scope: string;
+  /** 1 when that record's page is public; otherwise only members can open it. */
+  person_has_public_page: number | null;
   member_slug: string | null;
+  member_is_honoree: number | null;
 }
 
 export const consecutiveKicksRecords = {
@@ -4338,7 +4415,7 @@ export const consecutiveKicksRecords = {
   `); },
 
   // Every historical person whose stored name is exactly a record holder's
-  // name, with the scope that decides whether their page is public and the
+  // name, with whether their page is public and the
   // slug of the member who claimed them. The service decides which names link.
   get listHolderNameMatches() { return db.prepare(`
     WITH holders AS (
@@ -4346,13 +4423,13 @@ export const consecutiveKicksRecords = {
       UNION
       SELECT player_2 FROM consecutive_kicks_records WHERE player_2 IS NOT NULL
     )
-    SELECT hp.person_name, hp.person_id, hp.source_scope, m.slug AS member_slug
+    SELECT hp.person_name, hp.person_id, ${publicRecordSql('hp')} AS person_has_public_page,
+           m.slug AS member_slug, m.is_honoree AS member_is_honoree
     FROM holders AS h
     JOIN historical_persons AS hp
       ON hp.person_name = h.holder_name
-    LEFT JOIN members_onboarded AS m
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
       ON m.historical_person_id = hp.person_id
-      AND m.deleted_at IS NULL
   `); },
 
   get countBySection() { return db.prepare(`
@@ -4486,7 +4563,11 @@ export interface MemberResultRow {
   score_text: string | null;
   participant_display_name: string;
   participant_person_id: string | null;
+  /** 1 when that record's page is public; otherwise only members can open it. */
+  participant_has_public_page: number | null;
   participant_member_slug: string | null;
+  /** 1 when that member is an honoree, whose profile everyone can open. */
+  participant_is_honoree: number | null;
   participant_member_id: string | null;
 }
 
@@ -4591,6 +4672,15 @@ export const account = {
     SELECT m.id, m.slug, m.display_name, m.login_email, ${notPendingSql('m')} AS is_nameable
     FROM members_active AS m
     WHERE m.id = ? AND m.personal_data_purged_at IS NULL
+  `); },
+
+  // What a member can be recognised by in text they wrote, so the reader can
+  // take them out of it. The bare table on purpose: a deleted account keeps its
+  // details until it is erased, and must be taken out just the same.
+  get findOwnIdentifiersById() { return db.prepare(`
+    SELECT slug, display_name, real_name, login_email
+      FROM members
+     WHERE id = ? AND personal_data_purged_at IS NULL
   `); },
 
   // A signed-in member's profile slug, for a link a page shapes to their own
@@ -4821,8 +4911,10 @@ export const account = {
       ere.score_text,
       erp_co.display_name         AS participant_display_name,
       erp_co.historical_person_id AS participant_person_id,
+      ${publicRecordByIdSql('erp_co.historical_person_id')} AS participant_has_public_page,
       COALESCE(m_co_linked.slug, m_co_via_hp.slug) AS participant_member_slug,
-      erp_co.member_id            AS participant_member_id
+      COALESCE(m_co_linked.is_honoree, m_co_via_hp.is_honoree) AS participant_is_honoree,
+      erp_co.member_id           AS participant_member_id
     FROM event_result_entry_participants AS erp_me
     JOIN event_result_entries AS ere
       ON ere.id = erp_me.result_entry_id
@@ -4834,12 +4926,10 @@ export const account = {
       ON ed.id = ere.discipline_id
     JOIN event_result_entry_participants AS erp_co
       ON erp_co.result_entry_id = ere.id
-    LEFT JOIN members_onboarded AS m_co_linked
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_co_linked
       ON m_co_linked.id = erp_co.member_id
-      AND m_co_linked.deleted_at IS NULL
-    LEFT JOIN members_onboarded AS m_co_via_hp
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_co_via_hp
       ON m_co_via_hp.historical_person_id = erp_co.historical_person_id
-      AND m_co_via_hp.deleted_at IS NULL
     WHERE erp_me.member_id = ?
     ORDER BY
       e.start_date DESC,
@@ -4865,8 +4955,10 @@ export const account = {
       ere.score_text,
       erp_co.display_name         AS participant_display_name,
       erp_co.historical_person_id AS participant_person_id,
+      ${publicRecordByIdSql('erp_co.historical_person_id')} AS participant_has_public_page,
       COALESCE(m_co_linked.slug, m_co_via_hp.slug) AS participant_member_slug,
-      erp_co.member_id            AS participant_member_id
+      COALESCE(m_co_linked.is_honoree, m_co_via_hp.is_honoree) AS participant_is_honoree,
+      erp_co.member_id           AS participant_member_id
     FROM event_result_entry_participants AS erp_me
     JOIN historical_persons AS hp
       ON hp.person_id = erp_me.historical_person_id
@@ -4880,12 +4972,10 @@ export const account = {
       ON ed.id = ere.discipline_id
     JOIN event_result_entry_participants AS erp_co
       ON erp_co.result_entry_id = ere.id
-    LEFT JOIN members_onboarded AS m_co_linked
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_co_linked
       ON m_co_linked.id = erp_co.member_id
-      AND m_co_linked.deleted_at IS NULL
-    LEFT JOIN members_onboarded AS m_co_via_hp
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_co_via_hp
       ON m_co_via_hp.historical_person_id = erp_co.historical_person_id
-      AND m_co_via_hp.deleted_at IS NULL
     WHERE hp.legacy_member_id = ?
     ORDER BY
       e.start_date DESC,
@@ -4931,8 +5021,10 @@ export const account = {
       ere.score_text,
       erp_co.display_name         AS participant_display_name,
       erp_co.historical_person_id AS participant_person_id,
+      ${publicRecordByIdSql('erp_co.historical_person_id')} AS participant_has_public_page,
       COALESCE(m_co_linked.slug, m_co_via_hp.slug) AS participant_member_slug,
-      erp_co.member_id            AS participant_member_id
+      COALESCE(m_co_linked.is_honoree, m_co_via_hp.is_honoree) AS participant_is_honoree,
+      erp_co.member_id           AS participant_member_id
     FROM event_result_entry_participants AS erp_me
     JOIN event_result_entries AS ere
       ON ere.id = erp_me.result_entry_id
@@ -4944,12 +5036,10 @@ export const account = {
       ON ed.id = ere.discipline_id
     JOIN event_result_entry_participants AS erp_co
       ON erp_co.result_entry_id = ere.id
-    LEFT JOIN members_onboarded AS m_co_linked
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_co_linked
       ON m_co_linked.id = erp_co.member_id
-      AND m_co_linked.deleted_at IS NULL
-    LEFT JOIN members_onboarded AS m_co_via_hp
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m_co_via_hp
       ON m_co_via_hp.historical_person_id = erp_co.historical_person_id
-      AND m_co_via_hp.deleted_at IS NULL
     WHERE erp_me.historical_person_id = ?
     ORDER BY
       e.start_date DESC,
@@ -4968,6 +5058,20 @@ export const account = {
     FROM members_searchable m
     LEFT JOIN member_membership_status_current s ON s.member_id = m.id
     WHERE match_rank > 0
+    ORDER BY match_rank = 1, m.display_name_normalized, m.id
+    LIMIT ?
+  `); },
+
+  // The same search over every live, onboarded member, those who turned search
+  // off included, for an administrator's own form. Params: the name as typed; limit.
+  get searchMembersForAdministrator() { return db.prepare(`
+    SELECT name_match(m.display_name_normalized, ?) AS match_rank,
+           m.id, m.slug, m.display_name, m.city, m.region, m.country, m.is_hof, m.is_bap, m.is_board,
+           m.gender, m.show_gender,
+           s.tier_status, s.is_active_player
+    FROM members_onboarded m
+    LEFT JOIN member_membership_status_current s ON s.member_id = m.id
+    WHERE match_rank > 0 AND m.is_deceased = 0
     ORDER BY match_rank = 1, m.display_name_normalized, m.id
     LIMIT ?
   `); },
@@ -5008,6 +5112,22 @@ export const account = {
       updated_at                 = ?,
       updated_by                 = ?,
       version                    = version + 1
+    WHERE id = ?
+  `); },
+
+  // What a member chose to show of the contact details people reach them by.
+  get findContactSettingsById() { return db.prepare(`
+    SELECT email_visibility, whatsapp, whatsapp_visible FROM members WHERE id = ?
+  `); },
+
+  // A member agreeing to be reachable: their email shows to signed-in members,
+  // and their WhatsApp too when they agreed to that; otherwise it is untouched.
+  // Params: (showWhatsapp 0|1, nowIso, updatedBy, memberId).
+  get showContactToMembers() { return db.prepare(`
+    UPDATE members
+    SET email_visibility = 'members',
+        whatsapp_visible = CASE WHEN ? = 1 THEN 1 ELSE whatsapp_visible END,
+        updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ?
   `); },
 
@@ -7077,7 +7197,8 @@ export const media = {
   get listNamedGallerySummariesByOwnerKind() { return db.prepare(`
     WITH g AS (
       SELECT g.id, g.name, g.description, g.created_at,
-             m.slug AS owner_slug, m.display_name AS owner_display_name
+             m.slug AS owner_slug, m.display_name AS owner_display_name,
+             (m.is_hof = 1 OR m.is_bap = 1) AS owner_is_honoree
       FROM member_galleries g
       JOIN members_onboarded m ON m.id = g.owner_member_id
       WHERE g.is_default = 0 AND m.is_system = ?
@@ -7106,6 +7227,7 @@ export const media = {
              (SELECT c.n FROM criteria c WHERE c.gallery_id = mgt.gallery_id)
     )
     SELECT g.id, g.name, g.description, g.created_at, g.owner_slug, g.owner_display_name,
+           g.owner_is_honoree,
            COUNT(*) AS item_count, MAX(m.uploaded_at) AS latest_uploaded_at
     FROM matching m
     JOIN g ON g.id = m.gallery_id
@@ -7912,6 +8034,8 @@ export interface PlayerCreditPersonRow {
   person_id: string;
   person_name: string;
   linked_member_slug: string | null;
+  /** 1 when that member is an honoree, whose profile everyone can open. */
+  linked_is_honoree: number | null;
   has_page: number;
 }
 
@@ -7922,17 +8046,14 @@ export const mediaPlayerCredits = {
   // the names itself. Unpaginated: the caller needs the whole set.
   get listCanonicalPersons() { return db.prepare(`
     SELECT hp.person_id, hp.person_name,
-           (SELECT m.slug
-            FROM members_onboarded AS m
-            WHERE m.historical_person_id = hp.person_id
-              AND ${notErasedSql('m')}
-            LIMIT 1
-           ) AS linked_member_slug,
+           m.slug AS linked_member_slug, m.is_honoree AS linked_is_honoree,
            -- Every record is kept, so a name two records share stays ambiguous;
            -- only one with a page is linked.
            CASE WHEN ${historyPageSql('hp')} THEN 1 ELSE 0 END AS has_page
     FROM historical_persons AS hp
-    WHERE hp.source_scope = 'CANONICAL'
+    LEFT JOIN ${PERSON_LINK_MEMBERS_SQL} AS m
+      ON m.historical_person_id = hp.person_id
+    WHERE ${publicRecordSql('hp')}
   `); },
 };
 
@@ -13250,10 +13371,12 @@ export const eventOrganizers = {
     ORDER BY e.start_date DESC, e.id
   `); },
 
-  // The event page's organizer list. The email is selected for the page to show
-  // signed-in members only; the service drops it for anyone else.
+  // The event page's organizer list. The email and WhatsApp are selected for the
+  // page to show signed-in members only, with the settings that decide when;
+  // the service drops them for anyone else.
   get listForEventPage() { return db.prepare(`
-    SELECT eo.member_id, m.display_name, m.slug, m.login_email
+    SELECT eo.member_id, m.display_name, m.slug, m.login_email,
+           m.email_visibility, m.whatsapp, m.whatsapp_visible
     FROM event_organizers_current AS eo
     INNER JOIN members_active AS m ON m.id = eo.member_id
     WHERE eo.event_id = ?
@@ -13683,10 +13806,22 @@ export const eventRegistrations = {
     ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
   `); },
 
-  // Registering again after a withdrawal.
+  // Registering again after a withdrawal. The row keeps its payment only when
+  // that payment is for the type now registered and succeeded, or is pending
+  // and may still settle; any other payment stays on record without the
+  // registration, so it is never read as this one's fee.
+  // Inside SET, a column on the right-hand side is the row's old value.
   get reactivate() { return db.prepare(`
+    WITH asked(type) AS (SELECT ?)
     UPDATE registrations
-       SET registration_type = ?, status = ?, tshirt_size = ?, registered_at = ?,
+       SET registration_type = (SELECT type FROM asked),
+           status = ?, tshirt_size = ?, registered_at = ?,
+           payment_id = CASE
+             WHEN registration_type = (SELECT type FROM asked)
+              AND EXISTS (SELECT 1 FROM payments AS p
+                           WHERE p.id = registrations.payment_id
+                             AND p.status IN ('succeeded', 'pending'))
+             THEN payment_id END,
            cancel_reason = NULL, canceled_at = NULL,
            updated_at = ?, updated_by = ?, version = version + 1
      WHERE id = ? AND status = 'canceled'

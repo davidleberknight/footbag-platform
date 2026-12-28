@@ -7,8 +7,11 @@
 # old site. They are kept in ~/footbag-project-dev/private and nowhere else.
 #
 # The list gives each copy's name, size and age, marks one over 30 days old, and
-# marks an archive edit whose pages hold a change that was not pushed. Nothing is
-# deleted for being old: the work may be unfinished.
+# marks one that holds changes nobody published or pushed: the copy of the old
+# site (archive-copy), whose age is the time since it was last brought up to
+# date, or an archive edit. Nothing is deleted for being old: the work may be
+# unfinished. A delete of archive-copy that was stopped leaves it under the name
+# archive-copy-being-deleted-<number>, marked in the list; delete that to finish.
 #
 # Usage:
 #   bash scripts/private-copies.sh                  # list them
@@ -22,6 +25,8 @@
 # What it refuses:
 #   - a name the list does not show, or one that is not a plain name;
 #   - to delete through a link, or anything outside the private folder;
+#   - to delete the copy of the old site while a download into it is running, or when
+#     its files changed while the question waited for an answer;
 #   - to delete with no terminal to confirm on.
 set -euo pipefail
 
@@ -55,6 +60,11 @@ source "${SCRIPT_DIR}/lib/closing-report.sh"
 
 PRIVATE="$(project_private_root)"
 OLD_DAYS=30
+# What the copy of the old site keeps about itself, by which an edit is known.
+COPY_RECORD=".footbag-copy/record.jsonl"
+# That copy, and what its name gains while it is being deleted.
+SITE_COPY="${PRIVATE}/archive-copy"
+GOING_MARK="-being-deleted-"
 
 # Every copy, NUL-separated: each archive edit, then everything else, hidden
 # names included. An edits folder that is a link is listed as the link it is,
@@ -77,6 +87,10 @@ file_count() { find "$1" -type f | grep -c '' || [[ $? == 1 ]]; }
 # written once; any other copy is dated by its folder.
 age_days() {
   local path="$1" oldest="" at f
+  # The old site's copy marks each run that brought all of it up to date.
+  for f in "${path}/${COPY_RECORD}" "${path}/${COPY_RECORD%/*}/updated"; do
+    [[ ! -f "$f" ]] || oldest="$(stat -c %Y -- "$f")"
+  done
   for f in "$path"/*/state/meta; do
     [[ -f "$f" ]] || continue
     at="$(stat -c %Y -- "$f")"
@@ -95,6 +109,21 @@ unpushed_in() {
   done
 }
 
+# The pages of the old site's copy that were edited or added and are not on
+# production, one a line. Fails when they cannot be told apart.
+unpublished_in() {
+  local list kind key
+  list="$(mktemp)"
+  if ! python3 "${SCRIPT_DIR}/lib/archive_copy_state.py" edits --copy "$1" > "$list"; then
+    rm -f -- "$list"
+    return 1
+  fi
+  while IFS=$'\t' read -r -d '' kind _ key; do
+    [[ "$kind" != [ENL] ]] || printf '%s\n' "$key"
+  done < "$list"
+  rm -f -- "$list"
+}
+
 describe() {
   local path="$1" age notes="" unpushed
   if [[ -L "$path" ]]; then
@@ -109,10 +138,22 @@ describe() {
       [[ -z "$unpushed" ]] || notes+="; changed but not pushed: ${unpushed% }"
       [[ "$age" -le "$OLD_DAYS" ]] || notes+="; over ${OLD_DAYS} days old"
     else
-      notes+="; undo reports only, no pages"
+      if compgen -G "${path}/*/published" > /dev/null; then
+        notes+="; your published files, and any report that undoes them"
+      else
+        notes+="; undo reports only, no pages"
+      fi
     fi
-  elif [[ "$age" -gt "$OLD_DAYS" ]]; then
-    notes+="; over ${OLD_DAYS} days old"
+  else
+    [[ "$path" != "${SITE_COPY}${GOING_MARK}"* ]] || notes+="; deletion not finished, delete it again to finish"
+    if [[ -f "${path}/${COPY_RECORD}" ]]; then
+      if unpushed="$(unpublished_in "$path")"; then
+        [[ -z "$unpushed" ]] || notes+="; $(grep -c '' <<< "$unpushed") page(s) you changed are not published"
+      else
+        notes+="; could not tell whether it holds changes of yours"
+      fi
+    fi
+    [[ "$age" -le "$OLD_DAYS" ]] || notes+="; over ${OLD_DAYS} days old"
   fi
   printf '  %s  %s file(s), %s day(s) old%s\n' "${path##*/}" "$(file_count "$path")" "$age" "$notes"
 }
@@ -140,9 +181,34 @@ done
 [[ -n "$TARGET" ]] || cr_die "there is no private copy named ${DELETE}; nothing was deleted"
 project_private_no_links "$TARGET" || cr_die "${TARGET} is a link or lies behind one; nothing was deleted"
 
+# A running download moves files in, and deleting them as they land would lose
+# them. Asked before the question and again after it, since one can start meanwhile.
+refuse_while_downloading() {
+  local state
+  [[ -d "${TARGET}/${COPY_RECORD%/*}" ]] || return 0
+  state="$(python3 "${SCRIPT_DIR}/lib/archive_copy_state.py" busy --copy "$TARGET")" \
+    || cr_die "could not tell whether a download into ${TARGET} is running; nothing was deleted"
+  [[ -z "$state" ]] || cr_die "A download into this copy is running. Let it finish, then run this again. Nothing was deleted."
+}
+refuse_while_downloading
+if [[ "$TARGET" == "$SITE_COPY" ]]; then
+  # Taken before anything is said about it, so an answer covers only what was described.
+  HOLDS="$(python3 "${SCRIPT_DIR}/lib/archive_copy_state.py" holds --copy "$TARGET")" \
+    || cr_die "could not tell what ${TARGET} holds; nothing was deleted"
+fi
+
 echo "About to delete from this computer:"
 echo "  ${TARGET}"
 describe "$TARGET"
+if [[ -d "${TARGET}/${COPY_RECORD%/*}" ]]; then
+  if [[ ! -f "${TARGET}/${COPY_RECORD}" ]] || ! unpublished="$(unpublished_in "$TARGET")"; then
+    echo "The record of what was downloaded is missing or damaged, so pages you changed here cannot be listed."
+  elif [[ -n "$unpublished" ]]; then
+    echo "These pages exist only here, and deleting the copy loses your changes to them:"
+    while IFS= read -r page; do printf '  %s\n' "$page"; done <<< "$unpublished"
+  fi
+  echo "Files moved here from the old site's copy are nowhere else on this computer. Getting this copy back means downloading all $(du -sh --apparent-size -- "$TARGET" | cut -f1) of it from production."
+fi
 if compgen -G "${TARGET}/*/state/push-*.tsv" > /dev/null; then
   echo "It holds the report(s) that undo a push. Without them, a push is undone"
   echo "from the archive's own versions instead (scripts/restore-bucket.sh)."
@@ -150,7 +216,18 @@ fi
 if ! confirm_from_tty "Type APPLY to delete it: " "APPLY"; then
   cr_die "Not confirmed; nothing was deleted."
 fi
-project_private_remove "$TARGET" || cr_die "${TARGET} was not fully deleted; run this again"
+refuse_while_downloading
+GOING="$TARGET"
+if [[ "$TARGET" == "$SITE_COPY" ]]; then
+  # Renamed first, whether or not it records its downloads, so a download that starts
+  # during a long delete makes a folder of its own and nothing it moves in is deleted.
+  # The rename holds the download's own lock, so none can start just before it.
+  GOING="${TARGET}${GOING_MARK}$$"
+  python3 "${SCRIPT_DIR}/lib/archive_copy_state.py" set-aside --copy "$TARGET" --to "$GOING" --holds "$HOLDS" \
+    || cr_die "${TARGET} could not be set aside for deleting; nothing was deleted"
+fi
+project_private_remove "$GOING" \
+  || cr_die "${GOING} was not fully deleted; finish with: bash scripts/private-copies.sh --delete ${GOING##*/}"
 echo "Deleted ${TARGET}."
 cr_proved "${TARGET} is gone from this computer"
 cr_finish

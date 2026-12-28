@@ -3928,16 +3928,16 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
   });
 
   // Defect caught: the evidence drill given a fixed folder, which the export
-  // refuses once it exists so every later sitting stops there, or one inside
-  // the tree, where exported request logs could be committed.
-  it('gives the evidence drill a new folder in the home directory, named for the run', () => {
+  // refuses once it exists so every later sitting stops there, or one outside
+  // the private checkout's ignored folder, where exported request logs could be
+  // committed or left loose on the computer.
+  it('gives the evidence drill a new folder in the private checkout, named for the run', () => {
     const r = sit(['--target', 'staging', '--from-step', 's13u', '--to-step', 's13u']);
     expect(r.status, r.out).toBe(0);
     const call = calls().find((c) => c.call.startsWith('scripts/preserve-host-evidence.sh'));
     expect(call, 'the evidence drill did not run').toBeDefined();
     const out = call!.call.match(/--out (\S+)$/)?.[1] ?? '';
-    expect(out).toMatch(new RegExp(`^${join(dir, 'home')}/footbag-evidence/staging-\\d{8}T\\d{6}Z$`));
-    expect(out.startsWith(root)).toBe(false);
+    expect(out).toMatch(new RegExp(`^${root}/footbag_private_repo/readiness-evidence/staging-\\d{8}T\\d{6}Z$`));
   });
 
   // Defect caught: a group list naming a step the list lacks, holding one

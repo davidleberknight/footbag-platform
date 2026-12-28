@@ -372,7 +372,7 @@ p a:not(.btn, .action-link) { text-decoration: underline; }
    the page body, a form label among them (an agreement box names what it
    links to). A link carrying a class is a control of its own tier (chip,
    action link, button) and keeps that tier's treatment. */
-main :is(li, dd, td, figcaption, blockquote, label) a:is(:not([class]), .external-link) { text-decoration: underline; }
+main :is(li, dd, td, figcaption, blockquote, label, small) a:is(:not([class]), .external-link) { text-decoration: underline; }
 
 img { max-width: 100%; height: auto; border-radius: var(--radius-sm); }
 
@@ -4328,7 +4328,7 @@ a.hashtag--media:hover {
 }
 .rules-detail .markdown-body h2,
 .rules-detail .markdown-body h3 { margin: var(--space-xl) 0 var(--space-md); }
-.rules-detail .markdown-body p { margin: 0 0 var(--space-md); }
+.rules-detail .markdown-body p { margin: 0 0 var(--space-md); overflow-wrap: anywhere; }
 .rules-detail .markdown-body ul,
 .rules-detail .markdown-body ol { margin: 0 0 var(--space-md); }
 .rules-detail .markdown-body li { margin: 0 0 var(--space-xs); }

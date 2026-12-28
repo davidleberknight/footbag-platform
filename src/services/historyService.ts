@@ -13,14 +13,18 @@
  *     PageViewModel<HistoryDetailContent>}); the controller acts on the discriminant. A
  *     non-canonical record viewed by a non-member yields requireAuth (controller redirects to
  *     /login?returnTo=...); an unknown person throws NotFoundError (404).
- *   - The id of a duplicate record merged into another player redirects to the kept player's
- *     page, which then applies its own rules.
+ *   - A claimed record redirects to its member's profile whenever the viewer can open it: a
+ *     member viewer always, everyone when that member is an honoree, whatever became of the
+ *     honoree's account. The redirect is temporary, because a claim can be undone. A visitor
+ *     stays on an ordinary member's record, which names no account.
+ *   - The id of a duplicate record merged into another player redirects permanently to the kept
+ *     player's page, which then applies its own rules.
  *   - The page publishes no derived statistic (career totals, partnership rankings): every
  *     result is already listed, and an aggregate over imported results needs a caveat the
  *     page would only repeat.
  *   - Result links are pre-shaped in the service via personHref() (resolves to
- *     /members/{slug} for a claimed member, /history/{personId} otherwise, null when neither);
- *     templates render plain text when no link exists.
+ *     /members/{slug} when the viewer can open that profile, /history/{personId} when they
+ *     can open that, null when neither); templates render plain text when no link exists.
  *
  * Visibility:
  *   - A historical person is a public historical identity, not a current-member account. The page
@@ -32,7 +36,7 @@
  */
 import { PublicPlayerResultRow, FreestyleRecordRow, publicPlayers, freestyleRecords } from '../db/db';
 import { NotFoundError } from './serviceErrors';
-import { personHref } from './personLink';
+import { historyHref, personHref } from './personLink';
 import { runSqliteRead } from './sqliteRetry';
 import { PageViewModel } from '../types/page';
 import { groupPlayerResults, resultsHaveDetail, withEventGalleries } from './playerShaping';
@@ -75,7 +79,8 @@ export interface HistoryDetailContent {
 }
 
 export type HistoryDetailResult =
-  | { action: 'redirect'; href: string }
+  // Permanent only for a record merged into another player.
+  | { action: 'redirect'; href: string; permanent: boolean }
   | { action: 'requireAuth' }
   | { action: 'render'; vm: PageViewModel<HistoryDetailContent> };
 
@@ -84,6 +89,7 @@ export const historyService = {
     personId: string,
     isMember: boolean,
   ): HistoryDetailResult {
+    const viewer = { isMember };
     const row = runSqliteRead('getHistoricalPlayerById', () =>
       publicPlayers.getById.get(personId),
     );
@@ -94,9 +100,9 @@ export const historyService = {
       const merged = runSqliteRead('findMergedInto', () =>
         publicPlayers.findMergedInto.get(personId),
       ) as { person_id: string } | undefined;
-      const keptHref = merged ? personHref(null, merged.person_id) : null;
+      const keptHref = merged ? historyHref(merged.person_id) : null;
       if (keptHref) {
-        return { action: 'redirect', href: keptHref };
+        return { action: 'redirect', href: keptHref, permanent: true };
       }
       throw new NotFoundError(`Historical player not found: ${personId}`);
     }
@@ -119,7 +125,7 @@ export const historyService = {
       hofMember:        Boolean(p['hof_member']),
       hofInductionYear: (p['hof_induction_year'] as number | null) ?? null,
       eventGroups:        withEventGalleries(
-        groupPlayerResults(resultRows, { selfPersonId: personId }),
+        groupPlayerResults(viewer, resultRows, { selfPersonId: personId }),
         (tag) => mediaService.getEntityGalleryHref(tag),
       ),
     };
@@ -128,30 +134,30 @@ export const historyService = {
       freestyleRecords.listByPersonId.all(personId),
     ) as FreestyleRecordRow[];
 
-    // Look up linked member account (if any) for member profile link and avatar.
+    // The member whose profile stands for this record, if any.
     const linkedRow = runSqliteRead('findLinkedMemberSlug', () =>
       publicPlayers.findLinkedMemberSlug.get(personId),
-    ) as { slug: string; is_hof: number; is_bap: number } | undefined;
+    ) as { slug: string; is_honoree: number } | undefined;
 
-    // Redirect to the member profile only when that profile is publicly
-    // viewable (the HoF/BAP exception). An ordinary member's claim must not
-    // take this public historical record offline: the anonymous public has
-    // no access to ordinary member profiles, so the redirect would land on
-    // a 404 and the event-results attribution page would disappear.
-    const linkedIsPubliclyViewable =
-      linkedRow !== undefined && (linkedRow.is_hof === 1 || linkedRow.is_bap === 1);
-    const memberHref = linkedIsPubliclyViewable ? personHref(linkedRow.slug, null) : null;
+    // One person has one page: a claimed record leads to its member's profile
+    // whenever the viewer can open that profile. A visitor cannot open an
+    // ordinary member's, so they stay on this public record, which says nothing
+    // of the account. The way is temporary, because a claim can be undone.
+    const memberHref = linkedRow
+      ? personHref(viewer, {
+        memberSlug: linkedRow.slug, memberIsHonoree: linkedRow.is_honoree, personId: null, personHasPublicPage: null,
+      })
+      : null;
 
     if (memberHref) {
-      return { action: 'redirect', href: memberHref };
+      return { action: 'redirect', href: memberHref, permanent: false };
     }
 
     // Every canonical, results-derived record is a public page. A provisional
     // record or an unresolved-name placeholder is never public, whatever honor
     // flag it carries; the member-visible rosters and result tables that link
     // such records still resolve for a member.
-    const isCanonical = p['source_scope'] === 'CANONICAL';
-    if (!isCanonical && !isMember) {
+    if (!p['has_public_page'] && !isMember) {
       return { action: 'requireAuth' };
     }
 
@@ -196,7 +202,7 @@ export const historyService = {
           hasRecords:            freestyleRows.length > 0,
           eventGroups:           player.eventGroups,
           resultsHaveDetail:     resultsHaveDetail(player.eventGroups),
-          freestyleRecords:      freestyleRows.map(r => shapeFreestyleRecord(r, resolveActiveSlug, trickAdds, trickNames)),
+          freestyleRecords:      freestyleRows.map(r => shapeFreestyleRecord(viewer, r, resolveActiveSlug, trickAdds, trickNames)),
           media,
           mediaHeading:          `Media Featuring ${player.personName}`,
         },

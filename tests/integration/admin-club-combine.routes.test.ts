@@ -335,8 +335,21 @@ describe('the two steps', () => {
     expect(mailTo(person)).toEqual([]);
   });
 
+  // Defect caught: combining is refused for want of a reason, the confirm page
+  // shows an empty reason line, or the ledger holds a blank reason.
+  it('combines with no reason, storing none', async () => {
+    const kept = club('no-reason-kept');
+    const extra = club('no-reason-extra');
+    const body = form(ref(kept.id), ref(extra.id), ' ');
+    const preview = await post('combine', body);
+    expect(preview.status).toBe(200);
+    expect(preview.text).not.toContain('Reason:');
+    expect((await post('combine/confirm', body)).status).toBe(303);
+    expect(statusOf(extra.id)).toBe('archived');
+    expect(combineRows(extra.id).map((r) => r.reason_text)).toEqual([null]);
+  });
+
   it.each([
-    ['no reason', { reason: ' ' }],
     ['no club chosen to keep', { keep: '' }],
     ['a kept club that is neither of the two', { keep: 'club:club-somewhere-else' }],
   ])('is refused with %s, on a page that still holds both clubs', async (why, change) => {

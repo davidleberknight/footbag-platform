@@ -47,7 +47,7 @@ function nextId(prefix: string): string {
 function seedCreator(): string {
   const id = nextId('creator');
   const db = new BetterSqlite3(dbPath);
-  insertMember(db, { id, slug: `slug_${id}`, login_email: `${id}@example.com` });
+  insertMember(db, { id, slug: `slug_${id}`, login_email: `${id}@example.com`, email_visibility: 'members' });
   db.close();
   return id;
 }

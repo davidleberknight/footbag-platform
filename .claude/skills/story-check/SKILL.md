@@ -39,18 +39,22 @@ which counts the whole session, give that figure to the last step recorded
 and to no other, and report in a few lines what the session cost, what it
 found and the next saving to try.
 
-**Small sessions, and agents for the work.** A topic takes three sessions:
-text check and answers; hunt, walk and their answers; new tests. Each starts
-fresh from `C/next.md` and the "Starting a session" paragraph, and ends by updating
-`C/next.md`, then by the "Ending a session" paragraph, both of `footbag_private_repo/issue_review.md`. The main session
+**Small sessions, and agents for the work.** One heavy stage a
+session, four sessions a topic: text check and answers; bug hunt; page walk,
+its questions and the fixes; new tests. One too large takes fewer stories,
+never a second stage. Each starts fresh from `C/next.md` and the "Starting a
+session" paragraph, and ends by updating `C/next.md`, then by the "Ending a session" paragraph, both of `footbag_private_repo/issue_review.md`. The main session
 assigns, judges and talks to the maintainer, from an agent's report and the
 lines it cites, never by reading the whole file it wrote. Agents read code, drive pages, write fixes and run tests, and return a short
 result; those that touch the same file work in turn. If the session is
 compacted, finish the item in hand and hand over.
 
-**Every bug is fixed, in the cheapest place.** One that takes a few lines is
-fixed in the session that found it, with its test. The rest go to `BUGS.md`
-with their evidence, to be fixed in groups that share code. Before filing, check the
+**Every bug is fixed, in the cheapest place.** The hunt session
+settles and fixes its stories' known leads. It takes a catastrophic or high
+bug to the maintainer at once and fixes it under an approved plan, or leaves
+it to the very next session where it is too large. The walk session fixes the
+hunt's other findings with its own. What it cannot hold goes to `BUGS.md` with
+its evidence, to be fixed in groups that share code. Before filing, check the
 design and the rulings for whether it is intended. Fixes and new tests go
 in a plan first (root `CLAUDE.md`), grouped into one. Where a fix touches the
 database structure, money, sign-in, private data, or the live site or its
@@ -58,10 +62,9 @@ hosting, ask first unless a ruling, a story or a design decision already says
 what must happen; then fix it, show it and name what settles it. Ask first too
 for whatever `.claude/rules/asking.md`, "What needs approval", says to.
 
-One Opus agent makes every fix that needs no answer, with its tests, before
-the sitting; another makes the rest after the last answer. The agent's task
-quotes, for each fix, the passage that asks for it. A finding whose passage
-does not say so, however small, is held for the sitting. A recommended fix
+One Opus agent makes all of a plan's fixes, with their tests, after the last
+answer. The agent's task quotes, for each fix, the passage that asks for it. A
+finding whose passage does not say so, however small, is held for the sitting. A recommended fix
 is only a suggestion: its test reproduces the failure itself. When a check
 stops on something new on a page, question the new thing first, never loosen
 the check to pass it. While fixing, run only the fix's own tests. After the last fix, once each and in this
@@ -139,12 +142,12 @@ of `footbag_private_repo/issue_review.md`.
 3. **Bug hunt.** Run `--trace` again, then follow
    `.claude/skills/bug-hunt/SKILL.md`, only over code nobody has read. Take
    the stories `--stories` prints for this stage; any left over get another
-   session 2. A hunt with nothing left to read is recorded from its trace, with
+   hunt session. A hunt with nothing left to read is recorded from its trace, with
    no agents. The stories' success criteria and the trace's `rules`, as ruled, are the expected outcomes. Where the
    site and a story disagree and the intent is uncertain, hold the question
-   for the sitting after the walk; ask sooner about a catastrophic or high
-   bug, or where waiting would cost more tokens than the maintainer's
-   attention saves.
+   for the walk session; ask at once only about a catastrophic or high bug.
+   Before recording `hunt`, save every finding and question, with its
+   evidence, in `C/findings.json`.
 4. **Page walk, for every story.** Walk the finished site as the person the
    story serves (visitor, member, event organizer and so on), from where they
    would really start to the goal they came for. Start the dev site and load
@@ -166,7 +169,7 @@ of `footbag_private_repo/issue_review.md`.
      audit log by [AUDIT_CHECK.md](AUDIT_CHECK.md) and, on the topic's last
      walk only, one checks the server log by [LOG_CHECK.md](LOG_CHECK.md).
      Opus then judges the record as that person.
-   - A page that breaks a criterion is a bug, handled as in stage 3. A page or
+   - A page that breaks a criterion is a bug. A page or
      criterion that may not serve the person's goal is a question about
      intent. Page wording follows the asking rule's "What needs approval".
    - Name the trace's `rules` in the walker's task. A `RULE_...` item is walked
@@ -174,6 +177,8 @@ of `footbag_private_repo/issue_review.md`.
    - A background job's Operation lines (when it runs, what follows a missed
      run, its alarms, how long its records are kept) are criteria: Opus sets
      them beside the job registry and the alarms in `terraform/`.
+   - Give the walker the hunt's open findings. After the walk come the
+     questions, one plan for every fix, then the fixes.
    - Before recording `walk`, see that every hunt and walk finding is in
      `C/findings.json` with its outcome, and settle each criterion the walk did
      not reach: name the code or test that carries it out, or write it as a finding.
@@ -195,4 +200,5 @@ of `footbag_private_repo/issue_review.md`.
 the code nobody has read. Add one session's worth of those files to the last
 topic's `owns` with `--set-topics`, run `--trace` over all its stories, then
 do stage 3 without the two class packs, judging each file by the design
-passages that govern it. Repeat until the list is empty.
+passages that govern it. The next session asks about and fixes what it found.
+Repeat until the list is empty.

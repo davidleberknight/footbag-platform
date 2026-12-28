@@ -1,51 +1,71 @@
 #!/usr/bin/env bash
 # fetch-archive-copy.sh
 #
-# Fetches a developer's copy of production's Legacy Archive, whole or one key
-# prefix of it, to a fixed place outside the repository. After go-live the
-# production archive bucket is the source of truth, and an invited developer
-# may hold a copy under the same controls as a database copy: the copy lands
-# only on a machine whose disk the developer has attested is encrypted, and
-# fetching a new copy deletes the one it replaces, so no machine accumulates
-# old captures.
+# Brings this computer's copy of production's Legacy Archive up to date, moving
+# only what changed. Production's archive is the source of truth; the copy is
+# where a person edits its pages, in place, and
+# scripts/archive-edit.sh publish finds what they changed.
 #
-# Run it as the dev-and-tester job role, under your own name:
+#   bash scripts/fetch-archive-copy.sh
+#
+# Run as the operator, or by an invited developer under their own name, through
+# the dev-and-tester job role:
 #   bash scripts/as-dev-tester.sh --account <your_name> \
 #     bash scripts/fetch-archive-copy.sh [--prefix <key-prefix>]
-# The role reads production's archive bucket and nothing else of production's,
-# and the trail names the person who fetched.
+# Either way the trail names who fetched, and nothing on production is written.
 #
-# Where the copy goes: ~/footbag-project-dev/private/archive-copy, created mode
-# 700. Fixed, never inside the checkout: a copy inside it is one `git add` away
-# from a commit, and the capture's pages carry old member contact details.
-# scripts/private-copies.sh lists it and deletes it.
+# What each run does with a file:
+#   changed or new on production, not edited here    downloaded
+#   edited here, unchanged on production             kept, listed as waiting
+#   edited here, and changed on production too       kept, and named in a warning
+#   gone from production, not edited here            removed
+#   gone from production, edited here                kept, and named in a warning
+#   a new file of yours                              kept, listed as waiting
+# So a second run moves nothing. A run that stopped is finished by running it
+# again. To drop an edit, delete the file and run this.
+#
+# The first run on a computer that holds the old site's own copy moves each file out
+# of it once its content is proved to be production's, and downloads only the rest,
+# so nothing is held twice. A file that is not proved stays there. From a copy on
+# another disk the files are copied instead. The old site's copy is marked as moved
+# from, and scripts/backup-legacy-mirror.sh then refuses to back it up.
+#
+# Where the copy is: ~/footbag-project-dev/private/archive-copy, mode 700. Fixed,
+# never inside the checkout: a copy inside it is one `git add` away from a commit,
+# and the pages carry old member contact details. Its hidden .footbag-copy folder
+# records what was downloaded, which is how an edit is known; leave it there.
+# scripts/private-copies.sh lists the copy and deletes it.
 #
 # What it refuses to do:
-#   - Run as anything but a session of the FootbagDevTester role carrying a
-#     session name, proved by sts get-caller-identity.
-#   - Fetch without the encrypted-disk attestation for this machine. The first
-#     fetch on a machine asks for it at the terminal, once, and records it;
-#     with no terminal and no record it refuses.
-#   - Fetch without a typed yes. Each fetch says how much it brings, from where,
-#     to where and what it replaces, and asks at the terminal; no flag answers.
-#   - Keep the previous copy. It is deleted, and its absence proved, before the
-#     download starts; a prefix fetch replaces a whole copy too.
-#   - Delete anything when the prefix matches no key: the refusal comes first.
+#   - Run as any identity but footbag-operator or a named session of the
+#     FootbagDevTester role, proved by sts get-caller-identity.
+#   - Make the copy without a typed yes. The first fetch says how much it brings,
+#     from where and to where, and asks at the terminal; no flag answers. Bringing
+#     a copy up to date asks nothing.
+#   - Download more than 50 MB of files that the old site's copy on this computer
+#     holds at the same size but that could not be proved the same. It stops before
+#     any download and names them.
+#   - Start, on any run, when the disk lacks room for what is new to it.
+#   - Overwrite or delete a file that was edited here.
+#   - Change anything when the listing fails, matches nothing, or, for the whole
+#     archive, holds no front page.
 #   - Write the copy inside the repository checkout.
 #
 # Usage:
 #   bash scripts/fetch-archive-copy.sh                       # the whole archive
-#   bash scripts/fetch-archive-copy.sh --prefix newsletters/ # one key prefix
+#   bash scripts/fetch-archive-copy.sh --prefix newsletters/ # one part of it
 #
 # Flags:
-#   --prefix <p>   Fetch only the keys beginning with <p>. Letters, digits and
-#                  . _ - / only, no leading slash and no `..`.
+#   --prefix <p>   Bring only the files whose address begins with <p> up to date.
+#                  Everything else in the copy is left as it is. Letters, digits
+#                  and . _ - / only, no leading slash and no `..`.
 #   -h, --help     This text.
 #
-# Test seam (CI only; developers never set this): FOOTBAG_AWS_BIN replaces the
-# AWS CLI for the listing and the download, and the run says so on stderr,
-# because a run through a stand-in proves nothing about the archive. The
-# identity proof has its own seams in the shared identity library.
+# Test seams (CI only; nobody else sets these): FOOTBAG_AWS_BIN replaces the AWS
+# CLI for the listing and the download, and FETCH_ARCHIVE_CAPTURE_DIR names
+# another folder as the old site's copy. The run says so on stderr, because a run
+# through a stand-in proves nothing about the archive. The identity proof has its
+# own seams in the shared identity library.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -71,8 +91,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# The prefix becomes a sync filter, where * ? [ are patterns, and a path under
-# the copy's root, where .. climbs out of it, so both are kept out.
+# The prefix becomes a path under the copy's root, where .. climbs out of it.
 if [[ -n "$PREFIX" ]]; then
   if [[ ! "$PREFIX" =~ ^[A-Za-z0-9._-][A-Za-z0-9._/-]*$ || "$PREFIX" == *..* ]]; then
     echo "ERROR: --prefix must be letters, digits and . _ - / only, with no leading slash and no '..': ${PREFIX}" >&2
@@ -83,8 +102,6 @@ fi
 # The AWS identity this run uses, proved rather than inherited.
 # shellcheck source=lib/aws-profile.sh
 source "${SCRIPT_DIR}/lib/aws-profile.sh"
-# shellcheck source=lib/dev-copy-attestation.sh
-source "${SCRIPT_DIR}/lib/dev-copy-attestation.sh"
 # shellcheck source=lib/project-folder.sh
 source "${SCRIPT_DIR}/lib/project-folder.sh"
 # Every refusal and every problem the tools print is listed once in the closing
@@ -94,12 +111,16 @@ source "${SCRIPT_DIR}/lib/closing-report.sh"
 
 AWS_BIN="${FOOTBAG_AWS_BIN:-aws}"
 [[ -n "${FOOTBAG_AWS_BIN:-}" ]] && echo "NOTE: using a stand-in for the AWS CLI; this run proves nothing about the archive." >&2
+CAPTURE_DIR="${FETCH_ARCHIVE_CAPTURE_DIR:-${REPO_ROOT}/legacy_data/legacy_mirror/mirror_footbag_org/www.footbag.org}"
+[[ -n "${FETCH_ARCHIVE_CAPTURE_DIR:-}" ]] && echo "NOTE: using a stand-in for the old site's copy: ${FETCH_ARCHIVE_CAPTURE_DIR}" >&2
 
 # Spelled out rather than read from terraform output: the role cannot read
 # production's state, and the grant on the role names this same bucket, which
 # the production tree names footbag-<environment>-archive.
 SOURCE_BUCKET="footbag-production-archive"
 COPY_ROOT="$(project_private_root)/archive-copy"
+COPY_STATE=(python3 -u "${SCRIPT_DIR}/lib/archive_copy_state.py")
+command -v python3 >/dev/null 2>&1 || cr_die "python3 is needed to compare the copy with production"
 
 # ---- 1. Where the copy goes -----------------------------------------------------
 
@@ -119,98 +140,91 @@ repo_real="$(cd "$REPO_ROOT" && pwd -P)"
 if [[ "$copy_parent_real/" == "$repo_real/"* ]]; then
   cr_die "the copy would land inside the repository checkout (${copy_parent_real}); nothing was fetched"
 fi
-project_private_no_links "$COPY_ROOT" || cr_die "the copy's folder is a link or lies behind one; nothing was fetched"
+project_private_no_links "${COPY_ROOT}/.footbag-copy" || cr_die "the copy's folder is a link or lies behind one; nothing was fetched"
 
 # ---- 2. Identity --------------------------------------------------------------
 
 aws_profile_ensure || cr_die "could not settle the AWS identity this run fetches as"
-aws_identity_require_assumed_role "$FOOTBAG_DEV_TESTER_ROLE" \
-  || cr_die "a developer's archive copy is fetched as the ${FOOTBAG_DEV_TESTER_ROLE} role, through scripts/as-dev-tester.sh"
-echo "== fetching as ${AWS_IDENTITY_SESSION_NAME}" >&2
+if [[ "$AWS_IDENTITY_ARN" == *":user/footbag-operator" ]]; then
+  echo "== fetching as footbag-operator" >&2
+else
+  aws_identity_require_assumed_role "$FOOTBAG_DEV_TESTER_ROLE" \
+    || cr_die "the archive copy is fetched as footbag-operator, or as the ${FOOTBAG_DEV_TESTER_ROLE} role through scripts/as-dev-tester.sh"
+  echo "== fetching as ${AWS_IDENTITY_SESSION_NAME}" >&2
+fi
 
-# ---- 3. The encrypted-disk attestation -----------------------------------------
-
-dev_copy_attestation_require "production's Legacy Archive" \
-  || cr_die "no encrypted-disk attestation for this machine; nothing was fetched or deleted"
-
-# ---- 4. What there is to fetch -------------------------------------------------
+# ---- 3. What production holds ----------------------------------------------------
 
 WORK_DIR="$(mktemp -d /tmp/footbag-fetch-archive.XXXXXX)"
 cr_cleanup rm -rf "${WORK_DIR}"
 
-# `aws s3 ls --recursive` lines are date, time, size, key; a key ending in a
-# slash is a folder marker with no file behind it. A failed listing is not an
-# empty archive, so it refuses with the CLI's own message.
-if ! "$AWS_BIN" s3 ls "s3://${SOURCE_BUCKET}/${PREFIX}" --recursive > "${WORK_DIR}/listing.raw" 2> "${WORK_DIR}/listing.err"; then
-  ls_said="$(grep -v '^[[:space:]]*$' "${WORK_DIR}/listing.err" | tail -n 1 || [[ $? == 1 ]])"
-  # The CLI exits 1 on a listing that matched nothing and printed nothing, which
-  # is the not-found answer rather than a failure.
-  if [[ -n "$ls_said" || -s "${WORK_DIR}/listing.raw" ]]; then
-    cr_die "could not list s3://${SOURCE_BUCKET}/${PREFIX}: ${ls_said:-the listing was cut short}; nothing was deleted"
+LIST_ARGS=(s3api list-objects-v2 --bucket "$SOURCE_BUCKET" --query 'Contents[].[Key,Size,ETag]' --output json)
+[[ -z "$PREFIX" ]] || LIST_ARGS+=(--prefix "$PREFIX")
+LISTING="${WORK_DIR}/listing.json"
+if ! "$AWS_BIN" "${LIST_ARGS[@]}" > "$LISTING" 2> "${WORK_DIR}/listing.err"; then
+  cr_die "could not list s3://${SOURCE_BUCKET}/${PREFIX}: $(grep -v '^[[:space:]]*$' "${WORK_DIR}/listing.err" | tail -n 1 || [[ $? == 1 ]]); nothing was changed"
+fi
+"${COPY_STATE[@]}" need --listing "$LISTING" --capture "$CAPTURE_DIR" --copy "$COPY_ROOT" > "${WORK_DIR}/need.txt" 2> "${WORK_DIR}/need.err" \
+  || cr_die "the listing of s3://${SOURCE_BUCKET}/${PREFIX} could not be read: $(tail -n 1 "${WORK_DIR}/need.err"); nothing was changed"
+read -r LISTED BYTES HERE HERE_BYTES NEW_BYTES HOW < "${WORK_DIR}/need.txt"
+if [[ "$LISTED" -eq 0 ]]; then
+  cr_die "no key in s3://${SOURCE_BUCKET} begins with '${PREFIX}'; the copy was left as it was"
+fi
+# Files production no longer lists are removed from the copy, so a listing without
+# the front page is not taken for the archive.
+if [[ -z "$PREFIX" ]] && ! grep -qF '"index.html"' "$LISTING"; then
+  cr_die "the listing of s3://${SOURCE_BUCKET} holds ${LISTED} file(s) and no front page, so it was not read as the archive; nothing was changed"
+fi
+echo "Production holds ${LISTED} file(s)${PREFIX:+ under ${PREFIX}}."
+
+# ---- 4. The first fetch asks -------------------------------------------------------
+
+size_of() { awk -v b="$1" 'BEGIN { if (b < 1e9) printf "%.1f MB", b / 1e6; else printf "%.1f GB", b / 1e9 }'; }
+
+# Every run checks the room, since one that follows a small first fetch may bring the rest.
+existing="$COPY_ROOT"
+while [[ ! -d "$existing" ]]; do existing="${existing%/*}"; done
+# A file moved on the same disk takes no new space, so only the rest is counted.
+free="$(df -Pk "$existing" | awk 'NR == 2 { printf "%.0f", $4 * 1024 }')"
+if awk -v b="$NEW_BYTES" -v f="$free" 'BEGIN { exit !(b * 1.02 > f) }'; then
+  cr_die "the copy needs $(size_of "$NEW_BYTES") and this disk has less than that free; nothing was fetched"
+fi
+
+if [[ ! -f "${COPY_ROOT}/.footbag-copy/record.jsonl" ]]; then
+  rest="$(size_of $((BYTES - HERE_BYTES)))"
+  if [[ "$HERE" -eq 0 ]]; then
+    sources=", all downloaded."
+  elif [[ "$HOW" == "move" ]]; then
+    sources=". Up to ${HERE} of them ($(size_of "$HERE_BYTES")) are moved, not copied, out of the old site's copy already on this computer (${CAPTURE_DIR}), and the rest (${rest}) are downloaded."
+  else
+    sources=". Up to ${HERE} of them are copied from the old site's copy on another disk (${CAPTURE_DIR}), taking $(size_of "$HERE_BYTES") here, and the rest (${rest}) are downloaded."
   fi
-fi
-sed -nE 's/^[0-9-]+ [0-9:]+ +[0-9]+ (.*)$/\1/p' "${WORK_DIR}/listing.raw" \
-  | { grep -v '/$' || [[ $? == 1 ]]; } \
-  | LC_ALL=C sort > "${WORK_DIR}/expected.txt"
-EXPECTED_COUNT="$(grep -c '' "${WORK_DIR}/expected.txt" || [[ $? == 1 ]])"
-if [[ "$EXPECTED_COUNT" -eq 0 ]]; then
-  cr_die "no key in s3://${SOURCE_BUCKET} begins with '${PREFIX}'; the previous copy was left as it was"
-fi
-echo "To fetch: ${EXPECTED_COUNT} object(s) from s3://${SOURCE_BUCKET}/${PREFIX}"
-
-replaces=""
-if [[ -e "$COPY_ROOT" ]]; then
-  replaces=" This first deletes the copy of $(find "$COPY_ROOT" -type f | grep -c '' || [[ $? == 1 ]]) file(s) already there."
-fi
-project_private_consent \
-  "a copy of the old footbag.org archive: ${EXPECTED_COUNT} file(s)${PREFIX:+ starting with ${PREFIX}}.${replaces}" \
-  "the production archive" "$COPY_ROOT" \
-  "when you fetch a new copy, which replaces this one, or by you." "archive-copy" \
-  || cr_die "not agreed; nothing was fetched or deleted"
-
-# ---- 5. The previous copy goes first ---------------------------------------------
-
-if [[ -e "$COPY_ROOT" || -L "$COPY_ROOT" ]]; then
-  previous_count="$(find "$COPY_ROOT" -type f | grep -c '' || [[ $? == 1 ]])"
-  rm -rf -- "$COPY_ROOT"
-  if [[ -e "$COPY_ROOT" || -L "$COPY_ROOT" ]]; then
-    cr_die "the previous copy at ${COPY_ROOT} could not be deleted; nothing was fetched"
-  fi
-  echo "Previous copy deleted: ${previous_count} file(s) at ${COPY_ROOT}, and confirmed gone."
-  cr_proved "the previous copy (${previous_count} file(s)) is deleted"
-else
-  echo "No previous copy at ${COPY_ROOT}."
+  project_private_consent \
+    "the old footbag.org archive: ${LISTED} file(s), $(size_of "$BYTES")${PREFIX:+, whose address starts with ${PREFIX}}${sources} Later runs bring only what changed." \
+    "the production archive" "$COPY_ROOT" \
+    "by you, when you no longer need it." "archive-copy" \
+    || cr_die "not agreed; nothing was fetched"
 fi
 project_private_create "$COPY_ROOT" || cr_die "could not create ${COPY_ROOT}; nothing was fetched"
 
-# ---- 6. Download ------------------------------------------------------------------
+# ---- 5. Bring it up to date --------------------------------------------------------
 
-FETCH_ARGS=(s3 sync "s3://${SOURCE_BUCKET}/" "${COPY_ROOT}/" --no-progress)
-if [[ -n "$PREFIX" ]]; then
-  FETCH_ARGS+=(--exclude "*" --include "${PREFIX}*")
-fi
-echo "Downloading to ${COPY_ROOT} ..."
-fetch_rc=0
-( umask 077; "$AWS_BIN" "${FETCH_ARGS[@]}" ) > "${WORK_DIR}/fetch.txt" 2>&1 || fetch_rc=$?
-cr_harvest --errors '^download failed:|^fatal error:' --warnings '^warning:' "s3 sync" "${WORK_DIR}/fetch.txt"
-if [[ "$fetch_rc" -ne 0 ]]; then
-  cr_die "the download exited ${fetch_rc}; the copy at ${COPY_ROOT} is incomplete. Run this again to replace it."
+REFRESH_LOG="${WORK_DIR}/refresh.txt"
+refresh_rc=0
+"${COPY_STATE[@]}" refresh --copy "$COPY_ROOT" --listing "$LISTING" --capture "$CAPTURE_DIR" \
+  --bucket "$SOURCE_BUCKET" --aws "$AWS_BIN" --prefix "$PREFIX" 2>&1 | tee "$REFRESH_LOG" || refresh_rc="${PIPESTATUS[0]}"
+cr_harvest --errors '^ERROR: ' --warnings '^WARNING: ' "the copy" "$REFRESH_LOG"
+if [[ "$refresh_rc" -ne 0 && "${#CR_ERRORS[@]}" -eq 0 ]]; then
+  cr_error "bringing the copy up to date stopped with status ${refresh_rc}: $(tail -n 1 "$REFRESH_LOG")"
 fi
 
-# ---- 7. The copy is what was listed ------------------------------------------------
-
-( cd "$COPY_ROOT" && find . -type f | sed 's|^\./||' | LC_ALL=C sort ) > "${WORK_DIR}/fetched.txt"
-if ! diff "${WORK_DIR}/expected.txt" "${WORK_DIR}/fetched.txt" > "${WORK_DIR}/diff.txt"; then
-  echo "The copy differs from the listing (< listed, > on disk):" >&2
-  head -20 "${WORK_DIR}/diff.txt" >&2
-  cr_die "the copy at ${COPY_ROOT} does not hold exactly the listed keys: $(grep -c '^[<>]' "${WORK_DIR}/diff.txt") differing line(s)"
-fi
 # find's exact-mode test rather than stat, whose flags differ between Linux and
 # macOS.
 if [[ -z "$(find "$COPY_ROOT" -maxdepth 0 -perm 0700)" ]]; then
-  cr_die "the copy's directory ${COPY_ROOT} is not mode 700"
+  cr_error "the copy's folder ${COPY_ROOT} is not mode 700"
 fi
-cr_proved "${COPY_ROOT} (mode 700) holds exactly the ${EXPECTED_COUNT} object(s) listed under s3://${SOURCE_BUCKET}/${PREFIX}"
-
-echo "FETCH: ${EXPECTED_COUNT} object(s) of the Legacy Archive in ${COPY_ROOT}"
+[[ "${#CR_ERRORS[@]}" -eq 0 ]] || cr_die "the copy at ${COPY_ROOT} is not complete; run this again to finish it"
+HELD="$(sed -n 's/^HELD: //p' "$REFRESH_LOG")"
+cr_proved "${HELD} of production's ${LISTED} file(s)${PREFIX:+ under ${PREFIX}} are in ${COPY_ROOT} as production holds them; any other is named above"
+echo "The copy is in ${COPY_ROOT}. Edit any page there, then: bash scripts/archive-edit.sh publish --target staging"
 cr_finish

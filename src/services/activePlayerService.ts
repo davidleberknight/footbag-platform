@@ -49,7 +49,9 @@
  *       - `ux_active_player_club_join_once` (per member, lifetime)
  *   - Self-vouch rejected at both DB (CHECK) and APP (service guard).
  *   - A vouch or correction reason is cleaned with the shared text sanitizer
- *     before it is validated, so markup alone never passes as a reason.
+ *     before it is validated, so markup alone never passes as a reason. A
+ *     correction needs one only when it takes standing away: an expiry made
+ *     earlier, or a standing ended. Otherwise its rows may hold null.
  *   - Vouch rate limit throws `RateLimitedError`; bucket size and window read
  *     from `system_config_current`.
  *   - `endOnTierUpgrade` and `endOnTier3Grant` execute in the same transaction
@@ -863,6 +865,17 @@ function sameExpiryDate(a: string | null, b: string | null): boolean {
   return a.slice(0, 10) === b.slice(0, 10);
 }
 
+/**
+ * Whether moving an expiry this way needs a reason. Making it earlier, or
+ * ending a standing on record, takes something away and the member is emailed
+ * why; moving it later, or granting one, does not. The review page asks this
+ * too, so it never lets through an act the write then refuses.
+ */
+export function expiryCorrectionNeedsReason(oldExpiresAt: string | null, newExpiresAt: string | null): boolean {
+  if (oldExpiresAt === null) return false;
+  return newExpiresAt === null || newExpiresAt.slice(0, 10) < oldExpiresAt.slice(0, 10);
+}
+
 export type CorrectExpiryResult =
   | { status: 'corrected'; expiresAt: string | null }
   | { status: 'unchanged' }
@@ -883,6 +896,9 @@ export type CorrectExpiryResult =
  * Passing no date ends the standing outright, which is how a wrongly granted
  * one is taken back.
  *
+ * A reason is mandatory when the correction takes standing away and optional
+ * otherwise (`expiryCorrectionNeedsReason`).
+ *
  * Active Player is a Tier 0 status, so a correction on a Tier 1, 2 or 3 member
  * reports that rather than writing a row the status view would never surface.
  */
@@ -890,12 +906,9 @@ export function correctExpiry(
   actorId: string,
   memberId: string,
   newExpiresAt: string | null,
-  reasonText: string,
+  reasonText: string | null,
 ): CorrectExpiryResult {
   const reason = validateReasonText(reasonText);
-  if (!reason) {
-    throw new ValidationError('Enter the reason for this correction.');
-  }
   assertAdministrator(actorId);
   assertStandingCorrectable(memberId);
 
@@ -912,6 +925,9 @@ export function correctExpiry(
   // untouched form a change, writing a ledger row and quietly moving the expiry
   // by part of a day.
   if (sameExpiryDate(oldExpiresAt, newExpiresAt)) return { status: 'unchanged' as const };
+  if (!reason && expiryCorrectionNeedsReason(oldExpiresAt, newExpiresAt)) {
+    throw new ValidationError('Enter the reason for this correction.');
+  }
 
   const nowIso = new Date().toISOString();
   const id = newGrantId();

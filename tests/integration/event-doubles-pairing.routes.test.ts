@@ -13,7 +13,8 @@
  * A member's own event page says when their partner has not named them back.
  * While registration is open a confirmed competitor chooses or changes their
  * own partner from the event page. A partner whose entry named a member who
- * withdraws or changes partner is left looking for a partner and is emailed.
+ * withdraws, changes partner or is canceled is left looking for a partner and
+ * is emailed.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -26,6 +27,7 @@ import {
   createMemberAtTier,
   completeOnboarding,
   createTestSessionJwt,
+  insertMember,
   insertEvent,
   insertEventOrganizer,
   insertDiscipline,
@@ -141,14 +143,19 @@ let ada: string;
 let wren: string;
 let fay: string;
 let gwen: string;
+let hush: string;   // turned member search off
+let adam: string;   // an administrator
 
 beforeAll(async () => {
   createTestDb(dbPath).close();
+  adam = withDb((db) => insertMember(db, { id: 'pr-adam', slug: 'pr_adam', display_name: 'Admin pr-adam', login_email: 'pr-adam@example.com', is_admin: 1 }));
   olive = makeMember('pr-olive', 'female');
   ada = makeMember('pr-ada', 'female');
   wren = makeMember('pr-wren', 'female');
   fay = makeMember('pr-fay', 'female');
   gwen = makeMember('pr-gwen', 'female');
+  hush = makeMember('pr-hush', 'female');
+  withDb((db) => db.prepare('UPDATE members SET searchable = 0 WHERE id = ?').run(hush));
   createApp = await importApp();
 });
 
@@ -282,6 +289,74 @@ describe('being named as a partner', () => {
     expect(await participantRow(ev, ada)).not.toContain('data-pairing-flag');
   });
 
+  // Defect caught: a member who turned search off names a partner who is told
+  // so, yet cannot name them back, so the pair can never be made.
+  it('lets the named member name back a partner who turned search off, on the register form and the partner form', async () => {
+    const ev = seedEvent();
+    expect((await enterDoubles(ev, hush, wren)).status).toBe(303);
+    const form = await get(wren, `/events/${ev.key}/register`);
+    expect(form.text).toContain('data-named-by');
+    expect(partnersOn(form.text)).toEqual([hush]);
+    expect((await enterDoubles(ev, wren, hush)).status).toBe(303);
+    expect(partnerOf(ev, wren)).toBe(hush);
+    expect(await participantRow(ev, wren)).not.toContain('data-pairing-flag');
+
+    // The same from the partner form, entered first and named afterwards.
+    const later = seedEvent();
+    await enterDoubles(later, wren, null);
+    await enterDoubles(later, hush, wren);
+    const saved = await post(wren, `/events/${later.key}/registration/partner`, { partner_division: [later.women], partner: [hush] });
+    expect(saved.status).toBe(303);
+    expect(partnerOf(later, wren)).toBe(hush);
+  });
+
+  // Defect caught: a member's partner turns search off and the member can no
+  // longer save the form that already holds them.
+  it('keeps a partner the entry already holds after they turn search off', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, gwen);
+    withDb((db) => db.prepare('UPDATE members SET searchable = 0 WHERE id = ?').run(gwen));
+    try {
+      const path = `/events/${ev.key}/registration/partner`;
+      expect(partnersOn((await get(ada, path)).text)).toEqual([gwen]);
+      expect((await post(ada, path, { partner_division: [ev.women], partner: [gwen] })).status).toBe(303);
+      expect(partnerOf(ev, ada)).toBe(gwen);
+    } finally {
+      withDb((db) => db.prepare('UPDATE members SET searchable = 1 WHERE id = ?').run(gwen));
+    }
+  });
+
+  // Defect caught: anyone may name, by a posted id, a member who turned search
+  // off, or finds them in the partner search.
+  it('refuses a partner with search off who has not named the member there, and never offers them', async () => {
+    const ev = seedEvent();
+    const other = seedEvent();
+    // Naming her in another event is not naming her in this one.
+    await enterDoubles(other, hush, ada);
+    const refused = await enterDoubles(ev, ada, hush);
+    expect(refused.status).toBe(422);
+    expect(partnersOn(refused.text)).toEqual(['']);
+    expect(registrationOf(ev.id, ada)).toBeUndefined();
+    const search = await post(ada, `/events/${ev.key}/register`, {
+      registration_type: 'competitor', division: [ev.women], partner_division: [ev.women], partner: [''],
+      pick: `search:partner-${ev.women}`, pick_q: 'Member pr-',
+    });
+    expect(search.status).toBe(200);
+    expect(search.text).toContain(`value="choose:partner-${ev.women}:`);
+    expect(search.text).not.toContain(hush);
+  });
+
+  // Defect caught: a partner who died or whose account ended is still accepted
+  // because the entry once held them.
+  it('refuses a held partner who has since died', async () => {
+    const ev = seedEvent();
+    const late = makeMember('pr-late', 'female');
+    await enterDoubles(ev, ada, late);
+    withDb((db) => db.prepare('UPDATE members SET is_deceased = 1 WHERE id = ?').run(late));
+    const res = await post(ada, `/events/${ev.key}/registration/partner`, { partner_division: [ev.women], partner: [late] });
+    expect(res.status).toBe(422);
+  });
+
   // Defect caught: the named member is blocked from choosing someone else,
   // which would let anyone lock a player out of their own choice.
   it('lets the named member choose someone else, leaving both entries flagged', async () => {
@@ -352,6 +427,73 @@ describe('a partner left behind', () => {
     await enterDoubles(ev, ada, wren);
     expect((await post(ada, `/events/${ev.key}/withdraw`, { confirmed: '1' })).status).toBe(303);
     expect(partnerOf(ev, wren)).toBe(ada);
+    expect(mailCount('event_partner_left', wren, ev)).toBe(0);
+  });
+
+  /** The partner's entry after someone else's cancellation, and the log's account of who changed it. */
+  function expectReleasedBy(ev: SeededEvent, actor: { id: string; type: 'member' | 'admin' }) {
+    expect(registrationOf(ev.id, ada).status).toBe('canceled');
+    // The canceled row keeps whom it named; the partner stays registered.
+    expect(partnerOf(ev, ada)).toBe(wren);
+    const wrenReg = registrationOf(ev.id, wren);
+    expect(wrenReg.status).toBe('confirmed');
+    expect(withDb((db) => db.prepare(
+      'SELECT partner_member_id, updated_by FROM registration_discipline_selections WHERE registration_id = ?',
+    ).all(wrenReg.id))).toEqual([{ partner_member_id: null, updated_by: actor.id }]);
+    expect(mailCount('event_partner_left', wren, ev)).toBe(1);
+    const mail = withDb((db) => db.prepare(
+      "SELECT body_text FROM outbox_emails WHERE template_key = 'event_partner_left' AND idempotency_key LIKE ?",
+    ).all(`event-partner-left:${wrenReg.id}:%`)) as Array<{ body_text: string }>;
+    // The mail names the canceled entrant, never whoever canceled them.
+    expect(mail.map((m) => m.body_text.includes('Member pr-ada'))).toEqual([true]);
+    const rows = withDb((db) => db.prepare(
+      "SELECT actor_type, actor_member_id, metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.registration_partner_changed'",
+    ).all(ev.id)) as Array<{ actor_type: string; actor_member_id: string; metadata_json: string }>;
+    expect(rows.map((r) => [r.actor_type, r.actor_member_id, JSON.parse(r.metadata_json).entries])).toEqual([[actor.type, actor.id, [{
+      registration_id: wrenReg.id, division_id: ev.women, member_id: wren,
+      changes: { partner_member_id: { before: ada, after: null } },
+    }]]]);
+  }
+
+  // Defect caught: an organizer cancels an entrant and their partner still
+  // names someone no longer entered, is told nothing, or the log says the
+  // canceled member made the change.
+  it('clears and emails the partner when an organizer cancels the entrant, once', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, wren);
+    await enterDoubles(ev, wren, ada);
+    const path = `/events/${ev.key}/registrations/${registrationOf(ev.id, ada).id}/cancel`;
+    const body = { reason: 'Injured', confirmed: '1' };
+    expect((await post(olive, path, body)).status).toBe(303);
+    expectReleasedBy(ev, { id: olive, type: 'member' });
+    await post(olive, path, body);
+    expectReleasedBy(ev, { id: olive, type: 'member' });
+  });
+
+  // Defect caught: the same from the administrator's record, or an
+  // administrator's act is logged as an ordinary member's.
+  it('clears and emails the partner when an administrator cancels the entrant', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, wren);
+    await enterDoubles(ev, wren, ada);
+    const res = await request(createApp())
+      .post(`/admin/events/${ev.id}/registrations/${registrationOf(ev.id, ada).id}/cancel`)
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: adam, role: 'admin' })}`)
+      .type('form').send({ reason: 'Duplicate registration', confirmed: '1' });
+    expect(res.status).toBe(303);
+    expectReleasedBy(ev, { id: adam, type: 'admin' });
+  });
+
+  // Defect caught: a cancellation wipes the choice of a partner whose own
+  // entry named somebody else, and mails them about a pairing they never made.
+  it('leaves a partner who named someone else untouched when an organizer cancels the entrant', async () => {
+    const ev = seedEvent();
+    await enterDoubles(ev, ada, wren);
+    await enterDoubles(ev, wren, fay);
+    const res = await post(olive, `/events/${ev.key}/registrations/${registrationOf(ev.id, ada).id}/cancel`, { reason: 'Injured', confirmed: '1' });
+    expect(res.status).toBe(303);
+    expect(registrationOf(ev.id, ada).status).toBe('canceled');
+    expect(partnerOf(ev, wren)).toBe(fay);
     expect(mailCount('event_partner_left', wren, ev)).toBe(0);
   });
 });

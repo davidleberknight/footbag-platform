@@ -620,9 +620,8 @@ def seed_item(
     # CASCADE on media_tags.media_id, so we can simply INSERT for the new id.
     # Avatars carry exactly one tag, the `#by_<owner_slug>` uploader
     # marker (FH avatar → `#by_footbag_hacky`). Mirrors the avatarService
-    # rule on the TS side; the marker exists so the avatar surfaces in
-    # the owner's personal gallery via the same tag-AND match every other
-    # member upload uses.
+    # rule on the TS side; the marker names the uploader, and every
+    # gallery leaves avatars out.
     # Non-avatar curator items auto-include `#curated` (the FH/admin
     # uploader marker per SC CuratorMediaService entry). Mirrors the rule
     # in _seed_one_sidecar and seed_file_paired_sidecars, plus

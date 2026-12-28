@@ -314,7 +314,7 @@ function returnHeldAnnouncements(memberId: string, actorId: string, nowIso: stri
 
 /** Lift a standing restriction inside the caller's transaction; the caller writes the notice. */
 function liftInTx(
-  memberId: string, actor: { id: string | null; type: 'admin' | 'system' }, reason: string, nowIso: string,
+  memberId: string, actor: { id: string | null; type: 'admin' | 'system' }, reason: string | null, nowIso: string,
 ): string | null {
   const res = memberDiscipline.lift.run(nowIso, actor.id ?? 'system', memberId);
   if (res.changes === 0) return null;
@@ -378,7 +378,9 @@ export const memberDisciplineService = {
     });
   },
 
-  lift(actorId: string, memberId: string, reason: string): LiftResult {
+  /** Lift a restriction. The reason is optional: the member gets back what they
+   *  lost, so nothing is owed an explanation. */
+  lift(actorId: string, memberId: string, reason: string | null): LiftResult {
     return transaction(() => {
       assertAdministrator(actorId);
       const row = readRow(memberId);

@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   cleanUserText,
+  optionalReason,
   sanitizeUserText,
   INVALID_TEXT_ENCODING_MESSAGE,
   type TextShape,
@@ -44,6 +45,24 @@ describe('sanitizeUserText: encoding', () => {
 
   it('composes to NFC so a decomposed spelling equals the composed one', () => {
     expect(clean('José')).toBe('José');
+  });
+});
+
+describe('optionalReason', () => {
+  // Defect: an empty or markup-only reason is stored as a blank string, so the
+  // audit log and the email show a reason heading with nothing under it.
+  it('is null when nothing readable was written, and the cleaned text otherwise', () => {
+    for (const nothing of [undefined, null, '', '  \n ', '<p></p>']) {
+      expect(optionalReason(nothing, 500), String(nothing)).toBeNull();
+    }
+    expect(optionalReason('  <b>Typo</b>  fixed ', 500)).toBe('Typo fixed');
+  });
+
+  // Defect: making a reason optional also drops its limit, or refuses a reason
+  // of exactly the permitted length.
+  it('accepts a reason at its limit and refuses one character more', () => {
+    expect(optionalReason('x'.repeat(500), 500)).toHaveLength(500);
+    expect(() => optionalReason('x'.repeat(501), 500)).toThrow(ValidationError);
   });
 });
 

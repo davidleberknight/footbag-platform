@@ -72,7 +72,9 @@ test('an organizer requests sanction, an administrator rejects then approves it,
   const admin = seedAdmin(db, { slug: `sx_admin_${id}` });
   const tier1 = seedTier1Member(db, { slug: `sx_tier1_${id}` });
   const organizerId = `sx-org-${id}`;
-  createMemberAtTier(db, { id: organizerId, slug: `sx_org_${id}`, tier: 'tier2' });
+  createMemberAtTier(db, {
+    id: organizerId, slug: `sx_org_${id}`, tier: 'tier2', memberOverrides: { email_visibility: 'members' },
+  });
   const organizer: Persona = {
     memberId: organizerId,
     slug: `sx_org_${id}`,

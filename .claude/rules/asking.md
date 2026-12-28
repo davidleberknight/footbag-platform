@@ -20,8 +20,14 @@ A human ruling approves every edit that follows directly from it.
 
 **No ask.** Make the change and show it as literal BEFORE/AFTER, naming what settles it:
 
-- Technical wording (a button, label, error or notice saying what a control does or what
-  happened) that follows directly from a ruling, a recorded decision or an approved fix.
+- User-facing wording in any medium, email included, changed only as far as a named ruling
+  requires. Name it on a line of its own, with every file it reaches, in the plan, or, where
+  no plan holds it, in the message that ends a turn before the first edit or agent launch; the
+  wording hook cannot count on text sent between tool calls, which is not always recorded:
+  `Wording from ruling: "<five or more of its words>" in <path>, <path>`. A ruling is what the
+  human typed in this session, a plan they approved, or one recorded in an earlier session and
+  since committed by a human. A recorded design decision or story counts when an approved plan's
+  line quotes it. The final report shows each change under its ruling.
 - A document, rule, skill or comment edit that a ruling requires, or that corrects a technical
   fact the sources settle.
 - Building, under an approved plan, what a story, a design decision or a ruling already approves.
@@ -30,8 +36,8 @@ A human ruling approves every edit that follows directly from it.
 
 - New functionality or a new technology (a library, tool or outside service), even where it
   would serve a finding or an approved fix.
-- Website prose, and any message to users, email included, that is not both technical and
-  directly required.
+- Any other user-facing wording, however small: a button, label or error no ruling requires, a
+  rewording that only reads better, and every change to freestyle terminology or jargon.
 - A document edit that sets or changes intent or a decision nobody has ruled on.
 - The literal text of any edit to an IFPA governing document, `.github/`, a hook, settings or
   permissions.

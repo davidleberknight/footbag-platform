@@ -41,14 +41,20 @@
 # Usage:
 #   bash scripts/check-vulnerabilities.sh
 #   < <operator credential file> bash scripts/check-vulnerabilities.sh --target <staging|production>
+#   bash scripts/check-vulnerabilities.sh --clear-downloads
 #
 # Flags:
-#   --target   also read that host's package advisories; needs the operator
-#              credential on standard input, like scripts/step-amazon-linux.sh
+#   --target           also read that host's package advisories; needs the operator
+#                      credential on standard input, like scripts/step-amazon-linux.sh
+#   --clear-downloads  delete the downloads this script keeps, and check nothing.
+#                      It asks for no confirmation: they are public files, and the
+#                      next run downloads what it needs again.
+#
+# Downloads and Trivy's database, about 2 GB, are kept under
+# ${XDG_CACHE_HOME:-$HOME/.cache}/footbag, so a second run fetches little.
+# Nothing clears them automatically.
 #
 # The table goes to stdout; progress and the closing report go to stderr.
-# Downloads and Trivy's database are kept under
-# ${XDG_CACHE_HOME:-$HOME/.cache}/footbag, so a second run fetches little.
 #
 # Test seams, each announced on stderr:
 #   FOOTBAG_CHECK_VULNERABILITIES_CURL_BIN  replaces curl for every feed and download
@@ -77,8 +83,10 @@ REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
 usage() { sed -n '/^# Usage:/,/^# The table/p' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//' >&2; }
 
 TARGET=""
+CLEAR=0
 while (( $# )); do
   case "$1" in
+    --clear-downloads) CLEAR=1; shift ;;
     --target) [[ -n "${2:-}" ]] || { cr_error "--target needs staging or production."; exit 2; }; TARGET="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) cr_error "unknown argument: $1"; usage; exit 2 ;;
@@ -86,6 +94,10 @@ while (( $# )); do
 done
 if [[ -n "$TARGET" && "$TARGET" != staging && "$TARGET" != production ]]; then
   cr_error "--target must be staging or production (got '${TARGET}')"
+  exit 2
+fi
+if (( CLEAR )) && [[ -n "$TARGET" ]]; then
+  cr_error "--clear-downloads checks nothing, so it takes no --target"
   exit 2
 fi
 
@@ -108,6 +120,26 @@ cr_cleanup rm -rf "$WORK"
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/footbag"
 TRIVY_CACHE="${CACHE_ROOT}/trivy"
 DOWNLOADS="${CACHE_ROOT}/pinned-downloads"
+
+# The scanner's container runs as root, so its files in the cache are root's and
+# the same container deletes them: the person needs no sudo.
+if (( CLEAR )); then
+  if [[ ! -e "$TRIVY_CACHE" && ! -e "$DOWNLOADS" ]]; then
+    cr_proved "nothing to clear: ${CACHE_ROOT} holds no downloads"
+    cr_finish
+  fi
+  tool_pins_ok TRIVY_IMAGE || cr_die "TRIVY_IMAGE is not a usable pin, so nothing was cleared"
+  tool_pin TRIVY_IMAGE
+  cr_run "clearing the downloads" -- "$DOCKER" run --rm -v "${CACHE_ROOT}:/cache" \
+    --entrypoint /bin/rm "$TOOL_PIN_VALUE" -rf /cache/trivy /cache/pinned-downloads \
+    || cr_unproved "that every download was deleted"
+  if [[ -e "$TRIVY_CACHE" || -e "$DOWNLOADS" ]]; then
+    cr_error "the downloads are still in ${CACHE_ROOT}"
+  else
+    cr_proved "Cleared ${CACHE_ROOT}. The next check downloads what it needs again."
+  fi
+  cr_finish
+fi
 mkdir -p "$TRIVY_CACHE" "$DOWNLOADS"
 
 FINDINGS="${WORK}/findings.jsonl"
@@ -640,4 +672,12 @@ elif (( rows == 0 )); then
 else
   cr_proved "${rows} finding(s) ranked above, from what was checked: $(IFS=';'; echo "${CHECKED[*]}" | sed 's/;/; /g')"
 fi
+
+# du answers 1 when it cannot open a folder only root may read, and still totals the rest.
+kept="$({ du -sh "$CACHE_ROOT" 2>/dev/null || [[ $? == 1 ]]; } | cut -f1)"
+{
+  echo ""
+  echo "Downloads kept: ${CACHE_ROOT} (${kept}). Nothing clears them automatically. To clear them:"
+  echo "  bash scripts/check-vulnerabilities.sh --clear-downloads"
+} >&2
 cr_finish

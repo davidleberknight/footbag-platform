@@ -44,22 +44,30 @@
  * through their owning service.
  *
  * A page here promises only what will happen: a confirmation that would change
- * nothing offers no confirm button (the tier change excepted, which records its
- * reason either way), a control the write would refuse for this account's state
+ * nothing offers no confirm button (the tier change excepted, which records a
+ * reason given for the tier already held), a control the write would refuse for this account's state
  * is not offered, and no page says the member is emailed unless the notice
  * reaches them. A deceased member whose contact details were cleared can still be
  * corrected; an erased account cannot, which the erasure log decides.
+ *
+ * A reason is optional unless the member loses something and is told why, or
+ * the reason is the only record of a serious act: changing the login email,
+ * undoing a claim, clearing a biography, removing a picture, restricting or
+ * deleting an account, and board discipline. Whether a tier or an Active Player
+ * correction needs one is asked of the service that writes it.
  */
-import { account, auditEntries, clubLeaders, media } from '../db/db';
+import { account, auditEntries, media } from '../db/db';
 import {
-  adminOverride, getTierStatus, tierAfterBoardStanding, tierBadgeShort, TIER_NAMES, type MemberTier,
+  adminOverride, getTierStatus, tierAfterBoardStanding, tierBadgeShort, tierOverrideNeedsReason, TIER_NAMES,
+  type MemberTier,
 } from './membershipTieringService';
 import {
   correctExpiry as correctActivePlayerExpiry,
+  expiryCorrectionNeedsReason,
   getStatus as getActivePlayerStatus,
 } from './activePlayerService';
 import { identityAccessService } from './identityAccessService';
-import { locationPickers, memberService, type ProfileEditInput, type RegionOption } from './memberService';
+import { contactEmailLocked, locationPickers, memberService, type ProfileEditInput, type RegionOption } from './memberService';
 import { deceasedMarkingService } from './deceasedMarkingService';
 import { getDefaultAccountDeletionService } from './accountDeletionService';
 import {
@@ -76,13 +84,14 @@ import { readIntConfig } from './configReader';
 import { formatDateDisplay } from './dateFormat';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
-import { cleanUserText } from '../lib/textSanitizer';
+import { cleanUserText, optionalReason } from '../lib/textSanitizer';
 import { slugInProfileAddress } from '../lib/profileAddress';
 import { NAME_MATCH_CONVERTED, convertedLast, typedQuery } from '../lib/nameSearch';
 import { personLocation } from './countryUtils';
 import { nicknameQueryVariants } from './nameVariantsService';
 import { adminLegacyAccountService, type AdminLegacyAccountView } from './adminLegacyAccountService';
 import { adminHistoricalRecordService, type MemberFindRecordView } from './adminHistoricalRecordService';
+import { memberCorrectionRequest } from './adminWorkQueueService';
 
 const LOOKUP_LIMIT = 25;
 /** SQLite reads a negative LIMIT as none. */
@@ -101,6 +110,7 @@ export type CorrectionOutcome =
   | 'name_unchanged'
   | 'tier_changed'
   | 'tier_recorded'
+  | 'tier_unchanged'
   | 'active_player_corrected'
   | 'active_player_ended'
   | 'active_player_unchanged'
@@ -138,6 +148,9 @@ export type CorrectionOutcome =
   | 'claim_undone'
   | 'claim_nothing_to_undo';
 
+/** Answered by the review page and by the commit alike. */
+const SAME_TIER_NO_REASON = 'The member already holds this tier. Nothing would change.';
+
 // Each outcome carries its tone. A correction that landed and a correction that
 // found nothing to change are different events, and painting both of them, plus
 // the two refusals, in one warning amber would hide which one happened.
@@ -146,6 +159,7 @@ const OUTCOME_NOTICE: Record<CorrectionOutcome, [OutcomeTone, string]> = {
   name_unchanged:   ['info', 'Those are the names the record already held, so nothing changed.'],
   tier_changed:     ['ok',   'The membership tier has been changed, and the change is recorded in the audit log.'],
   tier_recorded:    ['info', 'The member already held that tier. The reason is recorded in the tier ledger, and no email was sent.'],
+  tier_unchanged:   ['info', SAME_TIER_NO_REASON],
   active_player_corrected: ['ok',   'The Active Player expiry has been corrected, and the change is recorded in the audit log.'],
   active_player_ended:     ['ok',   'Active Player standing has ended, and the change is recorded in the audit log.'],
   active_player_unchanged: ['info', 'That is the expiry the record already held, so nothing changed.'],
@@ -179,7 +193,7 @@ const OUTCOME_NOTICE: Record<CorrectionOutcome, [OutcomeTone, string]> = {
     ['ok', 'The account is restricted. The member is signed out, cannot sign in, and has been emailed your reason.'],
   account_already_restricted: ['info', 'This account was already restricted, so nothing changed.'],
   restriction_lifted:
-    ['ok', 'The restriction is lifted. The member can sign in again and has been emailed your reason.'],
+    ['ok', 'The restriction is lifted. The member can sign in again and has been emailed.'],
   account_not_restricted: ['info', 'This account was not restricted, so nothing changed.'],
   discipline_recorded:
     ['ok', "The board's decision is recorded, and the member has been emailed it."],
@@ -545,7 +559,8 @@ export interface AdminMemberRecordContent {
   fieldErrors: Partial<Record<MemberCorrectionForm, Record<string, string>>>;
   /** Which form a refusal reopens, so its messages are in view. */
   openForm: Partial<Record<MemberCorrectionForm, boolean>>;
-  /** Each form's reason as typed: blank on a fresh record, kept on a refusal. */
+  /** Each form's reason as typed: blank on a fresh record, kept on a refusal.
+   *  Opened from the member's own request, the form it asks for starts filled in. */
   reasons: Record<MemberCorrectionForm, string>;
 }
 
@@ -576,10 +591,8 @@ export interface AdminMemberConfirmContent {
   /** False where confirming would do nothing, so the page offers only the way back. */
   canConfirm: boolean;
   /**
-   * Null on the actions that collect no reason. A tier change and an expiry
-   * correction each have several possible motives, so the administrator's own
-   * words are what makes the ledger row reviewable; the deceased marking has
-   * one motive and collects nothing to show here.
+   * Null when the administrator gave none, and on the deceased marking, which
+   * has one motive and collects nothing to show here.
    */
   reason: string | null;
   /**
@@ -798,11 +811,14 @@ function refuseUndeletable(row: AdminMemberRow): void {
 
 const MAX_REASON = 500;
 
+const REASON_MISSING = 'Enter the reason for this correction.';
+
+/** The reason for an act that always needs one. */
 function requireReason(raw: string): string {
   // Cleaned before the checks, so a reason that is only markup counts as empty
   // and the limit measures what the audit row will hold.
   const reason = cleanUserText(raw, 'single_line', 'reason');
-  if (!reason) throw new ValidationError('Enter the reason for this correction.');
+  if (!reason) throw new ValidationError(REASON_MISSING);
   // Capped here as well as at the write, so an over-long reason is refused
   // before an administrator is asked to confirm rather than after.
   if (reason.length > MAX_REASON) {
@@ -858,17 +874,11 @@ const EMAIL_VISIBILITY_OPTIONS = [
   { value: 'members', label: 'Signed-in members' },
 ];
 
-/** Members reach a club through its co-leaders, so a co-leader's email stays
- *  visible to them for as long as they lead one. */
-function emailVisibilityLocked(memberId: string): boolean {
-  return clubLeaders.memberCoLeadsAnyClub.get(memberId) !== undefined;
-}
-
-/** The choices the save would keep: a co-leader has only the one. */
+/** The choices the save would keep: only the one while a role needs the email to show. */
 function emailVisibilityOptionsFor(
   memberId: string, chosen: string,
 ): AdminMemberRecordContent['profileForm']['emailVisibilityOptions'] {
-  const options = emailVisibilityLocked(memberId)
+  const options = contactEmailLocked(memberId)
     ? EMAIL_VISIBILITY_OPTIONS.filter((o) => o.value === 'members')
     : EMAIL_VISIBILITY_OPTIONS;
   return options.map((o) => ({ ...o, selected: o.value === chosen }));
@@ -909,7 +919,7 @@ function profileFormFor(row: AdminMemberRow, submitted?: ProfileEditInput): Admi
     birthMonth:           parts.month,
     birthYear:            parts.year,
     emailVisibilityOptions: emailVisibilityOptionsFor(row.id, row.email_visibility),
-    emailVisibilityLocked: emailVisibilityLocked(row.id),
+    emailVisibilityLocked: contactEmailLocked(row.id),
     genderOptions: genderOptionsFor(row, row.gender ?? ''),
     firstCompetitionYear: row.first_competition_year === null ? '' : String(row.first_competition_year),
     phoneVisible:            row.phone_visible === 1,
@@ -944,7 +954,7 @@ function submittedProfileForm(row: AdminMemberRow, input: ProfileEditInput): Adm
     birthMonth:            input.birthMonth,
     birthYear:             input.birthYear,
     emailVisibilityOptions: emailVisibilityOptionsFor(row.id, input.emailVisibility),
-    emailVisibilityLocked: emailVisibilityLocked(row.id),
+    emailVisibilityLocked: contactEmailLocked(row.id),
     genderOptions: genderOptionsFor(row, input.gender),
     firstCompetitionYear:     input.firstCompetitionYear,
     phoneVisible:             ticked(input.phoneVisible),
@@ -996,7 +1006,7 @@ function displayFieldValue(value: unknown): string {
  * exactly what was previewed rather than re-reading a form the administrator
  * has since left.
  */
-function profileHiddenFields(input: ProfileEditInput, reason: string): HiddenField[] {
+function profileHiddenFields(input: ProfileEditInput, reason: string | null): HiddenField[] {
   const fields: HiddenField[] = [
     { name: 'city', value: input.city },
     { name: 'region', value: input.region },
@@ -1031,7 +1041,7 @@ function profileHiddenFields(input: ProfileEditInput, reason: string): HiddenFie
     fields.push({ name: 'link_label', value: link.label });
     fields.push({ name: 'link_url', value: link.url });
   }
-  fields.push({ name: 'reason', value: reason });
+  fields.push({ name: 'reason', value: reason ?? '' });
   return fields;
 }
 
@@ -1312,13 +1322,26 @@ export const adminMemberService = {
     return { tooShort: false, hasMore: ids.length > opts.limit, results: rows };
   },
 
-  /** The member record: everything an administrator acts on, in one place. */
+  /**
+   * The member record: everything an administrator acts on, in one place.
+   *
+   * `requestId` names the work queue item the administrator came from. When it
+   * is this member's own open request to correct their name or profile URL, that
+   * form's reason starts by saying so; any other id is ignored. The member's
+   * message is never shown here.
+   */
   getMemberRecordPage(
     memberId: string,
-    opts: { outcome?: string | null; errorMessage?: string; refusal?: MemberRecordRefusal } = {},
+    opts: {
+      outcome?: string | null; errorMessage?: string; refusal?: MemberRecordRefusal; requestId?: string;
+    } = {},
   ): PageViewModel<AdminMemberRecordContent> {
     const row = readMember(memberId);
     const refusal = opts.refusal;
+    const request = opts.requestId ? memberCorrectionRequest(opts.requestId, row.id) : null;
+    const requestReason = (form: 'name' | 'slug'): string => (request?.kind === form
+      ? `Requested by the member through the contact form on ${formatDateDisplay(request.openedAt.slice(0, 10), { style: 'long' })}.`
+      : '');
     // The refused form's own fields come back as typed; a field the refusal
     // left out (the one sent in a shape the form never sends) shows blank.
     const kept = (form: MemberCorrectionForm, field: string, stored: string): string =>
@@ -1373,9 +1396,9 @@ export const adminMemberService = {
           why: 'It is the one place to fix what a member cannot fix for themselves.',
           how: 'Open the correction you need, fill it in, and review it on the confirm page before it is written.',
           headsUp: [
-            'Every correction except marking someone deceased takes a reason.',
+            'A reason is optional except where the form says it is required.',
             'Every correction is recorded in the member\'s audit history.',
-            emailNote(row, 'Correcting the name, profile address, tier, Active Player standing or profile, undoing a claim, or removing the profile photo, emails the member, and the email includes the reason you give.')
+            emailNote(row, 'Correcting the name, profile address, tier, Active Player standing or profile, undoing a claim, or removing the profile photo, emails the member, and the email includes any reason you give.')
               + (identityAccessService.mayBeSentResetLink(row)
                 ? ' The one exception is the password reset link, which takes no reason.'
                 : ''),
@@ -1546,8 +1569,8 @@ export const adminMemberService = {
         fieldErrors: refusal ? { [refusal.form]: refusal.fieldErrors ?? {} } : {},
         openForm:    refusal ? { [refusal.form]: true } : {},
         reasons: {
-          name:         kept('name', 'reason', ''),
-          slug:         kept('slug', 'reason', ''),
+          name:         kept('name', 'reason', requestReason('name')),
+          slug:         kept('slug', 'reason', requestReason('slug')),
           tier:         kept('tier', 'reason', ''),
           activePlayer: kept('activePlayer', 'reason', ''),
           profile:      kept('profile', 'reason', ''),
@@ -1574,7 +1597,7 @@ export const adminMemberService = {
     rawReason: string,
   ): PageViewModel<AdminMemberConfirmContent> {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     // Running the correction against the member's current names tells us both
     // that the input is legal and exactly which names would move, without a
     // second copy of the rules living here.
@@ -1603,7 +1626,7 @@ export const adminMemberService = {
         { name: 'given_names',  value: input.givenNames },
         { name: 'family_name',  value: input.familyName },
         { name: 'display_name', value: input.displayName },
-        { name: 'reason',       value: reason },
+        { name: 'reason',       value: reason ?? '' },
       ],
       confirmAction: `/admin/members/${row.id}/name/confirm`,
       confirmLabel:  'Yes, Correct the Name',
@@ -1618,7 +1641,7 @@ export const adminMemberService = {
     input: { givenNames: string; familyName: string; displayName: string },
     rawReason: string,
   ): CorrectionOutcome {
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const result = identityAccessService.correctMemberNames(actorId, memberId, input, reason);
     return result.status === 'corrected' ? 'name_corrected' : 'name_unchanged';
   },
@@ -1727,7 +1750,7 @@ export const adminMemberService = {
     rawReason: string,
   ): PageViewModel<AdminMemberConfirmContent> {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const tier = rawTier.trim();
     if (!isTier(tier)) {
       throw new ValidationError(
@@ -1737,6 +1760,7 @@ export const adminMemberService = {
     assertStandingCorrectable(row.id);
     const current = getTierStatus(row.id);
     refuseDirectorTierChange(current.tier_status);
+    if (!reason && tierOverrideNeedsReason(current.tier_status, tier)) throw new ValidationError(REASON_MISSING);
     const endsActivePlayer = current.tier_status === 'tier0' && tier !== 'tier0'
       && getActivePlayerStatus(row.id).is_active_player === 1;
 
@@ -1755,16 +1779,18 @@ export const adminMemberService = {
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0
         ? null
-        : 'The member already holds this tier. Recording it again writes a ledger entry carrying the new reason, and sends no email.',
+        : reason
+          ? 'The member already holds this tier. Recording it again writes a ledger entry carrying the new reason, and sends no email.'
+          : SAME_TIER_NO_REASON,
       reason,
       hiddenFields: [
         { name: 'tier',   value: tier },
-        { name: 'reason', value: reason },
+        { name: 'reason', value: reason ?? '' },
       ],
       confirmAction: `/admin/members/${row.id}/tier/confirm`,
       confirmLabel:  'Yes, Change the Tier',
       cancelHref:    recordHref(row.id),
-    }, { recordsReason: true });
+    }, { recordsReason: reason !== null });
   },
 
   /** Commit a tier change through the service that owns the tier ledger. */
@@ -1775,20 +1801,25 @@ export const adminMemberService = {
     rawReason: string,
   ): CorrectionOutcome {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const tier = rawTier.trim();
     if (!isTier(tier)) {
       throw new ValidationError(
         'Choose one of the three membership tiers. Director standing is set on the Honor Tier Grants page.',
       );
     }
-    // Read before the write: the ledger owner records a same-tier correction as
-    // a reason-only entry and sends no email, and the notice must say which of
-    // the two happened.
     const wasTier = getTierStatus(row.id).tier_status;
     refuseDirectorTierChange(wasTier);
-    adminOverride(actorId, row.id, tier, reason);
-    return wasTier === tier ? 'tier_recorded' : 'tier_changed';
+    if (!reason && tierOverrideNeedsReason(wasTier, tier)) throw new ValidationError(REASON_MISSING);
+    // The ledger owner records a same-tier correction as a reason-only entry and
+    // sends no email, or writes nothing without a reason, and the notice must
+    // say which of the three happened.
+    const result = adminOverride(actorId, row.id, tier, reason);
+    switch (result.status) {
+      case 'changed':   return 'tier_changed';
+      case 'recorded':  return 'tier_recorded';
+      case 'unchanged': return 'tier_unchanged';
+    }
   },
 
   /**
@@ -1801,7 +1832,7 @@ export const adminMemberService = {
     rawReason: string,
   ): PageViewModel<AdminMemberConfirmContent> {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     // Runs the rules the commit runs, so an address the rules refuse never
     // reaches a confirmation screen.
     const { slug, tagLines } = identityAccessService.previewMemberSlug(memberId, rawSlug);
@@ -1826,7 +1857,7 @@ export const adminMemberService = {
       reason,
       hiddenFields: [
         { name: 'slug',   value: slug },
-        { name: 'reason', value: reason },
+        { name: 'reason', value: reason ?? '' },
       ],
       confirmAction: `/admin/members/${row.id}/slug/confirm`,
       confirmLabel:  'Yes, Correct the Profile URL',
@@ -1841,7 +1872,7 @@ export const adminMemberService = {
     rawSlug: string,
     rawReason: string,
   ): CorrectionOutcome {
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const result = identityAccessService.correctMemberSlug(actorId, memberId, rawSlug, reason);
     return result.status === 'corrected' ? 'slug_corrected' : 'slug_unchanged';
   },
@@ -2054,7 +2085,7 @@ export const adminMemberService = {
     rawReason: string,
   ): PageViewModel<AdminMemberConfirmContent> {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     refuseDisciplineTarget(actorId, row);
     if (!row.restricted_at) throw new ValidationError('This account is not restricted.');
     const blocked = memberDisciplineService.liftBlockedReason(row);
@@ -2064,12 +2095,12 @@ export const adminMemberService = {
       displayName: row.display_name,
       slugLabel:   displayOrDash(row.slug),
       summary: `The member can sign in again at once. ${emailNote(row,
-        'The member is emailed that the restriction is lifted, with your reason.')}`,
+        'The member is emailed that the restriction is lifted, with any reason you give.')}`,
       changes: [{ label: 'Account', before: 'Restricted', after: 'Active' }],
       hasChanges:      true,
       noChangeMessage: null,
       reason,
-      hiddenFields: [{ name: 'reason', value: reason }],
+      hiddenFields: [{ name: 'reason', value: reason ?? '' }],
       confirmAction: `/admin/members/${row.id}/restrict/lift/confirm`,
       confirmLabel:  'Yes, Lift the Restriction',
       cancelHref:    recordHref(row.id),
@@ -2078,7 +2109,7 @@ export const adminMemberService = {
 
   applyLift(actorId: string, memberId: string, rawReason: string): CorrectionOutcome {
     readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const result = memberDisciplineService.lift(actorId, memberId, reason);
     return result.status === 'lifted' ? 'restriction_lifted' : 'account_not_restricted';
   },
@@ -2158,11 +2189,12 @@ export const adminMemberService = {
     rawReason: string,
   ): PageViewModel<AdminMemberConfirmContent> {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const newMoment = expiryDateToMoment(rawExpiryDate);
     assertStandingCorrectable(row.id);
     const current = getActivePlayerStatus(row.id);
     const currentMoment = current.active_player_expires_at;
+    if (!reason && expiryCorrectionNeedsReason(currentMoment, newMoment)) throw new ValidationError(REASON_MISSING);
 
     // Compared on the date, matching what the ledger owner compares. The stored
     // value is a moment and the form offers a date, so comparing moments would
@@ -2181,14 +2213,14 @@ export const adminMemberService = {
       slugLabel:   displayOrDash(row.slug),
       summary: 'A correction is the one path that may move an expiry earlier, which is how a '
         + `standing granted in error is taken back. Active Player is a Tier 0 status. ${emailNote(row,
-          'The member is emailed that their standing was corrected, and told the reason you give here.')}`,
+          'The member is emailed that their standing was corrected, and told any reason you give.')}`,
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'That is the expiry the record already holds. Nothing would change.',
       reason,
       hiddenFields: [
         { name: 'expires_on', value: rawExpiryDate.trim() },
-        { name: 'reason',     value: reason },
+        { name: 'reason',     value: reason ?? '' },
       ],
       confirmAction: `/admin/members/${row.id}/active-player/confirm`,
       confirmLabel:  'Yes, Correct the Expiry',
@@ -2209,7 +2241,7 @@ export const adminMemberService = {
     rawReason: string,
   ): Promise<PageViewModel<AdminMemberConfirmContent>> {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     requireCorrectableProfile(row);
 
     const moved = await memberService.updateOwnProfile(
@@ -2248,7 +2280,7 @@ export const adminMemberService = {
     rawReason: string,
   ): Promise<CorrectionOutcome> {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     requireCorrectableProfile(row);
 
     const moved = await memberService.updateOwnProfile(
@@ -2392,7 +2424,7 @@ export const adminMemberService = {
     rawReason: string,
   ): CorrectionOutcome {
     const row = readMember(memberId);
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const newMoment = expiryDateToMoment(rawExpiryDate);
     const result = correctActivePlayerExpiry(actorId, row.id, newMoment, reason);
     switch (result.status) {

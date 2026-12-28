@@ -211,9 +211,11 @@ export const adminMemberController = {
         outcome = flash.payload ?? null;
         clearFlash(res, req);
       }
+      // The work queue item the administrator came from, when they came from one.
+      const requestId = typeof req.query['request'] === 'string' ? req.query['request'] : undefined;
       res.render(
         'admin/members/record',
-        adminMemberService.getMemberRecordPage(req.params['memberId'] ?? '', { outcome }),
+        adminMemberService.getMemberRecordPage(req.params['memberId'] ?? '', { outcome, requestId }),
       );
     } catch (err) {
       handleControllerError(err, res, next, CONTEXT);

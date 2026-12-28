@@ -399,6 +399,35 @@ describe('checking the email before it is sent', () => {
     expect((await compose('no-such-list', { subject: 'a', bodyText: 'b', sendToken: 't' })).status).toBe(404);
     expect((await compose('no-such-list', { subject: 'a', bodyText: 'b', sendToken: 't' }, '/edit')).status).toBe(404);
   });
+
+  // The form states 20,000 characters, and a browser sends each Japanese one as
+  // nine bytes, so these posts are about 180 KB.
+  // Defect caught: a message within the stated length is refused on a bare page
+  // because of the script it is written in, and the administrator loses it.
+  it('takes a message of the full stated length in a script that posts nine bytes a character', async () => {
+    seedListWithSubscribers('long-list', { name: 'Long List' });
+    const bodyText = 'あ'.repeat(20_000);
+
+    const res = await compose('long-list', { subject: '大会', bodyText, sendToken: 'tok-long' });
+
+    expect(res.status).toBe(200);
+    expect(hiddenFieldsOf(res.text, '/admin/mailing-lists/long-list/compose/send').bodyText === bodyText).toBe(true);
+    nothingSent('long-list');
+  });
+
+  // Defect caught: a message one character too long costs the administrator the
+  // whole text, with nothing saying which field to shorten.
+  it('refuses one character more on the form itself, with the text kept', async () => {
+    seedListWithSubscribers('over-list', { name: 'Over List' });
+    const bodyText = 'あ'.repeat(20_001);
+
+    const res = await compose('over-list', { subject: '大会', bodyText, sendToken: 'tok-over' });
+
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('Message: at most 20000 characters.');
+    expect(res.text.includes(`>${bodyText}</textarea>`)).toBe(true);
+    nothingSent('over-list');
+  });
 });
 
 describe('sending to a list', () => {

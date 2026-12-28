@@ -248,7 +248,11 @@ Another important concept in difficulty analysis is "execution" — that is, how
   1. Singles: Total score (30 points maximum) = Execution score (5) + Difficulty score (5) + Presentation score (10) + Composition score (10).
   2. Doubles: Total score (42 points maximum) = Execution score (5) + Difficulty score (5) + Presentation score (10) + Composition score (12) + Cooperation score (10).
 
-**E. Software Support**: Software may be available to facilitate tabulating freestyle results using the formula-based judging system. Inquire with the International Footbag Players' Association (IFPA) for more information.
+**Figure 9: Formula-Based Score Cards**
+
+<p><img src="/img/rules/figure-9.jpg" alt="Figure 9: Formula-Based Score Cards" width="306" height="385"></p>
+
+**E. Software Support**: Software may be available to facilitate tabulating freestyle results using the formula-based judging system. Inquire with the International Footbag Players' Association (IFPA) for more information. (Some judging sheets and spreadsheets for simple calculation are available at http&#58;//www&#46;footbag.org/reference/-/Freestyle_Judging_Sheets.)
 
 ### 505.03. Olympic-Style Judging System
 
@@ -309,6 +313,10 @@ Another important concept in difficulty analysis is "execution" — that is, how
   3. Focus only on the assigned evaluation factor.
   4. Be aware of your potential biases, and evaluate competitors as fairly as possible.
   5. Review notes and give full consideration to all routines after all competitors have finished.
+
+**Figure 10: Ranked-Component Judging Worksheets**
+
+<p><img src="/img/rules/figure-10.jpg" alt="Figure 10: Ranked-Component Judging Worksheets" width="340" height="290"></p>
 
 **D. Tabulating Scores**: Each judge's score (rank) for each routine should be added together. The lowest total score takes first place, the second lowest score takes second place, and so on. Ties should be resolved if possible (see 508.04 Resolving Ties).
 
@@ -455,6 +463,10 @@ Comment: This section is meant to complement section 508 Tournament Procedures, 
   6. Pass-Backs: The referee must determine whether or not a player should be given a pass-back (i.e., making the call as to whether two non-basic moves were completed successfully) and must announce "pass-back", if the player did not complete two non-basic moves. In cases of errors or fouls committed by any player as outlined in 507.02.I Fouls, the referee may penalize players by warning them or by forcing them to give up their turn and to pass the footbag to the next player immediately.
   7. Turn Tracking: The referee (or designated staff member) should keep the track of the number of turns left in the current phase (counting down from 3 at the start, to 0 in the last phase). A flip-board or similar mechanism should be used so that the players can always see the number of turns remaining. Where possible, the referee should announce the last turn so that all players are aware this is their final turn of the current phase.
 
+**Figure 11: Circle Contest "Road Map"**
+
+<p><img src="/img/rules/figure-11.jpg" alt="Figure 11: Circle Contest &quot;Road Map&quot;" width="600" height="2290"></p>
+
 ## 508. Tournament Procedures
 
 ### 508.01. Pool Format
@@ -516,6 +528,14 @@ Most competitive freestyle disciplines have need for measuring the add-count of 
 ### 508.07. Round-to-Round Seeding
 
 Round-to-round seeding is the act of taking the results from one round of pool competition, and using those results to seed the next round of competition. Since almost all competition in freestyle is implemented using pools, it is very important that this be done correctly, as there is very little "head-to-head" data to be used to compare players. The fundamental tenet in round-to-round seeding is that a player should never lose his or her seed to a lower-seeded player unless they competed head-to-head in that pool. (In other words, if a lower-seeded player beats the higher-seeded player in a given pool, they can only take that player's seed if that player was already the lowest-seeded player of that "tier" of players. If not, then they must get the seed just below those players.) Thus, when seeding the subsequent round, the tournament director must take care to re-seed all the players before making the next set of pools, by assigning the seeds to all players first in order of original seed and then in order of the results from the previous round. See Figure 12 for an example.
+
+**Figure 12(a): Initial Seeding**
+
+<p><img src="/img/rules/figure-12a.jpg" alt="Figure 12(a): Initial Seeding" width="600" height="173"></p>
+
+**Figure 12(b): Next-Round Seeding**
+
+<p><img src="/img/rules/figure-12b.jpg" alt="Figure 12(b): Next-Round Seeding" width="600" height="264"></p>
 
 ### 508.08. Final Results
 

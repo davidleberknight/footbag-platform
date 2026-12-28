@@ -2,7 +2,7 @@
   Admin named-gallery edit. One URL, two cohorts: Footbag Hacky's own galleries,
   which an administrator authors, and a member's own, where an administrator is
   moderating somebody else's record. The moderation variant offers no box to
-  retype the member's words, takes a mandatory reason, and adds no files.
+  retype the member's words, needs a reason only to clear those words, and adds no files.
 --}}
 <div class="hero hero-sm">
   <div>
@@ -20,8 +20,8 @@
       <p class="notice-card notice-card--warn">
         This gallery belongs to {{content.moderation.ownerDisplayName}}. Its name and its
         description are their words, so they can be cleared here but not rewritten.
-        Every change takes a reason, is recorded with each value before and after,
-        and is sent to them.
+        Every change is recorded with each value before and after, and is sent to them,
+        with any reason you give.
       </p>
     {{else}}
       <p>

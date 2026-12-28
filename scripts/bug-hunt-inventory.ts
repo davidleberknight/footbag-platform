@@ -14,7 +14,7 @@
  * model) and `reopened`.
  *
  * A story has five steps, in order: check (its text for staleness), answers (the maintainer's),
- * hunt (its unread code, and the fixes), walk (its pages, as the person it serves) and tests.
+ * hunt (its unread code), walk (its pages, as the person it serves, and the fixes) and tests.
  * Steps of different topics run side by side. A topic with no risk to check here (one proved elsewhere) is never offered.
  *
  * A code unit is hunted once, by the topic that owns its file or else by the first to reach it.

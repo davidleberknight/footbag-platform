@@ -65,8 +65,8 @@
  *     granted again afterwards.
  *   - A grant sets its badge column and induction year in the same transaction
  *     as the tier row, and carries a composed reason on both the ledger row and
- *     the audit row. A badge set without its tier row, or a governance-
- *     significant write with a null reason, are the two failures this prevents.
+ *     the audit row. A badge set without its tier row, or an honor grant with a
+ *     null reason, are the two failures this prevents.
  *   - Taking back an honor clears the badge and its year, unless the member's
  *     claimed competition record carries the same honor, when both stay. It
  *     leaves the membership tier alone: a member may hold that tier for reasons unconnected
@@ -74,7 +74,10 @@
  *   - Refund does not write a `revoke` row.
  *   - An administrator's reason (tier override, honor removal, board change,
  *     admin-role grant and revoke) is cleaned with the shared text sanitizer
- *     before it is validated, so markup alone never passes as a reason.
+ *     before it is validated, so markup alone never passes as a reason. It is
+ *     required where someone loses something: a tier lowered, an honor taken
+ *     back, the administrator role revoked. Elsewhere it is optional, and the
+ *     rows hold null without one.
  *   - A legacy-claim grant never lowers the member's tier: a member's claimed
  *     bases are evaluated together, so a lower later source never discards a
  *     higher tier an earlier claimed source conferred (a floor guard mirroring
@@ -193,7 +196,7 @@ import { recordOperationalError } from './operationalErrors';
 import { logger } from '../config/logger';
 import { uuidv7Hex } from './uuidv7';
 import { laterStamp } from '../lib/ledgerStamp';
-import { cleanUserText } from '../lib/textSanitizer';
+import { cleanUserText, optionalReason } from '../lib/textSanitizer';
 import { TIER_NAMES, type MemberTier } from '../lib/tierNames';
 
 const REASON_TEXT_MAX_LENGTH = 4000;
@@ -377,7 +380,7 @@ function enqueueHonorCongrats(
 function enqueueTierChangeNotice(
   memberId: string,
   newTier: MemberTier,
-  reasonText: string,
+  reasonText: string | null,
   auditId: string,
 ): void {
   emailService.sendActNotice({
@@ -408,6 +411,8 @@ function unsubscribeAdminAlertsInTx(memberId: string, now: string, source: strin
   );
 }
 
+/** The reason for revoking the administrator role, which is the only record of
+ *  why it was taken away. Granting the role takes an optional one. */
 function requireAdminRoleReason(reason: string): string {
   // Cleaned before the checks, so a reason that is only markup counts as empty
   // and the limit measures what the audit row will hold.
@@ -655,8 +660,8 @@ function keepAdminAtTier2InTx(memberId: string): boolean {
  * Grant the platform admin role to a member (story A_Manage_Admin_Role). The
  * target must not already be an admin. In one transaction this sets
  * `is_admin=1`, applies the role's Tier 2 invariant through the same helper the
- * bootstrap paths use, appends an admin-actor audit row carrying the mandatory
- * reason, subscribes the member to admin-alerts, and queues the affected-member
+ * bootstrap paths use, appends an admin-actor audit row carrying any
+ * reason given, subscribes the member to admin-alerts, and queues the affected-member
  * email.
  *
  * Tier 2 is an invariant the grant establishes, not a precondition the target
@@ -685,9 +690,9 @@ export function adminRoleRefusal(memberId: string): string | null {
 
 /**
  * Validate an admin-role grant without writing, throwing the same errors
- * grantAdminRole does: a reason is required, the target must exist, must not
- * already be an admin, and must be neither restricted, deceased nor the
- * platform's own account. Returns the trimmed reason and the target's current tier
+ * grantAdminRole does: the target must exist, must not already be an admin, and
+ * must be neither restricted, deceased nor the platform's own account. Returns
+ * the cleaned reason, null when none was given, and the target's current tier
  * so a confirmation step can name the change before it commits. grantAdminRole
  * calls this, so the grant rules have one home.
  *
@@ -698,9 +703,9 @@ export function adminRoleRefusal(memberId: string): string | null {
  */
 export function assertGrantAdminRoleAllowed(
   targetMemberId: string,
-  reason: string,
-): { trimmedReason: string; tierStatus: string } {
-  const trimmedReason = requireAdminRoleReason(reason);
+  reason: string | null,
+): { trimmedReason: string | null; tierStatus: string } {
+  const trimmedReason = optionalReason(reason, ADMIN_ROLE_REASON_MAX);
   const current = getCurrent(targetMemberId); // NotFoundError when no such member
   const roleRow = adminRole.getIsAdmin.get(targetMemberId) as { is_admin: number } | undefined;
   if (!roleRow) {
@@ -733,9 +738,9 @@ function adminGrantAlreadyHolds(
 export function grantAdminRole(
   adminMemberId: string,
   targetMemberId: string,
-  reason: string,
+  reason: string | null,
 ): { status: 'advance' | 'own_repeat' | 'already_held' } {
-  requireAdminRoleReason(reason);
+  optionalReason(reason, ADMIN_ROLE_REASON_MAX);
   assertAdministrator(adminMemberId);
   const held = adminGrantAlreadyHolds(adminMemberId, targetMemberId);
   if (held) return { status: held };
@@ -1657,7 +1662,7 @@ export function setGovernanceTier3(
     });
     // Board standing moves the member to Tier 3, a change of tier like any
     // other an administrator makes, so it sends the same notice.
-    enqueueTierChangeNotice(memberId, 'tier3', reason ?? '', auditId);
+    enqueueTierChangeNotice(memberId, 'tier3', reason, auditId);
     return { ok: true as const };
   });
 }
@@ -1791,7 +1796,7 @@ export function removeGovernanceTier3(
     const { heldTier, auditId } = removeGovernanceTier3InTx({ type: 'admin', id: actorId }, memberId, reason);
     // The notice names the tier the member actually holds now, which for a
     // sitting administrator is the role's Tier 2 rather than the reverted one.
-    enqueueTierChangeNotice(memberId, heldTier, reason ?? '', auditId);
+    enqueueTierChangeNotice(memberId, heldTier, reason, auditId);
     return { ok: true as const };
   });
 }
@@ -1873,9 +1878,27 @@ export function endBoardStandingInTx(
 }
 
 /**
+ * Whether setting this tier needs a reason. Lowering one takes something away,
+ * and the member is emailed why; raising it, or recording the tier already
+ * held, does not. The review page asks this too, so it never lets through an
+ * act the write then refuses.
+ */
+export function tierOverrideNeedsReason(currentTier: MemberTier, newTier: MemberTier): boolean {
+  return TIER_RANK[newTier] < TIER_RANK[currentTier];
+}
+
+export type AdminOverrideResult =
+  | { status: 'changed' }
+  /** The member already held the tier, and the reason given is on the ledger. */
+  | { status: 'recorded' }
+  /** The member already held the tier and no reason was given, so nothing was written. */
+  | { status: 'unchanged' };
+
+/**
  * Admin manual tier override. Used for corrections of erroneous prior data
- * and for exceptional remediation. Reason text is mandatory per US
- * A_Override_Member_Data; callers must supply a non-empty string.
+ * and for exceptional remediation. A reason is mandatory when the tier is
+ * lowered and optional otherwise. Recording again the tier the member already
+ * holds writes only its reason, so without one it writes nothing.
  *
  * Underlying tier on the new row mirrors the prior row when newTier is Tier 3
  * (admin can correct a Tier 3 member's tier without changing underlying);
@@ -1885,19 +1908,20 @@ export function adminOverride(
   actorId: string,
   memberId: string,
   newTier: MemberTier,
-  reasonText: string,
-): { ok: true } {
+  reasonText: string | null,
+): AdminOverrideResult {
   const validatedReason = validateReasonText(reasonText);
-  if (!validatedReason) {
-    throw new ValidationError('reason_text is required for admin override');
-  }
 
-  transaction(() => {
+  return transaction((): AdminOverrideResult => {
     assertAdministrator(actorId);
     assertStandingCorrectable(memberId);
     const now = new Date().toISOString();
     const current = getCurrent(memberId);
     const tierChanged = current.tier_status !== newTier;
+    if (!validatedReason && tierOverrideNeedsReason(current.tier_status, newTier)) {
+      throw new ValidationError('reason_text is required for admin override');
+    }
+    if (!validatedReason && !tierChanged) return { status: 'unchanged' };
 
     // Active Player is a Tier 0 status, so a raise ends it, as a purchase does,
     // and first: the current-standing view stops reporting it once the tier
@@ -1935,7 +1959,7 @@ export function adminOverride(
     // A same-tier correction (an admin re-recording the current tier with a
     // new reason) is not a status change, so it sends no notification.
     if (tierChanged) enqueueTierChangeNotice(memberId, newTier, validatedReason, auditId);
+    return { status: tierChanged ? 'changed' : 'recorded' };
   });
-  return { ok: true as const };
 }
 

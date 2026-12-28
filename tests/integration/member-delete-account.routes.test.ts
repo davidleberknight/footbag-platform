@@ -53,7 +53,7 @@ function cookieFor(memberId: string): string {
   return `__Host-footbag_session=${createTestSessionJwt({ memberId })}`;
 }
 
-function makeMember(opts: { slug: string; isAdmin?: 0 | 1; isHof?: 0 | 1; isDeceased?: 0 | 1 }): string {
+function makeMember(opts: { slug: string; isAdmin?: 0 | 1; isHof?: 0 | 1; isBap?: 0 | 1; isDeceased?: 0 | 1 }): string {
   return withDb((db) => {
     const id = insertMember(db, {
       slug:         opts.slug,
@@ -61,6 +61,7 @@ function makeMember(opts: { slug: string; isAdmin?: 0 | 1; isHof?: 0 | 1; isDece
       login_email:  `${opts.slug}@example.com`,
       is_admin:     opts.isAdmin ?? 0,
       is_hof:       opts.isHof ?? 0,
+      is_bap:       opts.isBap ?? 0,
       is_deceased:  opts.isDeceased ?? 0,
     });
     completeOnboarding(db, id);
@@ -125,6 +126,21 @@ describe('the confirmation screen', () => {
     expect(withGift.status).toBe(200);
     expect(withGift.text).toContain('id="recurring-donation-ends"');
     expect(withGift.text).not.toContain('name="recurringDonation"');
+  });
+
+  // Defect caught: an honoree deletes their account believing their public page
+  // goes with it, or an ordinary member is told theirs stays.
+  it('tells an honoree of either kind that their public page stays, and nobody else', async () => {
+    const readers = [
+      { slug: 'del_reads_hof', id: makeMember({ slug: 'del_reads_hof', isHof: 1 }), told: true },
+      { slug: 'del_reads_bap', id: makeMember({ slug: 'del_reads_bap', isBap: 1 }), told: true },
+      { slug: 'del_reads_plain', id: makeMember({ slug: 'del_reads_plain' }), told: false },
+    ];
+    for (const { slug, id, told } of readers) {
+      const res = await request(createApp()).get(`/members/${slug}/delete`).set('Cookie', cookieFor(id));
+      expect(res.status, slug).toBe(200);
+      expect(res.text.includes('id="honoree-page-stays"'), slug).toBe(told);
+    }
   });
 
   // Defect caught: a deleted account's card goes on being charged each year,

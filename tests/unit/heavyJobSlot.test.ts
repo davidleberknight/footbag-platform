@@ -1,9 +1,34 @@
 /**
  * The test runner's worker limit: a request can lower what the machine's memory
- * allows and can never raise it.
+ * allows and can never raise it. And which runs are small enough to go beside a
+ * big job, with the memory each needs.
  */
 import { describe, expect, it } from 'vitest';
-import { assertWorkerLimit, workerLimit } from '../fixtures/heavyJobSlot';
+import { assertWorkerLimit, smallRunMb, workerLimit } from '../fixtures/heavyJobSlot';
+
+describe('a small run', () => {
+  // Defect caught: a run started beside a big job on less memory than it uses.
+  it('needs 300 MB, and 500 MB more for each file it runs at once', () => {
+    expect(smallRunMb({ files: 1, workers: 4, coverage: false })).toBe(800);
+    expect(smallRunMb({ files: 3, workers: 4, coverage: false })).toBe(1800);
+    expect(smallRunMb({ files: 10, workers: 3, coverage: false })).toBe(1800);
+    expect(smallRunMb({ files: 10, workers: 1, coverage: false })).toBe(800);
+  });
+
+  // Defect caught: a long or wide run beside a big job exhausts the memory.
+  it('is at most ten files and three at a time, without coverage', () => {
+    expect(smallRunMb({ files: 11, workers: 3, coverage: false })).toBeNull();
+    expect(smallRunMb({ files: 4, workers: 4, coverage: false })).toBeNull();
+    expect(smallRunMb({ files: 1, workers: 1, coverage: true })).toBeNull();
+  });
+
+  // Defect caught: a full run passes for a small one when nothing counted its files.
+  it('is never a run whose files could not be counted', () => {
+    expect(smallRunMb({ files: null, workers: 1, coverage: false })).toBeNull();
+    expect(smallRunMb({ files: 0, workers: 1, coverage: false })).toBeNull();
+    expect(smallRunMb({ files: 2, workers: Number.NaN, coverage: false })).toBeNull();
+  });
+});
 
 describe('the worker limit', () => {
   // Defect caught: a run meant to be gentler asks for eight workers on a machine

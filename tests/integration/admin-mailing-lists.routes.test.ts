@@ -648,10 +648,10 @@ describe('changing one member\'s subscription through the surface', () => {
 
       // Both problems are named at once, so fixing the reason alone is not
       // answered by a second, different refusal.
-      const both = await adjust('subscribed', '');
+      const both = await adjust('subscribed', 'x'.repeat(501));
       expect(both.status).toBe(422);
       expect(both.text).toContain('This subscription is paused because');
-      expect(both.text).toMatch(/Reason: required/);
+      expect(both.text).toMatch(/Reason: at most 500 characters/);
 
       const ledger = withDb((db) => db.prepare(
         `SELECT COUNT(*) AS c FROM audit_entries
@@ -731,11 +731,17 @@ describe('changing one member\'s subscription through the surface', () => {
     expect(subscriptionStatus('admin-alerts', ADMIN2_ID)).toBe('subscribed');
   });
 
-  it('re-renders the page with the error when no reason is given, and changes nothing', async () => {
+  // Defect caught: the reason box is marked optional but still blocks the form,
+  // or an administrator who gives no reason has the change refused.
+  it('makes the change with no reason, recording none, and does not ask for one', async () => {
     withDb((db) => {
       insertMailingList(db, { slug: 'no-reason', name: 'No Reason' });
-      insertMailingListSubscription(db, { member_id: MEMBER_ID, list_slug: 'no-reason', status: 'bounced' });
+      insertMailingListSubscription(db, { member_id: MEMBER_ID, list_slug: 'no-reason', status: 'unsubscribed' });
     });
+    const page = await request(createApp()).get('/admin/mailing-lists/no-reason').set('Cookie', adminCookie());
+    const box = /<(?:input|textarea)[^>]*name="reason"[^>]*>/.exec(page.text)?.[0];
+    expect(box).toBeDefined();
+    expect(box).not.toContain('required');
 
     const res = await request(createApp())
       .post('/admin/mailing-lists/no-reason/subscriptions/adjust')
@@ -743,36 +749,39 @@ describe('changing one member\'s subscription through the surface', () => {
       .type('form')
       .send({ member_id: MEMBER_ID, status: 'subscribed', reason: '' });
 
-    expect(res.status).toBe(422);
-    expect(res.text).toMatch(/Reason: required/);
-    expect(subscriptionStatus('no-reason', MEMBER_ID)).toBe('bounced');
+    expect(res.status).toBe(303);
+    expect(flashValueOf(res)).toBe('mailing_list_result:adjusted');
+    expect(subscriptionStatus('no-reason', MEMBER_ID)).toBe('subscribed');
+    expect(withDb((db) => db.prepare(
+      `SELECT reason_text FROM audit_entries
+        WHERE action_type = 'mailing_list.subscription_adjusted' AND entity_id = 'no-reason'`,
+    ).all())).toEqual([{ reason_text: null }]);
   });
 
   // Defect caught: the reason recorded for a change made on a member's behalf
   // carries markup and control characters into the ledger, which can never be
-  // corrected, or a reason of markup alone passes the required check.
-  it('records the reason cleaned, and refuses one that is only markup', async () => {
+  // corrected, or a reason of markup alone is recorded as text, not as none.
+  it('records the reason cleaned, and one that is only markup as none', async () => {
     withDb((db) => {
       insertMailingList(db, { slug: 'reason-list', name: 'Reason List' });
       insertMailingListSubscription(db, { member_id: MEMBER_ID, list_slug: 'reason-list', status: 'unsubscribed' });
     });
-    const adjust = (reason: string) => request(createApp())
+    const adjust = (status: string, reason: string) => request(createApp())
       .post('/admin/mailing-lists/reason-list/subscriptions/adjust')
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ member_id: MEMBER_ID, status: 'subscribed', reason });
-
-    const refused = await adjust('<b></b>');
-    expect(refused.status).toBe(422);
-    expect(refused.text).toMatch(/Reason: required/);
-    expect(subscriptionStatus('reason-list', MEMBER_ID)).toBe('unsubscribed');
-
-    expect((await adjust('Mailbox <i>fixed</i>\u009b Café\r\nnow')).status).toBe(303);
-    const ledger = withDb((db) => db.prepare(
+      .send({ member_id: MEMBER_ID, status, reason });
+    const ledgerOf = (after: string) => withDb((db) => db.prepare(
       `SELECT reason_text FROM audit_entries
-        WHERE action_type = 'mailing_list.subscription_adjusted' AND entity_id = 'reason-list'`,
-    ).all() as Array<{ reason_text: string }>);
-    expect(ledger).toEqual([{ reason_text: 'Mailbox fixed Café now' }]);
+        WHERE action_type = 'mailing_list.subscription_adjusted' AND entity_id = 'reason-list'
+          AND json_extract(metadata_json, '$.after') = ?`,
+    ).all(after) as Array<{ reason_text: string | null }>);
+
+    expect((await adjust('subscribed', '<b></b>')).status).toBe(303);
+    expect(ledgerOf('subscribed')).toEqual([{ reason_text: null }]);
+
+    expect((await adjust('unsubscribed', 'Mailbox <i>fixed</i>\u009b Café\r\nnow')).status).toBe(303);
+    expect(ledgerOf('unsubscribed')).toEqual([{ reason_text: 'Mailbox fixed Café now' }]);
   });
 
   // Defect caught: a member the picker would never offer, because they hold no

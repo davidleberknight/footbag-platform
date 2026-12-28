@@ -1139,6 +1139,22 @@ describe('the bylaws agreement at registration', () => {
     expect(agreedAt >= before && agreedAt <= after).toBe(true);
   });
 
+  // Defect caught: a visitor is asked to agree to terms they cannot open from
+  // the form, or is asked with a second box, or is never shown what is
+  // collected about them.
+  it('links the bylaws and the terms from its one box, and the privacy section under it', async () => {
+    const page = await request(createApp()).get('/register');
+    const field = page.text.match(/<input type="hidden" name="bylaws_agreed"[\s\S]*?<\/div>/)?.[0] ?? '';
+    const label = field.match(/<label>[\s\S]*?<\/label>/)?.[0] ?? '';
+    expect(label).toContain('href="/ifpa/bylaws"');
+    expect(label).toContain('href="/legal#terms"');
+    expect(field.slice(field.indexOf('</label>'))).toContain('href="/legal#privacy"');
+    expect(page.text.match(/type="checkbox"/g)).toHaveLength(1);
+    const legal = await request(createApp()).get('/legal');
+    expect(legal.text).toContain('id="terms"');
+    expect(legal.text).toContain('id="privacy"');
+  });
+
   // Defect caught: the refusal for an unticked box differs for an address
   // that already has an account, or mails that account, so the box becomes a
   // way to learn which addresses are registered.

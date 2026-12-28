@@ -142,14 +142,14 @@ fi
 # allow. Do not anchor on a head list (it drifts out of sync with the allow list): strip the
 # redirect forms that write nothing worth gating -- fd duplications (2>&1, >&2), the discard
 # device (/dev/null), and the AI's own session scratchpad (/tmp/claude-*/.../scratchpad/) -- then
-# ask if any redirect remains. The `/scratchpad/` segment is required, so a bare /tmp/claude-*
+# deny if any redirect remains. The `/scratchpad/` segment is required, so a bare /tmp/claude-*
 # path (not the scratchpad) still gates, matching guard-rm.sh's delete exemption. `..` in the
 # command keeps the scratch exemption off so a path escape stays
 # gated. Spacing does not matter: `>out` leaks exactly as `> out` would. Newlines are
 # flattened first: the stripping below is line-based, and a quoted string spanning lines
 # (an inline SQL query with a <> comparison, a node -e script with arrow functions) would
 # otherwise leave its literal > unstripped and raise a false ask. A remaining redirect into
-# the working tree is denied rather than asked (below).
+# the working tree is denied with its own reason (below).
 RSCAN="$(printf '%s' "$COMMAND" | tr '\n' ' ' | sed -E 's#[0-9]*>&[0-9-]+##g; s#&>>?[[:space:]]*/dev/null##g; s#[0-9]*>>?[[:space:]]*/dev/null##g')"
 case "$COMMAND" in
   *..*) : ;;
@@ -204,8 +204,7 @@ if printf '%s' "$RSCAN" | grep -q '>'; then
   # glued to text (an arrow in a heredoc body, `3>2` in arithmetic) is not read as
   # one, so a read-only command never meets this deny. A target that cannot be read
   # as a literal path (a substitution) or that leaves the tree (`..`, `~`, an
-  # absolute path elsewhere) keeps the ask below, so a deliberate write outside the
-  # repository stays the human's call.
+  # absolute path elsewhere) takes the general deny below.
   PROJ="${CLAUDE_PROJECT_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
   IN_TREE=0
   while IFS= read -r tgt; do

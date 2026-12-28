@@ -4,21 +4,27 @@
  *
  * A result is credited to a historical record, to a member account, or to both.
  * A player is one person whichever way a result names them, and shows only what
- * the event's public results page shows: the recorded name, a profile link while
- * the account is a live finished member, and never the account's own country.
+ * the event's public results page shows: the recorded name, a profile link for a
+ * member while the account is a live finished member, and never the account's own
+ * country.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
 import type BetterSqlite3 from 'better-sqlite3';
 import { cachedGet } from '../fixtures/cachedGet';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
-  insertDiscipline, insertEvent, insertHistoricalPerson, insertMember,
+  createTestSessionJwt, insertDiscipline, insertEvent,insertHistoricalPerson, insertMember,
   insertResultEntry, insertResultParticipant,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('7641');
 let createApp: Awaited<ReturnType<typeof importApp>>;
-const page = cachedGet(() => createApp());
+/** The pages as a signed-in member, the viewer who can open the profiles linked. */
+const page = (path: string) => request(createApp())
+  .get(path)
+  .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: 'nina' })}`);
+const visitorPage = cachedGet(() => createApp());
 
 type Credit = { name: string; member?: string; person?: string };
 
@@ -185,6 +191,15 @@ describe('world titles', () => {
     const rows = rowsNaming(await titles(), 'Rita Record');
     expect(rows).toHaveLength(1);
     expect(rows[0]!.slice(1)).toEqual(['<a href="/members/rita_page">Rita Record</a>', 'Japan', '1']);
+  });
+
+  // Defect caught: a visitor's champion list links profiles that send them to
+  // sign in, instead of the public history page, or counts titles differently.
+  it('gives a visitor the history page of a linked member and the bare name of one with no record', async () => {
+    const html = (await visitorPage('/freestyle/competition')).text;
+    expect(rowsNaming(html, 'Linked')[0]!.slice(1))
+      .toEqual(['<a href="/history/hp-lena">Lena Linked</a>', 'Finland', '3']);
+    expect(rowsNaming(html, 'Nina Newer')[0]!.slice(1)).toEqual(['Nina Newer', '-', '2']);
   });
 
   // Defect caught: one win counts as two titles because the result names the

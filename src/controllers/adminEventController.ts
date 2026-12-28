@@ -190,7 +190,7 @@ export const adminEventController = {
             title: 'Confirm: Correct the Event',
             correction,
             reason: form.reason,
-            summary: 'Every value is held to the rules the organizers\' own form applies. The event\'s organizers are emailed what changed and your reason.',
+            summary: 'Every value is held to the rules the organizers\' own form applies. The event\'s organizers are emailed what changed and any reason you give.',
             hiddenFields: detailsHiddenFields(values, form.sanction_state, form.reason),
             confirmAction: `${recordHref(eventId)}/details/confirm`,
             confirmLabel: 'Yes, Correct the Event',
@@ -253,8 +253,8 @@ export const adminEventController = {
             correction,
             reason: form.reason,
             summary: attended
-              ? 'The registration is marked attended. A Tier 0 member is given or extended Active Player status for this event, and is emailed if it changes. The organizers are emailed with your reason.'
-              : 'The attendance mark is removed. Any Active Player status the mark gave stays: correct it on the member\'s record if it should not stand. The organizers are emailed with your reason.',
+              ? 'The registration is marked attended. A Tier 0 member is given or extended Active Player status for this event, and is emailed if it changes. The organizers are emailed with any reason you give.'
+              : 'The attendance mark is removed. Any Active Player status the mark gave stays: correct it on the member\'s record if it should not stand. The organizers are emailed with any reason you give.',
             hiddenFields: [{ name: 'attended', value: form.attended }, { name: 'reason', value: form.reason }],
             confirmAction: `${recordHref(eventId)}/registrations/${encodeURIComponent(registrationId)}/attendance/confirm`,
             confirmLabel: attended ? 'Yes, Mark Attended' : 'Yes, Remove the Mark',
@@ -303,7 +303,7 @@ export const adminEventController = {
             title: 'Confirm: Correct the Competition',
             correction,
             reason: form.reason,
-            summary: 'Every entry in the competition stays in it. The event\'s organizers are emailed what changed and your reason.',
+            summary: 'Every entry in the competition stays in it. The event\'s organizers are emailed what changed and any reason you give.',
             hiddenFields: [
               { name: 'team_type', value: form.team_type },
               { name: 'gender', value: form.gender },
@@ -338,7 +338,7 @@ export const adminEventController = {
             title: 'Confirm: Remove the Competition',
             correction,
             reason: form.reason,
-            summary: 'The competition and every entry in it are removed. A registration keeps its other entries. The event\'s organizers are emailed with your reason.',
+            summary: 'The competition and every entry in it are removed. A registration keeps its other entries. The event\'s organizers are emailed with any reason you give.',
             hiddenFields: [{ name: 'reason', value: form.reason }],
             confirmAction: `${recordHref(eventId)}/divisions/${encodeURIComponent(divisionId)}/remove/confirm`,
             confirmLabel: 'Yes, Remove the Competition',
@@ -477,7 +477,7 @@ export const adminEventController = {
           res.render('admin/events/confirm', adminEventService.entryConfirmPage({
             eventId,
             title: `Confirm: Change ${result.memberName}'s Entry`,
-            caution: `Change ${result.memberName}'s entry for ${result.eventTitle}? They are emailed with your reason.`,
+            caution: `Change ${result.memberName}'s entry for ${result.eventTitle}? They are emailed with any reason you give.`,
             changes: result.changes,
             reason: form.reason,
             hiddenFields: entryHiddenFields(form, false),

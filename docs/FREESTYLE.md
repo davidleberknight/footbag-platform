@@ -476,10 +476,8 @@ each owned:
   a save wins over a base input that says otherwise. It lists each base value it
   overrides on its output and in `freestyle/reports/curator_save_overrides.csv`, and a
   file it cannot apply stops the rebuild.
-- The legacy footbag.org member tips are not a site input. Their useful coaching
-  was folded into the trick pages' Technique Notes, and the per-tip grading
-  behind that is private evidence listed in DATA_INVENTORY.md (private GitHub
-  repo).
+- The legacy footbag.org member tips are not a site input. The per-tip grading
+  is private evidence listed in DATA_INVENTORY.md (private GitHub repo).
 - The Emerging Vocabulary ruling ledger.
 - The `freestyle/symbolic_grammar/` spreadsheets.
 

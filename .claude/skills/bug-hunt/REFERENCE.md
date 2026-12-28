@@ -252,7 +252,7 @@ A hot per-request query with no supporting index; N+1 render patterns on a list 
 
 #### 4.4.48 Claude-harness guard defects
 
-`.claude/` is production configuration. Harness defects are discrepancy-lane findings (SKILL.md), and the vendor-guidance review is the `update-config` skill's, not this one's. Dedup against `scripts/ci/assert_claude_harness.sh` first: never re-report what it pins.
+`.claude/` is production configuration. Harness defects are discrepancy-lane findings (SKILL.md), and the vendor-guidance review is the `update-claude-harness` skill's, not this one's. Dedup against `scripts/ci/assert_claude_harness.sh` first: never re-report what it pins.
 
 - Subagent-safety mirroring: every statically expressible guard a hook enforces has a `permissions.deny`/`ask` twin in `.claude/settings.json`; a destructive-class guard with no twin is a finding.
 - Hook bypass: each guard against command and process substitution, redirection, pipes, `xargs`, quoting, multiline input, compound commands and globs; a bypass is High. A fail-open where it should fail closed.

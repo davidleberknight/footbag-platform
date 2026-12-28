@@ -128,7 +128,7 @@ describe('mail the provider refused', () => {
     const forms = formsOn(message).filter((f) => f.action.endsWith('/review'));
     expect(forms, 'one review form').toHaveLength(1);
     const [review] = forms;
-    expect(review.fields.find((f) => f.name === 'note')?.required).toBe(true);
+    expect(review.fields.find((f) => f.name === 'note')?.required).toBe(false);
     expect((await anna.submit(review, { note: NOTE })).status).toBe(200);
 
     // The second administrator meets a quiet dashboard and the same figures.

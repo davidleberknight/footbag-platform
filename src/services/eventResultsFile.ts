@@ -30,6 +30,10 @@
  * pair keeps both players' member links. Two players with no entry in that
  * division are not flagged, because divisions are combined on the day; a row
  * with an unregistered player is settled by accepting that name.
+ *
+ * A doubles row whose player and partner are the same registered person is
+ * refused, naming its row, and no acceptance clears it. Two unregistered people
+ * who share a name are taken like any other unmatched names.
  */
 import { parseCsv, startsLikeFormula } from '../lib/csv';
 import { CURRENT_SPORTS, SPORT_LABELS } from './sportCategories';
@@ -308,7 +312,10 @@ export function readResultsFile(
     }
     const competitors = [player, ...(partner !== '' ? [partner] : [])].map((name) => matchName(name, line));
     const [first, second] = competitors;
-    if (group.divisionId && first.match && second?.match && entriesDisagree(group.divisionId, first.match, second.match)) {
+    if (first.match && first.match.registrationId === second?.match?.registrationId) {
+      // One registration cannot be both halves of a pair, so nothing accepts it.
+      problems.push(`Row ${line} names ${player} as both the player and the partner. Correct the file and check again.`);
+    } else if (group.divisionId && first.match && second?.match && entriesDisagree(group.divisionId, first.match, second.match)) {
       const pairKey = `pair|${line}|${foldName(player)}|${foldName(partner)}`;
       unpaired.push({ key: pairKey, line, names: [player, partner], accepted: decisions.accepted.has(pairKey) });
     }

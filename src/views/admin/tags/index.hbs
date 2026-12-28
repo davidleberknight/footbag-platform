@@ -46,8 +46,8 @@
           <form method="POST" action="{{content.retireAction}}" class="form-block">
             <input type="hidden" name="tag" value="{{content.tag.normalized}}" />
             <div class="form-field">
-              <label for="retire_reason">Reason (required)</label>
-              <input type="text" id="retire_reason" name="reason" maxlength="500" required />
+              <label for="retire_reason">Reason (optional)</label>
+              <input type="text" id="retire_reason" name="reason" maxlength="500" />
             </div>
             <button type="submit" class="btn btn-primary">Review the Retirement</button>
           </form>

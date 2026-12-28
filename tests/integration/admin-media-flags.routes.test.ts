@@ -8,8 +8,9 @@
  * lately, which is the flagging pattern an administrator judges a report by.
  * Two decisions close an item: Remove hides it and takes its stored files with
  * it, and No Action closes the reports leaving the item exactly as it was. Both
- * require a reason, append one audit row, close the work-queue card raised when
- * the item was first reported, and email the uploader what was decided. An
+ * append one audit row, close the work-queue card raised when the item was first
+ * reported, and email the uploader what was decided. Remove requires a reason;
+ * No Action, and clearing one report, take one only if it is given. An
  * administrator can also raise a report themselves or clear one.
  *
  * This suite pins the admin gate, the rendered queue, both decisions and
@@ -392,6 +393,7 @@ describe('POST /admin/media-flags/:mediaId/delete', () => {
     expect(res.status).toBe(422);
     expect(mediaRow(ITEM_RACE).moderation_status).toBe('active');
     expect(flagsFor(ITEM_RACE)[0].status).toBe('open');
+    expect(auditFor(ITEM_RACE)).toHaveLength(0);
     // The re-render is the only thing the administrator sees, so it has to
     // read as a refusal. Carried without a tone it rendered in the neutral
     // treatment, indistinguishable from a note about the page itself.
@@ -536,6 +538,83 @@ describe('POST /admin/media-flags/:mediaId/no-action', () => {
 
     expect(res.status).toBe(303);
     expect(auditFor(ITEM_NO_ACTION)).toHaveLength(auditBefore);
+  });
+});
+
+describe('the acts that take a reason only if one is given', () => {
+  const ITEM_KEPT = 'media_af_kept_silently';
+  const ITEM_CLEARED = 'media_af_cleared_silently';
+  const ITEM_REMOVE = 'media_af_remove_needs_reason';
+  const QUIET_EMAIL = 'af-quiet-uploader@example.com';
+
+  beforeAll(() => {
+    const db = new BetterSqlite3(dbPath);
+    // An uploader of its own, so the mail each case counts is only its own.
+    const quietId = insertMember(db, {
+      slug: 'af_quiet_uploader', display_name: 'AF Quiet Uploader', login_email: QUIET_EMAIL,
+    });
+    completeOnboarding(db, quietId);
+    for (const id of [ITEM_KEPT, ITEM_CLEARED, ITEM_REMOVE]) {
+      insertMediaItem(db, { id, uploader_member_id: quietId, caption: `Caption ${id}`, tags: ['#by_af_quiet_uploader'] });
+      insertMediaFlag(db, {
+        media_id: id, reporter_member_id: REPORTER_ID, reason_code: 'illegal_or_harassing',
+        reported_at: new Date().toISOString(),
+      });
+    }
+    db.close();
+  });
+
+  const decide = (path: string) => request(createApp())
+    .post(`/admin/media-flags/${path}`).set('Cookie', admin()).type('form').send({ reason: '  ' });
+
+  // Defect caught: keeping an item with no reason is refused, or the uploader is
+  // mailed an administrator's note with nothing under its heading.
+  it('closes an item with no action and no reason, and the mail carries no note', async () => {
+    expect((await decide(`${ITEM_KEPT}/no-action`)).status).toBe(303);
+    expect(flagsFor(ITEM_KEPT).map((f) => [f.status, f.resolution_label, f.resolution_reason]))
+      .toEqual([['resolved', 'no_action', null]]);
+    expect(auditFor(ITEM_KEPT).map((a) => [a.action_type, a.reason_text])).toEqual([['media.flag_resolved', null]]);
+    const mail = outboxTo(QUIET_EMAIL).filter((m) => m.body_text.includes('No action taken'));
+    expect(mail).toHaveLength(1);
+    expect(mail[0].body_text).not.toMatch(/Administrator's note|null|undefined|\{/);
+  });
+
+  // Defect caught: clearing one mistaken report still demands an explanation
+  // nobody is sent.
+  it('clears one report with no reason, recording none and mailing nobody', async () => {
+    const mailBefore = outboxTo(QUIET_EMAIL).length;
+    const flagId = flagsFor(ITEM_CLEARED)[0].id;
+    expect((await decide(`flags/${flagId}/clear`)).status).toBe(303);
+    expect(flagsFor(ITEM_CLEARED).map((f) => [f.status, f.resolution_label, f.resolution_reason]))
+      .toEqual([['resolved', 'cleared', null]]);
+    expect(auditFor(ITEM_CLEARED).map((a) => [a.action_type, a.reason_text])).toEqual([['media.flag_cleared', null]]);
+    expect(outboxTo(QUIET_EMAIL)).toHaveLength(mailBefore);
+  });
+
+  // Defect caught: a member's item is taken away with no reason to give them.
+  it('still refuses to remove an item with no reason, writing nothing and mailing nobody', async () => {
+    const mailBefore = outboxTo(QUIET_EMAIL).length;
+    expect((await decide(`${ITEM_REMOVE}/delete`)).status).toBe(422);
+    expect(mediaRow(ITEM_REMOVE).moderation_status).toBe('active');
+    expect(flagsFor(ITEM_REMOVE).map((f) => f.status)).toEqual(['open']);
+    expect(auditFor(ITEM_REMOVE)).toHaveLength(0);
+    expect(outboxTo(QUIET_EMAIL)).toHaveLength(mailBefore);
+  });
+
+  // Defect caught: a box marked optional stops the form in the browser, or the
+  // one that must be filled does not.
+  it('asks for a reason in the browser only to remove an item', async () => {
+    const page = await request(createApp()).get('/admin/media-flags').set('Cookie', admin());
+    const reasonBox = (action: string): string => {
+      const form = page.text.split(`action="${action}"`)[1]?.split('</form>')[0] ?? '';
+      const box = /<(?:input|textarea)[^>]*name="reason"[^>]*>/.exec(form)?.[0];
+      if (!box) throw new Error(`no reason box on ${action}`);
+      return box;
+    };
+    const flagId = flagsFor(ITEM_REMOVE)[0].id;
+    expect(reasonBox(`/admin/media-flags/${ITEM_REMOVE}/delete`)).toContain('required');
+    expect(reasonBox(`/admin/media-flags/${ITEM_REMOVE}/no-action`)).not.toContain('required');
+    expect(reasonBox(`/admin/media-flags/flags/${flagId}/clear`)).not.toContain('required');
   });
 });
 

@@ -8,6 +8,8 @@ import { isAdminCaller } from '../lib/routeOwnership';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
+import { contactConsentFields, contactConsentFrom } from '../lib/contactConsentForm';
+import { NO_CONTACT_CONSENT, contactConsentView } from '../services/memberService';
 import { NO_KICK_TIMES, kickTimesFields, kickTimesFormView, kickTimesFrom } from '../lib/kickTimesForm';
 
 // The co-leaders' edit form on the club page. A field the form leaves out
@@ -31,7 +33,10 @@ const createForm = z.object({
   ...kickTimesFields,
   slug: formText('Club hashtag'),
   confirm_near_matches: formOptionalText('Whether one of the listed clubs is yours'),
+  ...contactConsentFields,
 });
+
+const volunteerForm = z.object(contactConsentFields);
 
 // What the edit form sent, for the re-render: only the fields that arrived.
 function keptEditValues(fields: z.output<typeof contentEditForm>): Record<string, string> {
@@ -94,8 +99,9 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
   const confirmNearMatches = answer === '1';
 
   const kickTimes = kickTimesFrom(typed) ?? NO_KICK_TIMES;
+  const contactConsent = contactConsentFrom(parsed.ok ? parsed.data : { ...parsed.submitted, ...parsed.submittedLists });
   const club = {
-    name, description, city, region, country, slug, kickTimes, confirmNearMatches,
+    name, description, city, region, country, slug, kickTimes, confirmNearMatches, contactConsent,
     adoptRecordId: confirmNearMatches || answer === '' ? undefined : answer,
   };
 
@@ -115,6 +121,7 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
       countryOptions: clubService.countryOptions(country),
       hashtagFillerWords: clubService.hashtagFillerWords,
       kick: kickTimesFormView(kickTimes),
+      contactConsent: contactConsentView(req.user!.userId, 'club leader', contactConsent, fieldErrors?.show_email ?? null),
       ...extra,
     });
   };
@@ -290,7 +297,7 @@ export const clubController = {
     }
   },
 
-  getCreate(_req: Request, res: Response): void {
+  getCreate(req: Request, res: Response): void {
     res.render('clubs/create', {
       seo: { title: 'Create a Club' },
       page: { sectionKey: 'clubs', pageKey: 'clubs_create', title: 'Create a Club' },
@@ -300,6 +307,7 @@ export const clubController = {
       countryOptions: clubService.countryOptions(''),
       hashtagFillerWords: clubService.hashtagFillerWords,
       kick: kickTimesFormView(NO_KICK_TIMES),
+      contactConsent: contactConsentView(req.user!.userId, 'club leader'),
     });
   },
 
@@ -565,7 +573,15 @@ export const clubController = {
   postVolunteer(req: Request, res: Response, next: NextFunction): void {
     try {
       const clubId = clubService.resolveClubIdByKey(req.params.key);
-      const result = clubService.volunteerToCoLeadClub(req.user!.userId, clubId);
+      const parsed = parseFormBody(volunteerForm, req.body);
+      const consent = parsed.ok ? contactConsentFrom(parsed.data) : NO_CONTACT_CONSENT;
+      const result = clubService.volunteerToCoLeadClub(req.user!.userId, clubId, consent);
+      if (result.branch === 'contact_hidden') {
+        res.status(422).render('clubs/detail', clubService.getPublicClubPage(
+          req.params.key, req.isMember, req.user!.userId, { volunteerRefused: consent },
+        ));
+        return;
+      }
 
       // Each branch carries its own tone: only one of them is the act
       // happening, one is the member already holding what they asked for, and

@@ -49,7 +49,7 @@ function seedMember(): string {
   const memberId = `inv-mem-${_n}`;
   insertMember(db, {
     id: memberId, slug: `inv_mem_${_n}`, login_email: `${memberId}@example.com`,
-    legacy_member_id: anchorFor(memberId),
+    legacy_member_id: anchorFor(memberId), email_visibility: 'members',
   });
   completeOnboarding(db, memberId);
   return memberId;

@@ -38,7 +38,7 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 | Conventions for one layer (controllers, services, views, database, adapters, tests, comments, operator scripts, script secrets, closing reports, Terraform) | `.claude/rules/<layer>.md`, scoped by `paths:` | Loads only when that kind of file is touched |
 | How a documentation or harness edit is asked for and shown | `.claude/rules/doc-edits.md`, scoped to markdown, `.claude/` and `.github/` | Loads before any doc edit, because Claude reads a file before editing it |
 | Documentation rules (canonical versus status, no history) | `.claude/rules/doc-governance.md` | Scoped to the documents |
-| Changing the harness itself | `.claude/rules/claude-harness-governance.md` and the `update-config` skill | Loads when a harness file or this guide is opened |
+| Changing the harness itself | `.claude/rules/claude-harness-governance.md` and the `update-claude-harness` skill | Loads when a harness file or this guide is opened |
 | Repeatable procedures | `.claude/skills/<name>/SKILL.md`, with long reference material in plain files beside it | The body loads only when the skill runs |
 | Guardrails that must always hold | `.claude/hooks/*.sh`, wired in `.claude/settings.json` | Deterministic; section 5 |
 | Read-only helpers for isolated research | `.claude/agents/` (`auditor`, `researcher`) | Fresh context, restricted tools |
@@ -47,7 +47,9 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 | Implementation status, deviations, open work | the maintainers' private tracker (`tracker-ops` skill) | Status never goes in a canonical document |
 | A service's or page's contract | the service file's header comment | Next to the code it governs |
 
-**The skills, by purpose.**
+**Where a new instruction goes** is an ordered choice held in the `update-claude-harness` skill: the first home that fits, with the root `CLAUDE.md` last.
+
+**The skills, by purpose.** `browser-qa`, `legacy-delivery` and `triage-bugs` also start only when the maintainer asks.
 
 - **Deciding what to build:** `user-intent` (what a person using the site is trying to do, and whether the story serves it), `design-intent` (why the system is built as it is, and whether a design holds), `deployed-surface` (what is actually deployed), `tracker-ops`.
 - **Building:** `add-public-page`, `add-browse-view`, `extend-service-contract`, `write-tests`, `page-check`, `browser-qa`.
@@ -55,13 +57,13 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 - **Freestyle and legacy data:** `footbag-freestyle-dictionary`, `freestyle-dictionary-surface`, `footbag-curated-media`, `pipeline-invariant-enforcer`, `legacy-delivery`.
 - **Bugs:** `file-bug`, `triage-bugs`.
 - **Heavy reviews and operations, started only by the maintainer:** `story-check` (the user stories checked for stale text and bugs and every story's pages walked, one topic at a time, in five stages that run side by side across topics; after a walk of the pages, two separate checks in its folder read the server log and the audit log, whatever was walked; `bug-hunt` holds the method of its hunt step and is not started on its own), `extended-doc-sync`, `freestyle-bug-hunt`, `audit-memory`, `check-vulnerabilities`, `patch-versions`. These carry `disable-model-invocation: true`: Claude never starts them on its own, and their descriptions cost no context. When the maintainer asks for one in plain words, Claude reads its `SKILL.md` and follows it.
-- **The harness:** `update-config`.
+- **The harness:** `update-claude-harness`.
 
 ## 4. How Claude decides and asks
 
 - **What wins when sources disagree** is the authority order in root `CLAUDE.md`: a human decision in the task, then the IFPA governing documents, then clear design intent, then the code, which shows what was built but never what was intended.
 - **User intent first, then design intent.** For a page or feature, `user-intent` works out who is acting and what they are trying to do before reading the story, and reports a stale or thin story to the maintainer. Its findings are evidence, never an authority. `design-intent` then routes the question to the passage that governs and tests that passage against the project's principles.
-- **What needs your approval** is one list, in `.claude/rules/asking.md`. Your ruling approves every edit that follows directly from it, so Claude makes and shows you, without asking: technical wording such as a button, label or error; the document, rule and skill edits a ruling requires; corrections of settled technical facts; and work a story, decision or ruling already approves. It always asks first about new functionality, new technology, website prose, any other message to users, a change of intent or of a decision, and any edit to an IFPA governing document, `.github/`, a hook, settings or permissions.
+- **What needs your approval** is one list, in `.claude/rules/asking.md`. Your ruling approves every edit that follows directly from it, so Claude makes and shows you, without asking: wording a named ruling requires, on a page or in an email; the document, rule and skill edits a ruling requires; corrections of settled technical facts; and work a story, decision or ruling already approves. It always asks first about new functionality, new technology, any other wording users read, freestyle terminology, a change of intent or of a decision, and any edit to an IFPA governing document, `.github/`, a hook, settings or permissions.
 - **Questions to you** follow `.claude/rules/asking.md`: settle what the sources can settle, then ask one question at a time, in plain words, with one recommendation, ending on a `Your call:` line you can answer from a phone.
 - **Tracker versus documents.** Canonical documents hold timeless design; the private tracker holds status and known deviations. A card is a lead, never intent: a hook reminds Claude to check every card's claims against the documents and the code.
 
@@ -70,8 +72,10 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 **Three outcomes, chosen by policy.** Every guarded action is allowed, asked or denied:
 
 - **Allow** what is provably read-only. Reading files, history, the database through a read-only open, the tracker, the web and AWS reads through `.claude/bin/aws-read.sh` never prompts.
-- **Ask** when an action writes, deletes or reaches something real: AWS beyond those reads, a host, the database, a file outside the scratchpad, visitor-facing wording, the full test gate. That is your decision.
+- **Ask** when an action writes, deletes or reaches something real: AWS beyond those reads, a host, the database, visitor-facing wording no named ruling requires, the full test gate. That is your decision.
 - **Deny, naming the rewrite,** when Claude could do the same thing another way. Examples are a leading `cd`, a shell loop, process substitution, an inline program that writes a file, or a redirect into the working tree. The denial goes back to Claude as feedback, so you are never asked about work Claude can simply reshape.
+
+**Files stay inside the project.** A shell command or a file edit that would write outside the repository, its companion checkouts, `~/footbag-project-dev` and Claude's own scratch folder is refused. `~/footbag-project-dev`, outside every checkout, is part of the project: it holds what a developer downloads and keeps, such as the public site data and the copy of the Legacy Archive, and any file a script must keep on the computer. A script may use another place in the home folder only when `scripts/ci/home-paths-allowlist.txt` lists it; a new line there is your decision. These guards see commands and code, not everything a running program does.
 
 Deny beats ask, and ask beats allow, at every layer. A static permission rule is used wherever one can express the guard, because subagents always inherit it. Hooks cover what a static rule cannot see, such as a mutating flag in the middle of a command. Security hooks fail closed: one that cannot run blocks the call.
 
@@ -86,7 +90,7 @@ Deny beats ask, and ask beats allow, at every layer. A static permission rule is
 | Tests | `guard-full-suite-vitest.sh`, `guard-foreground-tests.sh` | deny, with the rewrite | The full gate is the maintainer's; test runs go in the background, and nothing waits on them by sleeping |
 | Heavy browser reads | `guard-heavy-browser-reads.sh` | deny, with the light tool | Screenshots and the network log run only when you ask for them in your own words |
 | Explained prompts | `guard-maintainer-gate.sh` | deny once, then ask | Makes Claude say what a gated command does before the prompt appears, then puts Claude's reason in the prompt |
-| Wording, memory, paths | `guard-ui-wording.sh`, `guard-memory-write.sh`, `guard-companion-paths.sh` | ask or deny | Visitor-facing copy only with your approval, except a short button or field label or an error message, which is announced; memory only with an audit and your yes; companion repositories only through their links |
+| Wording, memory, paths | `guard-ui-wording.sh`, `guard-memory-write.sh`, `guard-companion-paths.sh`, `guard-outside-writes.sh` | ask or deny | Visitor-facing copy only with your approval, or announced when Claude has named your ruling and the file; freestyle copy always asks; memory only with an audit and your yes; the file tools reach companion repositories only through their links; no shell command or file edit writes outside the project |
 | Read-only approval | `allow-readonly-bash.sh` | allow | Parses the whole command and approves only if every part is provably read-only; otherwise stays silent and the normal prompt decides. Safe even as the only hook that fires |
 | End of turn | `guard-question-quality.sh`, `guard-handed-commands.sh`, `require-doc-sync.sh`, `guard-background-work.sh` | block the stop | Questions stand alone and show their sources; no state-changing command is handed to you to type; code changes get one doc sync reminder each; no background work is orphaned, and the closing status is honest |
 | Session and reading | `strip-local-allows.sh`, `track-doc-sync.sh`, `remind-card-verification.sh` | none | A "don't ask again" click lasts one session; doc-sync tracking; the card-verification reminder |
@@ -127,10 +131,10 @@ The allow list holds read-only heads and a short, reviewed list of development c
 
 ## 8. Changing the harness
 
-- Start with the `update-config` skill. `.claude/rules/claude-harness-governance.md` loads with it and holds the discipline: plan mode first, literal before and after text, approved first for a hook, settings or permission change, a permission rule before a hook wherever one can express the guard, a fixture test for every hook, and this guide synced in the same change.
+- Start with the `update-claude-harness` skill, in plan mode. `.claude/rules/claude-harness-governance.md`, which loads when Claude opens a harness file, holds the discipline: plan mode first, literal before and after text, approved first for a hook, settings or permission change, a permission rule before a hook wherever one can express the guard, a fixture test for every hook, and this guide synced in the same change.
 - `bash scripts/ci/assert_claude_harness.sh` checks the harness for consistency (valid settings, wired hooks, resolving references, rule sizes, the ask-list floor and more; its header lists every check). It runs in CI as the `harness` job. `bash scripts/ci/test_hooks.sh` is the hook fixture suite.
 - `/doctor prompt-audit` reports stale or conflicting instruction text. `/skill-doctor` and `/context` show what each skill and file costs in context.
-- The `bug-hunt` skill's discrepancy lane tests the guards adversarially, and the `extended-doc-sync` audit finds where this guide has drifted from the configuration.
+- The `bug-hunt` skill's discrepancy lane tests the guards adversarially, and the harness review in `update-claude-harness`, run on request, finds where this guide has drifted from the configuration.
 
 ## 9. Memory and companion repositories
 
@@ -140,7 +144,7 @@ The allow list holds read-only heads and a short, reviewed list of development c
 
 - `footbag_private_repo`: the maintainers' private operations checkout, holding the tracker, the runbooks and the Terraform values. Optional for a developer or tester; required to apply infrastructure or run the full data load.
 - `footbag_dev_tester_repo`: the private bug-report repository (`file-bug`, `triage-bugs`).
-- `footbag_legacy_repo`, `footbag_legacy_repo_original_data` and `footbag_legacy_mirror`: the legacy site's data, for the migration only.
+- `footbag_legacy_repo` and `footbag_legacy_repo_original_data`: the legacy site's data, for the migration only.
 
 The rules for touching them live here, in `.claude/rules/private-repo.md` and `legacy_data/CLAUDE.md`. No skill fails when one is absent: it says what wiring is missing in one line and carries on with the rest. Setup is in `docs/DEV_ONBOARDING.md` for developers and testers, and in the private repository's `ONBOARDING.md` (private GitHub repo) for everyone with private access.
 
@@ -169,9 +173,10 @@ A subagent buys two things: a separate context, so the main session keeps only t
 
 | I want to | Start here |
 |---|---|
-| Change a coding convention | The layer's rule in `.claude/rules/`, through `update-config` |
-| Add or change a skill | `update-config`; the authoring standard is in `claude-harness-governance.md` |
-| Add or change a guard | `update-config`; a permission rule first, a hook only where a rule cannot express it, with a fixture in `scripts/ci/test_hooks.sh` |
+| Decide where a new instruction belongs | `update-claude-harness` |
+| Change a coding convention | The layer's rule in `.claude/rules/`, through `update-claude-harness` |
+| Add or change a skill | `update-claude-harness`; the authoring standard is in `claude-harness-governance.md` |
+| Add or change a guard | `update-claude-harness`; a permission rule first, a hook only where a rule cannot express it, with a fixture in `scripts/ci/test_hooks.sh` |
 | Stop a prompt I keep seeing | Check whether it is a read Claude should express differently (a deny with a rewrite) or one that deserves a reviewed allow in `.claude/settings.json`; never click "don't ask again" expecting it to last |
 | Understand why a prompt appeared | Claude's message just before it, and its opening words (section 6); otherwise `/permissions` |
 | Work out why a rule or skill did not load | `/context`, then the official "debug your config" page |

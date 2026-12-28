@@ -714,7 +714,7 @@ How they relate:
 
 ### 2.3 Current scope
 
-The events + health slice below was the original proof-of-stack; the platform now serves the full public site. The routers mounted in `src/app.ts` are:
+The routers mounted in `src/app.ts` are:
 
 - `/health` — liveness and readiness (`/health/live`, `/health/ready`)
 - `/` (public) — the public site: events, clubs, freestyle, net, x-square, golf, consecutives, sideline, hof, bap, media, rules, equipment, ifpa, history, legal, plus member auth and onboarding (login, register, verify, password, members, payments, tags)
@@ -722,7 +722,7 @@ The events + health slice below was the original proof-of-stack; the platform no
 - `/ipc` — internal worker channel (shared-secret auth)
 - `/dev` — development and staging only (the persona-switch harness); never mounted in production
 
-The original events routes (`GET /events`, `GET /events/year/:year`, `GET /events/:eventKey`) remain the canonical example of the route-to-service-to-view shape; their contract is §2.4.
+The events routes (`GET /events`, `GET /events/year/:year`, `GET /events/:eventKey`) are the canonical example of the route-to-service-to-view shape; their contract is §2.4.
 
 What the events section does:
 
@@ -733,15 +733,6 @@ A visitor can:
 - open one canonical public event page
 - read public results where result rows exist
 - still see historical events even when result rows do not exist yet
-
-What the original slice proved (still true of every section):
-
-- the stack works
-- public routing works
-- page shaping belongs in the service layer
-- SQLite read paths work
-- Docker parity is real
-- the first AWS deployment path is tractable
 
 ### 2.4 Route contract and UI contract
 
@@ -833,7 +824,7 @@ Adapters
 
 ### 2.6 Repo map
 
-The layered shape is the right mental map. The tree below shows the original events slice; the current `src/` keeps the same layout at much larger scale (about 42 controllers, 89 services, and 11 adapters under `src/adapters/`, plus the admin, member, media, freestyle, clubs, net, and other sections).
+The layered shape is the right mental map. The tree below shows the events section; the rest of `src/` follows the same layout.
 
 .
 ├─ src/

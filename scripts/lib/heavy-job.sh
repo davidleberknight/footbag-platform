@@ -2,7 +2,7 @@
 # =============================================================================
 # scripts/lib/heavy-job.sh
 #
-# Runs one memory-heavy job at a time on this machine: a test run, a type check, a
+# Runs one big memory-heavy job at a time on this machine: a test run, a type check, a
 # build or a browser test. Each of those is sized to fit a small machine alone, and
 # several started together by different sessions exhaust its memory.
 #
@@ -13,6 +13,12 @@
 # The kernel drops the slot when the job ends, however it ends, so a killed job never
 # leaves the machine blocked.
 #
+# A small job, one whose caller says how much memory it needs, does not wait for that
+# slot, so a short test run is not held up by a long browser check. Up to three small
+# jobs run side by side. One starts beside another job, big or small, only when the
+# memory it needs is free with a gigabyte to spare, development servers and all else
+# counted. With no other job running it starts whatever is free, as a big job would.
+#
 # A job started by another heavy job runs inside its parent's slot. On a CI runner,
 # or where the lock tool is not installed, the command simply runs.
 #
@@ -20,7 +26,11 @@
 #   FOOTBAG_HEAVY_JOB_LIMIT  Seconds a job may run once it has the slot, 7200 unless
 #                            set, so a hung job cannot hold everything else up.
 #                            Waiting for the slot does not count.
-#   FOOTBAG_HEAVY_JOB_LOCK   The lock file, for the tests of this script.
+#   FOOTBAG_HEAVY_JOB_SMALL_MB  The megabytes a small job needs. Anything but a whole
+#                            number leaves the job a big one.
+#   FOOTBAG_HEAVY_JOB_LOCK   The lock file, for the tests of this script. The small
+#                            slots' are the same path with .small.<n> added.
+#   FOOTBAG_HEAVY_JOB_MEMINFO  Where free memory is read, for the tests of this script.
 #   FOOTBAG_HEAVY_JOB_HELD   Set by this script for the job it runs. Never set by hand.
 # =============================================================================
 set -euo pipefail
@@ -38,14 +48,73 @@ fi
 # would then queue on a lock of its own.
 LOCK="${FOOTBAG_HEAVY_JOB_LOCK:-/tmp/footbag-heavy-job-$(id -u).lock}"
 LIMIT="${FOOTBAG_HEAVY_JOB_LIMIT:-7200}"
+MEMINFO="${FOOTBAG_HEAVY_JOB_MEMINFO:-/proc/meminfo}"
+[ "$MEMINFO" = /proc/meminfo ] || echo "[heavy-job] NOTE: free memory is read from ${MEMINFO}, not from this machine" >&2
 
-exec 9>>"$LOCK"
-if ! flock -n 9; then
-  echo "[heavy-job] waiting for the machine's one heavy-job slot, held by: $(cat "$LOCK")" >&2
-  flock 9
-  echo "[heavy-job] slot free, starting" >&2
+SMALL_SLOTS=3      # small jobs running at once
+SPARE_MB=1024      # left free after a small job starts beside another job
+GROWING_SECONDS=30 # how long a new job may take to reach the memory it asked for
+
+free_mb() { awk '$1 == "MemAvailable:" { print int($2 / 1024); found = 1 } END { if (!found) print 0 }' "$MEMINFO"; }
+held() { [ -e "$1" ] && ! flock -n "$1" true; }
+record() { printf 'pid %s since %s%s: %s\n' "$$" "$(date +%H:%M:%S)" "$1" "$(shift; printf '%s' "$*" | cut -c1-120)" >"$LOCK"; }
+
+# Takes a small slot, or sets WHY and fails. A job that has just started has not yet
+# used the memory it asked for, so its whole claim still counts against what is free.
+take_small_slot() {
+  local n file mine="" beside=0 claimed=0 free
+  ! held "$BIG_LOCK" || beside=1
+  for ((n = 1; n <= SMALL_SLOTS; n++)); do
+    file="${BIG_LOCK}.small.${n}"
+    if ! held "$file"; then
+      mine="${mine:-$file}"
+      continue
+    fi
+    beside=1
+    if [ $(($(date +%s) - $(stat -c %Y "$file"))) -lt "$GROWING_SECONDS" ]; then
+      claimed=$((claimed + $(awk '{ for (i = 1; i < NF; i++) if ($i == "needing") { print int($(i + 1)); exit } }' "$file")))
+    fi
+  done
+  if [ -z "$mine" ]; then
+    WHY="a small-job slot: ${SMALL_SLOTS} small jobs are running"
+    return 1
+  fi
+  free=$(($(free_mb) - claimed))
+  if [ "$beside" -eq 1 ] && [ "$free" -lt $((NEEDS + SPARE_MB)) ]; then
+    WHY="memory: this job needs ${NEEDS} MB and ${SPARE_MB} MB to spare, ${free} MB is free, and other jobs are running"
+    return 1
+  fi
+  LOCK="$mine"
+  exec 9>>"$LOCK"
+  flock -n 9
+}
+
+if [[ "${FOOTBAG_HEAVY_JOB_SMALL_MB:-}" =~ ^[1-9][0-9]{0,6}$ ]]; then
+  NEEDS="$FOOTBAG_HEAVY_JOB_SMALL_MB"
+  BIG_LOCK="$LOCK"
+  told=0
+  # One job at a time decides, so two never count the same free memory.
+  exec 8>>"${BIG_LOCK}.small.gate"
+  flock 8
+  until take_small_slot; do
+    flock -u 8
+    [ "$told" -eq 1 ] || echo "[heavy-job] waiting for ${WHY}" >&2
+    told=1
+    sleep 2
+    flock 8
+  done
+  record " needing ${NEEDS} MB" "$@"
+  exec 8>&-
+  [ "$told" -eq 0 ] || echo "[heavy-job] starting" >&2
+else
+  exec 9>>"$LOCK"
+  if ! flock -n 9; then
+    echo "[heavy-job] waiting for the machine's one heavy-job slot, held by: $(cat "$LOCK")" >&2
+    flock 9
+    echo "[heavy-job] slot free, starting" >&2
+  fi
+  record "" "$@"
 fi
-printf 'pid %s since %s: %s\n' "$$" "$(date +%H:%M:%S)" "$(printf '%s' "$*" | cut -c1-120)" >"$LOCK"
 
 export FOOTBAG_HEAVY_JOB_HELD=1
 

@@ -762,6 +762,8 @@ export const CANONICAL_PERSONAS: PersonaSpec[] = [
     dimension: 'Legacy club cards',
     purpose: 'Listed as a club contact on the old site, with an old account showing a lifetime Tier 1 membership. The claim gives Tier 1 before the club answers apply, so confirming the leadership card makes them a co-leader.',
     testingUsage: 'Open /register/wizard/club_affiliations: a leadership card for Lead Me Footbag. Answer Yes, which completes onboarding: the profile shows Tier 1 and a co-leader of Lead Me Footbag. Compare legacy_club_leadership_t0, who has no Tier 1.',
+    // The email already shows, so a plain Yes is enough to make them a co-leader.
+    profile: { emailVisibility: 'members' },
     legacy: { linked: true, realName: 'Leo Leader', everPaidTier1Lifetime: true },
     onboardingTasks: { personal_details: 'completed', legacy_claim: 'completed', club_affiliations: 'pending' },
     legacyLeadershipCandidates: [{ clubName: 'Lead Me Footbag' }],

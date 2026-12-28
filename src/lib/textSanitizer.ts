@@ -141,3 +141,22 @@ export function cleanUserText(raw: string, shape: TextShape, fieldName: string):
   }
   return result.text;
 }
+
+/**
+ * An administrator's reason where giving one is optional: cleaned, held to its
+ * limit, and null when nothing was written, so a record never holds a blank
+ * reason and an email never prints an empty one.
+ */
+export function optionalReason(
+  raw: string | null | undefined,
+  maxLength: number,
+  shape: TextShape = 'single_line',
+  fieldName = 'reason',
+): string | null {
+  const reason = cleanUserText(raw ?? '', shape, fieldName);
+  if (reason.length > maxLength) {
+    const message = `The reason must be ${maxLength} characters or fewer.`;
+    throw new ValidationError(message, { fieldErrors: { [fieldName]: message } });
+  }
+  return reason || null;
+}

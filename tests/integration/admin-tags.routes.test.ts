@@ -258,12 +258,17 @@ describe('the preview shows the act before it happens and writes nothing', () =>
     expect(tagRow(ABUSE_TAG).retired_at).toBeNull();
   });
 
-  it('refuses a retirement with no reason, back on the page it came from', async () => {
-    const res = await request(createApp())
+  // Defect caught: a retirement with no reason is turned back before its
+  // preview, or the preview shows an empty reason line.
+  it('previews a retirement with no reason, showing none and writing nothing', async () => {
+    const preview = (reason: string) => request(createApp())
       .post('/admin/tags/retire').set('Cookie', adminCookie())
-      .type('form').send({ tag: '#abusive_word', reason: '   ' });
-    expect(res.status).toBe(422);
-    expect(res.text).toContain('Enter the reason');
+      .type('form').send({ tag: '#abusive_word', reason });
+    const res = await preview('   ');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('action="/admin/tags/retire/confirm"');
+    expect(res.text).not.toContain('Reason:');
+    expect((await preview(REASON)).text).toContain('Reason:');
     expect(mediaTagCount(ABUSE_TAG)).toBe(2);
   });
 
@@ -417,14 +422,15 @@ describe('a retired hashtag cannot come back', () => {
 describe('the retirement reason is stored cleaned', () => {
   // Defect caught: markup, a control character or a run of spaces typed into
   // the reason reaches the audit trail as typed, or a reason that is only
-  // markup passes the required check and retires the tag with no reason.
-  it('records a cleaned reason, and refuses one that is only markup', async () => {
-    const refused = await request(createApp())
+  // markup is recorded as text rather than as no reason.
+  it('retires with no reason where only markup was typed, and records a real one cleaned', async () => {
+    const bareTag = insertFreeformTag(conn, { tag_normalized: '#no_reason_given', tag_display: '#no_reason_given' });
+    const bare = await request(createApp())
       .post('/admin/tags/retire/confirm').set('Cookie', adminCookie())
-      .type('form').send({ tag: '#cleaned_reason', reason: '<script></script><b></b>' });
-    expect(refused.status).toBe(422);
-    expect(tagRow(CLEANED_TAG).retired_at).toBeNull();
-    expect(auditRows(CLEANED_TAG)).toHaveLength(0);
+      .type('form').send({ tag: '#no_reason_given', reason: '<script></script><b></b>' });
+    expect(bare.status).toBe(303);
+    expect(tagRow(bareTag).retired_at).not.toBeNull();
+    expect(auditRows(bareTag).map((r) => r.reason_text)).toEqual([null]);
 
     const res = await request(createApp())
       .post('/admin/tags/retire/confirm').set('Cookie', adminCookie())

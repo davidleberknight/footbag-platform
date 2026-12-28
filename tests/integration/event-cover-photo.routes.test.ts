@@ -182,7 +182,7 @@ beforeAll(async () => {
   for (const [id, tier] of [[ORGANIZER, 'tier1'], [CO_ORGANIZER, 'tier1'], [OUTSIDER, 'tier1'], [TIER0_ORGANIZER, 'tier0']] as const) {
     createMemberAtTier(db, {
       id, slug: id.replace(/-/g, '_'), tier,
-      memberOverrides: { display_name: `Member ${id}`, login_email: `${id}@example.com` },
+      memberOverrides: { display_name: `Member ${id}`, login_email: `${id}@example.com`, email_visibility: 'members' },
     });
     completeOnboarding(db, id);
   }

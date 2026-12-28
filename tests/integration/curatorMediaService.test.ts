@@ -1890,7 +1890,7 @@ describe('curatorMediaService.updateGallery', () => {
         actorIsAdmin: true,
         galleryId,
         updates: { name: 'Something Else', description: 'Something else again.', sortOrder: 'upload_asc', criteriaTags: ['#m'], excludeTags: [] },
-        reason: 'Re-ordering a series that reads backwards.',
+        // No reason: ordering and hashtags take one only if it is given.
         moderation: { clearName: false, clearDescription: false },
       });
       const db2 = openDb();
@@ -1905,7 +1905,7 @@ describe('curatorMediaService.updateGallery', () => {
     }
   });
 
-  it('refuses a moderation write with no reason', async () => {
+  it('refuses a moderation that clears the member\'s words with no reason', async () => {
     const ts = '2026-04-01T03:00:00Z';
     const ownerId = 'member-gal-upd-admin-noreason';
     const galleryId = 'gallery_m_updmod03';

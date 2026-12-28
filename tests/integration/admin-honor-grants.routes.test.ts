@@ -340,19 +340,15 @@ describe('POST /admin/honor-grants/grant/confirm (commit)', () => {
 
 describe('the reason an administrator gives is stored cleaned', () => {
   // Defect caught: markup, a control character or a run of spaces typed into
-  // the reason reaches the confirmation step and the audit trail as typed, or a
-  // reason that is only markup passes the required check and board standing is
-  // conferred with no reason on the record.
-  it('carries a cleaned board reason to the audit row, and refuses one that is only markup with nothing written', async () => {
-    const markupOnly = '<script></script><b></b>';
-    for (const path of ['/admin/honor-grants/board/set', '/admin/honor-grants/board/set/confirm']) {
-      const refused = await request(createApp())
-        .post(path).set('Cookie', adminCookie())
-        .type('form').send({ member_id: BOARD_CLEAN, reason: markupOnly });
-      expect(refused.status, path).toBe(422);
-    }
-    expect(readTier(BOARD_CLEAN)).toBe('tier1');
-    expect(countAudit('tier.governance_set', BOARD_CLEAN)).toBe(0);
+  // the reason reaches the confirmation step and the audit trail as typed, or
+  // markup alone is shown as if a reason had been given.
+  it('carries a cleaned board reason to the audit row, and holds one that is only markup as none', async () => {
+    const unexplained = await request(createApp())
+      .post('/admin/honor-grants/board/set').set('Cookie', adminCookie())
+      .type('form').send({ member_id: BOARD_CLEAN, reason: '<script></script><b></b>' });
+    expect(unexplained.status).toBe(200);
+    expect(unexplained.text).toContain('name="reason" value=""');
+    expect(unexplained.text).not.toContain('Reason:');
 
     const dirty = '<b>Elected</b> at\u0085 the   AGM.';
     const preview = await request(createApp())

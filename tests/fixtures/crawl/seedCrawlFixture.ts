@@ -105,14 +105,16 @@ export async function seedCrawlFixture(env: CrawlEnv): Promise<CrawlFixture> {
  * running stack's database with it, so both walk the same site.
  */
 export function seedCrawlWorld(db: BetterSqlite3.Database): PrivateFieldCanaries {
+  // Both organize events below, and nobody holds a role members must be able to
+  // reach them in while their email is hidden.
   insertMember(db, {
     id: CRAWL_MEMBER_ID, slug: 'crawl_member', display_name: 'Crawl Member',
-    login_email: 'crawl-member@example.com',
+    login_email: 'crawl-member@example.com', email_visibility: 'members',
   });
   completeOnboarding(db, CRAWL_MEMBER_ID);
   insertMember(db, {
     id: CRAWL_ADMIN_ID, slug: 'crawl_admin', display_name: 'Crawl Admin',
-    login_email: 'crawl-admin@example.com', is_admin: 1,
+    login_email: 'crawl-admin@example.com', is_admin: 1, email_visibility: 'members',
   });
   completeOnboarding(db, CRAWL_ADMIN_ID);
   insertMember(db, {
@@ -377,6 +379,11 @@ export function shouldSkip(p: string): boolean {
   // exhaust the budget. The walk takes the form at its plain address, which the
   // not-found page's footer links, and that reaches the page and its form.
   if (p.startsWith('/report-problem?')) return true;
+  // Hiding or deleting a news item no member wrote needs no reason, so the
+  // walk's blank form would take the item away while pages already walked still
+  // link it. A member's post refuses the blank form, so the seeded ones keep
+  // both routes and the delete page walked.
+  if (/^\/admin\/news\/(?!news_crawl_(?:community|blog)\/)[^/?#]+\/(?:reject|delete)$/.test(p)) return true;
   return false;
 }
 

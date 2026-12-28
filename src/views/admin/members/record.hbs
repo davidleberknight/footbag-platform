@@ -94,8 +94,8 @@
           {{#if content.fieldErrors.name.display_name}}<p class="form-field-error" role="alert">{{content.fieldErrors.name.display_name}}</p>{{/if}}
         </div>
         <div class="form-field">
-          <label for="name_reason">Reason (required)</label>
-          <input type="text" id="name_reason" name="reason" value="{{content.reasons.name}}" maxlength="500" required />
+          <label for="name_reason">Reason (optional)</label>
+          <input type="text" id="name_reason" name="reason" value="{{content.reasons.name}}" maxlength="500" />
           {{#if content.fieldErrors.name.reason}}<p class="form-field-error" role="alert">{{content.fieldErrors.name.reason}}</p>{{/if}}
         </div>
         <button type="submit" class="btn btn-primary">Review the Name Correction</button>
@@ -113,8 +113,8 @@
           {{> hashtag-slug-help}}
         </div>
         <div class="form-field">
-          <label for="slug_reason">Reason (required)</label>
-          <input type="text" id="slug_reason" name="reason" value="{{content.reasons.slug}}" maxlength="500" required />
+          <label for="slug_reason">Reason (optional)</label>
+          <input type="text" id="slug_reason" name="reason" value="{{content.reasons.slug}}" maxlength="500" />
           {{#if content.fieldErrors.slug.reason}}<p class="form-field-error" role="alert">{{content.fieldErrors.slug.reason}}</p>{{/if}}
         </div>
         <button type="submit" class="btn btn-primary">Review the Profile URL Correction</button>
@@ -185,8 +185,8 @@
           {{#if content.fieldErrors.tier.tier}}<p class="form-field-error" role="alert">{{content.fieldErrors.tier.tier}}</p>{{/if}}
         </div>
         <div class="form-field">
-          <label for="tier_reason">Reason (required)</label>
-          <input type="text" id="tier_reason" name="reason" value="{{content.reasons.tier}}" maxlength="500" required />
+          <label for="tier_reason">Reason (required to lower the tier)</label>
+          <input type="text" id="tier_reason" name="reason" value="{{content.reasons.tier}}" maxlength="500" />
           {{#if content.fieldErrors.tier.reason}}<p class="form-field-error" role="alert">{{content.fieldErrors.tier.reason}}</p>{{/if}}
         </div>
         <button type="submit" class="btn btn-primary">Review the Tier Change</button>
@@ -196,7 +196,7 @@
 
     <details class="admin-action-disclosure" {{#if content.openForm.activePlayer}}open{{/if}}>
       <summary>Correct the Active Player Expiry</summary>
-      <p class="fs-sm">Active Player is a Tier 0 standing. Leave the date blank to end the standing, which is how one granted in error is taken back. {{#if content.memberIsEmailed}}The member is emailed that their standing was corrected, and told the reason you give.{{else}}The member is not emailed.{{/if}}</p>
+      <p class="fs-sm">Active Player is a Tier 0 standing. Leave the date blank to end the standing, which is how one granted in error is taken back. {{#if content.memberIsEmailed}}The member is emailed that their standing was corrected, and told any reason you give.{{else}}The member is not emailed.{{/if}}</p>
       <form method="POST" action="{{content.activePlayerAction}}" class="form-block">
         <div class="form-field">
           <label for="expires_on">Runs to the end of this date</label>
@@ -204,8 +204,8 @@
           {{#if content.fieldErrors.activePlayer.expires_on}}<p class="form-field-error" role="alert">{{content.fieldErrors.activePlayer.expires_on}}</p>{{/if}}
         </div>
         <div class="form-field">
-          <label for="ap_reason">Reason (required)</label>
-          <input type="text" id="ap_reason" name="reason" value="{{content.reasons.activePlayer}}" maxlength="500" required />
+          <label for="ap_reason">Reason (required to end the standing or make the date earlier)</label>
+          <input type="text" id="ap_reason" name="reason" value="{{content.reasons.activePlayer}}" maxlength="500" />
           {{#if content.fieldErrors.activePlayer.reason}}<p class="form-field-error" role="alert">{{content.fieldErrors.activePlayer.reason}}</p>{{/if}}
         </div>
         <button type="submit" class="btn btn-primary">Review the Expiry Correction</button>
@@ -278,7 +278,7 @@
             {{/each}}
           </select>
           {{#if content.profileForm.emailVisibilityLocked}}
-            <small class="form-hint">Required while they co-lead a club.</small>
+            <small class="form-hint">Stays at Members only while they lead a club or organize an event that is not over.</small>
           {{/if}}
           {{#if content.fieldErrors.profile.emailVisibility}}<p class="form-field-error" role="alert">{{content.fieldErrors.profile.emailVisibility}}</p>{{/if}}
         </div>
@@ -325,8 +325,8 @@
           </div>
         {{/each}}
         <div class="form-field">
-          <label for="p_reason">Reason (required)</label>
-          <input type="text" id="p_reason" name="reason" value="{{content.reasons.profile}}" maxlength="500" required />
+          <label for="p_reason">Reason (optional)</label>
+          <input type="text" id="p_reason" name="reason" value="{{content.reasons.profile}}" maxlength="500" />
           {{#if content.fieldErrors.profile.reason}}<p class="form-field-error" role="alert">{{content.fieldErrors.profile.reason}}</p>{{/if}}
         </div>
         <button type="submit" class="btn btn-primary">Review the Profile Correction</button>
@@ -424,11 +424,11 @@
     {{#if content.canLift}}
       <details class="admin-action-disclosure" {{#if content.openForm.lift}}open{{/if}}>
         <summary>Lift the Restriction</summary>
-        <p class="fs-sm">The member can sign in again at once{{#if content.memberIsEmailed}}, and is emailed the reason you give.{{else}}. The member is not emailed.{{/if}}</p>
+        <p class="fs-sm">The member can sign in again at once{{#if content.memberIsEmailed}}, and is emailed any reason you give.{{else}}. The member is not emailed.{{/if}}</p>
         <form method="POST" action="{{content.liftAction}}" class="form-block">
           <div class="form-field">
-            <label for="lift_reason">Reason (required)</label>
-            <input type="text" id="lift_reason" name="reason" value="{{content.reasons.lift}}" maxlength="500" required />
+            <label for="lift_reason">Reason (optional)</label>
+            <input type="text" id="lift_reason" name="reason" value="{{content.reasons.lift}}" maxlength="500" />
             {{#if content.fieldErrors.lift.reason}}<p class="form-field-error" role="alert">{{content.fieldErrors.lift.reason}}</p>{{/if}}
           </div>
           <button type="submit" class="btn btn-outline">Review Lifting the Restriction</button>

@@ -52,7 +52,7 @@
     {{#if content.canAdjust}}
     <details class="admin-action-disclosure"{{#if content.adjustOpen}} open{{/if}}>
       <summary>Change One Member's Subscription</summary>
-      <p class="text-muted fs-sm">For the exceptional case. A member's own choices are theirs to make on their Email Preferences page, and so is resuming mail that bounced or that they reported as spam. The reason is required and the change is recorded against you.</p>
+      <p class="text-muted fs-sm">For the exceptional case. A member's own choices are theirs to make on their Email Preferences page, and so is resuming mail that bounced or that they reported as spam. A reason is optional, and the change is recorded against you.</p>
       <form method="POST" action="{{content.adjustAction}}" id="{{content.adjustFormId}}" class="form-block">
         {{> member-picker content.adjustPicker}}
         <div class="form-field">
@@ -63,8 +63,8 @@
           <p class="text-muted fs-sm">Bounced and complained are facts the mail provider reported, so neither can be set here.</p>
         </div>
         <div class="form-field">
-          <label for="reason">Reason (required)</label>
-          <input type="text" id="reason" name="reason" value="{{content.adjustReasonValue}}" maxlength="{{content.reasonMax}}" required />
+          <label for="reason">Reason (optional)</label>
+          <input type="text" id="reason" name="reason" value="{{content.adjustReasonValue}}" maxlength="{{content.reasonMax}}" />
         </div>
         <button type="submit" class="btn btn-primary">Change the Subscription</button>
       </form>

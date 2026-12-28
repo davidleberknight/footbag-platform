@@ -4,9 +4,9 @@ import { handleControllerError } from '../lib/controllerErrors';
 
 export const consecutivesController = {
   /** GET /consecutives */
-  landing(_req: Request, res: Response, next: NextFunction): void {
+  landing(req: Request, res: Response, next: NextFunction): void {
     try {
-      res.render('consecutives/index', consecutivesService.getConsecutivesPage());
+      res.render('consecutives/index', consecutivesService.getConsecutivesPage({ isMember: req.isMember }));
     } catch (err) {
       handleControllerError(err, res, next, 'consecutives controller');
     }

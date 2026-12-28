@@ -278,7 +278,7 @@ export const workQueueService = {
         });
         sent += 1;
       } catch (err) {
-        logger.warn('admin_queue_digest enqueue failed for one administrator', {
+        logger.error('admin_queue_digest enqueue failed for one administrator', {
           memberId: admin.member_id,
           err: err instanceof Error ? err.message : String(err),
         });
@@ -315,7 +315,7 @@ export const workQueueService = {
         });
         topicDigests[topic] = forTopic.length;
       } catch (err) {
-        logger.warn('admin_queue_topic_digest enqueue failed for one area', {
+        logger.error('admin_queue_topic_digest enqueue failed for one area', {
           topic,
           err: err instanceof Error ? err.message : String(err),
         });

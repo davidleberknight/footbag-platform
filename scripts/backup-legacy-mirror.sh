@@ -33,6 +33,9 @@
 #     is applied.
 #   - a mirror root that is missing, empty, or has no www.footbag.org subtree,
 #     which is not a crawl.
+#   - a crawl scripts/fetch-archive-copy.sh has moved files out of, which it marks:
+#     the file list written now would leave them out, and a restore trusts the
+#     newest list.
 #   - a file name the list cannot hold (a tab, a newline or a backslash), and a
 #     symbolic link, which the upload would follow to whatever it points at.
 #   - to upload without a typed APPLY from the terminal. A production run asks
@@ -115,6 +118,12 @@ cr_cleanup rm -rf "$WORK_DIR"
 [[ -d "$MIRROR_ROOT" ]] || cr_die "the mirror root ${MIRROR_ROOT} does not exist. Nothing was changed."
 [[ -d "${MIRROR_ROOT}/www.footbag.org" ]] \
   || cr_die "${MIRROR_ROOT} has no www.footbag.org subtree, so it is not a crawl of the legacy site. Nothing was changed."
+# Asked again before each file list is written, since a fetch can start meanwhile.
+require_whole_crawl() {
+  [[ ! -e "${MIRROR_ROOT}/www.footbag.org/.moved-to-archive-copy" ]] \
+    || cr_die "files were moved out of this crawl into the archive copy (scripts/fetch-archive-copy.sh), so it is no longer whole. A restore trusts the newest file list, and one written now could leave them out. $1"
+}
+require_whole_crawl "Nothing was changed."
 
 # A crawl that finished carries its own manifests beside the www subtree. One
 # missing is worth knowing, but the copy is still worth taking: this script never
@@ -234,6 +243,7 @@ echo "== Uploading to ${DEST}"
 cr_run "upload of the crawl" -- "$AWS_BIN" s3 sync "$MIRROR_ROOT" "$DEST" \
   --storage-class DEEP_ARCHIVE --region "$BUCKET_REGION" --only-show-errors \
   || cr_die "the upload did not complete. What it copied stays; re-run to finish, since the copy is incremental."
+require_whole_crawl "What was uploaded stays, and no file list was written."
 cr_run "upload of the file list" -- "$AWS_BIN" s3 cp "$FILE_LIST" "s3://${BUCKET}/manifests/${STAMP}.tsv" \
   --region "$BUCKET_REGION" --only-show-errors \
   || cr_die "the crawl was copied but its file list was not; re-run to write it."
@@ -267,6 +277,7 @@ BUCKET_COUNT="$(grep -c '' "${WORK_DIR}/bucket.tsv" || [[ $? == 1 ]])"
 # The latest list is the one a restore reads first, so it moves only once the
 # bucket is proved to hold every file on it. A run that fails a proof leaves the
 # previous latest list in place, beside this run's timestamped one.
+require_whole_crawl "What was uploaded stays, and manifests/latest.tsv still names the previous list."
 cr_run "upload of the latest file list" -- "$AWS_BIN" s3 cp "$FILE_LIST" "s3://${BUCKET}/manifests/latest.tsv" \
   --region "$BUCKET_REGION" --only-show-errors \
   || cr_die "the crawl and manifests/${STAMP}.tsv were copied, but manifests/latest.tsv was not; re-run to write it."

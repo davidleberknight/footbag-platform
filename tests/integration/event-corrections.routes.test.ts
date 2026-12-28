@@ -14,8 +14,8 @@
  * entry naming nobody, flagged on the list and held by the results upload
  * until corrected or accepted. Each save writes one audit row and one email to the
  * member, and the same form submitted twice changes nothing more. Only the
- * event's organizers reach the organizer pages; an administrator previews and
- * gives a reason before anything is written.
+ * event's organizers reach the organizer pages; an administrator previews
+ * before anything is written, and may give a reason.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -196,6 +196,7 @@ let ada = '';
 let bo = '';
 let cy = '';
 let dee = '';
+let hush = '';  // turned member search off
 let adam = '';
 
 beforeAll(async () => {
@@ -206,6 +207,8 @@ beforeAll(async () => {
   bo = makeMember('corr-bo', 'Bo Partner');
   cy = makeMember('corr-cy', 'Cy Swap');
   dee = makeMember('corr-dee', 'Dee Outsider');
+  hush = makeMember('corr-hush', 'Hush Unlisted');
+  withDb((db) => db.prepare('UPDATE members SET searchable = 0 WHERE id = ?').run(hush));
   adam = withDb((db) => insertMember(db, {
     id: 'corr-adam', slug: 'corr_adam', display_name: 'Adam Admin', login_email: 'corr-adam@example.com', is_admin: 1,
   }));
@@ -496,6 +499,38 @@ describe('Edit Entry', () => {
     expect(mailTo('event_registration_corrected', bo, ev.id)).toBe(1);
     expect(mailTo('event_registration_corrected', cy, ev.id)).toBe(0);
     expect(mailBody('event_registration_corrected', bo, ev.id)).toContain('Open Doubles Footbag Net');
+  });
+
+  // Defect caught: an organizer moving a competitor to another division loses,
+  // or is refused over, the partner the entry already holds, because that
+  // partner has since turned search off.
+  it('keeps a held partner with search off when another division changes, and takes no new one', async () => {
+    const ev = seedEvent();
+    const reg = enter(ev, ada, ev.doubles, hush);
+    const page = `${ev.base}/participants/${reg}/edit`;
+    const form = await get(olive, page);
+    expect(form.text).toContain(`name="partner" value="${hush}"`);
+    const fields = renderedFields(form.text);
+    const saved = await post(olive, page, { ...fields, division: [ev.doubles, ev.singles] });
+    expect(saved.status).toBe(303);
+    expect(entriesOf(reg)).toEqual([
+      { discipline_id: ev.doubles, partner_member_id: hush }, { discipline_id: ev.singles, partner_member_id: null },
+    ].sort((a, b) => (a.discipline_id < b.discipline_id ? -1 : 1)));
+
+    const boReg = enter(ev, bo, ev.doubles);
+    // Defect caught: the organizer's partner search reveals a member who opted out.
+    const searched = await post(olive, `${ev.base}/participants/${boReg}/edit`, {
+      division: ev.doubles, partner_division: ev.doubles, partner: '', pick: `search:partner-${ev.doubles}`, pick_q: 'Hush',
+    });
+    expect(searched.status).toBe(200);
+    expect(searched.text).not.toContain(`value="choose:partner-${ev.doubles}:${hush}"`);
+    const asNew = { division: ev.doubles, partner_division: ev.doubles, partner: hush };
+    expect((await post(olive, `${ev.base}/participants/${boReg}/edit`, asNew)).status).toBe(422);
+    expect(entriesOf(boReg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: null }]);
+    // Once she names him there, the organizer may complete the pair.
+    enter(ev, hush, ev.doubles, bo);
+    expect((await post(olive, `${ev.base}/participants/${boReg}/edit`, asNew)).status).toBe(303);
+    expect(entriesOf(boReg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: hush }]);
   });
 
   // Defect caught: a refused entrant or partner search on the organizer's
@@ -791,6 +826,59 @@ describe('an administrator\'s Add Entrant and Edit Entry', () => {
     expect(res.text).toContain('form-error-banner');
   });
 
+  // Defect caught: an administrator cannot enter a member who turned search
+  // off, as an entrant or as a partner; or the organizers' search, which must
+  // not find them, does because the organizer is an administrator.
+  it('finds and enters a member with search off, whom the organizer\'s page never offers to anyone', async () => {
+    const ev = seedEvent();
+    withDb((db) => insertEventOrganizer(db, ev.id, adam));
+    const search = { pick: 'search:entrant', pick_q: 'Hush', member_id: '' };
+    const onAdminPage = await post(adam, `${ev.record}/registrations/add`, search, true);
+    expect(onAdminPage.status).toBe(200);
+    expect(onAdminPage.text).toContain(`value="choose:entrant:${hush}"`);
+    for (const [who, asAdmin] of [[olive, false], [adam, true]] as const) {
+      const onOrganizerPage = await post(who, `${ev.base}/participants/add`, search, asAdmin);
+      expect(onOrganizerPage.status, who).toBe(200);
+      expect(onOrganizerPage.text, who).not.toContain(hush);
+      expect((await post(who, `${ev.base}/participants/add`, { member_id: hush, division: ev.singles }, asAdmin)).status, who).toBe(422);
+    }
+    expect(registrationOf(ev.id, hush)).toBeUndefined();
+
+    const chosen = await post(adam, `${ev.record}/registrations/add`, { member_id: '', pick: `choose:entrant:${hush}` }, true);
+    expect(chosen.text).toContain(`name="member_id" value="${hush}"`);
+    const added = await post(adam, `${ev.record}/registrations/add/confirm`, { member_id: hush, division: ev.singles }, true);
+    expect(added.status).toBe(303);
+    expect(registrationOf(ev.id, hush)?.status).toBe('confirmed');
+
+    // The partner picker of the administrator's Edit Entry, the same.
+    const adaReg = enter(ev, ada, ev.doubles);
+    const edit = { division: ev.doubles, partner_division: ev.doubles, partner: '' };
+    const partners = await post(adam, `${ev.record}/registrations/${adaReg}/edit`, { ...edit, pick: `search:partner-${ev.doubles}`, pick_q: 'Hush' }, true);
+    expect(partners.text).toContain(`value="choose:partner-${ev.doubles}:${hush}"`);
+    const saved = await post(adam, `${ev.record}/registrations/${adaReg}/edit/confirm`, { ...edit, partner: hush }, true);
+    expect(saved.status).toBe(303);
+    expect(entriesOf(adaReg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: hush }]);
+  });
+
+  // Defect caught: the wider search reaches people nobody may enter: a deceased
+  // member, a deleted account, or one still signing up.
+  it('never finds or enters a deceased, deleted or unfinished account', async () => {
+    const ev = seedEvent();
+    withDb((db) => {
+      insertMember(db, { id: 'corr-gone-dead', slug: 'corr_gone_dead', display_name: 'Gonner Dead', is_deceased: 1 });
+      insertMember(db, { id: 'corr-gone-deleted', slug: 'corr_gone_deleted', display_name: 'Gonner Deleted', deleted_at: '2025-01-01T00:00:00.000Z' });
+      insertMember(db, { id: 'corr-gone-new', slug: 'corr_gone_new', display_name: 'Gonner New', onboarding: 'none' });
+      insertMember(db, { id: 'corr-gone-live', slug: 'corr_gone_live', display_name: 'Gonner Live', searchable: 0 });
+    });
+    const found = await post(adam, `${ev.record}/registrations/add`, { pick: 'search:entrant', pick_q: 'Gonner', member_id: '' }, true);
+    expect([...found.text.matchAll(/value="choose:entrant:([^"]*)"/g)].map((m) => m[1])).toEqual(['corr-gone-live']);
+    for (const id of ['corr-gone-dead', 'corr-gone-deleted', 'corr-gone-new']) {
+      const res = await post(adam, `${ev.record}/registrations/add/confirm`, { member_id: id, division: ev.singles }, true);
+      expect(res.status, id).toBe(422);
+      expect(registrationOf(ev.id, id), id).toBeUndefined();
+    }
+  });
+
   it('adds a member after the deadline only on confirm, with the reason, the admin and the values in the audit row', async () => {
     // Defect caught: the preview writes, the write skips the reason, or the
     // trail does not say which administrator added whom to what.
@@ -819,17 +907,40 @@ describe('an administrator\'s Add Entrant and Edit Entry', () => {
     expect(mailBody('event_registration_added', ada, ev.id)).toContain('Organizer is away');
   });
 
-  it('changes an entry with its before and after values, refusing it without a reason', async () => {
-    // Defect caught: an administrator's correction lands with no reason, or
+  it('adds a member and changes their entry with no reason, storing and mailing none', async () => {
+    // Defect caught: either act is refused for want of a reason, or stores a
+    // blank one, or shows the administrator or the member an empty one.
+    const ev = seedEvent();
+    const auditReasons = (action: string) => withDb((db) => db.prepare(
+      'SELECT reason_text FROM audit_entries WHERE entity_id = ? AND action_type = ?',
+    ).all(ev.id, action));
+    const adding = { member_id: ada, division: ev.singles, reason: ' ' };
+    const addPreview = await post(adam, `${ev.record}/registrations/add`, adding, true);
+    expect(addPreview.status).toBe(200);
+    expect(addPreview.text).not.toContain('Reason:');
+    expect((await post(adam, `${ev.record}/registrations/add/confirm`, adding, true)).status).toBe(303);
+    const reg = registrationOf(ev.id, ada)?.id ?? '';
+    expect(entriesOf(reg)).toEqual([{ discipline_id: ev.singles, partner_member_id: null }]);
+    expect(auditReasons('event.registration_added')).toEqual([{ reason_text: null }]);
+    expect(mailBody('event_registration_added', ada, ev.id)).not.toContain('The reason given:');
+
+    const changing = { division: ev.doubles, partner_division: ev.doubles, partner: cy, reason: ' ' };
+    const changePreview = await post(adam, `${ev.record}/registrations/${reg}/edit`, changing, true);
+    expect(changePreview.status).toBe(200);
+    expect(changePreview.text).not.toContain('Reason:');
+    expect((await post(adam, `${ev.record}/registrations/${reg}/edit/confirm`, changing, true)).status).toBe(303);
+    expect(entriesOf(reg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: cy }]);
+    expect(auditReasons('event.registration_corrected')).toEqual([{ reason_text: null }]);
+    expect(mailBody('event_registration_corrected', ada, ev.id)).not.toContain('The reason given:');
+  });
+
+  it('changes an entry with its before and after values and the reason given', async () => {
+    // Defect caught: an administrator's correction loses the reason, or
     // its trail cannot say what the entry was before.
     const ev = seedEvent();
     const reg = enter(ev, bo, ev.singles);
     expect((await get(adam, ev.record, true)).text).toContain(`href="${ev.record}/registrations/${reg}/edit"`);
     const body = { division: ev.doubles, partner_division: ev.doubles, partner: cy };
-    const before = writes(ev.id);
-    const noReason = await post(adam, `${ev.record}/registrations/${reg}/edit`, { ...body, reason: '' }, true);
-    expect(noReason.status).toBe(422);
-    expect(writes(ev.id)).toBe(before);
     const done = await post(adam, `${ev.record}/registrations/${reg}/edit/confirm`, { ...body, paid_at_event: '0', reason: 'Wrong division' }, true);
     expect(done.status).toBe(303);
     expect(entriesOf(reg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: cy }]);

@@ -717,21 +717,61 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
     } finally { db.close(); }
   });
 
-  it('refuses an admin write to a member-owned gallery with no reason', async () => {
-    await createGalleryViaApi('Reason Required Here');
-    const id = findGalleryIdByName('Reason Required Here')!;
+  // Defect caught: reordering a member's gallery or changing its hashtags is
+  // refused for want of a reason, or the owner is mailed an administrator's
+  // note with nothing under its heading.
+  it('changes a member-owned gallery\'s order and hashtags with no reason, and the notice carries no note', async () => {
+    await createGalleryViaApi('Reordered Quietly');
+    const id = findGalleryIdByName('Reordered Quietly')!;
     const res = await request(createApp())
       .post(`/admin/curator/galleries/${id}/edit`)
       .set('Cookie', adminCookie())
       .type('form')
       .send({
-        name: 'Reason Required Here', description: '', sortOrder: 'upload_asc',
-        criteriaTags: '#m', excludeTags: '', clearName: '1',
+        name: 'Reordered Quietly', description: 'desc', sortOrder: 'upload_asc',
+        criteriaTags: '#m', excludeTags: '', reason: '  ',
       });
-    expect(res.status).toBe(422);
-    expect(res.text).toContain('Enter the reason');
+    expect(res.status).toBe(303);
     const db = new BetterSqlite3(TEST_DB_PATH);
     try {
+      expect(db.prepare('SELECT sort_order FROM member_galleries WHERE id = ?').get(id)).toEqual({ sort_order: 'upload_asc' });
+      const audits = db.prepare(
+        "SELECT id, reason_text, metadata_json FROM audit_entries"
+        + " WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
+      ).all(id) as Array<{ id: string; reason_text: string | null; metadata_json: string }>;
+      expect(audits.map((a) => a.reason_text)).toEqual([null]);
+      const mail = db.prepare('SELECT body_text FROM outbox_emails WHERE idempotency_key = ?')
+        .get(`gallery_moderated_member:${audits[0]!.id}:${OWNER_ID}`) as { body_text: string };
+      expect(mail.body_text).toContain('Reordered Quietly');
+      expect(mail.body_text).not.toMatch(/Administrator's note|null|undefined|\{/);
+    } finally { db.close(); }
+  });
+
+  it('refuses an admin who clears a member-owned gallery\'s words with no reason', async () => {
+    await createGalleryViaApi('Reason Required Here');
+    const id = findGalleryIdByName('Reason Required Here')!;
+    const noticesTo = (conn: BetterSqlite3.Database) => (conn.prepare(
+      "SELECT COUNT(*) AS n FROM outbox_emails WHERE template_key = 'gallery_moderated_member' AND recipient_member_id = ?",
+    ).get(OWNER_ID) as { n: number }).n;
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    try {
+      const noticesBefore = noticesTo(db);
+      for (const cleared of ['clearName', 'clearDescription']) {
+        const res = await request(createApp())
+          .post(`/admin/curator/galleries/${id}/edit`)
+          .set('Cookie', adminCookie())
+          .type('form')
+          .send({
+            name: 'Reason Required Here', description: '', sortOrder: 'upload_asc',
+            criteriaTags: '#m', excludeTags: '', [cleared]: '1',
+          });
+        expect(res.status, cleared).toBe(422);
+        expect(res.text, cleared).toContain('Enter the reason');
+      }
+      expect(db.prepare(
+        "SELECT id FROM audit_entries WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
+      ).all(id)).toHaveLength(0);
+      expect(noticesTo(db)).toBe(noticesBefore);
       const row = db.prepare(
         'SELECT name, sort_order FROM member_galleries WHERE id = ?',
       ).get(id) as { name: string; sort_order: string };

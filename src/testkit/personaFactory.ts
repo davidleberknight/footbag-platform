@@ -1004,6 +1004,11 @@ export function seedPersona(
         restricted_until: suspension?.until ?? null,
       }
       : {}),
+    // Nobody reaches a co-leader or organizer role with their email hidden, so a
+    // persona holding one shows it unless its profile says otherwise.
+    ...(spec.club?.role || spec.clubs?.some((c) => c.role) || spec.organizesEvent
+      ? { email_visibility: 'members' as const }
+      : {}),
     ...profileColumns(spec.profile),
     ...(spec.honors?.hof ? { is_hof: 1 as const } : {}),
     ...(spec.honors?.bap ? { is_bap: 1 as const } : {}),

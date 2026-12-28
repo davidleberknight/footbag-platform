@@ -315,12 +315,3 @@ resource "aws_ssm_parameter" "stripe_secret_key" {
 # Parity: production only: aws_ssm_parameter.turnstile_secret_key
 # Parity: production only: aws_ssm_parameter.stripe_webhook_secret
 # Parity: production only: aws_ssm_parameter.stripe_webhook_secret_previous
-
-# ── SES (placeholder — email deferred) ───────────────────────────────────────
-# resource "aws_ssm_parameter" "ses_sender" {
-#   name   = "${local.ssm_prefix}/ses/sender_address"
-#   type   = "SecureString"
-#   key_id = aws_kms_key.main.arn
-#   value  = "TODO-noreply@footbag.org"
-#   lifecycle { ignore_changes = [value] }
-# }

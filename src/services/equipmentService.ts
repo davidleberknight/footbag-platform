@@ -10,6 +10,8 @@
  *
  * Rendering contract:
  *   - getEquipmentPage() returns PageViewModel<EquipmentContent>.
+ *   - A notice opens the page, saying it is not part of the rulebook and linking the official
+ *     footbag definitions, so nobody takes the guidance below it for a rule.
  *   - Opening paragraphs, then one section per topic with a stable anchor id (`footbags`, `shoes`,
  *     `net`, `foot-c`, `freestyle`, `golf`, `square-games`). The net, freestyle, X-Square, golf and
  *     sideline pages deep-link to these anchors, so the ids are a stable contract.
@@ -91,6 +93,7 @@ export interface EquipmentPatternsContent {
 }
 
 export interface EquipmentContent {
+  rulebookNotice: EquipmentLinkedSentenceViewModel;
   introParagraphs: string[];
   vendorNotice: EquipmentLinkedSentenceViewModel;
   sections: EquipmentSectionViewModel[];
@@ -108,6 +111,13 @@ const GOLF_RULES = '/rules/golf/footbag-golf';
 function rule(rulePageHref: string, label: string, anchor: string): EquipmentRuleLinkViewModel {
   return { label, href: `${rulePageHref}#${anchor}` };
 }
+
+const RULEBOOK_NOTICE: EquipmentLinkedSentenceViewModel = {
+  before: 'This page is not part of the official IFPA rulebook. The official footbag definitions are in Article 1 of the rules: ',
+  linkLabel: '107.01 Footbag Specifications',
+  href: '/rules/general/general#107-01-footbag-specifications',
+  after: '.',
+};
 
 const INTRO_PARAGRAPHS = [
   'To play footbag you need a footbag and a pair of shoes you can kick in. Net, golf and 4-square (also 2-square and 5-square) need a court or targets, laid out as below.',
@@ -438,6 +448,7 @@ export const equipmentService = {
         intro: 'What you need to play each footbag game, from the footbag and shoes to setting up a court or course.',
       },
       content: {
+        rulebookNotice: RULEBOOK_NOTICE,
         introParagraphs: INTRO_PARAGRAPHS,
         vendorNotice: VENDOR_NOTICE,
         sections: SECTIONS,

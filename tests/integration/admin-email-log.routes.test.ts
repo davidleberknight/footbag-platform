@@ -674,17 +674,19 @@ describe('POST /admin/email-log/:id/review', () => {
 
   // Defect caught: the review note carries markup, control characters or
   // stacked blank lines onto the row and into the permanent ledger, or a note
-  // of markup alone passes the required check and settles the failed message
-  // with no explanation.
-  it('records the note cleaned, and refuses one that is only markup', async () => {
-    withDb((db) => insertOutboxEmail(db, { id: 'el_rev_clean', status: 'dead_letter' }));
-    const review = (note: string) => request(createApp())
-      .post('/admin/email-log/el_rev_clean/review')
+  // of markup alone is recorded as text rather than as no note.
+  it('records the note cleaned, and one that is only markup as none', async () => {
+    withDb((db) => {
+      insertOutboxEmail(db, { id: 'el_rev_clean', status: 'dead_letter' });
+      insertOutboxEmail(db, { id: 'el_rev_markup', status: 'dead_letter' });
+    });
+    const review = (note: string, id = 'el_rev_clean') => request(createApp())
+      .post(`/admin/email-log/${id}/review`)
       .set('Cookie', adminCookie())
       .type('form').send({ note });
 
-    expect((await review('<b> </b>')).status).toBe(422);
-    expect(outboxRow('el_rev_clean').reviewed_at).toBeNull();
+    expect((await review('<b> </b>', 'el_rev_markup')).status).toBe(303);
+    expect(outboxRow('el_rev_markup').review_note).toBeNull();
 
     expect((await review('First <i>para</i>\u009b Café\r\n\r\n\r\n\r\n\r\nSecond para')).status).toBe(303);
     const cleaned = 'First para Café\n\nSecond para';
@@ -692,29 +694,35 @@ describe('POST /admin/email-log/:id/review', () => {
     expect(auditRows('el_rev_clean').map((a) => a.reason_text)).toEqual([cleaned]);
   });
 
-  it('refuses a review with no note', async () => {
+  // Defect caught: a review with no note is refused, or records blank text
+  // where the row and the ledger should say no note was given.
+  it('settles a message with no note, recording none', async () => {
     withDb((db) => insertOutboxEmail(db, { id: 'el_rev_nonote', status: 'dead_letter' }));
     const res = await request(createApp())
       .post('/admin/email-log/el_rev_nonote/review')
       .set('Cookie', adminCookie())
       .type('form').send({ note: '   ' });
-    expect(res.status).toBe(422);
-    expect(outboxRow('el_rev_nonote').reviewed_at).toBeNull();
+    expect(res.status).toBe(303);
+    const row = outboxRow('el_rev_nonote');
+    expect(row.reviewed_at).not.toBeNull();
+    expect(row.reviewed_by_member_id).toBe(ADMIN_ID);
+    expect(row.review_note).toBeNull();
+    expect(auditRows('el_rev_nonote').map((a) => a.reason_text)).toEqual([null]);
   });
 
   // Defect caught: a 422 re-render with no message of any kind, so a refused
   // review looks exactly like a click that did nothing: same listing, same
   // rows, no explanation anywhere on the page.
-  it('says why it refused a review with no note, in the refusal treatment', async () => {
+  it('says why it refused a review whose note is too long, in the refusal treatment', async () => {
     withDb((db) => insertOutboxEmail(db, { id: 'el_rev_silent', status: 'dead_letter' }));
     const res = await request(createApp())
       .post('/admin/email-log/el_rev_silent/review')
       .set('Cookie', adminCookie())
-      .type('form').send({ note: '' });
+      .type('form').send({ note: 'z'.repeat(301) });
 
     expect(res.status).toBe(422);
     expect(res.text).toContain(
-      '<div class="form-error-banner" role="alert">A note is required.</div>',
+      '<div class="form-error-banner" role="alert">Keep the note under 300 characters.</div>',
     );
     expect(res.text).not.toContain('form-success-banner');
   });
@@ -883,7 +891,7 @@ describe('POST /admin/email-log/:id/review', () => {
     expect(outboxRow('el_ref_twice').reviewed_at).toBeNull();
 
     const unknown = await request(createApp()).post('/admin/email-log/el_no_such/review')
-      .set('Cookie', adminCookie()).type('form').send({ note: '' });
+      .set('Cookie', adminCookie()).type('form').send({ note: 'y'.repeat(301) });
     expect(unknown.status).toBe(422);
     expect(unknown.text).not.toContain('el_no_such');
   });

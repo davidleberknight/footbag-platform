@@ -1,8 +1,7 @@
 # Footbag Freestyle Dictionary — Reference
 
 Supporting reference for the `footbag-freestyle-dictionary` skill. Not a skill (no
-frontmatter, never in the slash menu). Durable procedural detail moved out of `SKILL.md`
-to keep it under the harness size limit. The rules here are load-bearing; the skill body
+frontmatter, never in the slash menu). The rules here are load-bearing; the skill body
 points at them.
 
 ---

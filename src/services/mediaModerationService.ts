@@ -50,6 +50,9 @@
  *     the same transaction, so a settled item cannot leave a card behind.
  *   - Rate limiting per reporter comes from `media_flag_rate_limit_per_hour`.
  *   - Tier 1 benefits are required to report, checked here as well as at the route.
+ *   - Removing an item and clearing a caption take a mandatory reason, because
+ *     the member loses something and is emailed why. Closing with no action and
+ *     clearing one report take an optional one.
  *   - The reporter's words and an administrator's reason are cleaned with the
  *     shared sanitizer before validation, so the required and length checks
  *     apply to what is stored.
@@ -395,18 +398,24 @@ function validateDetail(raw: unknown, reasonCode: FlagReasonCode): string | null
   return text;
 }
 
-/** An administrator's reason, required on every decision and on a flag they clear. */
-function validateDecisionReason(raw: unknown): string {
+/** An administrator's reason where one is optional; null when none was given. */
+function optionalDecisionReason(raw: unknown): string | null {
   const text = cleanModerationText(raw, 'single_line', 'reason');
-  if (text.length === 0) {
-    throw new ValidationError('A reason is required.', { reason: 'A reason is required.' });
-  }
   if (text.length > DECISION_REASON_MAX_LEN) {
     throw new ValidationError(`Keep the reason under ${DECISION_REASON_MAX_LEN} characters.`, {
       reason: `Keep the reason under ${DECISION_REASON_MAX_LEN} characters.`,
     });
   }
-  return text;
+  return text || null;
+}
+
+/** The reason for taking something of a member's away, which is emailed to them. */
+function requireDecisionReason(raw: unknown): string {
+  const reason = optionalDecisionReason(raw);
+  if (reason === null) {
+    throw new ValidationError('A reason is required.', { reason: 'A reason is required.' });
+  }
+  return reason;
 }
 
 /**
@@ -595,7 +604,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
   function notifyUploader(
     row: ModerationRow,
     displayDecision: string,
-    reason: string,
+    reason: string | null,
     auditId: string,
     wasReported: boolean,
   ): boolean {
@@ -716,7 +725,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
   function settleFlagsAndQueue(input: {
     row: ModerationRow;
     adminMemberId: string;
-    reason: string;
+    reason: string | null;
     resolutionLabel: 'deleted' | 'no_action';
     nowIso: string;
     hide: boolean;
@@ -844,9 +853,10 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       });
     },
 
-    /** An administrator withdraws one report without deciding the item. */
+    /** An administrator withdraws one report without deciding the item. The
+     *  reason is optional: the item stays and nobody is told. */
     clearFlag(input: { flagId: string; adminMemberId: string; reason: unknown }): ClearFlagResult {
-      const reason = validateDecisionReason(input.reason);
+      const reason = optionalDecisionReason(input.reason);
       const flag = runSqliteRead('findFlagById', () =>
         mediaFlags.findFlagById.get(input.flagId),
       ) as { id: string; media_id: string; status: string } | undefined;
@@ -945,7 +955,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       adminMemberId: string;
       reason: unknown;
     }): { status: 'cleared' } | { status: 'already_empty' } {
-      const reason = validateDecisionReason(input.reason);
+      const reason = requireDecisionReason(input.reason);
       const row = loadItemForModeration(input.mediaId);
       if (row.uploader_is_system === 1) {
         throw new NotFoundError(`Member media item not found: ${input.mediaId}`);
@@ -996,7 +1006,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       adminMemberId: string;
       reason: unknown;
     }): Promise<DecisionResult> {
-      const reason = validateDecisionReason(input.reason);
+      const reason = requireDecisionReason(input.reason);
       const row = loadItemForModeration(input.mediaId);
       assertNotDecidingOwnUpload(row, input.adminMemberId);
 
@@ -1018,13 +1028,14 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       return { status: 'decided', storageRemoved, uploaderNotified };
     },
 
-    /** No Action: the reports are closed and the item stays exactly as it is. */
+    /** No Action: the reports are closed and the item stays exactly as it is.
+     *  The reason is optional, and any given is emailed to the uploader. */
     decideNoAction(input: {
       mediaId: string;
       adminMemberId: string;
       reason: unknown;
     }): DecisionResult {
-      const reason = validateDecisionReason(input.reason);
+      const reason = optionalDecisionReason(input.reason);
       const row = loadItemForModeration(input.mediaId);
       assertNotDecidingOwnUpload(row, input.adminMemberId);
       const nowIso = new Date().toISOString();
@@ -1143,11 +1154,11 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
           instructions: {
             what: 'Lists media that members have reported.',
             why: 'A reported item comes down only when an administrator decides.',
-            how: 'For each item, remove it or close it with no action, giving a reason. You can also clear a single report.',
+            how: 'For each item, remove it, giving a reason, or close it with no action. You can also clear a single report.',
             headsUp: [
               'Removing an item deletes its files for good.',
-              'The reason for removing an item, or for closing it with no action, is sent to the uploader.',
-              'The reason for clearing a single report stays internal.',
+              'The reason for removing an item, or any reason you give for closing it with no action, is sent to the uploader.',
+              'Any reason you give for clearing a single report stays internal.',
               'You cannot decide a report on your own upload.',
             ],
           },

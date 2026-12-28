@@ -61,6 +61,8 @@
         <small class="form-hint">A photo for the top of the event's page. It is tagged with the event's hashtag, so it also appears in the event's gallery.</small>
       </div>
 
+      {{#if content.contactConsent}}{{> contact-consent content.contactConsent}}{{/if}}
+
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">Create Event</button>
         <a href="{{content.cancelHref}}" class="btn btn-outline">Cancel</a>

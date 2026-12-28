@@ -3,8 +3,8 @@
  * the country and the first and last competition years while nobody holds it,
  * and the years alone once a member does.
  *
- * Covers the form, the preview that writes nothing, the write with its reason
- * and before-and-after audit row, the refusals (no reason, impossible years, a
+ * Covers the form, the preview that writes nothing, the write with its optional
+ * reason and before-and-after audit row, the refusals (impossible years, a
  * country that names no country, a held record's name or country, a hashtag
  * already in use), a submission that changes nothing, a repeated submit, and the player
  * hashtag that moves with a corrected name so the media crediting the person
@@ -208,7 +208,6 @@ describe('correcting a record nobody holds', () => {
 
 describe('refusals', () => {
   it.each([
-    ['no reason',                 { reason: '' },                               'Enter the reason for this correction.'],
     ['no name',                   { name: '  ' },                               'Enter the name.'],
     ['a name one past the cap',   { name: 'N'.repeat(201) },                    'The name must be 200 characters or fewer.'],
     ['a reason one past the cap', { reason: 'r'.repeat(501) },                  'The reason must be 500 characters or fewer.'],
@@ -353,6 +352,26 @@ describe('a submission that changes nothing', () => {
     expect(await landing(await post(`/admin/historical-records/${id}/correction/confirm`, body))).toContain(success);
     expect(await landing(await post(`/admin/historical-records/${id}/correction/confirm`, body))).toContain(success);
     expect(corrections(id)).toHaveLength(1);
+  });
+
+  it('corrects a record with no reason, answers a repeat as the first, and takes a reason added later as another act', async () => {
+    // Defect caught: a misspelled name needs an invented reason, a double click
+    // reads as "nothing changed", or a later submission is called a correction.
+    const id = seedPerson({ person_name: 'Unsaid Persn' });
+    const body = { name: 'Unsaid Person', country: 'United States', first_year: '', last_year: '', reason: '  ' };
+    const url = `/admin/historical-records/${id}/correction`;
+    const form = await request(createApp()).get(url).set('Cookie', cookieFor(ADMIN_ID));
+    expect(/<input[^>]*id="hp_reason"[^>]*>/.exec(form.text)?.[0]).toMatch(/^(?!.*required).*name="reason"/);
+    const review = await post(url, body);
+    expect(review.status).toBe(200);
+    expect(review.text).toContain('name="reason" value=""');
+    expect(review.text).not.toContain('Reason:');
+
+    expect(await landing(await post(`${url}/confirm`, body))).toContain('form-success-banner');
+    expect(await landing(await post(`${url}/confirm`, body))).toContain('form-success-banner');
+    expect(await landing(await post(`${url}/confirm`, { ...body, reason: 'typo' }))).not.toContain('form-success-banner');
+    expect(person(id).person_name).toBe('Unsaid Person');
+    expect(corrections(id).map((r) => r.reason_text)).toEqual([null]);
   });
 
   it('says nothing changed when the same admin later submits the facts as they stand', async () => {

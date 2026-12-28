@@ -128,7 +128,8 @@ export interface AdminRoleConfirmContent {
   tierRaiseNote: string | null;
   /** Whether the change's notice reaches the member. */
   memberIsEmailed: boolean;
-  reason: string;
+  /** Null when a grant was given none; a revoke always carries one. */
+  reason: string | null;
   confirmHref: string;
   cancelHref: string;
 }
@@ -230,7 +231,7 @@ export const adminRoleService = {
 
   /** Resolve and validate a grant the same way grant would, but write nothing,
    *  returning the confirmation page-model. Throws the same fixable-input
-   *  errors (no member chosen, already admin, missing reason) so the controller
+   *  errors (no member chosen, already admin) so the controller
    *  re-renders the form before any confirmation is shown. */
   previewGrant(
     _adminMemberId: string,

@@ -94,10 +94,11 @@ function keptProfileInput(
 
 export const memberController = {
   /** GET /members/:memberKey: own profile, any member profile for a
-   * member viewer, or the HoF/BAP public read-only exception for
-   * anonymous visitors (others redirect to login). A profile page exists only
-   * once its owner is a member: a prospective member is routed to their next
-   * wizard task in place of their own page and of anyone else's. An unknown, erased or pending slug
+   * member viewer, or the HoF/BAP public read-only exception for everyone
+   * else (from any other profile a visitor is sent to log in). A profile page
+   * exists only once its owner is a member: a prospective member is routed to
+   * their next wizard task in place of their own page and of any
+   * non-honoree's. An unknown, erased or pending slug
    * answers exactly as a real non-honoree's does: a signed-out visitor is sent
    * to sign in, and a signed-in viewer gets not-found. */
   getProfile(req: Request, res: Response, next: NextFunction): void {
@@ -141,13 +142,6 @@ export const memberController = {
       return;
     }
 
-    // Someone still signing up goes to their next step from any member's
-    // address, whether or not it belongs to anyone, so it tells them nothing.
-    if (req.isAuthenticated && !req.isMember) {
-      res.redirect(303, nextPendingWizardHref(req.user!.userId));
-      return;
-    }
-
     try {
       // The vouch the viewer has just given, if they came here from one. The
       // payload is whatever was in the cookie, so it is narrowed before the
@@ -174,18 +168,24 @@ export const memberController = {
         return;
       }
     } catch (err) {
-      // A signed-out visitor falls through to the sign-in redirect below, the
-      // same answer a hidden profile gets, so the response never says whether
-      // an address belongs to anyone.
+      // An unknown address falls through to the answers below, the same ones a
+      // hidden profile gets, so the response never says whether an address
+      // belongs to anyone.
       if (!(err instanceof NotFoundError)) {
         next(err);
         return;
       }
-      if (req.isAuthenticated) { renderNotFound(res); return; }
     }
 
     if (!req.isAuthenticated) {
       res.redirect(302, `/login?returnTo=${encodeURIComponent(req.originalUrl)}`);
+      return;
+    }
+
+    // Someone still signing up can open an honoree's profile, as any visitor
+    // can. From every other address they go to their next step.
+    if (!req.isMember) {
+      res.redirect(303, nextPendingWizardHref(req.user!.userId));
       return;
     }
 

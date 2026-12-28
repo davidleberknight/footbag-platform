@@ -68,11 +68,9 @@ export const AVATAR_TOO_LARGE_MESSAGE =
   `File is too large. Maximum size is ${Math.floor(AVATAR_MAX_BYTES / (1024 * 1024))} MB.`;
 
 // Avatars carry exactly one tag: the uploader marker `#by_<member_slug>`.
-// No `#curated`, no event/club/freeform tags. The marker exists so the
-// avatar surfaces in the member's own gallery via the same tag-AND match
-// every other member upload uses; without it, avatars would be the only
-// member-owned media that fails the personal-gallery query. Mirrors the
-// FH avatar handling in scripts/seed_fh_curator.py seed_item.
+// No `#curated`, no event/club/freeform tags. The marker names the
+// uploader; every gallery leaves avatars out. Mirrors the FH avatar
+// handling in scripts/seed_fh_curator.py seed_item.
 const UPLOADER_TAG_PREFIX = '#by_';
 
 export interface AvatarServiceDeps {

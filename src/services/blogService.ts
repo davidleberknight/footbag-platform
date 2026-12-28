@@ -14,8 +14,9 @@
  *         current profile name: its author and date, the body, and
  *         the back link to the post's year.
  *   - The author's attribution: the display name for every viewer, linked to
- *     the author's profile only for a member viewer, because profiles are
- *     member-only (a registrant still onboarding is shaped as a visitor).
+ *     the author's profile when the viewer can open it (`personHref`): a member
+ *     viewer always, everyone when the author is an honoree (a registrant still
+ *     onboarding is shaped as a visitor).
  *   - On `/blog` alone, a Tier 2 or Tier 3 member viewer's two ways to write:
  *     a blog post and an announcement, each opening the member's announcement
  *     form with that place ticked. Every other viewer sees neither.
@@ -43,12 +44,13 @@ import type { DatedItemView } from '../types/datedItem';
 import type { PageViewModel } from '../types/page';
 import { getAdjacentArchiveYears } from './eventListing';
 import { blogPostHref, newsDateText, newsYearOf } from './newsService';
+import { personHref } from './personLink';
 import { NotFoundError } from './serviceErrors';
 import { runSqliteRead } from './sqliteRetry';
 import { isTier2Plus } from './tierPredicates';
 
 /**
- * Who is reading: a member sees the author's name as a link to their profile,
+ * Who is reading: a member sees every author's name as a link to their profile,
  * and a Tier 2 or Tier 3 member, known by id and slug, is offered the ways to
  * write.
  */
@@ -73,6 +75,8 @@ interface PublicBlogPostRow {
   address_slug: string;
   author_display_name: string;
   author_slug: string;
+  /** 1 when the author is an honoree, whose profile everyone can open. */
+  author_is_honoree: number;
 }
 
 /** The current year's page and each other year's page: one year's posts, newest first. */
@@ -100,7 +104,9 @@ function blogYearHref(year: number, currentYear: number): string {
 function authorOf(row: PublicBlogPostRow, viewer: BlogViewer): BlogPostContent['author'] {
   return {
     name: row.author_display_name,
-    profileHref: viewer.isMember ? `/members/${row.author_slug}` : null,
+    profileHref: personHref(viewer, {
+      memberSlug: row.author_slug, memberIsHonoree: row.author_is_honoree, personId: null, personHasPublicPage: null,
+    }),
   };
 }
 

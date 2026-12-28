@@ -113,6 +113,21 @@ const OFFICIAL_FIGURES: Record<string, { pairs: Array<[RegExp, RegExp]>; why?: s
 };
 
 describe('GET /equipment', () => {
+  it('opens with a notice linking the official footbag definitions, ahead of any guidance', async () => {
+    const res = await page('/equipment');
+    const main = mainOf(res.text);
+    // A visitor would otherwise take the site's practical guidance for IFPA's
+    // rules, or follow the pointer to a rulebook page without the definitions.
+    const notice = main.match(/<p class="notice-card[^"]*">[\s\S]*?<a href="([^"]+)"[\s\S]*?<\/p>/);
+    expect(notice).not.toBeNull();
+    expect(notice!.index!).toBeLessThan(main.indexOf('<section'));
+    expect(notice![1]).toBe('/rules/general/general#107-01-footbag-specifications');
+    const [path, anchor] = notice![1]!.split('#') as [string, string];
+    const rule = await page(path);
+    expect(rule.status).toBe(200);
+    expect(rule.text).toContain(`id="${anchor}"`);
+  });
+
   it('links every official-rule note to a rule section that exists', async () => {
     const res = await page('/equipment');
     expect(res.status).toBe(200);

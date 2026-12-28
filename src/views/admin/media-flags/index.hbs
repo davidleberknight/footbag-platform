@@ -62,8 +62,8 @@
             {{#if patternNote}}<p class="card-meta">{{patternNote}}</p>{{/if}}
             <form method="POST" action="{{clearHref}}" class="form-block">
               <div class="form-field">
-                <label for="clear-reason-{{flagId}}">Reason for clearing this report</label>
-                <textarea id="clear-reason-{{flagId}}" name="reason" rows="2" maxlength="{{@root.content.reasonMaxLength}}" required placeholder="Internal note; not sent to the uploader"></textarea>
+                <label for="clear-reason-{{flagId}}">Reason for clearing this report (optional)</label>
+                <textarea id="clear-reason-{{flagId}}" name="reason" rows="2" maxlength="{{@root.content.reasonMaxLength}}" placeholder="Internal note; not sent to the uploader"></textarea>
               </div>
               <button type="submit" class="btn btn-outline btn-sm">Clear This Report</button>
             </form>
@@ -81,8 +81,8 @@
 
         <form method="POST" action="{{noActionHref}}" class="form-block">
           <div class="form-field">
-            <label for="keep-reason-{{mediaId}}">Reason for keeping the item</label>
-            <textarea id="keep-reason-{{mediaId}}" name="reason" rows="2" maxlength="{{@root.content.reasonMaxLength}}" required placeholder="Sent to the uploader with the decision"></textarea>
+            <label for="keep-reason-{{mediaId}}">Reason for keeping the item (optional)</label>
+            <textarea id="keep-reason-{{mediaId}}" name="reason" rows="2" maxlength="{{@root.content.reasonMaxLength}}" placeholder="Sent to the uploader with the decision"></textarea>
           </div>
           <button type="submit" class="btn btn-outline btn-sm">Close With No Action</button>
         </form>

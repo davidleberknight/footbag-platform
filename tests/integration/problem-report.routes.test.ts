@@ -8,8 +8,8 @@
  * confirmed by email; its fields and the browser's description of itself stay
  * in the row's purgeable text and out of the audit ledger. An administrator
  * sees every field, copies the report as bug report text with the member taken
- * out of it, and either records the bug report filed or dismisses the report
- * with a reason, neither of which mails the member. Nothing on the page leads
+ * out of it, and either records the bug report filed, naming it, or dismisses
+ * the report, neither of which mails the member. Nothing on the page leads
  * to the bug tracker.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
@@ -359,6 +359,55 @@ describe('the administrator side', () => {
     ].join('\n'));
   });
 
+  // Defect: a reporter whose registered name differs from their display name,
+  // whose gallery address carries their profile name, or who has since deleted
+  // their account is copied out to developers by name and email.
+  it('takes out the registered name and the gallery address, also once the reporter has deleted their account', async () => {
+    const reporterId = 'member_problem_leaver';
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, {
+      id: reporterId, slug: 'quin_pen', display_name: 'Quin Pen', real_name: 'Quincibald Penhaligon',
+      login_email: 'leaver@example.com',
+    });
+    db.close();
+    const filed = await request(createApp())
+      .post('/report-problem')
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: reporterId })}`)
+      .set('User-Agent', BROWSER)
+      .type('form')
+      .send({
+        summary:       'Quincibald Penhaligon here, known as Quin Pen, leaver@example.com.',
+        page_url:      `${BASE_URL}/media/browse?context=by_quin_pen`,
+        error_message: '',
+        steps:         'Open by_quin_penny and standby_quin_pen.',
+      });
+    expect(filed.status).toBe(303);
+    const [row] = reports();
+    const open = async () => bugText(
+      (await request(createApp()).get(`/admin/work-queue/${row.id}`).set('Cookie', adminCookie())).text,
+    );
+    const expected = [
+      'What went wrong?',
+      '[member] here, known as [member], [member].',
+      '',
+      'Which page?',
+      `${BASE_URL}/media/browse?context=by_[member]`,
+      '',
+      'How can someone make it happen again?',
+      // Neither is this member's tag, so both stay whole.
+      'Open by_quin_penny and standby_quin_pen.',
+      '',
+      'Browser and device',
+      BROWSER,
+    ].join('\n');
+    expect(await open()).toBe(expected);
+
+    const later = new BetterSqlite3(dbPath);
+    later.prepare("UPDATE members SET deleted_at = '2026-01-05T00:00:00.000Z' WHERE id = ?").run(reporterId);
+    later.close();
+    expect(await open()).toBe(expected);
+  });
+
   // Defect: the item page sends the member's report off the site, through a
   // link or a form that leads to the bug tracker.
   it('carries no link or form that leads to the bug tracker', async () => {
@@ -395,6 +444,7 @@ describe('the administrator side', () => {
       .send({ decision_label: 'bug_filed', resolution_note: '' });
     expect(noNote.status).toBe(422);
     expect(reports()[0].status).toBe('open');
+    expect(auditOf('support.problem_report_filed')).toHaveLength(0);
 
     const mailBefore = readDb((db) => (db.prepare('SELECT COUNT(*) AS n FROM outbox_emails').get() as { n: number }).n);
     const filed = await request(createApp())
@@ -411,14 +461,10 @@ describe('the administrator side', () => {
     expect(readDb((db) => (db.prepare('SELECT COUNT(*) AS n FROM outbox_emails').get() as { n: number }).n)).toBe(mailBefore);
   });
 
-  // Defect: a report is dismissed without a reason, the dismissal is not
-  // audited under its own event, or the member is mailed about it.
-  it('dismisses with a required reason, its own audit row and no mail', async () => {
+  // Defect: the dismissal is not audited under its own event, or the member is
+  // mailed about it.
+  it('dismisses with a reason, its own audit row and no mail', async () => {
     const { id } = await fileAndOpen();
-    const noNote = await request(createApp())
-      .post(`/admin/work-queue/${id}/dismiss`).set('Cookie', adminCookie()).type('form').send({ note: '' });
-    expect(noNote.status).toBe(422);
-    expect(reports()[0].status).toBe('open');
 
     const mailBefore = readDb((db) => (db.prepare('SELECT COUNT(*) AS n FROM outbox_emails').get() as { n: number }).n);
     const dismissed = await request(createApp())
@@ -428,5 +474,20 @@ describe('the administrator side', () => {
     expect(reports()[0].status).toBe('dismissed');
     expect(auditOf('support.problem_report_dismissed')).toHaveLength(1);
     expect(readDb((db) => (db.prepare('SELECT COUNT(*) AS n FROM outbox_emails').get() as { n: number }).n)).toBe(mailBefore);
+  });
+
+  // Defect: dismissing a report still demands a reason nobody is sent, or an
+  // empty one leaves the row holding something other than no reason.
+  it('dismisses with no reason, recording none', async () => {
+    const { id, html } = await fileAndOpen();
+    const form = html.split(`action="/admin/work-queue/${id}/dismiss"`)[1]?.split('</form>')[0] ?? '';
+    const box = form.match(/<(?:textarea|input)[^>]*name="note"[^>]*>/)?.[0];
+    expect(box).toBeDefined();
+    expect(box).not.toMatch(/\srequired\b/);
+    const dismissed = await request(createApp())
+      .post(`/admin/work-queue/${id}/dismiss`).set('Cookie', adminCookie()).type('form').send({ note: '  ' });
+    expect(dismissed.status).toBe(303);
+    expect(readDb((db) => db.prepare('SELECT status, reason_text FROM work_queue_items WHERE id = ?').get(id)))
+      .toEqual({ status: 'dismissed', reason_text: null });
   });
 });

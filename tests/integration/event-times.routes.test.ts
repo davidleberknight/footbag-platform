@@ -39,7 +39,7 @@ beforeAll(async () => {
   olive = withDb((db) => {
     createMemberAtTier(db, {
       id: 'times-olive', slug: 'times_olive', tier: 'tier1',
-      memberOverrides: { display_name: 'Olive Times', login_email: 'olive@example.com' },
+      memberOverrides: { display_name: 'Olive Times', login_email: 'olive@example.com', email_visibility: 'members' },
     });
     completeOnboarding(db, 'times-olive');
     insertMember(db, { id: adam, slug: 'times_admin', login_email: 'adam@example.com', is_admin: 1 });

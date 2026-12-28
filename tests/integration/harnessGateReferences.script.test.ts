@@ -41,7 +41,7 @@ const wiredSettings = (permissions: { allow: string[]; ask: string[] }): string 
   hooks: {
     PreToolUse: [
       {
-        matcher: 'Edit|Write|MultiEdit',
+        matcher: 'Edit|Write|MultiEdit|NotebookEdit',
         hooks: [{ type: 'command', command: `"$CLAUDE_PROJECT_DIR"/${WORDING_GUARD}`, onFailure: 'block' }],
       },
     ],

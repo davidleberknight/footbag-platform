@@ -466,9 +466,6 @@ describe('attendance', () => {
     expect(preview.status).toBe(200);
     expect(one<{ attended_at: string | null }>('SELECT attended_at FROM registrations WHERE id = ?', reg).attended_at).not.toBeNull();
 
-    const noReason = await post(admin, `${path}/confirm`, { attended: 'no', reason: '' });
-    expect(noReason.status).not.toBe(303);
-
     const done = await post(admin, `${path}/confirm`, { attended: 'no', reason: 'Was not there' });
     expect(done.status).toBe(303);
     expect(one<{ attended_at: string | null }>('SELECT attended_at FROM registrations WHERE id = ?', reg).attended_at).toBeNull();

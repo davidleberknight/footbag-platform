@@ -362,7 +362,7 @@ export const emailLogService = {
         instructions: {
           what: 'Lists outbound email: who it was addressed to, which template produced it, and whether it was sent.',
           why: 'To find out why a member did or did not get a message.',
-          how: 'Filter the list, then open a message to read it as the member received it. A message the sender gave up on can be marked reviewed. A note is required.',
+          how: 'Filter the list, then open a message to read it as the member received it. A message the sender gave up on can be marked reviewed. A note is optional.',
           headsUp: [
             'Each time you open a message, the audit log records it, with your reason if you give one.',
             'A message with a sign-in link, or whose text was not kept, shows an example instead.',
@@ -469,7 +469,7 @@ export const emailLogService = {
 
   /**
    * Record that an administrator has looked at a message the platform gave up
-   * on and judged it settled. It asserts nothing about delivery: the row keeps
+   * on and judged it settled, with a note if they wish. It asserts nothing about delivery: the row keeps
    * its status, so the log still says what happened, and the health page keeps
    * counting it. What it ends is the urgent signal, which otherwise has no off
    * switch short of the row ageing out of retention.
@@ -481,12 +481,8 @@ export const emailLogService = {
    * action that issues a fresh one.
    */
   markReviewed(input: { outboxId: string; adminMemberId: string; note: unknown }): MarkReviewedResult {
-    // Cleaned before the checks, so markup alone does not pass as a note and the
-    // length counts what is stored.
+    // Cleaned before the check, so the length counts what is stored.
     const note = typeof input.note === 'string' ? cleanUserText(input.note, 'multi_line', 'note') : '';
-    if (note.length === 0) {
-      throw new ValidationError('A note is required.', { note: 'A note is required.' });
-    }
     if (note.length > REVIEW_NOTE_MAX) {
       throw new ValidationError(`Keep the note under ${REVIEW_NOTE_MAX} characters.`, {
         note: `Keep the note under ${REVIEW_NOTE_MAX} characters.`,
@@ -503,7 +499,7 @@ export const emailLogService = {
     let reviewed = false;
     transaction(() => {
       const res = outbox.markReviewed.run(
-        nowIso, input.adminMemberId, note, nowIso, input.adminMemberId, input.outboxId,
+        nowIso, input.adminMemberId, note || null, nowIso, input.adminMemberId, input.outboxId,
       );
       if (res.changes === 0) return;
 
@@ -513,7 +509,7 @@ export const emailLogService = {
         actorMemberId: input.adminMemberId,
         entityType: 'outbox_email',
         entityId:   input.outboxId,
-        reasonText: note,
+        reasonText: note || null,
         metadata:   {
           outboxStatus: row.status,
           templateKey:  row.template_key,

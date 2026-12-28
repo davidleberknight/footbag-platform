@@ -338,8 +338,8 @@ describe('the job role writes no infrastructure', () => {
   it('refuses the staging archive capture outside the governed fetch, yet lets a plan read its gate pages', () => {
     // Defect caught: an unconditioned denial kills every staging plan on the
     // refresh of the gate pages Terraform placed; a missing denial lets the
-    // staging wildcard read the real capture without the encrypted-disk and
-    // replace-on-fetch controls of the developer copy.
+    // staging wildcard read the real capture without the typed consent and the
+    // one standing copy of the governed fetch.
     const s = statement('NeverReadTheStagingArchiveCapture');
     expect(s).toMatch(/Effect\s+= "Deny"/);
     expect(actions('NeverReadTheStagingArchiveCapture')).toEqual(['s3:GetObject', 's3:GetObjectVersion']);

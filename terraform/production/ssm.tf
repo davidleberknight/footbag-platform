@@ -408,15 +408,6 @@ resource "aws_ssm_parameter" "turnstile_secret_key" {
   lifecycle { ignore_changes = [value] }
 }
 
-# ── SES (placeholder — email deferred) ───────────────────────────────────────
-# resource "aws_ssm_parameter" "ses_sender" {
-#   name   = "${local.ssm_prefix}/ses/sender_address"
-#   type   = "SecureString"
-#   key_id = aws_kms_key.main.arn
-#   value  = "TODO-noreply@footbag.org"
-#   lifecycle { ignore_changes = [value] }
-# }
-
 # ── The origin certificate's copy (written by the host) ──────────────────────
 # certbot on the host issues and renews the certificate CloudFront checks on the
 # encrypted origin hop. A fresh instance must serve that same certificate

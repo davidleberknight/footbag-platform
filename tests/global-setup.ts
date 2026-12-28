@@ -30,7 +30,7 @@ import { readdirSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestProject } from 'vitest/node';
-import { assertWorkerLimit, takeHeavyJobSlot } from './fixtures/heavyJobSlot';
+import { assertWorkerLimit, smallRunMb, takeHeavyJobSlot } from './fixtures/heavyJobSlot';
 
 declare module 'vitest' {
   interface ProvidedContext {
@@ -93,11 +93,25 @@ export function sweepFootbagTransientArtifacts(): void {
 
 let releaseSlot: () => void = () => {};
 
-/** Takes the machine's one heavy-job slot, then sweeps. A watch run takes none: it
+/** How many test files this run was asked for, or `null` for a run with no filter.
+ *  Counted by the runner from its own filters, so a folder or part of a name counts
+ *  as every file it matches. The runner does not publish the filters; a version that
+ *  stops keeping them there leaves every run a big one. */
+async function filesAskedFor(project: TestProject): Promise<number | null> {
+  const filters = (project.vitest as unknown as { filenamePattern?: string[] }).filenamePattern;
+  if (!Array.isArray(filters) || filters.length === 0) return null;
+  return (await project.globTestFiles(filters)).testFiles.length;
+}
+
+/** Takes one of the machine's job slots, then sweeps. A watch run takes none: it
  *  would hold the slot for as long as somebody leaves it open. */
 export async function setup(project: TestProject): Promise<void> {
-  assertWorkerLimit(Number(project.globalConfig.maxWorkers), project.config.provide.workerLimit ?? null);
-  if (!project.globalConfig.watch) releaseSlot = await takeHeavyJobSlot();
+  const workers = Number(project.globalConfig.maxWorkers);
+  assertWorkerLimit(workers, project.config.provide.workerLimit ?? null);
+  if (!project.globalConfig.watch) {
+    const coverage = project.globalConfig.coverage.enabled;
+    releaseSlot = await takeHeavyJobSlot(smallRunMb({ files: await filesAskedFor(project), workers, coverage }));
+  }
   sweepFootbagTransientArtifacts();
 }
 

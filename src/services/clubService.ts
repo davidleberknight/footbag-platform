@@ -136,7 +136,7 @@
  *     Player period.
  *   - A club has no club-level contact field; it is reachable through its
  *     co-leaders' own contact. The creator's own contact serves the new club,
- *     so creation requires no contact field. Promoted candidates derive their
+ *     so creation requires no contact field, only that it shows. Promoted candidates derive their
  *     hashtag by the rule the data pipeline shares (`deriveClubTag`), with the club id
  *     derived deterministically from the legacy key so promotion is idempotent
  *     and concurrency-safe (PK collision resolves as already-promoted).
@@ -145,7 +145,11 @@
  *     claim and is never revived.
  *   - Co-leader contact exposure (`showContact` on `ClubLeader`) is role-based
  *     and member-scoped: current co-leaders' emails render to authenticated
- *     viewers only. On the
+ *     viewers only. Nobody becomes a co-leader with a hidden email: creating a
+ *     club and volunteering refuse without the member's own agreement to show
+ *     it, and a claim at sign-up without it ends in membership only. The
+ *     agreement (MemberService's `agreeToContactInTx`) is applied in the
+ *     transaction that gives the role. On the
  *     club detail page, leader identities are member-visible too: the
  *     view-model carries an empty leaders list for anonymous viewers.
  *   - When showContact is false the contact email is absent from the rendered HTML in
@@ -166,7 +170,8 @@
  *     they lead the club. A confirmed claim, made when the claiming member
  *     completes onboarding, makes them a live co-leader in `club_leaders`, with
  *     the edit permissions and contact exposure every co-leader holds, unless the
- *     club is at its five-co-leader cap or they already co-lead three clubs.
+ *     club is at its five-co-leader cap, they already co-lead three clubs, or
+ *     their email is hidden and they did not agree to show it.
  *   - An active club carried over from the old site says that nobody has signed
  *     on, on its page and its country card, until its first member joins. Past
  *     memberships count, so the note never returns.
@@ -214,7 +219,8 @@
  *
  * Side effects:
  *   - audit_entries append (a combine lists by id what it moved or dropped;
- *     including club.cover_photo_set and club.cover_photo_removed; media.member_uploaded through CuratorMediaService)
+ *     including club.cover_photo_set and club.cover_photo_removed; media.member_uploaded through CuratorMediaService;
+ *     member.profile_updated through MemberService when a member taking the role agrees to show their email)
  *   - object storage put of a cover photo's renditions, through
  *     CuratorMediaService's storage adapter
  *   - outbox_emails enqueue (join/leave notifications to the member and
@@ -256,9 +262,13 @@ import {
 } from '../db/db';
 import { emailService } from './emailService';
 import { MAX_COLEADERS_PER_CLUB, MAX_CURRENT_CLUBS_PER_MEMBER, memberAtColeadCap } from './clubCaps';
-import { locationPickers, whatsappDigits } from './memberService';
+import {
+  CONTACT_CONSENT_REFUSAL, NO_CONTACT_CONSENT, agreeToContactInTx, contactConsentView, contactEmailShown,
+  locationPickers, whatsappDigits,
+  type ContactConsent, type ContactConsentView,
+} from './memberService';
 import { mediaService, type EntityHashtag, type EntityMediaBlock } from './mediaService';
-import { personHref } from './personLink';
+import { historyHref } from './personLink';
 import { logger } from '../config/logger';
 import { describeError } from '../lib/logRedaction';
 import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
@@ -753,12 +763,13 @@ type VolunteerResult =
   | { branch: 'not_eligible' }
   | { branch: 'already_coleader' }
   | { branch: 'colead_cap_reached' }
-  | { branch: 'cap_reached' };
+  | { branch: 'cap_reached' }
+  | { branch: 'contact_hidden' };
 
 // Thrown inside the volunteer transaction to roll back a join made in it when
 // the leadership checks that follow refuse; never escapes the service.
 class VolunteerRefusal extends Error {
-  constructor(readonly branch: 'not_member' | 'not_eligible' | 'colead_cap_reached' | 'cap_reached') {
+  constructor(readonly branch: 'not_member' | 'not_eligible' | 'colead_cap_reached' | 'cap_reached' | 'contact_hidden') {
     super(branch);
   }
 }
@@ -923,6 +934,8 @@ export interface ClubPageOptions {
   editValues?: Record<string, string> | null;
   /** The records that stopped the edit, and whether they refuse it or only ask. */
   editDuplicates?: { matches: PossibleDuplicate[]; refused: boolean } | null;
+  /** What a volunteer refused for want of the email box had ticked. */
+  volunteerRefused?: ContactConsent | null;
   /** A signed-in registrant still onboarding, who reads the page as a non-member. */
   onboardingMemberId?: string;
 }
@@ -987,15 +1000,15 @@ function readKickTimes(input: KickTimesInput, fieldErrors: Record<string, string
  * Who is writing a club's own content, and under what authority.
  *
  * A co-leader edits the club they lead. An administrator corrects a club whose
- * leaders cannot or will not put it right, and says why: the reason is what
- * makes a correction made on somebody else's behalf reviewable afterwards.
+ * leaders cannot or will not put it right, and may say why; with no reason
+ * given it is null, and the co-leaders' email leaves it out.
  * Carrying the authority in the argument is what lets one implementation serve
  * both, so the validation, the region resolution and the duplicate-name block
  * can never disagree between the two doors onto the same act.
  */
 export type ClubWriteActor =
   | { kind: 'leader'; memberId: string }
-  | { kind: 'administrator'; memberId: string; reason: string };
+  | { kind: 'administrator'; memberId: string; reason: string | null };
 
 /** One field a club write moved, with the value before and the value after. */
 export interface ClubFieldChange {
@@ -1070,6 +1083,8 @@ export interface PublicClubDetail extends PublicClubSummary {
   // viewer who passes the full volunteerToCoLeadClub eligibility gate.
   viewerCanVolunteer: boolean;
   volunteerHref: string | null;
+  /** The box the volunteer form carries while the viewer's email is hidden. */
+  volunteerConsent: ContactConsentView | null;
   // Why an otherwise-eligible member cannot lead here: they already lead their
   // own club. Without this the volunteer control is simply absent and a guest
   // member is told nothing.
@@ -1250,6 +1265,7 @@ function toPublicClubDetail(
     isLeaderless: false,
     viewerCanVolunteer: false,
     volunteerHref: null,
+    volunteerConsent: null,
     volunteerBlockedNote: null,
     showLeadershipBlock: false,
     contentEditHref: null,
@@ -1326,7 +1342,7 @@ function toClubMemberSummary(row: AffiliationRow, origin: 'imported' | 'joined_h
     href = `/members/${row.member_slug}`;
   } else if (row.person_has_page === 1) {
     // A record holding only a name has no page, so its name shows unlinked.
-    href = personHref(null, row.person_id);
+    href = historyHref(row.person_id);
   }
   // The roster renders only for member viewers (gated by the caller), so
   // an opted-in member's gender is shown here; 'undisclosed' publishes nothing.
@@ -1950,6 +1966,10 @@ export class ClubService {
           if (hasTier1Benefits && !atColeadCap) {
             club.viewerCanVolunteer = true;
             club.volunteerHref = `/clubs/${encodeURIComponent(clubKey)}/volunteer`;
+            club.volunteerConsent = contactConsentView(
+              viewerMemberId, 'club leader',
+              opts?.volunteerRefused ?? NO_CONTACT_CONSENT, opts?.volunteerRefused ? CONTACT_CONSENT_REFUSAL.volunteer : null,
+            );
           } else if (club.viewerIsMember && hasTier1Benefits && atColeadCap) {
             // The co-lead cap is the only thing standing in the way, so say
             // so. The other blockers (tier benefits, the five-co-leader cap)
@@ -2014,6 +2034,10 @@ export class ClubService {
    *   - Application cap: max 5 co-leaders per club. At the cap the affiliation
    *     still lands and the club_leaders insert is skipped; branch reports
    *     `affiliated_only`.
+   *   - Members must be able to reach a co-leader: a member whose email is
+   *     hidden and who did not agree here to show it is affiliated but not made
+   *     a co-leader; branch reports `affiliated_only`. The agreement is applied
+   *     only when everything else would make them one.
    *   - Idempotency: if this member already co-leads the club, the existing row
    *     is preserved; branch reports `idempotent`.
    *   - Current-club cap: a co-leader is always a current member of the club,
@@ -2028,8 +2052,10 @@ export class ClubService {
    *
    * All writes happen in a single transaction so a partial failure rolls back.
    */
-  claimLeadership(bootstrapLeaderId: string, actorMemberId: string): ReturnType<ClubService['claimLeadershipInTx']> {
-    return transaction(() => this.claimLeadershipInTx(bootstrapLeaderId, actorMemberId));
+  claimLeadership(
+    bootstrapLeaderId: string, actorMemberId: string, consent: ContactConsent = NO_CONTACT_CONSENT,
+  ): ReturnType<ClubService['claimLeadershipInTx']> {
+    return transaction(() => this.claimLeadershipInTx(bootstrapLeaderId, actorMemberId, consent));
   }
 
   /**
@@ -2040,6 +2066,7 @@ export class ClubService {
   claimLeadershipInTx(
     bootstrapLeaderId: string,
     actorMemberId: string,
+    consent: ContactConsent = NO_CONTACT_CONSENT,
   ): {
     branch: 'promoted_co_leader' | 'affiliated_only' | 'idempotent';
     clubId: string;
@@ -2131,7 +2158,7 @@ export class ClubService {
       // write transactions per process, so the race window only opens
       // across multiple processes/replicas.
       const cap = (clubLeaders.countByClubId.get(clubId) as { c: number }).c;
-      if (cap >= MAX_COLEADERS_PER_CLUB) {
+      if (cap >= MAX_COLEADERS_PER_CLUB || !agreeToContactInTx(actorMemberId, consent)) {
         branch = 'affiliated_only';
         actualRole = null;
       } else {
@@ -2741,8 +2768,11 @@ export class ClubService {
       confirmNearMatches?: boolean;
       /** The listed old record the creator said is the club they are creating. */
       adoptRecordId?: string;
+      /** The creator's agreement to be reachable, asked while their email is hidden. */
+      contactConsent?: ContactConsent;
     },
   ): CreateClubResult {
+    const consent = input.contactConsent ?? NO_CONTACT_CONSENT;
     // The typed text is cleaned before every check below, so a markup-only
     // name fails the required check, the limits count what is stored, and the
     // duplicate check compares the stored form.
@@ -2816,6 +2846,8 @@ export class ClubService {
     } else if (/__/.test(slug)) {
       fieldErrors.slug = 'The hashtag cannot contain two underscores in a row.';
     }
+
+    if (!consent.email && !contactEmailShown(actorMemberId)) fieldErrors.show_email = CONTACT_CONSENT_REFUSAL.createClub;
 
     if (Object.keys(fieldErrors).length > 0) {
       throw new ValidationError('Please fix the errors below.', { fieldErrors });
@@ -2930,6 +2962,9 @@ export class ClubService {
           kick.kick_days, kick.kick_time, kick.kick_place, kick.time_zone,
           tagId,
         );
+        if (!agreeToContactInTx(actorMemberId, consent)) {
+          throw new ValidationError('Please fix the errors below.', { fieldErrors: { show_email: CONTACT_CONSENT_REFUSAL.createClub } });
+        }
         clubLeaders.insertClubLeader.run(
           clubLeaderId, now, 'club_service', now, 'club_service',
           clubId, actorMemberId, 'co-leader', now,
@@ -3410,7 +3445,7 @@ export class ClubService {
    *
    * A club leader or co-leader (an authoritative editor) edits their own club
    * directly, with no approval gate. An administrator corrects a club its
-   * leaders cannot or will not put right, naming a reason. The act is the same
+   * leaders cannot or will not put right. The act is the same
    * act, so it is one implementation with the actor made explicit: the field
    * rules, the region resolution and the per-country duplicate-name block
    * cannot drift apart between the two doors onto it.
@@ -3423,7 +3458,7 @@ export class ClubService {
    * The actors differ in these ways. The leadership check binds a co-leader
    * alone. Only an administrator's write reaches the country, because a club
    * does not move between countries and only a correction of a mistake does.
-   * An administrator's write records the reason and says 'admin' in the
+   * An administrator's write records any reason given and says 'admin' in the
    * ledger under its own action type; both record each changed field before
    * and after. And an administrator's write tells the club's co-leaders what
    * changed, because a correction is a past event on a record they are
@@ -3655,7 +3690,7 @@ export class ClubService {
       // Either actor records each changed field's value before and after. A
       // club is a shared record its co-leaders all edit, and the ledger is how
       // a value one of them overwrote is recovered. An administrator's
-      // correction adds the reason.
+      // correction adds any reason given.
       auditId = appendAuditEntry(actor.kind === 'administrator'
         ? {
           actionType:    'club.content_corrected',
@@ -3708,7 +3743,7 @@ export class ClubService {
     clubId: string,
     clubName: string,
     whatChanged: string,
-    reason: string,
+    reason: string | null,
     correctionAuditId: string,
   ): void {
     const leaders = clubLeaders.listCurrentLeadersForClubPage.all(clubId) as Array<{
@@ -3820,8 +3855,9 @@ export class ClubService {
    * joins it in this same commit, held to every rule their own join is (the
    * current-club cap included); has Tier 1 benefits (Tier 1+ OR Active
    * Player, which the route also requires before this runs); co-leads fewer
-   * than three clubs; the club is under the 5-co-leader cap; and the actor
-   * does not already co-lead this club. A
+   * than three clubs; the club is under the 5-co-leader cap; the actor
+   * does not already co-lead this club; and members can see the actor's
+   * contact email, which the actor may agree to in this same commit. A
    * refusal leaves no join behind.
    *
    * On a self-add to a club that already has co-leaders, the existing
@@ -3832,6 +3868,7 @@ export class ClubService {
   volunteerToCoLeadClub(
     actorMemberId: string,
     clubId: string,
+    consent: ContactConsent = NO_CONTACT_CONSENT,
   ): VolunteerResult {
     const club = clubs.findById.get(clubId) as
       | { club_id: string; name: string; status: string } | undefined;
@@ -3874,6 +3911,9 @@ export class ClubService {
 
         existingCount = (clubLeaders.countByClubId.get(clubId) as { c: number }).c;
         if (existingCount >= MAX_COLEADERS_PER_CLUB) throw new VolunteerRefusal('cap_reached');
+
+        // Last, so agreeing shows the email only of someone who gets the role.
+        if (!agreeToContactInTx(actorMemberId, consent)) throw new VolunteerRefusal('contact_hidden');
 
         clubLeaders.insertClubLeader.run(
           clubLeaderId, now, 'club_service', now, 'club_service',
@@ -4060,7 +4100,7 @@ export class ClubService {
    * Move the club's hashtag, which is also the address its public page sits at.
    *
    * The hashtag is the club's permanent handle, so only an administrator moves
-   * it, correcting one that is wrong and naming a reason. The move gives the
+   * it, correcting one that is wrong. The move gives the
    * club a new tag row and carries every media item, gallery criterion and
    * usage count carrying the old hashtag onto it, so they follow the club. The
    * old tag row stays: a standardized hashtag is reserved permanently and never

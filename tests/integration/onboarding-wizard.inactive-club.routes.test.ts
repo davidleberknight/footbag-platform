@@ -47,7 +47,7 @@ function registrant(): { memberId: string; legacyId: string } {
   const legacyId = `LM-INACTIVE-${seq}`;
   const memberId = insertMember(db, {
     slug: `inactive_club_${seq}`, login_email: `inactive-club-${seq}@example.com`,
-    legacy_member_id: legacyId, onboarding: 'none',
+    legacy_member_id: legacyId, onboarding: 'none', email_visibility: 'members',
   });
   insertMemberTierGrant(db, { member_id: memberId, new_tier_status: 'tier1', reason_code: 'purchase.tier1' });
   insertOnboardingTask(db, memberId, 'personal_details', 'completed');

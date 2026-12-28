@@ -145,7 +145,7 @@ export const adminNewsController = {
     }
   },
 
-  // Hide an item, with a required reason.
+  // Hide an item, with the reason a member's post needs.
   reject(req: Request, res: Response, next: NextFunction): void {
     const id = String(req.params.newsId);
     const parsed = parseFormBody(reasonForm, req.body);
@@ -197,7 +197,7 @@ export const adminNewsController = {
     }
   },
 
-  // Delete an item permanently, with a required reason; back to the list.
+  // Delete an item permanently, with the reason a member's post needs; back to the list.
   destroy(req: Request, res: Response, next: NextFunction): void {
     const id = String(req.params.newsId);
     const parsed = parseFormBody(reasonForm, req.body);

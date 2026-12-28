@@ -414,6 +414,35 @@ describe('email catalog', () => {
     const fill = (text: string) => text.replace(/\{(\w+)\}/g, (_m, token: string) => shaped.merge[token]);
     return { subject: fill(sidecar.subjectTemplate), body: fill(sidecar.bodyTemplate) };
   };
+
+  // Defect caught: a member reads an empty "Administrator's note:" or "Reason:"
+  // heading when the administrator gave no reason, a gap is left where it stood,
+  // or a reason that was given never reaches them.
+  it('prints an administrator\'s reason when there is one and leaves its whole line out when there is none', () => {
+    const cases: Array<[string, (note: string | null) => { variant: string; merge: Record<string, string> }, string]> = [
+      ['member', (note) => shapeEmail('member_record_corrected', { memberName: 'M', whatChanged: 'W', note }),
+        'Administrator\'s note:\nTypo fixed\n\n'],
+      ['club', (note) => shapeEmail('club_record_corrected', { leaderName: 'L', clubName: 'C', whatChanged: 'W', note }),
+        'Administrator\'s note:\nTypo fixed\n\n'],
+      ['event', (note) => shapeEmail('event_record_corrected', { organizerName: 'O', eventTitle: 'E', whatChanged: 'W', note }),
+        'Administrator\'s note:\nTypo fixed\n\n'],
+      ['gallery', (note) => shapeEmail('gallery_moderated_member', { memberName: 'M', galleryName: 'G', whatChanged: 'W', note }),
+        'Administrator\'s note:\nTypo fixed\n\n'],
+      ['report closed', (note) => shapeEmail('media_moderation_decision', {
+        memberName: 'M', itemDescription: 'I', displayDecision: 'Kept', note, wasReported: true, isAvatar: false,
+      }), 'Administrator\'s note:\nTypo fixed\n\n'],
+      ['tier', (note) => shapeEmail('tier_change_notice', { newTier: 'tier1', reasonText: note }), '\nReason: Typo fixed'],
+      ['lifted', (note) => shapeEmail('account_restriction_lifted', { memberName: 'M', note }), ' The reason given: Typo fixed'],
+    ];
+    for (const [name, shape, paragraph] of cases) {
+      const withReason = rendered(shape('Typo fixed')).body;
+      const without = rendered(shape(null)).body;
+      expect(withReason, name).toContain(paragraph);
+      expect(without, name).toBe(withReason.replace(paragraph, ''));
+      expect(without, name).not.toMatch(/reason:|reason given|note:|\n{3}|null/i);
+    }
+  });
+
   const CHALLENGE = 'Under the IFPA bylaws, any challenge to this decision must be brought within one year.';
 
   it('words each board decision by what it did to the restriction', () => {

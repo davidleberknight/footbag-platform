@@ -15,6 +15,7 @@ import {
 } from '../lib/controllerErrors';
 import { statusForPage } from '../lib/searchRefusal';
 import { parseFormBody, formText, formOptionalText, formCheckbox, formList } from '../lib/parseFormBody';
+import { contactConsentFields, contactConsentFrom } from '../lib/contactConsentForm';
 import { FLASH_KIND, readFlash, clearFlash } from '../lib/flashCookie';
 import { redirectWithOutcome, type ActionEnding } from '../lib/actionOutcome';
 import { outcomeNotice, type OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -53,6 +54,8 @@ const eventForm = z.object({
   competitor_fee: formText('Competitor fee'),
   spectator_fee: formText('Spectator fee'),
 });
+// Creating an event makes its creator the first organizer.
+const createEventForm = eventForm.extend(contactConsentFields);
 
 const divisionForm = z.object({
   division_id: formOptionalText('The competition'),
@@ -320,19 +323,20 @@ function coverEnding(branch: 'changed' | 'own_repeat' | 'already_held'): ActionE
 // transaction first; a chosen cover photo is uploaded after, and a refusal of
 // the photo is added to the success message rather than undoing the event.
 async function createEventFrom(req: Request, res: Response, form: CoverForm, kind: CreateEventKind): Promise<void> {
-  const parsed = form.fields ? parseFormBody(eventForm, form.fields) : parseFormBody(eventForm, req.body);
+  const parsed = form.fields ? parseFormBody(createEventForm, form.fields) : parseFormBody(createEventForm, req.body);
+  const consent = contactConsentFrom(parsed.ok ? parsed.data : { ...parsed.submitted, ...parsed.submittedLists });
   // The page posted to decides free or sanctioned, never a field in the body.
   const values = { ...toFormValues(parsed.ok ? parsed.data : parsed.submitted), eventType: kind };
   const renderForm = (message: string, fieldErrors?: Record<string, string>, tone: 'no' | 'info' = 'no', kept = values) => {
     res.status(422).render('events/create', eventService.getCreateEventPage(
-      req.user!.slug, kind, { values: kept, fieldErrors, message, tone },
+      req.user!, kind, { values: kept, consent, fieldErrors, message, tone },
     ));
   };
   if (!parsed.ok) { renderForm(parsed.message, parsed.fieldErrors); return; }
 
   let result;
   try {
-    result = eventService.createEvent(req.user!.userId, values);
+    result = eventService.createEvent(req.user!.userId, values, consent);
   } catch (err) {
     if (err instanceof ValidationError) { renderForm(err.message, err.fieldErrors); return; }
     throw err;
@@ -444,7 +448,7 @@ export const eventController = {
   getCreateForm(kind: CreateEventKind) {
     return (req: Request, res: Response, next: NextFunction): void => {
       try {
-        res.render('events/create', eventService.getCreateEventPage(req.user!.slug, kind));
+        res.render('events/create', eventService.getCreateEventPage(req.user!, kind));
       } catch (err) {
         handleControllerError(err, res, next, 'events controller');
       }

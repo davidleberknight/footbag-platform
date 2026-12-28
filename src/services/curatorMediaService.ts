@@ -199,8 +199,9 @@
  *     for the size per photo, and is exempt from the hourly photo limit.
  *   - An administrator writing to a gallery that belongs to another member is
  *     moderation rather than authoring, and obeys the correction rules: it takes
- *     a mandatory reason, records each changed value before and after, writes no
- *     ledger row when nothing moved, and tells the owner. The name and the
+ *     a reason, mandatory when it clears the name or description and optional
+ *     otherwise, records each changed value before and after, writes no ledger
+ *     row when nothing moved, and tells the owner. The name and the
  *     description are that member's own words, so the administrator's only move
  *     on them is to clear them: the new values are derived from the clear flags
  *     and whatever the request carried in those two fields is discarded, which
@@ -293,7 +294,7 @@ import { formatSidecarJson, sidecarPathForSource } from '../lib/curatorSidecar';
 import { getCuratedAuthoringAdapter, type CuratedSaveReceipt } from '../adapters/curatedAuthoringAdapter';
 import { writeAll, writeFileOrRefuse, writeFileThenCommit } from './curatedSaveFlow';
 import { validateExternalUrl } from '../lib/externalUrlValidator';
-import { cleanUserText, INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
+import { cleanUserText, INVALID_TEXT_ENCODING_MESSAGE, optionalReason, sanitizeUserText } from '../lib/textSanitizer';
 import { isSeededTestPersonaMemberId } from '../lib/personaGuards';
 import {
   ConflictError, ForbiddenError, NotFoundError, RateLimitedError, UploadedFileRefusedError, ValidationError,
@@ -1670,8 +1671,9 @@ export interface CuratorGalleryUpdateInput {
   galleryId: string;
   updates: CuratorGalleryUpdates;
   /**
-   * The administrator's mandatory reason, on the moderation door only: an
-   * administrator acting on a gallery that belongs to another member. An
+   * The administrator's reason, on the moderation door only: an administrator
+   * acting on a gallery that belongs to another member. It is mandatory when
+   * the name or description is cleared and optional otherwise. An
    * owner's own edit of their own gallery carries none, and neither does an
    * administrator authoring Footbag Hacky's.
    */
@@ -3263,17 +3265,17 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
 
       // Moderation of a member's own gallery, as distinct from an owner editing
       // their own and from an administrator authoring Footbag Hacky's. It is a
-      // write onto somebody else's record, so it takes a mandatory reason and
-      // records every changed value before and after. The name and the
+      // write onto somebody else's record, so it records every changed value
+      // before and after, with the reason. The name and the
       // description are that member's own words: the administrator's only move
       // on them is to take them off, so the new values come from the clear
       // flags and whatever the request carried in those two fields is dropped.
       const isModeration = actorIsAdmin
         && existing.is_system === 0
         && existing.owner_member_id !== actorMemberId;
-      let moderationReason = '';
+      let moderationReason: string | null = null;
       if (isModeration) {
-        moderationReason = requireModerationReason(input.reason);
+        moderationReason = moderationReasonFor(input);
         validated.name = input.moderation?.clearName
           ? clearedGalleryName(existing.owner_member_id, galleryId)
           : existing.name;
@@ -4510,18 +4512,19 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
   );
 }
 
-function requireModerationReason(raw: string | undefined): string {
-  const reason = cleanUserText(raw ?? '', 'single_line', 'reason');
-  if (!reason) {
+/**
+ * The reason for a moderation. Clearing the name or the description takes the
+ * member's own words away, so they are owed a reason; the order and the
+ * hashtags are structure, and a reason there is the administrator's choice.
+ */
+function moderationReasonFor(
+  input: Pick<CuratorGalleryUpdateInput, 'reason' | 'moderation'>,
+): string | null {
+  const reason = optionalReason(input.reason, MAX_MODERATION_REASON);
+  if (!reason && (input.moderation?.clearName || input.moderation?.clearDescription)) {
     throw new ValidationError('Enter the reason for this change to a member\'s gallery.', {
       fieldErrors: { reason: 'Enter the reason for this change to a member\'s gallery.' },
     });
-  }
-  if (reason.length > MAX_MODERATION_REASON) {
-    throw new ValidationError(
-      `The reason must be ${MAX_MODERATION_REASON} characters or fewer.`,
-      { fieldErrors: { reason: `The reason must be ${MAX_MODERATION_REASON} characters or fewer.` } },
-    );
   }
   return reason;
 }
@@ -4607,7 +4610,7 @@ function notifyGalleryOwnerOfModeration(
   ownerDisplayName: string,
   galleryName: string,
   changed: GalleryFieldChange[],
-  reason: string,
+  reason: string | null,
   moderationAuditId: string,
 ): void {
   emailService.sendActNotice({

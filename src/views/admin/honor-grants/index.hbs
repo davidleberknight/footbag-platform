@@ -95,8 +95,8 @@
         <form method="POST" action="/admin/honor-grants/board/remove" class="form-block">
           <input type="hidden" name="member_id" value="{{memberId}}" />
           <div class="form-field">
-            <label for="board_remove_{{memberId}}">Reason (required)</label>
-            <input type="text" id="board_remove_{{memberId}}" name="reason" required maxlength="500" />
+            <label for="board_remove_{{memberId}}">Reason (optional)</label>
+            <input type="text" id="board_remove_{{memberId}}" name="reason" maxlength="500" />
           </div>
           <button type="submit" class="btn btn-outline btn-sm">Review Taking Them Off the Board</button>
         </form>
@@ -111,8 +111,8 @@
     <form method="POST" action="{{content.boardHref}}" id="{{content.boardFormId}}" class="form-block">
       {{> member-picker content.boardPicker}}
       <div class="form-field">
-        <label for="board_set_reason">Reason (required)</label>
-        <input type="text" id="board_set_reason" name="reason" value="{{content.boardReasonValue}}" required maxlength="500" />
+        <label for="board_set_reason">Reason (optional)</label>
+        <input type="text" id="board_set_reason" name="reason" value="{{content.boardReasonValue}}" maxlength="500" />
       </div>
       <button type="submit" class="btn btn-primary">Review Putting Them on the Board</button>
     </form>

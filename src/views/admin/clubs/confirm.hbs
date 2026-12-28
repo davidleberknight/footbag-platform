@@ -21,7 +21,7 @@
       {{else if content.noChangeMessage}}
         <p class="m-0 mt-1">{{content.noChangeMessage}}</p>
       {{/if}}
-      <p class="m-0 mt-1 text-muted">Reason: {{content.reason}}</p>
+      {{#if content.reason}}<p class="m-0 mt-1 text-muted">Reason: {{content.reason}}</p>{{/if}}
     </div>
 
     {{#if content.duplicates.hasItems}}

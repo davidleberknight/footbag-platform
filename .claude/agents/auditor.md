@@ -44,6 +44,9 @@ hooks:
           command: "$CLAUDE_PROJECT_DIR/.claude/hooks/guard-readonly-bash.sh"
           onFailure: block
         - type: command
+          command: "$CLAUDE_PROJECT_DIR/.claude/hooks/guard-outside-writes.sh"
+          onFailure: block
+        - type: command
           command: "$CLAUDE_PROJECT_DIR/.claude/hooks/guard-find-exec.sh"
           onFailure: block
         - type: command

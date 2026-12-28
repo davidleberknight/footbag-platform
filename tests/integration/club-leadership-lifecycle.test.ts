@@ -70,7 +70,7 @@ function seedMember(): string {
   const memberId = `cll-mem-${_n}`;
   insertMember(db, {
     id: memberId, slug: `cll_mem_${_n}`, login_email: `${memberId}@example.com`,
-    legacy_member_id: anchorFor(memberId),
+    legacy_member_id: anchorFor(memberId), email_visibility: 'members',
   });
   // Settled onboarding keeps authenticated page reads from redirecting into
   // the wizard. Tier 1, because leading a club takes Tier 1 benefits.

@@ -4,7 +4,7 @@
  * machine without the lock tool just runs the command.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -23,8 +23,22 @@ afterAll(() => removeScratch(dir));
 /** This suite itself runs inside a slot, so each case starts from a clean one: an
  *  undefined value is left out of the job's environment. No lock means the script's own. */
 function slotEnv(lock: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return { CI: undefined, FOOTBAG_HEAVY_JOB_HELD: undefined, FOOTBAG_HEAVY_JOB_LOCK: lock || undefined, ...extra };
+  return {
+    CI: undefined, FOOTBAG_HEAVY_JOB_HELD: undefined, FOOTBAG_HEAVY_JOB_SMALL_MB: undefined,
+    FOOTBAG_HEAVY_JOB_LOCK: lock || undefined, ...extra,
+  };
 }
+
+/** Says how much memory is free, in place of the machine's own figure, so no case
+ *  depends on what else is running. */
+let memSeq = 0;
+function memory(mb: number): { file: string; set: (mb: number) => void } {
+  const file = join(dir, `meminfo-${memSeq++}`);
+  const set = (free: number) => writeFileSync(file, `MemTotal:       99999999 kB\nMemAvailable:   ${free * 1024} kB\n`);
+  set(mb);
+  return { file, set };
+}
+const small = (needs: number, free: string) => ({ FOOTBAG_HEAVY_JOB_SMALL_MB: String(needs), FOOTBAG_HEAVY_JOB_MEMINFO: free });
 const newLock = () => join(dir, `lock-${lockSeq++}`);
 
 function run(lock: string, args: string[], extra: Record<string, string> = {}) {
@@ -32,14 +46,14 @@ function run(lock: string, args: string[], extra: Record<string, string> = {}) {
 }
 
 /** Runs a job that is expected never to get the slot, and gives up on it. */
-function runBlocked(lock: string) {
+function runBlocked(lock: string, extra: Record<string, string> = {}) {
   return spawnSync('timeout', ['2', 'bash', SCRIPT, 'echo', 'overlapped'], {
-    env: { ...process.env, ...slotEnv(lock) }, encoding: 'utf8', ...SPAWN_GUARD,
+    env: { ...process.env, ...slotEnv(lock, extra) }, encoding: 'utf8', ...SPAWN_GUARD,
   });
 }
 
-function start(lock: string, body: string): { child: ChildProcess; printed: (text: string) => Promise<void>; ended: Promise<number | null> } {
-  const child = spawn('bash', [SCRIPT, 'bash', '-c', body], { env: { ...process.env, ...slotEnv(lock) }, stdio: ['pipe', 'pipe', 'pipe'] });
+function start(lock: string, body: string, extra: Record<string, string> = {}): { child: ChildProcess; printed: (text: string) => Promise<void>; ended: Promise<number | null> } {
+  const child = spawn('bash', [SCRIPT, 'bash', '-c', body], { env: { ...process.env, ...slotEnv(lock, extra) }, stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
   const waiters: Array<{ text: string; done: () => void }> = [];
   const take = (chunk: Buffer) => {
@@ -154,24 +168,133 @@ describe.skipIf(!haveFlock)('the heavy-job slot', () => {
   });
 });
 
-describe.skipIf(!haveFlock)('a test run started directly', () => {
-  const vitest = (args: string[]) => ['node_modules/vitest/vitest.mjs', 'run', 'tests/unit/heavyJobSlot.test.ts', ...args];
+describe.skipIf(!haveFlock)('a small job', () => {
+  const holdSlot = 'echo first-running; exec cat >/dev/null';
 
-  // Defect caught: a run started without the queueing script overlaps another job.
-  it('waits for the slot', async () => {
+  // Defect caught: a one-minute test run waits ten for a browser check to end.
+  it('runs beside a big one when there is memory for it', async () => {
     const lock = newLock();
-    const first = start(lock, 'echo first-running; exec cat >/dev/null');
+    const big = start(lock, holdSlot);
+    await big.printed('first-running');
+    const res = run(lock, ['echo', 'ran'], small(1000, memory(2024).file));
+    expect(res.stdout.trim()).toBe('ran');
+    expect(res.stderr).not.toContain('waiting');
+    big.child.stdin!.end();
+    expect(await big.ended).toBe(0);
+  });
+
+  // Defect caught: small runs from several sessions queue behind each other, or so
+  // many start that they exhaust the processors and the memory.
+  it('runs beside two others, and a fourth waits for one of them to end', async () => {
+    const lock = newLock();
+    const plenty = small(1, memory(64_000).file);
+    const others = [start(lock, holdSlot, plenty), start(lock, holdSlot, plenty), start(lock, holdSlot, plenty)];
+    await Promise.all(others.map((job) => job.printed('first-running')));
+    const blocked = runBlocked(lock, plenty);
+    expect(blocked.stdout).toBe('');
+    expect(blocked.status).toBe(124);
+    others[1]!.child.stdin!.end();
+    expect(await others[1]!.ended).toBe(0);
+    expect(run(lock, ['echo', 'ran'], plenty).stdout.trim()).toBe('ran');
+    others[0]!.child.stdin!.end();
+    others[2]!.child.stdin!.end();
+    expect(await Promise.all(others.map((job) => job.ended))).toEqual([0, 0, 0]);
+  });
+
+  // Defect caught: two runs started together each count the same free memory, and
+  // between them use more than there is.
+  it('counts what a job that has just started will use, until it has had time to use it', async () => {
+    const lock = newLock();
+    const free = memory(3023);
+    const first = start(lock, holdSlot, small(1000, free.file));
     await first.printed('first-running');
-    const child = spawn(process.execPath, vitest([]), { env: { ...process.env, ...slotEnv(lock) }, stdio: ['ignore', 'ignore', 'pipe'] });
+    const second = start(lock, 'echo second-running', small(1000, free.file));
+    await second.printed('waiting for memory');
+    const longAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(`${lock}.small.1`, longAgo, longAgo);
+    await second.printed('second-running');
+    expect(await second.ended).toBe(0);
+    const third = run(lock, ['echo', 'ran'], small(1000, memory(3024).file));
+    expect(third.stdout.trim()).toBe('ran');
+    first.child.stdin!.end();
+    expect(await first.ended).toBe(0);
+  });
+
+  // Defect caught: a small run started on memory the big job and the development
+  // servers already use brings the machine down.
+  it('waits for memory beside a big one, and starts once it is free', async () => {
+    const lock = newLock();
+    const big = start(lock, holdSlot);
+    await big.printed('first-running');
+    const free = memory(2023);
+    const blocked = runBlocked(lock, small(1000, free.file));
+    expect(blocked.stdout).toBe('');
+    expect(blocked.status).toBe(124);
+    const second = start(lock, 'echo second-running', small(1000, free.file));
+    await second.printed('waiting for memory');
+    free.set(2024);
+    await second.printed('second-running');
+    expect(await second.ended).toBe(0);
+    big.child.stdin!.end();
+    expect(await big.ended).toBe(0);
+  });
+
+  // Defect caught: a run that needs more than the machine ever has free waits for good.
+  it('stops waiting for memory when the big one ends', async () => {
+    const lock = newLock();
+    const big = start(lock, holdSlot);
+    await big.printed('first-running');
+    const second = start(lock, 'echo second-running', small(1000, memory(1).file));
+    await second.printed('waiting for memory');
+    big.child.stdin!.end();
+    await second.printed('second-running');
+    expect(await second.ended).toBe(0);
+  });
+
+  // Defect caught: a mistyped figure lets a big job skip the queue.
+  it('is not one whose memory figure is not a number', async () => {
+    const lock = newLock();
+    const big = start(lock, holdSlot);
+    await big.printed('first-running');
+    expect(runBlocked(lock, { FOOTBAG_HEAVY_JOB_SMALL_MB: 'some' }).status).toBe(124);
+    big.child.stdin!.end();
+    await big.ended;
+  });
+});
+
+describe.skipIf(!haveFlock)('a test run started directly', () => {
+  const vitest = (args: string[], what = 'tests/unit/heavyJobSlot.test.ts') => ['node_modules/vitest/vitest.mjs', 'run', what, ...args];
+
+  /** Starts a run while a big job holds the slot, and says which came first: the
+   *  run waiting for the slot, or its end, with its exit status. */
+  async function besideBigJob(args: string[], extra: Record<string, string>): Promise<unknown> {
+    const lock = newLock();
+    const big = start(lock, 'echo first-running; exec cat >/dev/null');
+    await big.printed('first-running');
+    const child = spawn(process.execPath, args, { env: { ...process.env, ...slotEnv(lock, extra) }, stdio: ['ignore', 'ignore', 'pipe'] });
     const ended = new Promise((done) => child.on('close', done));
     let said = '';
     const waiting = new Promise<string>((done) => child.stderr.on('data', (chunk: Buffer) => {
       said += chunk.toString();
       if (said.includes('waiting for the machine')) done('waiting');
     }));
-    expect(await Promise.race([waiting, ended])).toBe('waiting');
-    first.child.stdin!.end();
-    expect(await ended).toBe(0);
+    const first = await Promise.race([waiting, ended]);
+    if (first === 'waiting') child.kill('SIGKILL');
+    big.child.stdin!.end();
+    await big.ended;
+    await ended;
+    return first;
+  }
+
+  // Defect caught: a run started without the queueing script overlaps another job.
+  it('waits for the slot', async () => {
+    expect(await besideBigJob(vitest([], 'tests/unit'), { FOOTBAG_HEAVY_JOB_MEMINFO: memory(64_000).file })).toBe('waiting');
+  });
+
+  // Defect caught: the runner stops saying how many files it was asked for, and
+  // every small run goes back to waiting for the big jobs.
+  it('goes ahead when it is small, even with the settings file named', async () => {
+    expect(await besideBigJob(vitest(['--config', 'vitest.config.ts']), { FOOTBAG_HEAVY_JOB_MEMINFO: memory(64_000).file })).toBe(0);
   });
 
   function refused(workers: number, forks: string) {

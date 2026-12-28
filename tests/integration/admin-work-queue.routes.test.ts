@@ -194,6 +194,61 @@ describe('GET /admin/work-queue', () => {
   });
 });
 
+describe('a member\'s own request to have their name or profile address corrected', () => {
+  async function ask(
+    category: 'display_name_correction' | 'profile_url_correction' | 'other',
+    message = 'please put this right',
+  ): Promise<string> {
+    const { adminWorkQueueService } = await import('../../src/services/adminWorkQueueService');
+    return adminWorkQueueService.submit({ requestingMemberId: MEMBER_ID, category, message }).id;
+  }
+
+  // Defect caught: an administrator is told a member asked for a correction
+  // when they did not: another member's request, another kind of request, one
+  // already answered, or a message that only quotes the category's name.
+  it('is recognised only for that member, that kind of request, and while it is open', async () => {
+    const { memberCorrectionRequest } = await import('../../src/services/adminWorkQueueService');
+    const nameId = await ask('display_name_correction');
+    const slugId = await ask('profile_url_correction');
+    const otherId = await ask('other', 'Display name correction: not what this is');
+    const openedAt = (id: string): string => {
+      const db = new BetterSqlite3(dbPath, { readonly: true });
+      try {
+        return (db.prepare('SELECT opened_at FROM work_queue_items WHERE id = ?').get(id) as { opened_at: string }).opened_at;
+      } finally { db.close(); }
+    };
+
+    expect(memberCorrectionRequest(nameId, MEMBER_ID)).toEqual({ kind: 'name', openedAt: openedAt(nameId) });
+    expect(memberCorrectionRequest(slugId, MEMBER_ID)).toEqual({ kind: 'slug', openedAt: openedAt(slugId) });
+    expect(memberCorrectionRequest(otherId, MEMBER_ID)).toBeNull();
+    expect(memberCorrectionRequest(nameId, OTHER_ID)).toBeNull();
+    expect(memberCorrectionRequest('wq_never_existed_zz', MEMBER_ID)).toBeNull();
+
+    expect((await request(createApp()).post(`/admin/work-queue/${nameId}/resolve`)
+      .set('Cookie', adminCookie()).type('form')
+      .send({ decision_label: 'corrected', resolution_note: 'Fixed it.' })).status).toBe(303);
+    expect(memberCorrectionRequest(nameId, MEMBER_ID)).toBeNull();
+  });
+
+  // Defect caught: the item page opens the member's record without saying which
+  // request it answers, so the administrator is asked why, or every request
+  // claims to be a correction.
+  it('opens the member record carrying the request, and no other kind does', async () => {
+    const pageOf = async (id: string) =>
+      (await request(createApp()).get(`/admin/work-queue/${id}`).set('Cookie', adminCookie())).text;
+    // The template escapes the equals sign inside an attribute.
+    const carried = (id: string) => new RegExp(`href="/admin/members/${MEMBER_ID}\\?request(=|&#x3D;)${id}"`);
+    const nameId = await ask('display_name_correction');
+    expect(await pageOf(nameId)).toMatch(carried(nameId));
+    const slugId = await ask('profile_url_correction');
+    expect(await pageOf(slugId)).toMatch(carried(slugId));
+    const otherId = await ask('other');
+    const otherPage = await pageOf(otherId);
+    expect(otherPage).toContain(`href="/admin/members/${MEMBER_ID}"`);
+    expect(otherPage).not.toContain('?request');
+  });
+});
+
 describe('POST /admin/work-queue/:id/claim', () => {
   it('an unclaimed item shows a Claim button; claiming it → 303 and the page shows "Claimed by you"', async () => {
     const app = createApp();
@@ -421,6 +476,25 @@ describe('POST /admin/work-queue/:id/resolve', () => {
       .send({ decision_label: 'denied', resolution_note: '   ' });
     expect(res.status).toBe(422);
     expect(res.text).toContain('Resolution note is required');
+    // The note is the member's answer: without it nothing closes or is sent.
+    expect(resolveAuditCount(queueId)).toBe(0);
+    const db = new BetterSqlite3(dbPath);
+    const row = db.prepare('SELECT status FROM work_queue_items WHERE id = ?').get(queueId);
+    db.close();
+    expect(row).toEqual({ status: 'open' });
+  });
+
+  // Defect caught: a closed or unknown item is asked for its missing note, as
+  // though it could still be answered.
+  it('answers not-found for a closed or unknown item posted with no note', async () => {
+    const app = createApp();
+    const queueId = await postOneOpenRequest(app, MEMBER_ID, MEMBER_SLUG);
+    const send = (id: string, note: string) => request(app).post(`/admin/work-queue/${id}/resolve`)
+      .set('Cookie', adminCookie()).type('form').send({ decision_label: 'corrected', resolution_note: note });
+    expect((await send(queueId, 'Fixed it.')).status).toBe(303);
+    expect((await send(queueId, '')).status).toBe(404);
+    expect((await send('wq_never_existed_zz', '')).status).toBe(404);
+    expect(resolveAuditCount(queueId)).toBe(1);
   });
 
   // Defect caught: markup, control characters or stacked blank lines in the
@@ -961,15 +1035,39 @@ describe('POST /admin/work-queue/:id/resolve — payments tasks', () => {
     expect(res.status).toBe(422);
   });
 
-  it('empty and oversized notes are rejected on a payments task', async () => {
+  // Defect caught: settling a payment item still demands a note, or a double
+  // click on a resolve with none shows an error for an item that closed, or a
+  // later note is reported as saved when it was not.
+  it('a payments task resolves with no note, and only the same empty note repeats it', async () => {
     const app = createApp();
-    const queueId = await seedPaymentsTask('partial_refund_review', 'payment', 'pay_note');
-    const empty = await request(app)
+    const queueId = await seedPaymentsTask('partial_refund_review', 'payment', 'pay_no_note');
+    const page = await request(app).get(`/admin/work-queue/${queueId}`).set('Cookie', adminCookie());
+    const box = /<textarea[^>]*name="resolution_note"[^>]*>/.exec(page.text)?.[0];
+    expect(box).toBeDefined();
+    expect(box).not.toContain('required');
+
+    const send = (note: string) => request(app)
       .post(`/admin/work-queue/${queueId}/resolve`)
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ decision_label: 'no_action_needed', resolution_note: '   ' });
-    expect(empty.status).toBe(422);
+      .send({ decision_label: 'no_action_needed', resolution_note: note });
+    const first = await send('   ');
+    expect(first.status).toBe(303);
+    const db = new BetterSqlite3(dbPath);
+    const row = db.prepare('SELECT status, decision_label, reason_text FROM work_queue_items WHERE id = ?').get(queueId);
+    db.close();
+    expect(row).toEqual({ status: 'resolved', decision_label: 'no_action_needed', reason_text: null });
+
+    const repeat = await send('');
+    expect(repeat.status).toBe(303);
+    expect(flashOf(repeat)).toBe(flashOf(first));
+    expect((await send('A note after the fact.')).status).toBe(404);
+    expect(resolveAuditCount(queueId)).toBe(1);
+  });
+
+  it('an oversized note is rejected on a payments task', async () => {
+    const app = createApp();
+    const queueId = await seedPaymentsTask('partial_refund_review', 'payment', 'pay_note');
 
     const tooLong = await request(app)
       .post(`/admin/work-queue/${queueId}/resolve`)
@@ -1256,19 +1354,20 @@ describe('POST /admin/work-queue/:id/park', () => {
   });
 
   // Defect caught: the park reason is stored as typed, so markup and control
-  // characters reach the parked listing, and a reason of markup alone parks
-  // the item with no reason at all.
-  it('stores the park reason cleaned, and refuses one that is only markup', async () => {
+  // characters reach the parked listing, or a reason of markup alone is stored
+  // as text rather than as none.
+  it('stores the park reason cleaned, and one that is only markup as none', async () => {
     const app = createApp();
-    const queueId = await seedLinkHelpItem(MEMBER_ID);
-    const park = (note: string) => request(app)
-      .post(`/admin/work-queue/${queueId}/park`)
+    const park = (id: string, note: string) => request(app)
+      .post(`/admin/work-queue/${id}/park`)
       .set('Cookie', adminCookie())
       .type('form')
       .send({ note });
-    expect((await park('<b></b>')).status).toBe(422);
-    expect(parkedRow(queueId).parked_at).toBeNull();
-    expect((await park(DIRTY_MULTI_LINE)).status).toBe(303);
+    const markupId = await seedLinkHelpItem(OTHER_ID);
+    expect((await park(markupId, '<b></b>')).status).toBe(303);
+    expect(parkedRow(markupId).park_reason).toBeNull();
+    const queueId = await seedLinkHelpItem(MEMBER_ID);
+    expect((await park(queueId, DIRTY_MULTI_LINE)).status).toBe(303);
     expect(parkedRow(queueId).park_reason).toBe(CLEAN_MULTI_LINE);
   });
 
@@ -1316,16 +1415,42 @@ describe('POST /admin/work-queue/:id/park', () => {
     expect(page.text).toContain(`action="/admin/work-queue/${queueId}/link-help/approve"`);
   });
 
-  it('refuses a park with no reason, and one on a type that does not offer it', async () => {
+  // Defect caught: setting an item aside still demands a reason, or its
+  // re-post is told the item cannot be parked, or the audit holds blank text.
+  it('parks with no reason, once however often it is posted, recording none', async () => {
     const app = createApp();
     const queueId = await seedLinkHelpItem(OTHER_ID);
-    const noReason = await request(app)
+    const page = await request(app).get(`/admin/work-queue/${queueId}`).set('Cookie', adminCookie());
+    const form = page.text.split(`action="/admin/work-queue/${queueId}/park"`)[1]?.split('</form>')[0] ?? '';
+    const box = /<textarea[^>]*name="note"[^>]*>/.exec(form)?.[0];
+    expect(box).toBeDefined();
+    expect(box).not.toContain('required');
+
+    const park = (note: string) => request(app)
       .post(`/admin/work-queue/${queueId}/park`)
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ note: '   ' });
-    expect(noReason.status).toBe(422);
-    expect(parkedRow(queueId).parked_at).toBeNull();
+      .send({ note });
+    expect((await park('   ')).status).toBe(303);
+    const row = parkedRow(queueId);
+    expect(row.parked_at).not.toBeNull();
+    expect(row.park_reason).toBeNull();
+    expect((await park('')).status).toBe(303);
+    expect((await park('A reason after the fact.')).status).toBe(404);
+    expect(parkedRow(queueId)).toEqual(row);
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const audits = db.prepare(
+      "SELECT reason_text FROM audit_entries WHERE action_type = 'work_queue.parked' AND entity_id = ?",
+    ).all(queueId);
+    db.close();
+    expect(audits).toEqual([{ reason_text: null }]);
+
+    const parked = await request(app).get('/admin/work-queue/parked').set('Cookie', adminCookie());
+    expect(parked.text).toContain(`action="/admin/work-queue/${queueId}/unpark"`);
+  });
+
+  it('refuses a park on a type that does not offer it', async () => {
+    const app = createApp();
 
     // A contact request is answered, not set aside: the member is waiting on a
     // reply, so its declaration offers no park and the endpoint says so.

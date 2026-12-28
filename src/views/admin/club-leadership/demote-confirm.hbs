@@ -14,7 +14,7 @@
     </div>
 
     <p>{{content.summary}}</p>
-    <p class="text-muted fs-sm">Reason: {{content.reason}}</p>
+    {{#if content.reason}}<p class="text-muted fs-sm">Reason: {{content.reason}}</p>{{/if}}
 
     <form method="POST" action="{{content.confirmAction}}">
       <input type="hidden" name="member_id" value="{{content.memberId}}" />

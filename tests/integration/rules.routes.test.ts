@@ -309,6 +309,66 @@ describe('GET /rules/consecutives/footbag-consecutive', () => {
   });
 });
 
+// The rulebook's figures, by the section each one belongs to. The key is the
+// anchor of the nearest heading above the figure.
+const RULEBOOK_FIGURES: Record<string, Array<[section: string, file: string]>> = {
+  '/rules/consecutives/footbag-consecutive': [['208-glossary', 'figure-1']],
+  '/rules/net/footbag-net': [
+    ['302-01-court-dimensions', 'figure-2'],
+    ['306-pool-format-round-robin-worksheet-examples', 'figure-3'],
+    ['306-pool-format-round-robin-worksheet-examples', 'figure-4'],
+    ['307-single-and-double-elimination-bracket-examples', 'figure-5'],
+    ['307-single-and-double-elimination-bracket-examples', 'figure-6'],
+    ['307-single-and-double-elimination-bracket-examples', 'figure-7'],
+  ],
+  '/rules/golf/footbag-golf': [['403-04-stance', 'figure-8']],
+  '/rules/freestyle/footbag-freestyle': [
+    ['505-02-formula-based-judging-system', 'figure-9'],
+    ['505-04-ranked-component-judging-system', 'figure-10'],
+    ['507-04-tournament-procedures', 'figure-11'],
+    ['508-07-round-to-round-seeding', 'figure-12a'],
+    ['508-07-round-to-round-seeding', 'figure-12b'],
+  ],
+};
+
+describe('rulebook figures', () => {
+  it('shows every figure in the section that refers to it, versioned, described and served', async () => {
+    for (const [path, expected] of Object.entries(RULEBOOK_FIGURES)) {
+      const main = mainOf((await page(path)).text);
+      const found: Array<[string, string]> = [];
+      let section = '';
+      for (const m of main.matchAll(/<h[2-6] id="([^"]+)"|<img src="([^"]*)" alt="([^"]*)"([^>]*)>/g)) {
+        if (m[1]) {
+          section = m[1];
+          continue;
+        }
+        // Without its version token a replaced figure is served stale; without
+        // a description a screen-reader user is told nothing about it.
+        const file = m[2]!.match(/^\/img\/rules\/([^/?]+)\.jpg\?v=[0-9a-f]+$/)?.[1];
+        expect(file, `${path}: ${m[2]}`).toBeDefined();
+        expect(m[3], `${path}: ${file}`).not.toBe('');
+        // Without its size the text jumps as the figure loads, and a reader
+        // sent to a rule below it is left in the wrong place.
+        expect(m[4], `${path}: ${file}`).toMatch(/width="\d+" height="\d+"/);
+        const image = await page(m[2]!);
+        expect(image.status, m[2]).toBe(200);
+        expect(image.headers['content-type'], m[2]).toMatch(/^image\/jpeg/);
+        found.push([section, file!]);
+      }
+      // The rules send a director to these figures for brackets, seeding and
+      // scorecards; a missing or misplaced one leaves the rule unusable.
+      expect(found, path).toEqual(expected);
+    }
+  });
+
+  it('shows the retired judging-sheets address as text, not as a dead link', async () => {
+    const main = mainOf((await page('/rules/freestyle/footbag-freestyle')).text);
+    const shown = main.replace(/&#58;/g, ':').replace(/&#46;/g, '.');
+    expect(shown).toContain('http://www.footbag.org/reference/-/Freestyle_Judging_Sheets');
+    expect(main).not.toMatch(/href="[^"]*Judging_Sheets/);
+  });
+});
+
 describe('GET /rules group order and status', () => {
   it('lists the articles in rulebook order, then the unofficial rules', async () => {
     const res = await page('/rules');

@@ -403,13 +403,16 @@ describe('adjusting a subscription on a member\'s behalf', () => {
     expect(JSON.parse(rows[0]!.metadata_json).memberId).toBe(MEMBER);
   });
 
-  it('refuses an adjustment with no reason', () => {
-    const slug = svc.mailingListService.createList({ name: 'Needs Reason' }, ADMIN);
-    insertMailingListSubscription(testDb, { member_id: MEMBER, list_slug: slug, status: 'bounced' });
+  // Defect caught: an adjustment is refused because the administrator gave no
+  // reason, or an empty reason is recorded as blank text rather than as none.
+  it('makes an adjustment with no reason, and records none', () => {
+    const slug = svc.mailingListService.createList({ name: 'No Reason Given' }, ADMIN);
+    insertMailingListSubscription(testDb, { member_id: MEMBER, list_slug: slug, status: 'unsubscribed' });
 
-    expect(() => svc.mailingListService.adjustSubscription(slug, MEMBER, 'subscribed', '   ', ADMIN))
-      .toThrow(errors.ValidationError);
-    expect(subscriptionStatus(slug, MEMBER)).toBe('bounced');
+    expect(svc.mailingListService.adjustSubscription(slug, MEMBER, 'subscribed', '   ', ADMIN))
+      .toEqual({ status: 'adjusted' });
+    expect(subscriptionStatus(slug, MEMBER)).toBe('subscribed');
+    expect(auditFor(slug, 'mailing_list.subscription_adjusted').map((r) => r.reason_text)).toEqual([null]);
   });
 
   it('refuses a reason longer than the cap', () => {

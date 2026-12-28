@@ -94,6 +94,8 @@ Play will begin on each hole by the player kicking from the teeing area. All kic
 
 **A. General**: During a kick while on the fairway, one of the player's supporting points (or foot) must be placed within 12" behind the lie marker and on the imaginary line running from the hole through the center of the marker. This is illustrated in Fig. 6. When the footbag is kicked, no supporting point contact may be made with the marker or any other object closer to the hole than the rear edge of the marker. Stepping past the marker is permitted after the footbag is kicked, except when putting within the marked area of the green surrounding the hole.
 
+> <p><img src="/img/rules/figure-8.jpg" alt="Figure 8 - Foot Placement for Fairway Drive" width="440" height="215"></p>
+>
 > **Figure 8 — Foot Placement for Fairway Drive**: Allowed footbag placement during a drive. The foot must contact an imaginary line extending 12 inches behind the footbag on a line drawn from the hole (or nearest "mandatory") through the lie of the footbag. NOTE: for on-green putting, the 12-inch line does not exist, and the foot must be placed ON the lie, but not past it.
 
 **B. Putting**: Any kick from within the marked area of the green is considered a putt. During a kick on the green, the support foot must be placed directly on the lie of the footbag. A follow-through after a putt that causes the kicker to make any supporting-point contact closer to the hole than the rear edge of the marker constitutes a falling putt and is not allowed. The player must demonstrate full control of balance before advancing toward the hole. See also 403.12.

@@ -18,9 +18,10 @@
  *     as written, since its words are the member's and are never edited; and the hide, restore and
  *     delete controls. An automatic item may be edited, but stays linked to
  *     the event it was created for.
- *   - Hiding an item, with a required reason, which takes it off every public
- *     news surface; restoring a hidden item; and deleting an item permanently,
- *     through a confirm page with a required reason.
+ *   - Hiding an item, which takes it off every public news surface; restoring a
+ *     hidden item; and deleting an item permanently, through a confirm page.
+ *     Hiding or deleting a member's post takes a mandatory reason, which the
+ *     member is emailed; on any other item the reason is optional.
  *
  * Does not own:
  *   - The authored-item rules (title, body, publication time) and display
@@ -138,6 +139,8 @@ export interface AdminNewsModeration {
   hideAction: string;
   restoreAction: string;
   deleteHref: string;
+  /** Whether this item is a member's post, which is not taken down unexplained. */
+  reasonRequired: boolean;
   reasonValue: string;
   reasonError: string | null;
 }
@@ -166,6 +169,7 @@ export interface AdminNewsDeleteContent {
   title: string;
   action: string;
   cancelHref: string;
+  reasonRequired: boolean;
   reasonValue: string;
   reasonError: string | null;
 }
@@ -287,12 +291,19 @@ function validateForm(
   return { ...authored, ...entity };
 }
 
-function validateReason(raw: string | undefined): string {
+/** A member's post is theirs, so taking it down needs a reason to tell them. */
+function reasonRequiredFor(row: AdminNewsRow): boolean {
+  return isMemberPost(row.news_type);
+}
+
+/** The administrator's reason, or null where the item needs none and none was given. */
+function validateReason(raw: string | undefined, row: AdminNewsRow): string | null {
   const cleaned = sanitizeUserText(raw ?? '', 'multi_line');
   if (cleaned.status === 'invalid_encoding') {
     throw new ValidationError(INVALID_TEXT_ENCODING_MESSAGE, { fieldErrors: { reason: INVALID_TEXT_ENCODING_MESSAGE } });
   }
   if (cleaned.text === '') {
+    if (!reasonRequiredFor(row)) return null;
     throw new ValidationError('A reason is required.', { fieldErrors: { reason: 'A reason is required.' } });
   }
   if ([...cleaned.text].length > REASON_MAX) {
@@ -314,10 +325,10 @@ function previewOf(v: ValidAuthoredNews, newsType: NewsType): AdminNewsPreview {
 function noticeCommunityMember(
   row: AdminNewsRow,
   act: 'hidden' | 'deleted',
-  reason: string,
+  reason: string | null,
   auditId: string,
 ): void {
-  if (!isMemberPost(row.news_type) || !row.author_member_id) return;
+  if (!isMemberPost(row.news_type) || !row.author_member_id || reason === null) return;
   const author = account.findNotificationContactById.get(row.author_member_id) as
     | { display_name: string }
     | undefined;
@@ -343,6 +354,7 @@ function moderationOf(row: AdminNewsRow, opts: AdminNewsPageOptions): AdminNewsM
     hideAction: `${itemHref(row.id)}/reject`,
     restoreAction: `${itemHref(row.id)}/restore`,
     deleteHref: `${itemHref(row.id)}/delete`,
+    reasonRequired: reasonRequiredFor(row),
     reasonValue: opts.reasonValue ?? '',
     reasonError: opts.reasonError ?? null,
   };
@@ -476,6 +488,7 @@ export const adminNewsService = {
         title: row.title,
         action: `${itemHref(row.id)}/delete`,
         cancelHref: itemHref(row.id),
+        reasonRequired: reasonRequiredFor(row),
         reasonValue: opts.reasonValue ?? '',
         reasonError: opts.reasonError ?? null,
       },
@@ -565,10 +578,10 @@ export const adminNewsService = {
     return { status: 'updated' };
   },
 
-  /** Hides an item from every public news surface, with a required reason. */
+  /** Hides an item from every public news surface. A member's post needs a reason. */
   hideItem(id: string, rawReason: string | undefined, actorMemberId: string, nowIso: string): AdminNewsStateResult {
-    const reason = validateReason(rawReason);
     const row = loadItem(id);
+    const reason = validateReason(rawReason, row);
     if (row.is_public !== 1) return { status: 'already_held' };
     transaction(() => {
       newsItems.setPublic.run(0, nowIso, actorMemberId, id, 0);
@@ -610,12 +623,12 @@ export const adminNewsService = {
   },
 
   /**
-   * Deletes an item permanently, with a required reason. A Community post's
-   * announcement loses its link to the post through the foreign key.
+   * Deletes an item permanently. A member's post needs a reason. A Community
+   * post's announcement loses its link to the post through the foreign key.
    */
   deleteItem(id: string, rawReason: string | undefined, actorMemberId: string): void {
-    const reason = validateReason(rawReason);
     const row = loadItem(id);
+    const reason = validateReason(rawReason, row);
     transaction(() => {
       // Deleting is the review's outcome, so the post's open review closes with it.
       const nowIso = new Date().toISOString();

@@ -1,0 +1,18 @@
+# Places in the home folder that project scripts may use. One per line:
+#   ~/place | file or * | reason
+# A new line is the maintainer's decision. A line nothing uses fails the check.
+~/footbag-project-dev | * | the project's own folder: what a developer downloads and keeps, and any file a script must keep
+~/AWS | * | our operator credentials: staging sudo password, signing keys, pinned host keys; outside every checkout so they cannot be committed
+~/.aws | * | the AWS command line's standard place for access keys and profiles
+~/.ssh | * | SSH's standard place for keys and host aliases
+~/.local/bin | * | command-line tools the setup script installs without administrator rights
+~/.local/aws-cli | scripts/setup-dev-workstation.sh | the AWS command line itself, installed without administrator rights
+~/.nvm | scripts/setup-dev-workstation.sh | nvm's standard place; holds Node
+~/.cache/ms-playwright | scripts/setup-dev-workstation.sh | Playwright's standard place for the test browser
+~/.npm | scripts/ci/run_clean_room.sh | npm's standard download cache
+~/.cache/pip | scripts/ci/run_clean_room.sh | pip's standard download cache
+~/.terraform.d/plugin-cache | scripts/ci/check_terraform_offline.sh | Terraform providers, kept so each check does not download them again
+~/.cache/footbag | scripts/check-vulnerabilities.sh | public downloads for the vulnerability check; cleared with its --clear-downloads
+~/.claude/projects | scripts/bug-hunt-inventory.ts | Claude Code's standard place for session records
+~/.local/share/footbag/python | scripts/setup-dev-workstation.sh | the pinned Python, until go-live retires Python
+~/.local/share/footbag/terraform-bootstrap | scripts/bootstrap-shared-state.sh | Terraform state recovery work, until go-live moves it to ~/footbag-project-dev/private

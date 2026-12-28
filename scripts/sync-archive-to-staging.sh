@@ -17,7 +17,10 @@
 # through the workstation running this; the capture's pages carry old member
 # contact details and have no business landing on a laptop on the way.
 #
-# DESTRUCTIVE on staging: staging is replaced, never patched. A key staging
+# It moves only what differs. When staging already matches production, the run
+# says so and ends, asking nothing and invalidating nothing.
+#
+# DESTRUCTIVE on staging: staging ends as production is. A key staging
 # holds that production does not is removed (the sync runs with --delete). The
 # reserved _gate/ prefix is excluded on both sides: it holds the two gate pages
 # Terraform places in each environment, and staging's carry staging's platform
@@ -35,8 +38,10 @@
 #   3. Production holds a published archive: its landing page exists, and its
 #      listing was read and parsed with an index.html row in it. Replacing
 #      staging with an empty or unread production would empty staging.
-#   4. A typed APPLY, read from the terminal, after the summary of what changes.
-#      --dry-run asks nothing, because it changes nothing.
+#   4. A typed APPLY, read from the terminal, after the summary of what changes,
+#      which names every page this computer published to staging and production
+#      does not have, and every one it withdrew from staging alone, since the copy
+#      undoes both. --dry-run asks nothing, because it changes nothing.
 #   5. After the sync, each key both hold with different content is copied
 #      again: `aws s3 sync` takes a same-size key only when production's copy is
 #      the newer, so it skips a page edited on staging to the same size. Then
@@ -56,6 +61,10 @@
 # are copied with it but not compared.
 #
 # A run cut short is finished by running it again, which proves the same outcome.
+# From before the first write until the edge proof passes, a marker says so in
+# ~/footbag-project-dev/.archive-staging-sync-pending; with it there, a run that finds
+# nothing left to copy still invalidates and proves the edge. The marker is this
+# computer's, so finish a stopped run on the computer that began it.
 #
 # Usage:
 #   bash scripts/sync-archive-to-staging.sh              # replace staging, then prove it
@@ -103,6 +112,8 @@ source "${SCRIPT_DIR}/lib/aws-profile.sh"
 # an exported accept flag cannot answer because the library assigns it.
 # shellcheck source=lib/host-env-remote.sh
 source "${SCRIPT_DIR}/lib/host-env-remote.sh"
+# shellcheck source=lib/project-folder.sh
+source "${SCRIPT_DIR}/lib/project-folder.sh"
 # Every refusal, every tolerated failure and every problem the tools print is
 # listed once in the closing report at the end; the exit status follows from it.
 # shellcheck source=lib/closing-report.sh
@@ -266,6 +277,9 @@ LC_ALL=C comm -13 "${WORK_DIR}/source_keys.txt" "${WORK_DIR}/dest_keys.txt" > "$
 SOURCE_COUNT="$(count_lines "${WORK_DIR}/source_before.txt")"
 DEST_COUNT="$(count_lines "${WORK_DIR}/dest_before.txt")"
 REMOVED_COUNT="$(count_lines "$REMOVED_KEYS")"
+ADDED_KEYS="${WORK_DIR}/added_keys.txt"
+LC_ALL=C comm -23 "${WORK_DIR}/source_keys.txt" "${WORK_DIR}/dest_keys.txt" > "$ADDED_KEYS"
+ADDED_COUNT="$(count_lines "$ADDED_KEYS")"
 
 # The head-object above proves the landing page answers; this proves the listing
 # the sync's --delete acts on was read and parsed. An empty listing, or one in a
@@ -279,6 +293,8 @@ echo "Production archive  s3://${SOURCE_BUCKET}  ${SOURCE_COUNT} objects outside
 echo "Staging archive     s3://${DEST_BUCKET}  ${DEST_COUNT} objects outside _gate/"
 echo "Staging keys production does not hold, to be removed: ${REMOVED_COUNT}"
 show_keys "$REMOVED_KEYS" 20
+echo "Production keys staging does not hold, to be copied: ${ADDED_COUNT}"
+show_keys "$ADDED_KEYS" 20
 compare_content "${WORK_DIR}/source_before.txt" "${WORK_DIR}/dest_before.txt" "${WORK_DIR}/before"
 DIFFER_COUNT="$(count_lines "${WORK_DIR}/before.differ")"
 UNKNOWN_COUNT="$(count_lines "${WORK_DIR}/before.unknown")"
@@ -289,6 +305,47 @@ echo "Keys both hold with different content, to be copied again: ${DIFFER_COUNT}
 show_keys "${WORK_DIR}/before.differ" "$KEY_LIMIT"
 echo "Keys both hold whose content cannot be compared, to be copied again: ${UNKNOWN_COUNT}"
 show_keys "${WORK_DIR}/before.unknown" "$KEY_LIMIT"
+
+# Pages this computer published to staging that are still there and that
+# production does not hold, and pages it withdrew from staging alone: the copy
+# undoes both, so the operator is told which. One that cannot be compared with
+# production's is named too, since staying silent could lose it.
+UNDONE_KEYS="${WORK_DIR}/undone_keys.txt"
+cat "$REMOVED_KEYS" "${WORK_DIR}/before.differ" "${WORK_DIR}/before.unknown" | LC_ALL=C sort > "${WORK_DIR}/replaced_keys.txt"
+: > "${WORK_DIR}/published_here.txt"
+: > "${WORK_DIR}/withdrawn_here.txt"
+for report in "${HOME}"/footbag-project-dev/private/archive-edits/*/staging/state/push-*.tsv; do
+  [[ -f "$report" && "$report" != *.rollback.tsv ]] || continue
+  awk -F '\t' '!/^#/ && NF > 5 { gsub(/"/, "", $6); print $2 "\t" $6 }' "$report" >> "${WORK_DIR}/published_here.txt"
+  # A run that died may have withdrawn a page and never said so; what it was about
+  # to do is noted first, and only a page now missing from staging is named.
+  awk -F '\t' '$1 == "delete" && NF > 5 { print $2 } $1 == "# intent" && $2 == "delete" { print $3 }' \
+    "$report" >> "${WORK_DIR}/withdrawn_here.txt"
+done
+{
+  awk -F '\t' 'NR == FNR { here[$1 FS $2] = 1; next } ($1 FS $3) in here { print $1 }' \
+    "${WORK_DIR}/published_here.txt" "${WORK_DIR}/dest_before.txt" \
+    | LC_ALL=C sort | LC_ALL=C comm -12 - "${WORK_DIR}/replaced_keys.txt"
+  LC_ALL=C sort -u "${WORK_DIR}/withdrawn_here.txt" | LC_ALL=C comm -12 - "$ADDED_KEYS"
+} | LC_ALL=C sort > "$UNDONE_KEYS"
+UNDONE_COUNT="$(count_lines "$UNDONE_KEYS")"
+if [[ "$UNDONE_COUNT" -gt 0 ]]; then
+  echo "Of these, published to or withdrawn from staging on this computer and not on production, so this UNDOES them: ${UNDONE_COUNT}"
+  show_keys "$UNDONE_KEYS" "$UNDONE_COUNT"
+fi
+
+PENDING_MARKER="$(project_folder_root)/.archive-staging-sync-pending"
+ALREADY_EQUAL=0
+if [[ $((ADDED_COUNT + REMOVED_COUNT + DIFFER_COUNT + UNKNOWN_COUNT)) -eq 0 ]]; then
+  ALREADY_EQUAL=1
+  if [[ ! -e "$PENDING_MARKER" ]]; then
+    echo "Nothing to copy: staging's archive already holds what production's holds. Nothing was changed."
+    cr_proved "staging's archive already holds production's keys and content outside _gate/ (${SOURCE_COUNT} objects)"
+    cr_unproved "what staging's edge serves, which nothing here changed"
+    cr_finish
+  fi
+  echo "Nothing left to copy, but an earlier run stopped before staging's edge was refreshed and proved."
+fi
 
 # ---- 4. The sync --------------------------------------------------------------
 
@@ -323,26 +380,37 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   cr_finish
 fi
 
-echo ""
-echo "About to replace staging's Legacy Archive with production's:"
-echo "  from          s3://${SOURCE_BUCKET} (${SOURCE_COUNT} objects outside _gate/)"
-echo "  to            s3://${DEST_BUCKET}, ${REMOVED_COUNT} key(s) production lacks DELETED"
-echo "  copied again  ${DIFFER_COUNT} key(s) with different content, ${UNKNOWN_COUNT} that cannot be compared"
-echo "  untouched     _gate/ on both sides"
-echo "  distribution  ${DEST_DIST_ID}, the whole cache invalidated (/*)"
-if ! confirm_from_tty "Type APPLY to replace staging's archive: " "APPLY"; then
-  cr_die "Not confirmed; nothing was copied, deleted, or invalidated."
-fi
+# What an earlier run copied after a typed APPLY only needs its last steps, so
+# nothing is asked again and nothing is copied.
+if [[ "$ALREADY_EQUAL" -eq 0 ]]; then
+  echo ""
+  echo "About to bring staging's Legacy Archive to what production's holds:"
+  echo "  from          s3://${SOURCE_BUCKET} (${SOURCE_COUNT} objects outside _gate/)"
+  echo "  to            s3://${DEST_BUCKET}, ${REMOVED_COUNT} key(s) production lacks DELETED"
+  echo "  copied        ${ADDED_COUNT} key(s) staging lacks"
+  echo "  copied again  ${DIFFER_COUNT} key(s) with different content, ${UNKNOWN_COUNT} that cannot be compared"
+  [[ "$UNDONE_COUNT" -eq 0 ]] || echo "  UNDONE        ${UNDONE_COUNT} page(s) you changed on staging and not on production, named above"
+  echo "  untouched     _gate/ on both sides"
+  echo "  distribution  ${DEST_DIST_ID}, the whole cache invalidated (/*)"
+  if ! confirm_from_tty "Type APPLY to replace staging's archive: " "APPLY"; then
+    cr_die "Not confirmed; nothing was copied, deleted, or invalidated."
+  fi
 
-echo "Copying inside S3; nothing is downloaded to this machine ..."
-SYNC_START="$(date +%s)"
-sync_rc=0
-"$AWS_BIN" "${SYNC_ARGS[@]}" > "${WORK_DIR}/sync.txt" 2>&1 || sync_rc=$?
-cr_harvest --errors "$SYNC_ERRORS" --warnings "$SYNC_WARNINGS" "s3 sync" "${WORK_DIR}/sync.txt"
-if [[ "$sync_rc" -ne 0 ]]; then
-  cr_die "the sync exited ${sync_rc}; NOT invalidating. Re-running finishes the copy."
+  # Before the first write: a run stopped after it leaves the bucket right and the
+  # edge serving old pages, which the next run could not otherwise tell.
+  mkdir -p -- "${PENDING_MARKER%/*}" &&: > "$PENDING_MARKER" \
+    || cr_die "could not write ${PENDING_MARKER}, which lets a stopped run be finished; nothing was copied"
+
+  echo "Copying inside S3; nothing is downloaded to this machine ..."
+  SYNC_START="$(date +%s)"
+  sync_rc=0
+  "$AWS_BIN" "${SYNC_ARGS[@]}" > "${WORK_DIR}/sync.txt" 2>&1 || sync_rc=$?
+  cr_harvest --errors "$SYNC_ERRORS" --warnings "$SYNC_WARNINGS" "s3 sync" "${WORK_DIR}/sync.txt"
+  if [[ "$sync_rc" -ne 0 ]]; then
+    cr_die "the sync exited ${sync_rc}; NOT invalidating. Re-running finishes the copy."
+  fi
+  echo "Sync complete in $(( $(date +%s) - SYNC_START ))s: $(grep -c '' "${WORK_DIR}/sync.txt" || [[ $? == 1 ]]) operations"
 fi
-echo "Sync complete in $(( $(date +%s) - SYNC_START ))s: $(grep -c '' "${WORK_DIR}/sync.txt" || [[ $? == 1 ]]) operations"
 
 # ---- 5. Staging now equals production ------------------------------------------
 
@@ -432,6 +500,7 @@ if ! bash "$EDGE_VERIFIER" --target staging --signing-key "$SIGNING_KEY"; then
   cr_die "the staging archive edge proof failed after the sync"
 fi
 cr_proved "staging's archive distribution serves the copied capture"
+rm -f -- "$PENDING_MARKER" || cr_warn "could not remove ${PENDING_MARKER}; the next run refreshes staging's edge once more"
 
 if [[ "$UNKNOWN_COUNT" -gt 0 ]]; then
   echo "SYNC: staging's archive was replaced from production's (${SOURCE_COUNT} objects, ${UNKNOWN_COUNT} not proved equal, invalidation ${INVALIDATION_ID})"

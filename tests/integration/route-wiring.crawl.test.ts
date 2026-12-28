@@ -194,10 +194,9 @@ function crawls(): Promise<CrawlSet> {
     ];
     const byPersona = new Map<string, CrawlResult>();
     for (const persona of personas) {
-      // Volunteering to co-lead publishes the volunteer's contact email to
-      // members, since holding the role is the consent; the canary owner's
-      // hidden email is what the privacy oracle watches, so its walk never
-      // takes the role.
+      // A volunteer who agrees to it shows their contact email to members; the
+      // canary owner's hidden email is what the privacy oracle watches, so its
+      // walk never offers to take the role.
       const skip = persona.name === 'canary-owner'
         ? (p: string) => shouldSkip(p) || /^\/clubs\/[^/?#]+\/volunteer$/.test(p)
         : shouldSkip;

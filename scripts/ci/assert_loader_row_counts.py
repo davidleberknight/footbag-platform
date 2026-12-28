@@ -180,9 +180,8 @@ def main() -> int:
 
     # Avatar tag invariant. Avatars carry exactly one tag: the
     # `#by_<owner_slug>` uploader marker. Catches regressions in either
-    # direction (no tag, multiple tags, wrong tag). Without the marker,
-    # the avatar fails the personal-gallery query that every other
-    # member-uploaded item passes.
+    # direction (no tag, multiple tags, wrong tag). The marker names the
+    # uploader; every gallery leaves avatars out.
     try:
         avatar_leaks = conn.execute(
             """

@@ -47,6 +47,13 @@
 #                                                      --expect-capture, and otherwise
 #                                                      listed as not proven, since the
 #                                                      rows above pass on any capture)
+#   8. Changed pages                  the new content (each page an archive edit wrote,
+#                                                      at its own address and, for an
+#                                                      index.html, at its folder's,
+#                                                      asked again until the edge has
+#                                                      dropped the old one; a
+#                                                      withdrawn page must be gone; only
+#                                                      with --expect-pages)
 #
 # With --check-logs it also confirms access-log objects are being delivered.
 # That check exists because a wrong log-bucket policy fails SILENTLY: the
@@ -71,9 +78,13 @@
 #   --check-logs               Also assert access-log delivery.
 #   --expect-capture <sha256>  The capture identity the distribution must serve;
 #                              the archive publish passes the one it recorded.
+#   --expect-pages <file>      Pages the distribution must serve, one per line: the
+#                              key, a tab, and its ETag or the word absent.
 #
 # Test seams: VERIFY_ARCHIVE_EDGE_CURL_BIN, VERIFY_ARCHIVE_EDGE_TERRAFORM_BIN and
-# VERIFY_ARCHIVE_EDGE_AWS_BIN replace curl, Terraform and the AWS CLI. A run
+# VERIFY_ARCHIVE_EDGE_AWS_BIN replace curl, Terraform and the AWS CLI, and
+# VERIFY_ARCHIVE_EDGE_PAGE_TIMEOUT sets how many seconds changed pages are given
+# to appear. A run
 # using any of them says so on stderr, because a stubbed run proves nothing
 # about the distribution.
 set -euo pipefail
@@ -97,6 +108,7 @@ AWS_PROFILE_ARG=""
 SIGNING_KEY=""
 CHECK_LOGS=0
 EXPECT_CAPTURE=""
+EXPECT_PAGES=""
 
 usage() {
   # Bounded by the first `set -eu` rather than a line number, so editing the
@@ -125,6 +137,11 @@ while [[ $# -gt 0 ]]; do
       EXPECT_CAPTURE="${2:-}"
       shift 2 || { cr_error "--expect-capture requires an argument"; exit 2; }
       ;;
+    --expect-pages)
+      EXPECT_PAGES="${2:-}"
+      [[ -f "$EXPECT_PAGES" && -r "$EXPECT_PAGES" ]] || { cr_error "--expect-pages needs a file it can read: ${EXPECT_PAGES:-none given}"; exit 2; }
+      shift 2
+      ;;
     -h|--help) usage ;;
     *) cr_error "unknown argument: $1"; usage ;;
   esac
@@ -143,6 +160,10 @@ AWS_BIN="${VERIFY_ARCHIVE_EDGE_AWS_BIN:-aws}"
 [[ -n "${VERIFY_ARCHIVE_EDGE_CURL_BIN:-}" ]] && echo "NOTE: using a stand-in for curl; this run proves nothing about the distribution." >&2
 [[ -n "${VERIFY_ARCHIVE_EDGE_TERRAFORM_BIN:-}" ]] && echo "NOTE: using a stand-in for Terraform; the identifiers this run uses are not the environment's." >&2
 [[ -n "${VERIFY_ARCHIVE_EDGE_AWS_BIN:-}" ]] && echo "NOTE: using a stand-in for the AWS CLI; this run proves nothing about the bucket." >&2
+
+PAGE_TIMEOUT="${VERIFY_ARCHIVE_EDGE_PAGE_TIMEOUT:-600}"
+[[ "$PAGE_TIMEOUT" =~ ^(0|[1-9][0-9]*)$ ]] || { cr_error "VERIFY_ARCHIVE_EDGE_PAGE_TIMEOUT is not a number of seconds: ${PAGE_TIMEOUT}"; exit 2; }
+[[ -n "${VERIFY_ARCHIVE_EDGE_PAGE_TIMEOUT:-}" ]] && echo "NOTE: changed pages are given ${PAGE_TIMEOUT} seconds to appear, not the usual time." >&2
 
 AWS_ARGS=()
 if [[ -n "$AWS_PROFILE_ARG" ]]; then
@@ -399,6 +420,51 @@ if [[ -n "$EXPECT_CAPTURE" ]]; then
   fi
 else
   cr_unproved "which capture the archive serves (no --expect-capture given)"
+fi
+
+# A page an edit wrote is proved by reading it: the edge can go on serving the
+# old one until its invalidation completes, so it is asked again until it serves
+# the new one or the time given to all of them runs out. Every page is asked for
+# at least once.
+PAGE_DEADLINE=$(( $(date +%s) + PAGE_TIMEOUT ))
+prove_page() {
+  local url="$1" want="$2" body="${WORK_DIR}/page-body" code got
+  while :; do
+    rm -f -- "$body"
+    if code="$("$CURL_BIN" -sS -o "$body" -w '%{http_code}' -H "@${COOKIE_FILE}" "$url" 2> "$TOOL_ERR")"; then
+      if [[ "$want" == "absent" ]]; then
+        got="HTTP ${code}"
+        [[ "$code" != "404" ]] || { printf '  PASS  %s is gone\n' "$url"; return 0; }
+      elif [[ "$code" == "200" && -f "$body" ]]; then
+        got="other content"
+        [[ "$(md5sum -- "$body" | cut -d' ' -f1)" != "$want" ]] || { printf '  PASS  %s serves the new content\n' "$url"; return 0; }
+      else
+        got="HTTP ${code}"
+      fi
+    else
+      got="no answer: $(tool_said)"
+    fi
+    (( $(date +%s) < PAGE_DEADLINE )) || break
+    sleep 5
+  done
+  printf '  FAIL  %s still answers with %s\n' "$url" "$got"
+  failures=$((failures + 1))
+}
+if [[ -n "$EXPECT_PAGES" ]]; then
+  while IFS=$'\t' read -r page_key page_etag; do
+    [[ -n "$page_key" ]] || continue
+    page_want="${page_etag//\"/}"
+    # S3 gives a file uploaded in parts an ETag that is not its content's MD5.
+    if [[ "$page_want" != "absent" && ! "$page_want" =~ ^[0-9a-f]{32}$ ]]; then
+      cr_unproved "that ${page_key} is served as written: its ETag ${page_want:-(none)} is not a fingerprint of its content"
+      continue
+    fi
+    page_url="https://${DOMAIN}$(python3 -c 'import sys, urllib.parse; print("/" + urllib.parse.quote(sys.argv[1], safe="/"))' "$page_key")"
+    prove_page "$page_url" "$page_want"
+    case "$page_key" in
+      index.html|*/index.html) prove_page "${page_url%index.html}" "$page_want" ;;
+    esac
+  done < "$EXPECT_PAGES"
 fi
 
 if [[ "$CHECK_LOGS" -eq 1 ]]; then

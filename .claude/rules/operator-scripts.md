@@ -118,6 +118,11 @@ A violation of any of these fails silently.
   write a `mktemp` copy in that file's own directory, copy its mode (`chmod --reference`), then
   `mv -f` the copy onto the resolved path, with the temp file removed by a trap. Never rename
   onto the link itself, and never truncate the live file in place.
+- A download a developer keeps, and any file a script must keep on the computer, goes in
+  `~/footbag-project-dev/`, through `scripts/lib/project-folder.sh`: public data in
+  `public-site-data/`, private copies in `private/`. Evidence a readiness run exports goes in the
+  private operations checkout, gitignored. `scripts/ci/check_home_paths.sh` refuses any other place
+  in the home folder, and a new line in its list is the maintainer's decision.
 - A diff is shown before any file an operator owns is changed.
 - Idempotent, wherever the script changes a real environment: a host, an AWS resource, a
   database, a secret, or an operator's own files. Three things, all required. A re-run does no

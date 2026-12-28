@@ -230,9 +230,9 @@ locals {
 
     # A developer's copy of the Legacy Archive. Once production is live its
     # archive bucket is the source of truth, and an invited developer may fetch
-    # it, whole or by key prefix, under the controls a database copy carries:
-    # an encrypted-disk attestation on the machine it lands on, and each new
-    # copy deleting the one before. scripts/fetch-archive-copy.sh owns those
+    # it, whole or by key prefix, under two controls: a typed yes on the machine
+    # it first lands on, after being told to keep it only on an encrypted disk,
+    # and one standing copy brought up to date in place. scripts/fetch-archive-copy.sh owns those
     # controls and runs as this role, so the trail names who fetched. Listing
     # and object reads only; the bucket is SSE-S3, so no key grant is needed.
     read_the_production_archive = {

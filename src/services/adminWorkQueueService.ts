@@ -256,6 +256,7 @@ const ENTITY_REFERENCE_LABELS: Record<string, string> = {
   member_announcement:             'Community announcement',
   news_item:                       'Member post',
   event:                           'Event',
+  media_item:                      'Photo or video',
 };
 const MAX_OPEN_PER_MEMBER = 3;
 const MAX_MESSAGE_LEN = 2000;
@@ -352,14 +353,16 @@ function escapeRegExp(value: string): string {
 /**
  * Removes the reporting member from the bug report text. The bug
  * report is read by developers who need the fault, not the person, so the
- * member's own login email, id, profile slug and display name are replaced
- * wherever they appear, the slug included because a page address on the
- * member's own profile carries it.
+ * member's own login email, id, profile slug, display name and registered name
+ * are replaced wherever they appear, the slug included because a page address
+ * on the member's own profile carries it, as does the address of their gallery
+ * after `by_`.
  */
 function withoutMember(text: string, terms: string[]): string {
+  const startsHere = '(?:(?<![\\p{L}\\p{N}_])|(?<=(?<![\\p{L}\\p{N}_])by_))';
   let out = text;
   for (const term of terms) {
-    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`, 'giu'),
+    out = out.replace(new RegExp(`${startsHere}${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`, 'giu'),
       REPORTING_MEMBER_PLACEHOLDER);
   }
   return out;
@@ -373,10 +376,12 @@ function withoutMember(text: string, terms: string[]): string {
  */
 function bugReportText(
   fields: ProblemReportFields,
-  member: { id: string; slug: string | null; displayName: string | null; email: string | null },
+  member: {
+    id: string; slug: string | null; displayName: string | null; realName: string | null; email: string | null;
+  },
 ): string {
   // Longest first, so a slug that contains the display name is replaced whole.
-  const terms = [member.email, member.id, member.slug, member.displayName]
+  const terms = [member.email, member.id, member.slug, member.displayName, member.realName]
     .filter((t): t is string => typeof t === 'string' && t.trim().length >= 3)
     .sort((a, b) => b.length - a.length);
   const whatHappened = fields.errorMessage
@@ -1667,13 +1672,14 @@ function toListRow(r: OpenItemRow): ContactRequestRow {
 /** The bug report text for a problem report, with the reporting member taken
  *  out of it. */
 function problemReportBugText(raw: ContactRequestRow): string {
-  const member = account.findContactInfoById.get(raw.entityId) as
-    | { slug: string | null; display_name: string | null; login_email: string | null }
+  const member = account.findOwnIdentifiersById.get(raw.entityId) as
+    | { slug: string | null; display_name: string | null; real_name: string | null; login_email: string | null }
     | undefined;
   return bugReportText(parseProblemReportDetail(raw.detailText), {
     id:          raw.entityId,
     slug:        member?.slug ?? null,
     displayName: member?.display_name ?? null,
+    realName:    member?.real_name ?? null,
     email:       member?.login_email ?? null,
   });
 }
@@ -1710,9 +1716,40 @@ function entityReferenceFor(raw: ContactRequestRow): WorkQueueViewItem['entityRe
   };
 }
 
-/** The subject's own admin record, offered only where they may be named. */
+/**
+ * Which correction a contact request asks for, when it is one the member record
+ * carries out. No column holds the category: a submission stores its label at
+ * the start of the reason text, so it is read back with the same labels.
+ */
+function correctionKindOf(taskType: string, reasonText: string | null): 'name' | 'slug' | null {
+  if (taskType !== TASK_TYPE || !reasonText) return null;
+  if (reasonText.startsWith(`${CONTACT_CATEGORY_LABELS.display_name_correction}: `)) return 'name';
+  if (reasonText.startsWith(`${CONTACT_CATEGORY_LABELS.profile_url_correction}: `)) return 'slug';
+  return null;
+}
+
+/**
+ * The member's own open request to correct their display name or profile URL,
+ * or null when the item is closed, another member's, or any other kind. The
+ * member's message is not returned.
+ */
+export function memberCorrectionRequest(
+  itemId: string,
+  memberId: string,
+): { kind: 'name' | 'slug'; openedAt: string } | null {
+  const row = workQueue.findOpenForAdminById.get(itemId) as OpenItemRow | undefined;
+  if (!row || row.entity_type !== 'member' || row.entity_id !== memberId) return null;
+  const kind = correctionKindOf(row.task_type, row.reason_text);
+  return kind ? { kind, openedAt: row.opened_at } : null;
+}
+
+/** The subject's own admin record, offered only where they may be named. A
+ *  request the record page answers carries its item id, so that page can say
+ *  the member asked. */
 function memberRecordHrefFor(raw: ContactRequestRow): string | null {
-  return raw.subjectMemberId && raw.subjectIsNameable ? `/admin/members/${raw.subjectMemberId}` : null;
+  if (!raw.subjectMemberId || !raw.subjectIsNameable) return null;
+  const href = `/admin/members/${raw.subjectMemberId}`;
+  return correctionKindOf(raw.taskType, raw.reasonText) ? `${href}?request=${encodeURIComponent(raw.id)}` : href;
 }
 
 /** A stored decision in the words its type offers it in. One recorded by a
@@ -1911,7 +1948,7 @@ async function resolveDecidedItem(
   row: { entity_type: string; entity_id: string; task_type: string },
   action: Extract<WorkQueueAction, { kind: 'decide' }>,
   input: WorkQueueResolveInput,
-  note: string,
+  note: string | null,
 ): Promise<{ status: 'resolved'; memberNotified: boolean }> {
   const decision = validateDecisionAgainst(action, input.decisionLabel);
   const decisionLabel = decision.value;
@@ -1936,7 +1973,7 @@ async function resolveDecidedItem(
       nowIso,
       input.adminMemberId,
       decisionLabel,
-      note.slice(0, MAX_RESOLUTION_NOTE),
+      note,
       nowIso,
       input.adminMemberId,
       input.queueItemId,
@@ -1966,8 +2003,9 @@ async function resolveDecidedItem(
 
     // A decision on a provider-side record reaches no member: the row points at
     // a payment record rather than a person, and any member-facing message went
-    // out when the underlying event was recorded.
-    if (!action.notifiesSubject) return false;
+    // out when the underlying event was recorded. Every type that does answer
+    // the member requires the note, which is the answer.
+    if (!action.notifiesSubject || note === null) return false;
     const member = account.findContactInfoById.get(row.entity_id) as
       | { display_name: string }
       | undefined;
@@ -2185,6 +2223,8 @@ export const adminWorkQueueService = {
    * the decision and note only, with no email. Both record admin identity,
    * timestamp, decision, and note. Returns whether a member was notified, so the
    * queue page can confirm the resolution without claiming an email went out.
+   * The note is required or optional as the item's own type declares, and an
+   * optional one left empty is stored as none.
    *
    * A repeat of this administrator's own resolve, with the same decision and
    * note, reports that resolve again and writes nothing. Otherwise throws
@@ -2194,11 +2234,8 @@ export const adminWorkQueueService = {
    * be resolved or probed here.
    */
   async resolve(input: WorkQueueResolveInput): Promise<{ status: 'resolved'; memberNotified: boolean }> {
-    const note = cleanUserText(input.resolutionNote ?? '', 'multi_line', 'resolution_note');
-    if (note.length === 0) {
-      throw new ValidationError('Resolution note is required.');
-    }
-    if (note.length > MAX_RESOLUTION_NOTE) {
+    const note = cleanUserText(input.resolutionNote ?? '', 'multi_line', 'resolution_note') || null;
+    if (note !== null && note.length > MAX_RESOLUTION_NOTE) {
       throw new ValidationError(`Resolution note must be ${MAX_RESOLUTION_NOTE} characters or fewer.`);
     }
 
@@ -2221,13 +2258,20 @@ export const adminWorkQueueService = {
     // is.
     const action = row ? workQueueActionFor(row.task_type, 'resolve') : null;
 
+    // Whether a note is owed is the type's own rule, so it waits for the row.
+    // Asked before the rate limit, so a forgotten note costs no slot.
+    const noteMissing = action?.kind === 'decide' && action.note.required && note === null;
+    if (noteMissing && row?.status === 'open') {
+      throw new ValidationError('Resolution note is required.');
+    }
+
     // This actor's own resolve of the item, with the same decision and note, is
     // what closed it: their repeat reports that resolve's outcome, read from
     // whether its email reached the outbox, and spends no rate-limit slot. A
     // different decision or note is not a repeat and meets the closed item's
     // not-found answer.
     if (row && row.status === 'resolved' && row.resolved_by_member_id === input.adminMemberId
-      && action?.kind === 'decide'
+      && action?.kind === 'decide' && !noteMissing
       && row.decision_label === input.decisionLabel && row.reason_text === note) {
       // The resolve is found by its queue item, not as the actor's latest on the
       // member: a later request from the same member, resolved since, would
@@ -2682,7 +2726,8 @@ export const adminWorkQueueService = {
         instructions: {
           what: 'One open work-queue item: what it is, the evidence, and what you can do about it.',
           why: 'Every item reads the same way, so an administrator who learns one can work them all.',
-          how: 'Read the brief and the evidence, claim the item if you are taking it on, then use one of the actions at the end. Park it if you cannot move it forward yet.',
+          how: 'Read the brief and the evidence, claim the item if you are taking it on, then use one of the actions at the end.'
+            + (workQueueActionFor(raw.taskType, 'park') ? ' Park it if you cannot move it forward yet.' : ''),
           headsUp: [
             'A claim tells other administrators you are on it. It does not lock the item, and it lapses.',
             'Resolving a member\'s contact request or link-help request emails them your answer.',
@@ -2884,7 +2929,7 @@ export const adminWorkQueueService = {
   /**
    * Park an open item an administrator cannot advance yet: it leaves the working
    * queue, every administrator's digest and the escalation sweep, and waits in
-   * the parked listing under the reason given. There is no deadline, because a
+   * the parked listing under any reason given. There is no deadline, because a
    * timer would hand the item back with nothing new about it; it returns when the
    * member answers a question on it, or when an administrator takes it back.
    *
@@ -2894,11 +2939,8 @@ export const adminWorkQueueService = {
    * and reports the park again.
    */
   park(input: { queueItemId: string; adminMemberId: string; note: string }): void {
-    const reason = cleanUserText(input.note ?? '', 'multi_line', 'note');
-    if (reason.length === 0) {
-      throw new ValidationError('A reason is required to park an item.');
-    }
-    if (reason.length > MAX_RESOLUTION_NOTE) {
+    const reason = cleanUserText(input.note ?? '', 'multi_line', 'note') || null;
+    if (reason !== null && reason.length > MAX_RESOLUTION_NOTE) {
       throw new ValidationError(`Reason must be ${MAX_RESOLUTION_NOTE} characters or fewer.`);
     }
     const row = workQueue.findById.get(input.queueItemId) as
@@ -2907,17 +2949,19 @@ export const adminWorkQueueService = {
           parked_by_member_id: string | null; park_reason: string | null;
         }
       | undefined;
-    // This actor's own park, under the same reason, is what the item carries:
-    // their repeat reports the park and spends no rate-limit slot.
+    // This actor's own park, under the same reason or both with none, is what
+    // the item carries: their repeat reports the park and spends no rate-limit slot.
     if (row && row.status === 'open' && row.parked_at !== null
       && row.parked_by_member_id === input.adminMemberId && row.park_reason === reason) {
       return;
     }
     enforceWorkQueueResolveLimit(input.adminMemberId);
-    const parkable = row && row.status === 'open'
-      && workQueueActionFor(row.task_type, 'park')?.kind === 'park';
-    if (!parkable) {
+    const parkAction = row && row.status === 'open' ? workQueueActionFor(row.task_type, 'park') : null;
+    if (parkAction?.kind !== 'park') {
       throw new NotFoundError(`Open work-queue item not found: ${input.queueItemId}`);
+    }
+    if (parkAction.note.required && reason === null) {
+      throw new ValidationError('A reason is required to park an item.');
     }
     const nowIso = new Date().toISOString();
     transaction(() => {

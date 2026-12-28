@@ -229,6 +229,33 @@ describe('readResultsFile', () => {
       expect(held.unpaired).toEqual([]);
       expect(readPair(people, [`2|${foldName('Ben Ito')}`]).committable).toBe(true);
     });
+
+    it('refuses one registered player named as both halves, whatever is ticked', () => {
+      // Defect caught: a copying slip publishes one person as their own
+      // partner, unseen or through the pair tick meant for a real pair.
+      const row = `${HEADER}Open Singles Footbag Net,,1,Anna Ångström,,\nOpen Singles Footbag Net,,2,Ben Ito,,\n`
+        + 'Open Doubles Footbag Net,,1,Ben Ito,ben  ito,\n';
+      const tick = `pair|4|${foldName('Ben Ito')}|${foldName('Ben Ito')}`;
+      const inDivision = [ANNA, entered(BEN, 'm-anna')];
+      const lookingInDivision = [ANNA, entered(BEN, null)];
+      for (const [why, people] of Object.entries({ inDivision, lookingInDivision, notInDivision: [ANNA, BEN] })) {
+        for (const accepted of [[], [tick, `4|${foldName('Ben Ito')}`]]) {
+          const out = readPair(people, accepted, row);
+          expect(out.problems, why).toEqual(['Row 4 names Ben Ito as both the player and the partner. Correct the file and check again.']);
+          expect(out.unpaired, why).toEqual([]);
+          expect(out.committable, why).toBe(false);
+        }
+      }
+    });
+
+    it('still takes two unregistered people who share a name, once the organizer accepts it', () => {
+      // Defect caught: a pair of namesakes who really played can never be published.
+      const row = `${HEADER}Open Doubles Footbag Net,,1,Kim Lee,Kim Lee,\n`;
+      expect(readPair([ANNA, BEN], [], row).committable).toBe(false);
+      const out = readPair([ANNA, BEN], [`2|${foldName('Kim Lee')}`], row);
+      expect(out.problems).toEqual([]);
+      expect(out.committable).toBe(true);
+    });
   });
 
   it('refuses a row with no place or a place that is not a whole number from 1', () => {

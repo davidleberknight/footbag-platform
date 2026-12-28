@@ -25,9 +25,9 @@ export const freestyleController = {
   },
 
   /** GET /freestyle/records */
-  records(_req: Request, res: Response, next: NextFunction): void {
+  records(req: Request, res: Response, next: NextFunction): void {
     try {
-      const vm = freestyleService.getRecordsPage();
+      const vm = freestyleService.getRecordsPage({ isMember: req.isMember });
       res.render('freestyle/records', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'freestyle controller');
@@ -72,6 +72,7 @@ export const freestyleController = {
       // reader gets the settled editorial page without it.
       const vm = freestyleService.getTrickDetailPage(slug, {
         isMaintainer: req.user?.role === 'admin',
+        isMember: req.isMember,
       });
       res.render('freestyle/trick-shell', vm);
     } catch (err) {
@@ -80,9 +81,9 @@ export const freestyleController = {
   },
 
   /** GET /freestyle/competition */
-  competition(_req: Request, res: Response, next: NextFunction): void {
+  competition(req: Request, res: Response, next: NextFunction): void {
     try {
-      const vm = freestyleService.getFreestyleCompetitionPage();
+      const vm = freestyleService.getFreestyleCompetitionPage({ isMember: req.isMember });
       res.render('freestyle/competition', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'freestyle controller');
@@ -90,9 +91,9 @@ export const freestyleController = {
   },
 
   /** GET /freestyle/partnerships */
-  partnerships(_req: Request, res: Response, next: NextFunction): void {
+  partnerships(req: Request, res: Response, next: NextFunction): void {
     try {
-      const vm = freestyleService.getFreestylePartnershipsPage();
+      const vm = freestyleService.getFreestylePartnershipsPage({ isMember: req.isMember });
       res.render('freestyle/partnerships', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'freestyle controller');

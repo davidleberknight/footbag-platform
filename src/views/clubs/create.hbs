@@ -155,6 +155,8 @@
         <small class="form-hint">A photo for the top of the club's page. It is tagged with the club's hashtag, so it also appears in the club's gallery.</small>
       </div>
 
+      {{#if contactConsent}}{{> contact-consent contactConsent}}{{/if}}
+
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">Create Club</button>
         <a href="{{cancelHref}}" class="btn btn-outline">Cancel</a>

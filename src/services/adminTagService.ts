@@ -17,9 +17,9 @@
  *   - Retirement is moderation, not vocabulary management. The stories take a
  *     deliberate position that the platform imposes no taxonomy on freeform
  *     tags, so there is no rename and no merge here, only removal.
- *   - Every retirement takes a mandatory reason and is previewed before it is
- *     written, because it cannot be undone from the site. The reason is
- *     cleaned with the shared text sanitizer before it is validated.
+ *   - Every retirement is previewed before it is written, because it cannot be
+ *     undone from the site. It takes an optional reason, cleaned with the
+ *     shared text sanitizer before it is validated.
  *   - The tag row is never deleted. It is stamped and left standing, which is
  *     what keeps its normalized form reserved against recreation.
  *
@@ -49,7 +49,7 @@ import { appendAuditEntry } from './auditService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
-import { cleanUserText } from '../lib/textSanitizer';
+import { optionalReason } from '../lib/textSanitizer';
 import { typedTag } from './slugify';
 
 const MAX_REASON = 500;
@@ -120,7 +120,8 @@ export interface AdminTagConfirmContent {
   summary: string;
   detaches: FactRow[];
   caution: string;
-  reason: string;
+  /** Null when the administrator gave none, and the page then omits its line. */
+  reason: string | null;
   hiddenFields: HiddenField[];
   confirmAction: string;
   confirmLabel: string;
@@ -168,19 +169,6 @@ function barReasonFor(row: AdminTagRow): string | null {
     return "The platform writes this hashtag itself to mark the site's own curated media. No member chose it.";
   }
   return null;
-}
-
-function requireReason(raw: string): string {
-  // Cleaned before the checks, so a reason that is only markup counts as empty
-  // and the limit measures what the audit row will hold.
-  const reason = cleanUserText(raw, 'single_line', 'reason');
-  if (!reason) throw new ValidationError('Enter the reason for retiring this hashtag.');
-  // Capped here as well as at the write, so an over-long reason is refused
-  // before an administrator is asked to confirm rather than after.
-  if (reason.length > MAX_REASON) {
-    throw new ValidationError(`The reason must be ${MAX_REASON} characters or fewer.`);
-  }
-  return reason;
 }
 
 /** The tag an act names, resolved and checked, or the sentence saying why not. */
@@ -257,7 +245,7 @@ export const adminTagService = {
         instructions: {
           what: 'Takes an abusive hashtag out of circulation.',
           why: 'Members choose their own hashtags. This page is for removing an abusive one, not for tidying members\' words.',
-          how: 'Search for the hashtag, give a reason, and review the retirement before it is written.',
+          how: 'Search for the hashtag, give a reason if you wish, and review the retirement before it is written.',
           headsUp: [
             'Retiring is permanent.',
             'It takes the hashtag off every photo, video and gallery, and stops anyone using it again. The media itself stays.',
@@ -279,7 +267,9 @@ export const adminTagService = {
 
   /** Preview a retirement. Nothing is written. */
   previewRetirement(rawTag: string, rawReason: string): PageViewModel<AdminTagConfirmContent> {
-    const reason = requireReason(rawReason);
+    // Checked here as well as at the write, so an over-long reason is refused
+    // before an administrator is asked to confirm rather than after.
+    const reason = optionalReason(rawReason, MAX_REASON);
     const row = resolveRetirableTag(rawTag);
     const title = 'Confirm: Retire This Hashtag';
 
@@ -302,7 +292,7 @@ export const adminTagService = {
         reason,
         hiddenFields: [
           { name: 'tag',    value: row.tag_normalized },
-          { name: 'reason', value: reason },
+          { name: 'reason', value: reason ?? '' },
         ],
         confirmAction: '/admin/tags/retire/confirm',
         confirmLabel:  'Yes, Retire This Hashtag',
@@ -313,7 +303,7 @@ export const adminTagService = {
 
   /** Commit a retirement. */
   applyRetirement(actorId: string, rawTag: string, rawReason: string): TagRetirementOutcome {
-    const reason = requireReason(rawReason);
+    const reason = optionalReason(rawReason, MAX_REASON);
     const row = resolveRetirableTag(rawTag);
     const now = new Date().toISOString();
 

@@ -167,9 +167,10 @@
         <input type="hidden" name="bylaws_agreed" value="0" />
         <label>
           <input type="checkbox" name="bylaws_agreed" value="1"{{#if content.bylawsAgreed}} checked{{/if}} />
-          I agree to uphold the <a href="/ifpa/bylaws">IFPA Bylaws</a>
+          I agree to uphold the <a href="/ifpa/bylaws">IFPA Bylaws</a> and to the <a href="/legal#terms">Terms of Use</a>
         </label>
         {{#if content.fieldErrors.bylaws_agreed}}<p class="form-field-error" role="alert">{{content.fieldErrors.bylaws_agreed}}</p>{{/if}}
+        <small class="form-hint">Our <a href="/legal#privacy">Privacy</a> section says what we collect and who can see it.</small>
       </div>
 
       <button type="submit" class="btn btn-primary">Create Account</button>

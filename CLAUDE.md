@@ -21,18 +21,15 @@ A gap that a private-tracker issue records is a known deviation; any other disag
 
 ## How legacy and freestyle data is changed now
 
-Nothing is regenerated from an upstream source. Type a correction into the committed file the load
-reads; Python only loads and derives from those files, and is frozen except for fixes. Never run
-`export_canonical_platform.py` or `05p5_remediate_canonical.py`. Exceptions: member accounts, built
-by the delivery run and corrected through their ruling files, and the Emerging Vocabulary
-generator, kept until version 2.
+Correct it by hand in the committed file the load reads; nothing is regenerated from an upstream
+source. Before planning such a change, read `legacy_data/CLAUDE.md` or `freestyle/CLAUDE.md`.
 
 ## Non-negotiable rules
 
 1. Edit documentation, `.github/` or `.claude/` files only as `.claude/rules/asking.md`, "What needs approval", allows, and by `.claude/rules/doc-edits.md`. `.claude/settings.local.json` is the human's to apply; propose the change.
 2. Change user-facing wording, in any medium, only as that same section allows, and never silently. A task about style, fonts, layout, capitalisation, refactoring or tests changes no words: recasing a word is not rewording it, and any sentence, heading or label that seems worth rewording, cutting or adding is put to the human as its own question with literal BEFORE/AFTER, never only inside the plan for that task, and left as it is until approved.
-3. **Pre-design gate.** In plan mode, and whenever deciding what to build or how, or explaining why something is built as it is, load the `design-intent` skill and read the governing passage first: the success criteria in `docs/USER_STORIES.md` for functional requirements (`docs/BACKGROUND_JOBS.md` for a background job), `docs/DESIGN_DECISIONS.md` for technical and non-functional ones. Say which passage governs or that none does. For a functional requirement, also load `user-intent` and state the actor and goal. Where the design clearly rules, it outranks your analysis and the code; if it looks wrong or stale, say so rather than proposing around it. Never add schema, service methods or behavioral code that no user story, design decision or human direction grounds.
-4. **Pre-writing-code gate.** Before you write or edit code, invoke the matching skill and open each touched file with Read, which loads its `.claude/rules/*.md` and per-subtree `CLAUDE.md`; read a rule by hand only when it has not loaded, as before creating a new file (grepping does not load a rule).
+3. **Pre-design gate.** In plan mode, and before deciding what to build or how, or explaining why something is built as it is, load `design-intent` (for a functional requirement, `user-intent` first), read the governing passage, and say which one governs or that none does. Where the design clearly rules, it outranks your analysis and the code; if it looks wrong or stale, say so. Never add schema, service methods or behavioral code that no user story, design decision or human direction grounds.
+4. **Pre-writing-code gate.** Before writing or editing code, invoke the matching skill and Read each touched file, which loads its rules and any nested `CLAUDE.md`. Grep loads neither, so before creating a file, read its rules by hand.
 5. IMPORTANT: **plan before any build.** Write no code, tests included, and launch no agent that writes code, until the human approves a plan in plan mode. Once a build runs, however it started, wait for it: never stop it unless the human says to, and never enter plan mode meanwhile, which halts it part way. Never call ExitPlanMode while a question is unanswered or a subagent whose result bears on the plan is still running. The plan opens with what done means: the success criteria it meets and how each is verified. It lists each discrepancy settled from the intent, with the passages, and has no open-questions section. Every plan's last step is the per-change doc sync (the `doc-sync` skill).
 6. Never give the human a state-changing command to type against AWS, a host or their workstation, `!` prefix included. Name the `scripts/` script that owns it, with its flags; if none does, write a tested, documented one owning preconditions, confirmation, verification and cleanup. Reads exempt.
 

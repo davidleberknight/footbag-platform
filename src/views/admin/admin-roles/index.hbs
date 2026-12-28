@@ -39,8 +39,8 @@
     <form method="POST" action="{{content.grantHref}}" id="{{content.grantFormId}}" class="form-block">
       {{> member-picker content.memberPicker}}
       <div class="form-field">
-        <label for="grant_reason">Reason (required)</label>
-        <input type="text" id="grant_reason" name="reason" value="{{content.reasonValue}}" required maxlength="500" />
+        <label for="grant_reason">Reason (optional)</label>
+        <input type="text" id="grant_reason" name="reason" value="{{content.reasonValue}}" maxlength="500" />
       </div>
       <button type="submit" class="btn btn-primary">Grant Admin Role</button>
     </form>

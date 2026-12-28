@@ -342,7 +342,7 @@ const REVIEW_NOTE: WorkQueueNoteField = {
  * differ only in what they are and what they point at.
  */
 const PAYMENTS_TODO =
-  'Look the record up in Stripe, put it right there or on the platform, then resolve this item with the outcome and a short note.';
+  'Look the record up in Stripe, put it right there or on the platform, then resolve this item with the outcome and a short note if you wish.';
 
 function paymentsTask(
   label: string,
@@ -363,7 +363,7 @@ function paymentsTask(
       label:           'Resolve',
       style:           'primary',
       decisions:       PAYMENT_DECISIONS,
-      note:            INTERNAL_NOTE,
+      note:            { ...INTERNAL_NOTE, label: 'Resolution note (optional)', required: false },
       auditActionType: 'payment.queue_item_resolved',
       // No email: the row points at a provider-side record, and any
       // member-facing message went out when the underlying event was recorded.
@@ -438,8 +438,8 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
 
   // A member's report of something broken on the website. A report is not a
   // bug report: the administrator reproduces it, then files a bug report from
-  // it or dismisses it. Neither answer emails the member, whose only mail about
-  // the report is the confirmation sent when they filed it.
+  // it or dismisses it. Neither answer emails the member, who is mailed about
+  // the report only when they file it and when an administrator asks a question.
   website_problem_report: {
     label:         'Website problem report',
     kind:          'waiting',
@@ -472,7 +472,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
         key:             'dismiss',
         label:           'Dismiss',
         style:           'outline',
-        note:            { ...INTERNAL_NOTE, name: 'note', label: 'Why it was dismissed' },
+        note:            { ...INTERNAL_NOTE, name: 'note', label: 'Why it was dismissed (optional)', required: false },
         auditActionType: 'support.problem_report_dismissed',
         auditReasonText: 'Website problem report dismissed.',
       },
@@ -529,9 +529,9 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
         style: 'outline',
         note:  {
           name:        'note',
-          label:       'Why this is being set aside',
+          label:       'Why this is being set aside (optional)',
           placeholder: 'What you are waiting on',
-          required:    true,
+          required:    false,
           maxLength:   RESOLUTION_NOTE_MAX,
         },
         hint: 'The item leaves the working queue, the digest and the escalation sweep, and comes back on its own when the member answers a question on it.',

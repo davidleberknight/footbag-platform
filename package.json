@@ -14,7 +14,7 @@
     "dev:all": "bash scripts/dev.sh",
     "compose:dev": "bash scripts/compose-dev.sh",
     "build": "if [ -f scripts/lib/heavy-job.sh ]; then bash scripts/lib/heavy-job.sh tsc -p tsconfig.json; else tsc -p tsconfig.json; fi",
-    "typecheck:tests": "bash scripts/lib/heavy-job.sh tsc -p tsconfig.tests.json",
+    "typecheck:tests": "FOOTBAG_HEAVY_JOB_SMALL_MB=2200 bash scripts/lib/heavy-job.sh tsc -p tsconfig.tests.json",
     "lint": "eslint src",
     "audit": "audit-ci --moderate",
     "verify:seed-urls": "tsx scripts/verify-seed-urls.ts",

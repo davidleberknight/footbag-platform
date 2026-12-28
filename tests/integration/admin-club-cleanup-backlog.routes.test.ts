@@ -108,10 +108,11 @@ describe('admin-home backlog badge', () => {
       .get('/admin/club-cleanup')
       .set('Cookie', adminCookie());
     expect(res.status).toBe(200);
-    // Club A's pending demotion + 1 predicate item (queue header count) + 1
-    // residue club + 1 candidate: what the badge counted is what the queue
-    // shows, club A included and still active until an admin applies the rules.
-    expect(res.text).toContain('1 item(s) requiring attention');
+    // Club A's pending demotion + 1 predicate item + 1 residue club + 1
+    // candidate: what the badge counted is what the queue shows and what its
+    // header totals, club A included and still active until an admin applies
+    // the rules.
+    expect(res.text).toContain('4 item(s) requiring attention');
     expect(res.text).toContain('Demotions the Rules Would Make (1)');
     expect(res.text).toContain('Backlog Club A');
     expect(res.text).toContain('Backlog Club B');

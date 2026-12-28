@@ -88,8 +88,8 @@
       {{else}}
         <form method="POST" action="{{content.moderation.hideAction}}" class="form-block">
           <div class="form-field">
-            <label for="news-hide-reason">Reason</label>
-            <textarea id="news-hide-reason" name="reason" rows="3" maxlength="500" required>{{content.moderation.reasonValue}}</textarea>
+            <label for="news-hide-reason">Reason{{#unless content.moderation.reasonRequired}} (optional){{/unless}}</label>
+            <textarea id="news-hide-reason" name="reason" rows="3" maxlength="500"{{#if content.moderation.reasonRequired}} required{{/if}}>{{content.moderation.reasonValue}}</textarea>
             {{#if content.moderation.reasonError}}<p class="form-field-error" role="alert">{{content.moderation.reasonError}}</p>{{/if}}
           </div>
           <div class="form-actions">

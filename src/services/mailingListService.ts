@@ -6,7 +6,7 @@
  *     mailing lists, and the per-list subscriber analytics an administrator
  *     reads before sending to one.
  *   - The exceptional manual adjustment of one member's subscription, which an
- *     administrator makes on that member's behalf and which carries a mandatory
+ *     administrator makes on that member's behalf and which carries an optional
  *     reason.
  *   - The shaping of the admin list surfaces: the index, the create and edit
  *     forms, and the per-list detail page carrying the analytics.
@@ -752,7 +752,7 @@ export const mailingListService = {
         instructions: {
           what: 'One list: its subscribers by status, its settings, and the actions for it.',
           how: 'Edit or archive the list, write to it, or adjust one member\'s subscription.',
-          headsUp: ['Adjusting a member\'s subscription is for exceptions. It takes a reason and is recorded in the audit log. Only the member can resume mail that bounced or that they reported as spam.'],
+          headsUp: ['Adjusting a member\'s subscription is for exceptions. It is recorded in the audit log, with any reason you give. Only the member can resume mail that bounced or that they reported as spam.'],
         },
       },
       content: {
@@ -962,9 +962,9 @@ export const mailingListService = {
   /**
    * The exceptional manual adjustment of one member's subscription, made on
    * that member's behalf. A member-manageable list is the member's own to
-   * control, so a change made for them carries a mandatory reason and lands in
-   * the ledger naming the administrator who made it, and one a bounce or a spam
-   * report paused is not changed here at all. On an administrators-only list
+   * control, so a change made for them lands in the ledger naming the
+   * administrator who made it, with any reason given, and one a bounce or a
+   * spam report paused is not changed here at all. On an administrators-only list
    * this is also how a member who was never on it is added.
    */
   adjustSubscription(
@@ -990,7 +990,6 @@ export const mailingListService = {
     const cleanReason = sanitizeUserText(reason ?? '', 'single_line');
     const trimmedReason = cleanReason.status === 'ok' ? cleanReason.text : '';
     if (cleanReason.status === 'invalid_encoding') errors.reason = INVALID_TEXT_ENCODING_MESSAGE;
-    else if (!trimmedReason) errors.reason = 'Reason: required for a change made on a member\'s behalf.';
     else if (trimmedReason.length > REASON_MAX) errors.reason = `Reason: at most ${REASON_MAX} characters.`;
     if (!member || Object.keys(errors).length) {
       throw new ValidationError('Some fields need attention.', { fieldErrors: errors });
@@ -1028,7 +1027,7 @@ export const mailingListService = {
           actorMemberId,
           entityType: 'mailing_list',
           entityId: slug,
-          reasonText: trimmedReason,
+          reasonText: trimmedReason || null,
           metadata: { memberId: member.id, before: held ?? 'none', after: status },
         });
       }

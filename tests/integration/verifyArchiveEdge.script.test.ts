@@ -22,7 +22,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
@@ -554,6 +554,86 @@ describe('verify-archive-edge.sh: the capture the distribution serves is the one
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stderr).toMatch(/Not proven:[\s\S]*which capture the archive serves \(no --expect-capture given\)/);
     expect(identityFetches(r)).toEqual([]);
+  });
+});
+
+describe('verify-archive-edge.sh: a changed page is read as a member reads it', () => {
+  const BODY = '<h1>corrected</h1>';
+  const FILE_URL = `https://${DOMAIN}/news/a%20b/index.html`;
+  const DIR_PAGE = `https://${DOMAIN}/news/a%20b/`;
+  const KEY = 'news/a b/index.html';
+  /** The fingerprint of a body as the stand-in curl writes it. */
+  const etag = (body: string) => `"${createHash('md5').update(body).digest('hex')}"`;
+  const expecting = (rows: string[][], table: string[][], timeout = '1') => {
+    const file = join(dir, 'expected.tsv');
+    writeFileSync(file, rows.map((r) => `${r.join('\t')}\n`).join(''));
+    return run({ table: [...table, ...CORRECT_TABLE], args: ['--expect-pages', file], env: { VERIFY_ARCHIVE_EDGE_PAGE_TIMEOUT: timeout } });
+  };
+
+  it('passes when the file address and its folder address both serve the expected page', () => {
+    const r = expecting([[KEY, etag(BODY)]], [['valid', FILE_URL, '200', BODY], ['valid', DIR_PAGE, '200', BODY]], '300');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.calls.filter((c) => c.includes(FILE_URL) || c.includes(DIR_PAGE))).toHaveLength(2);
+  });
+
+  it.each([
+    ['the file address', [['valid', FILE_URL, '200', 'old'], ['valid', DIR_PAGE, '200', BODY]], FILE_URL],
+    ['the folder address', [['valid', FILE_URL, '200', BODY], ['valid', DIR_PAGE, '200', 'old']], DIR_PAGE],
+  ])('fails when %s still serves the old page', (_which, table, url) => {
+    // Defect caught: a change called live while visitors still get the old page.
+    const r = expecting([[KEY, etag(BODY)]], table);
+    expect(r.status).toBe(1);
+    const failed = r.stdout.split('\n').filter((l) => l.includes('FAIL'));
+    expect(failed).toHaveLength(1);
+    expect(failed[0].split(/\s+/)).toContain(url);
+  });
+
+  it('asks again while the edge still serves the old page, and passes once it serves the new one', () => {
+    // Defect caught: a good change called failed because the edge had not dropped the old page yet.
+    const slow = join(dir, 'slow');
+    mkdirSync(slow, { recursive: true });
+    writeFileSync(join(slow, 'curl'), [
+      '#!/usr/bin/env bash',
+      `if [[ "\${@: -1}" == ${shq(FILE_URL)} && ! -e ${shq(join(slow, 'asked'))} ]]; then`,
+      `  touch ${shq(join(slow, 'asked'))}`,
+      '  while [[ $# -gt 0 ]]; do if [[ "$1" == -o ]]; then printf old > "$2"; fi; shift; done',
+      '  printf 200; exit 0',
+      'fi',
+      `exec ${shq(join(dir, 'curl-stub.sh'))} "$@"`,
+    ].join('\n'), { mode: 0o755 });
+    // The wait between two asks is not what this case is about.
+    writeFileSync(join(slow, 'sleep'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+    const file = join(slow, 'expected.tsv');
+    writeFileSync(file, `${KEY}\t${etag(BODY)}\n`);
+    const r = run({
+      table: [['valid', FILE_URL, '200', BODY], ['valid', DIR_PAGE, '200', BODY], ...CORRECT_TABLE],
+      args: ['--expect-pages', file],
+      env: {
+        VERIFY_ARCHIVE_EDGE_PAGE_TIMEOUT: '300',
+        VERIFY_ARCHIVE_EDGE_CURL_BIN: join(slow, 'curl'),
+        PATH: `${slow}:${process.env.PATH}`,
+      },
+    });
+    expect(existsSync(join(slow, 'asked'))).toBe(true);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+  });
+
+  it('wants a withdrawn page gone', () => {
+    // Defect caught: a withdrawn page still served from the cache.
+    const gone = `https://${DOMAIN}/news/old.html`;
+    expect(expecting([['news/old.html', 'absent']], [['valid', gone, '404', '<title>Not in the archive</title>']]).status).toBe(0);
+    expect(expecting([['news/old.html', 'absent']], [['valid', gone, '200', 'old']]).status).toBe(1);
+  });
+
+  it('says a file was not compared when its recorded fingerprint is not one of its content', () => {
+    // Defect caught: a large file, whose fingerprint S3 computes another way, failed or passed unread.
+    const r = expecting([['news/big.mp4', '"0123456789abcdef0123456789abcdef-3"']], []);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stderr).toMatch(/Not proven:[\s\S]*news\/big\.mp4/);
+  });
+
+  it('refuses a list it cannot read', () => {
+    expect(run({ args: ['--expect-pages', join(dir, 'no-such-list')] }).status).toBe(2);
   });
 });
 

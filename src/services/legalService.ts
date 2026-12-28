@@ -69,7 +69,7 @@ export interface LegalContent {
 // Static content
 // ---------------------------------------------------------------------------
 
-const LAST_UPDATED = '2026-12-23';
+const LAST_UPDATED = '2026-12-28';
 
 const COMMUNITY_STANDARDS_PATH = '/community-standards';
 const COMMUNITY_STANDARDS_LAST_UPDATED = '2026-11-16';
@@ -86,7 +86,12 @@ const PRIVACY_SECTION: LegalSection = {
     {
       subheading: 'What we collect',
       body: prose(
-        'When you register we collect your name, email address and a password, stored only as a cryptographic hash. We also ask your city, country and date of birth, which we use to find any records of yours on the old footbag.org, and your gender, which decides which competition divisions you can enter. You may add a phone or WhatsApp number, shown only to signed-in members and only if you choose, a bio, profile links, a profile photo and your competition history. If you claim an account from the old footbag.org, we carry over what it held, which can include a street address and postal code. Payments and donations are processed by Stripe; card details never reach us, and we keep a record of each payment and any comment you add to a donation. Uploaded photos are re-encoded and stripped of EXIF and GPS metadata. We do not collect health, biometric or other sensitive categories of data; please keep such details out of your bio and other free text.'),
+        'When you register we collect your name, email address and a password, stored only as a cryptographic hash. We also ask your city, country and date of birth, which we use to find any records of yours on the old footbag.org, and your gender, which decides which competition divisions you can enter. You may add a phone or WhatsApp number, shown only to signed-in members and only if you choose, a bio, profile links, a profile photo and your competition history. If you claim an account from the old footbag.org, we use it to fill in empty parts of your profile: your bio, date of birth, location, join date and first competition year. The rest of the old account, which can include a street address and postal code, stays private. We also hold old accounts nobody has claimed. They are private too, and their owners can ask us to correct or erase them. Payments and donations are processed by Stripe; card details never reach us, and we keep a record of each payment and any comment you add to a donation. Uploaded photos are re-encoded and stripped of EXIF and GPS metadata. We do not collect health, biometric or other sensitive categories of data; please keep such details out of your bio and other free text.'),
+    },
+    {
+      subheading: 'Who can see what',
+      body: prose(
+        'Competition results, records and honors are the sport\'s public history. They stay public under the name they were published with, whether or not the person joins this site. Your profile is for signed-in members. If you turn off member search, only administrators can find you by searching, but signed-in members still see you on club rosters and event participant lists. Hall of Fame and Big Add Posse members are public figures in footbag: anyone can see their name, country, photo, honors and bio, and their results unless they hide them on their profile. Your email, phone and WhatsApp number are hidden unless you choose to show them, and then only signed-in members see them. While you lead a club or organize an event, signed-in members can see your email so that they can reach you. Administrators can see your contact details. The public never can.'),
     },
     {
       subheading: 'Cookies',
@@ -124,7 +129,7 @@ const PRIVACY_SECTION: LegalSection = {
     {
       subheading: 'Retention',
       body: prose(
-        'Account data is retained while your account is active. On deletion, personal data is removed according to our retention policy; content you posted to public historical surfaces (e.g., event results) may be preserved for historical accuracy, with personal identifiers removed where feasible.'),
+        'Account data is retained while your account is active. On deletion, personal data is removed according to our retention policy; published event results, records and honors stay, under the name they were published with. A Hall of Fame or Big Add Posse member\'s name, country and bio stay with the honor.'),
     },
     {
       subheading: 'Contact',
@@ -149,7 +154,7 @@ const TERMS_SECTION: LegalSection = {
     {
       subheading: 'Acceptance',
       body: prose(
-        'By using this site you agree to these Terms. If you do not agree, please do not use the site.'),
+        'By using this site you agree to these Terms, and members also agree to them when they register. The Privacy section says how we handle your information and who can see it. If you do not agree, please do not use the site.'),
     },
     {
       subheading: 'Accounts',

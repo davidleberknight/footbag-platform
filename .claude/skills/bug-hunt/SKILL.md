@@ -52,8 +52,8 @@ question for the maintainer.
    ```
 
    Probes sit in `tests/probes/` (gitignored), the one place the test-run guard accepts a throwaway
-   test: `npx vitest run tests/probes/<name>.test.ts`, in the background. Delete the folder when the
-   hunt ends. A refused command is reported, never run another way.
+   test: `npx vitest run tests/probes/<name>.test.ts`, in the background. Delete your own probes when the
+   hunt ends, never the folder. A refused command is reported, never run another way.
 
    Each hunter reads one pack, with only its stories and every ruling but those about other
    files, and probes its own candidates: Sonnet, or Opus for the riskiest code. A fresh Opus agent then tries to disprove every finding the hunter is at least 80% sure of, whatever its severity.
@@ -62,9 +62,9 @@ question for the maintainer.
    none is left.
 5. Add what stands in `C/hunt.json` to `C/findings.json`, each with an `id`, its `story` and its
    `severity` in lower case, which the script requires. Check any finding that has no failing probe, and settle every lead,
-   those `BUGS.md` files under this topic included, by the step it names: real, or dropped. A claim about what a visitor
-   sees is confirmed on the rendered page, never from the template. Put each of its `questions` that
-   the sources do not settle to the maintainer at the next sitting.
+   those `BUGS.md` files for these stories included, by the step it names: real, or dropped. A claim about what a visitor
+   sees is confirmed on the rendered page, never from the template. Add each of its `questions` that
+   the sources do not settle to `C/findings.json`, with its `ask`, for the walk session.
 
 ## Limits
 

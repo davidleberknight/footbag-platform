@@ -123,9 +123,10 @@
  *     prose reads "by *Member Name*" distinct from gallery ownership.
  *   - Viewer-aware shaping (`viewer: ViewerContext`): the member-galleries list
  *     and the identity set header link a member's display name to their member
- *     profile only for a viewer who is a member (profiles are member-only, and a
- *     registrant still onboarding reads these pages as a signed-out visitor
- *     does); the name shows unlinked otherwise. A `#by_*` chip is a different control and always
+ *     profile when the viewer can open it (`personHref`): a member viewer
+ *     always, and everyone when the member is an honoree, whose profile is
+ *     public. A registrant still onboarding reads these pages as a signed-out
+ *     visitor does; the name shows unlinked otherwise. A `#by_*` chip is a different control and always
  *     links to that member's public gallery, for every viewer, so a signed-out
  *     visitor never meets a dead name. The item viewer's uploader credit carries
  *     the uploader's badges on the same principle: the membership tier and
@@ -149,7 +150,8 @@
  *     member (by slug, from `members_onboarded`) or exactly one canonical
  *     historical person (by folded name, from `historical_persons`) becomes a
  *     credit naming that person, and the tag stays among the chips. A member
- *     viewer follows the credit to the person's page; a signed-out visitor
+ *     viewer follows the credit to the person's page, and everyone follows an
+ *     honoree's to their profile; for any other member a signed-out visitor
  *     goes to the public counterpart, a record's history page or a member's
  *     player gallery, so the link never lands on a member-only profile.
  *
@@ -368,9 +370,10 @@ function shapeTagChip(
 // The person each `#player_<slug>` tag credits. A member is matched by their
 // own slug first, since that is the token their player tag carries; any slug
 // left over is matched against canonical historical records by folded name, and
-// a slug two records share credits nobody rather than guessing. A member
-// profile is signed-in only, so an anonymous viewer is sent to the public
-// counterpart instead: a record's history page, or a member's player gallery.
+// a slug two records share credits nobody rather than guessing. An honoree's
+// credit leads everyone to their profile. Any other member's profile is for
+// members, so an anonymous viewer is sent to the public counterpart instead: a
+// record's history page, or a member's player gallery.
 function resolvePlayerCredits(tagDisplays: string[], viewer: ViewerContext): TagChip[] {
   const playerTags = tagDisplays.filter((t) => t.toLowerCase().startsWith(PLAYER_TAG_PREFIX));
   if (playerTags.length === 0) return [];
@@ -378,7 +381,7 @@ function resolvePlayerCredits(tagDisplays: string[], viewer: ViewerContext): Tag
 
   const members = new Map(
     queryMemberDisplayNamesBySlugs([...new Set(playerTags.map(slugOf))])
-      .map((r) => [r.slug.toLowerCase(), r.display_name]),
+      .map((r) => [r.slug.toLowerCase(), { name: r.display_name, isHonoree: r.is_hof === 1 || r.is_bap === 1 }]),
   );
   const unmatched = playerTags.map(slugOf).filter((s) => !members.has(s));
   const persons = new Map<string, PlayerCreditPersonRow[]>();
@@ -391,14 +394,17 @@ function resolvePlayerCredits(tagDisplays: string[], viewer: ViewerContext): Tag
     }
   }
 
+  const linkViewer = { isMember: viewer.authenticated };
   const credits: TagChip[] = [];
   for (const tag of playerTags) {
     const slug = slugOf(tag);
-    const memberName = members.get(slug);
-    if (memberName) {
+    const member = members.get(slug);
+    if (member) {
       credits.push({
-        display: memberName,
-        href: viewer.authenticated ? personHref(slug, null) : tagToBrowseHref(tag),
+        display: member.name,
+        href: personHref(linkViewer, {
+          memberSlug: slug, memberIsHonoree: member.isHonoree, personId: null, personHasPublicPage: null,
+        }) ?? tagToBrowseHref(tag),
       });
       continue;
     }
@@ -407,9 +413,13 @@ function resolvePlayerCredits(tagDisplays: string[], viewer: ViewerContext): Tag
     const p = matches[0];
     // A record holding only a name has no page, so the credit leads to the
     // media featuring the player instead, as a member credit does when signed out.
-    const pageHref = p.has_page === 1
-      ? (viewer.authenticated ? personHref(p.linked_member_slug, p.person_id) : personHref(null, p.person_id))
-      : null;
+    const pageHref = personHref(linkViewer, {
+      memberSlug: p.linked_member_slug,
+      memberIsHonoree: p.linked_is_honoree,
+      personId: p.has_page === 1 ? p.person_id : null,
+      // Only canonical records are matched, and every one of those is public.
+      personHasPublicPage: true,
+    });
     credits.push({
       display: p.person_name,
       href: pageHref ?? tagToBrowseHref(tag),
@@ -465,7 +475,7 @@ export interface SetQueryLine {
 // what the visitor is looking at the same way.
 export interface SetHeaderView {
   title: string;
-  // The member profile behind an identity heading, for a signed-in viewer only.
+  // The member profile behind an identity heading, when the viewer can open it.
   // Null otherwise, including on every non-identity header.
   titleHref: string | null;
   // One plain line when the set is exactly one member's uploads.
@@ -484,8 +494,8 @@ export interface SetHeaderView {
  * tag query.
  *
  * The display name is public, so it heads the page for every viewer; the link
- * to the member profile is added only for a signed-in viewer, because profiles
- * are member-only. The heading is the one place a member's name reaches their
+ * to the member profile is added for a member viewer, and for everyone when the
+ * member is an honoree, whose profile is public. The heading is the one place a member's name reaches their
  * profile: a `#by_*` chip anywhere else still links to that member's public
  * gallery, so a signed-out visitor never meets a dead name.
  *
@@ -499,9 +509,10 @@ function shapeSetHeader(args: {
   chips: { byMember: TagChip | null; criteriaTags: TagChip[]; excludeTags: TagChip[] };
   totalItems: number;
   memberNamesBySlug: Map<string, string>;
+  memberBadgesBySlug: Map<string, MemberBadges>;
   viewer: ViewerContext;
 }): SetHeaderView {
-  const { fallbackTitle, includeTagDisplays, chips, totalItems, memberNamesBySlug, viewer } = args;
+  const { fallbackTitle, includeTagDisplays, chips, totalItems, memberNamesBySlug, memberBadgesBySlug, viewer } = args;
   const totalItemsNoun = totalItems === 1 ? 'item' : 'items';
 
   const onlyInclude = includeTagDisplays.length === 1 ? includeTagDisplays[0] : null;
@@ -510,9 +521,13 @@ function shapeSetHeader(args: {
   const memberName = slug ? memberNamesBySlug.get(slug) : undefined;
 
   if (memberName && chips.excludeTags.length === 0) {
+    const badges = slug ? memberBadgesBySlug.get(slug) : undefined;
     return {
       title: memberName,
-      titleHref: viewer.authenticated ? `/members/${slug}` : null,
+      titleHref: personHref({ isMember: viewer.authenticated }, {
+        memberSlug: slug, memberIsHonoree: badges?.isHof === true || badges?.isBap === true,
+        personId: null, personHasPublicPage: null,
+      }),
       identityLine: `Photos and videos uploaded by ${memberName}.`,
       countLine: `Showing ${totalItems} ${totalItemsNoun}.`,
       query: null,
@@ -1168,6 +1183,8 @@ interface NamedGallerySummaryRow {
   created_at: string;
   owner_slug: string;
   owner_display_name: string;
+  /** 1 when the owner is an honoree, whose profile everyone can open. */
+  owner_is_honoree: number;
   item_count: number;
   latest_uploaded_at: string;
 }
@@ -1749,10 +1766,14 @@ export const mediaService = {
       intro: 'Photo and video galleries created by IFPA members.',
       pageKey: 'media_member_galleries',
       emptyText: 'No member galleries yet.',
-      // Member profiles are visible to members only, so the owner link is
-      // present for a member viewer and omitted for everyone else, who still
-      // sees the owner's display name.
-      owner: { href: (g) => (viewer.authenticated ? `/members/${g.owner_slug}` : null) },
+      // The owner's name links when the viewer can open the owner's profile: a
+      // member viewer always, everyone else only an honoree's. Without a link
+      // the owner's display name still shows.
+      owner: {
+        href: (g) => personHref({ isMember: viewer.authenticated }, {
+          memberSlug: g.owner_slug, memberIsHonoree: g.owner_is_honoree, personId: null, personHasPublicPage: null,
+        }),
+      },
     }));
   },
 
@@ -1968,7 +1989,7 @@ export const mediaService = {
       // Member-name lookup must cover both gallery-level criteria/exclude
       // `#by_*` tags AND item-level `#by_*` chips, so each tile chip lifts
       // to the member display name.
-      const { names: memberNamesBySlug } = collectMemberInfoForByTags([
+      const { names: memberNamesBySlug, badges: memberBadgesBySlug } = collectMemberInfoForByTags([
         ...tagRows.map((r) => r.tag_display),
         ...excludeTagRows.map((r) => r.tag_display),
         ...itemTagRows.map((r) => r.tag_display),
@@ -2013,6 +2034,7 @@ export const mediaService = {
         chips,
         totalItems: total,
         memberNamesBySlug,
+        memberBadgesBySlug,
         viewer,
       });
 
@@ -2224,7 +2246,7 @@ export const mediaService = {
 
       const itemTagRows = rows.length > 0 ? queryCuratorMediaTags(rows.map((r) => r.id)) : [];
 
-      const { names: memberNamesBySlug } = collectMemberInfoForByTags([
+      const { names: memberNamesBySlug, badges: memberBadgesBySlug } = collectMemberInfoForByTags([
         ...allCriteriaDisplays,
         ...itemTagRows.map((r) => r.tag_display),
       ]);
@@ -2298,6 +2320,7 @@ export const mediaService = {
         chips: heroChips,
         totalItems: total,
         memberNamesBySlug,
+        memberBadgesBySlug,
         viewer,
       });
 

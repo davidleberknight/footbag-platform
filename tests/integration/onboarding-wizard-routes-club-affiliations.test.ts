@@ -176,6 +176,7 @@ beforeAll(async () => {
     slug: 'wiz_clubaff_lead_own',
     login_email: 'wiz-lead-own@example.com',
     legacy_member_id: 'lm-wiz-lead-own',
+    email_visibility: 'members',
   });
   insertMemberTierGrant(db, {
     id: 'wiz-lead-own-tier1',
@@ -209,6 +210,7 @@ beforeAll(async () => {
     slug: 'wiz_clubaff_multi',
     login_email: 'wiz-multi@example.com',
     legacy_member_id: 'lm-wiz-multi',
+    email_visibility: 'members',
   });
   // Tier 1, because the Beta leadership card is meant to lead.
   insertMemberTierGrant(db, { member_id: MEMBER_MULTI, new_tier_status: 'tier1', reason_code: 'purchase.tier1' });

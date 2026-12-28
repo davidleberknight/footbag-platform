@@ -3,8 +3,9 @@
  *
  * Owns:
  *   - Registration, email verification, credential check, password change/reset
- *   - The registrant's agreement to uphold the IFPA Bylaws: registration is
- *     refused without it, and the account records when it was given
+ *   - The registrant's agreement to uphold the IFPA Bylaws and to the Terms of
+ *     Use, given with one box: registration is refused without it, and the
+ *     account records when it was given
  *   - Creating the member's onboarding checklist rows, pending, inside the
  *     transaction that verifies the email (spending a verification link, or a
  *     password-reset link, which proves the address the same way, so a
@@ -379,7 +380,7 @@ import { getCaptchaAdapter } from '../adapters/captchaAdapter';
 import { applyDevStagingBootstrapAdmin } from '../dev-bootstrap/runtime';
 import { ConflictError, ForbiddenError, isServiceError, NotFoundError, RateLimitedError, ServiceUnavailableError, ValidationError } from './serviceErrors';
 import { createSessionJwt } from './jwtService';
-import { cleanUserText } from '../lib/textSanitizer';
+import { cleanUserText, optionalReason } from '../lib/textSanitizer';
 import { isUniqueConstraintError } from './sqliteRetry';
 import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct, isMember, type AuditAppendInput } from './auditService';
 
@@ -1298,11 +1299,12 @@ async function registerMember(
   if (password !== confirmPassword) {
     throw new ValidationError('Passwords do not match.');
   }
-  // Every member agrees to uphold the IFPA Bylaws when they join, and the
-  // agreement is recorded with its date. Refused here, among the checks on
-  // what was typed, so the refusal says nothing about the address.
+  // Every member agrees to uphold the IFPA Bylaws and to the Terms of Use when
+  // they join, with one box, and the agreement is recorded with its date.
+  // Refused here, among the checks on what was typed, so the refusal says nothing about the address.
   if (!bylawsAgreed) {
-    const message = 'Tick the box to agree to uphold the IFPA Bylaws.';
+    const message = 'Your account was not created, because every member agrees to uphold the IFPA Bylaws and to the Terms of Use. '
+      + 'Tick the box to agree, then press Create Account again.';
     throw new ValidationError(message, { fieldErrors: { bylaws_agreed: message } });
   }
 
@@ -2175,7 +2177,7 @@ export interface AdminLinkCandidates {
 }
 
 const ADMIN_STATUS_LABELS: Record<string, string> = {
-  claimable:              'The member could claim this themselves.',
+  claimable:              'Nothing on file stands against linking this.',
   needs_former_surname:   'Reached, but the surname differs from the member\'s.',
   needs_admin:            'Found by name only: nothing on the old account corroborates it.',
   already_mine:           'Already linked to this member.',
@@ -4918,9 +4920,10 @@ function submitLinkHelpRequest(
       source:                         'contact_form',
       disputed_legacy_member_ids:     payload.disputed_legacy_member_ids,
       disputed_historical_person_ids: payload.disputed_historical_person_ids,
-      original_claim_audit_ids: Object.entries(payload.disputed_record_holders)
+      // One claim can have taken both an old account and its competition record.
+      original_claim_audit_ids: [...new Set(Object.entries(payload.disputed_record_holders)
         .map(([recordId, holderId]) => findClaimAuditId(holderId, recordId))
-        .filter((v): v is string => v !== null),
+        .filter((v): v is string => v !== null))],
     },
   });
 
@@ -5359,7 +5362,11 @@ export type CorrectMemberNamesResult =
 
 const MAX_CORRECTION_REASON = 500;
 
-/** An administrator's reason as the audit row will hold it, or a refusal. */
+/**
+ * An administrator's reason as the audit row will hold it, or a refusal. For
+ * undoing a claim and replacing a login email, which take something from the
+ * member. A name or profile URL correction takes an optional one.
+ */
 function cleanCorrectionReason(raw: string): string {
   const reason = cleanUserText(raw, 'single_line', 'reason');
   if (!reason) throw new ValidationError('Enter the reason for this correction.');
@@ -5451,7 +5458,7 @@ function previewMemberNames(
  * correction is a separate request.
  *
  * The audit row records each changed name before and after, alongside the
- * administrator, the member and the reason, because an administrator's
+ * administrator, the member and any reason given, because an administrator's
  * correction of someone else's record is reviewable and reversible only if the
  * trail says what the name actually was. The surface that reads it is
  * admin-only. The ledger is immutable, so a name recorded here outlives an
@@ -5470,11 +5477,11 @@ function correctMemberNames(
   actorId: string,
   memberId: string,
   input: MemberNameCorrection,
-  reasonText: string,
+  reasonText: string | null,
 ): CorrectMemberNamesResult {
   assertAdministrator(actorId);
   const row = readNamesForCorrection(memberId);
-  const reason = cleanCorrectionReason(reasonText);
+  const reason = optionalReason(reasonText, MAX_CORRECTION_REASON);
 
   const names = normalizeMemberNames(input.givenNames, input.familyName, input.displayName);
   validateMemberNames(names, { isPlatformAccount: row.is_system === 1 });
@@ -5541,11 +5548,11 @@ function correctMemberNames(
 
 /**
  * Tell a member an administrator corrected their record, inside the
- * correction's transaction. Carries what changed and why, never the values:
- * the address on file may be exactly what was wrong.
+ * correction's transaction. Carries what changed and any reason given, never
+ * the values: the address on file may be exactly what was wrong.
  */
 function notifyRecordCorrected(
-  memberId: string, displayName: string, whatChanged: string, reason: string, correctionAuditId: string,
+  memberId: string, displayName: string, whatChanged: string, reason: string | null, correctionAuditId: string,
 ): void {
   emailService.sendActNotice({
     template: 'member_record_corrected',
@@ -5650,10 +5657,10 @@ function correctMemberSlug(
   actorId: string,
   memberId: string,
   requestedSlug: string,
-  reasonText: string,
+  reasonText: string | null,
 ): CorrectMemberSlugResult {
   assertAdministrator(actorId);
-  const reason = cleanCorrectionReason(reasonText);
+  const reason = optionalReason(reasonText, MAX_CORRECTION_REASON);
   const { slug, displayName, playerTagMove, ...current } = resolveSlugCorrection(memberId, requestedSlug);
   if (slug === current.before) return { status: 'unchanged' as const };
 

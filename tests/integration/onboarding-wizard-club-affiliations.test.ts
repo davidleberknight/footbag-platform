@@ -236,7 +236,7 @@ beforeAll(async () => {
     const memberId = `member-${cell.key}`;
     // The member carries the same legacy anchor the candidate below names: a
     // card is answerable only by the member whose own anchor its row matches.
-    insertMember(db, { id: memberId, slug: memberId.replace(/-/g, '_'), login_email: `${memberId}@example.com`, onboarding: 'none', legacy_member_id: `lm-${cell.key}` });
+    insertMember(db, { id: memberId, slug: memberId.replace(/-/g, '_'), login_email: `${memberId}@example.com`, onboarding: 'none', legacy_member_id: `lm-${cell.key}`, email_visibility: 'members' });
     grantTier1(db, memberId);
     insertOnboardingTask(db, memberId, 'personal_details', 'completed');
     insertOnboardingTask(db, memberId, 'legacy_claim', 'completed');
@@ -253,7 +253,7 @@ beforeAll(async () => {
   // co-leader; the cap kicks in for the sixth.
   cohortClubId = insertClub(db, { name: 'Cohort Club' });
   for (const mid of COHORT_MEMBERS) {
-    insertMember(db, { id: mid, slug: mid.replace(/-/g, '_'), login_email: `${mid}@example.com`, legacy_member_id: `lm-${mid}` });
+    insertMember(db, { id: mid, slug: mid.replace(/-/g, '_'), login_email: `${mid}@example.com`, legacy_member_id: `lm-${mid}`, email_visibility: 'members' });
     grantTier1(db, mid);
     const candidateId = seedCandidate(db, {
       clubId: cohortClubId,
@@ -270,6 +270,7 @@ beforeAll(async () => {
     slug: 'member_idempotent',
     login_email: 'idempotent@example.com',
     legacy_member_id: 'lm-idempotent',
+    email_visibility: 'members',
   });
   grantTier1(db, IDEMPOTENT_MEMBER);
   idempotentClubId = insertClub(db, { name: 'Idempotent Club' });
@@ -285,6 +286,7 @@ beforeAll(async () => {
     slug: 'member_cross_club',
     login_email: 'cross_club@example.com',
     legacy_member_id: 'lm-cross',
+    email_visibility: 'members',
   });
   grantTier1(db, CROSS_CLUB_MEMBER);
   // Every candidate carries this member's one legacy anchor. A member holds a
@@ -509,7 +511,7 @@ describe('memberOnboardingService.submitClubAffiliationsResponse — affiliation
     // bootstrap leader candidate for club Y.
     const db = new BetterSqlite3(dbPath);
     const memberId = 'member-d1-current-elsewhere';
-    insertMember(db, { id: memberId, slug: memberId.replace(/-/g, '_'), login_email: `${memberId}@example.com`, legacy_member_id: 'lm-d1' });
+    insertMember(db, { id: memberId, slug: memberId.replace(/-/g, '_'), login_email: `${memberId}@example.com`, legacy_member_id: 'lm-d1', email_visibility: 'members' });
     grantTier1(db, memberId);
     const clubX = insertClub(db, { name: 'D1 Club X (pre-existing current)' });
     const clubY = insertClub(db, { name: 'D1 Club Y (new claim)' });

@@ -110,6 +110,10 @@ beforeAll(async () => {
   insertHistoricalPerson(db, { person_id: HP_BARE, person_name: HP_BARE_NAME, source_scope: 'CANONICAL' });
   insertHistoricalPerson(db, { person_id: HP_CLAIMED, person_name: HP_CLAIMED_NAME, source_scope: 'CANONICAL' });
   insertMember(db, { id: CLAIMER_ID, slug: CLAIMER_SLUG, display_name: 'Pc Claimer', historical_person_id: HP_CLAIMED });
+  // A record held by a member who turned search off; it has a page of its own.
+  insertHistoricalPerson(db, { person_id: 'hp-pc-quiet', person_name: 'Ida Pcquiet', source_scope: 'CANONICAL' });
+  insertFreestyleRecord(db, { person_id: 'hp-pc-quiet', display_name: 'Ida Pcquiet' });
+  insertMember(db, { slug: 'pc_quiet', display_name: 'Pc Quiet', searchable: 0, historical_person_id: 'hp-pc-quiet' });
   insertHistoricalPerson(db, { person_id: 'hp-pc-dup-a', person_name: DUP_NAME, source_scope: 'CANONICAL' });
   insertHistoricalPerson(db, { person_id: 'hp-pc-dup-b', person_name: DUP_NAME, source_scope: 'CANONICAL' });
 
@@ -295,6 +299,17 @@ describe('member edit page player search', () => {
     expect(res.text).toContain(creditButton('member-media-edit-form', `#player_${PLAYER_SLUG}`));
     expect(res.text).not.toContain(HIDDEN_NAME);
     expect(res.text).not.toContain('#player_pc_hidden');
+  });
+
+  // Defect caught: a member who turned search off is still found through the
+  // historical record they hold.
+  it('never offers the historical record of a member who opted out of search, and offers another claimed one', async () => {
+    const optedOut = await searchPlayers('Pcquiet');
+    expect(optedOut.status).toBe(200);
+    expect(optedOut.text).not.toContain('value="#player_ida_pcquiet"');
+    const claimed = await searchPlayers('Pcclaimed');
+    expect(claimed.text).toContain('Ola Pcclaimed');
+    expect(claimed.text).toContain('name="addPlayer"');
   });
 
   // The search posts the edit form back, so without JavaScript the caption and

@@ -71,8 +71,8 @@ pre-go-live, with no emails, contact details, or membership status.
 archive is needed.
 
 **Tier 2 — gitignored, maintainer-only, full data path.**
-- the **mirror** (`legacy_mirror/mirror_footbag_org/`, read via the `footbag_legacy_mirror` repo-root symlink) — the final footbag.org HTML crawl,
-  backed up by `scripts/backup-legacy-mirror.sh`; no pipeline mode reads it.
+- the **mirror**, the final footbag.org HTML crawl: no longer kept on a workstation; its whole copy is
+  the private cold backup, brought back by `scripts/restore-legacy-mirror.sh`. No pipeline mode reads it.
 - the **footbag.org member dump** (the legacy-site export) — richer than the mirror
   (full member/payment/admin/committee records); the authoritative member data.
 - the **IFPA membership roster** (`membership/inputs/membership_input_normalized.csv`)

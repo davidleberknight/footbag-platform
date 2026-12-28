@@ -89,7 +89,7 @@ describe('three-current-club cap: third current affiliation succeeds, fourth is 
       id: memberId,
       slug,
       tier: 'tier1',
-      memberOverrides: { legacy_member_id: legacyId },
+      memberOverrides: { legacy_member_id: legacyId, email_visibility: 'members' },
     });
 
     insertMemberClubAffiliation(db, memberId, clubA, { is_current: 1, is_primary: 1, source: 'member_self_service' });
@@ -157,7 +157,7 @@ describe('Tier 0 leadership: a claim joins the club but never leads it on the pe
       id: memberId,
       slug,
       tier: 'tier0',
-      memberOverrides: { legacy_member_id: legacyId },
+      memberOverrides: { legacy_member_id: legacyId, email_visibility: 'members' },
     });
 
     insertHistoricalPerson(db, {
@@ -209,7 +209,7 @@ describe('Tier 0 leadership: a claim joins the club but never leads it on the pe
     const club = insertClub(db, { id: `club-t0ap-${stamp}` });
     const memberId = createTier0WithActivePlayer(db, {
       id: `t0ap-${stamp}`, slug: `t0ap_${stamp}`, expiresAt: '2099-12-31T00:00:00.000Z',
-      memberOverrides: { legacy_member_id: legacyId },
+      memberOverrides: { legacy_member_id: legacyId, email_visibility: 'members' },
     });
     insertHistoricalPerson(db, { legacy_member_id: legacyId, person_name: 'Tier Zero Active' });
     const candidateId = insertClubBootstrapLeader(db, {
@@ -240,7 +240,7 @@ describe('onboarding wizard leadership confirmation writes the stable club ID', 
       id: memberId,
       slug: `wizid_${stamp}`,
       tier: 'tier1',
-      memberOverrides: { legacy_member_id: legacyId },
+      memberOverrides: { legacy_member_id: legacyId, email_visibility: 'members' },
     });
     insertHistoricalPerson(db, { legacy_member_id: legacyId, person_name: 'Wiz Id' });
 
