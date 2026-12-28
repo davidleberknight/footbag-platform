@@ -82,6 +82,14 @@
     </section>
   {{/if}}
 
+  {{#if content.sentEmailsHref}}
+    <section>
+      <div class="section-heading"><h2>Sent Emails</h2></div>
+      <p>Read the emails sent to this event's participants.</p>
+      <p><a href="{{siteHref content.sentEmailsHref}}" class="btn btn-outline">View Sent Emails</a></p>
+    </section>
+  {{/if}}
+
   {{#if content.onlineRegistration}}
     <section>
       <div class="section-heading"><h2>Online Registration</h2></div>

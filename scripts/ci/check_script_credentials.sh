@@ -451,6 +451,9 @@ fi
 # invocation in the same file. An options array holding a -t that never reaches
 # ssh belongs to some other command, and a gate that cried wolf on those would
 # get its findings waved through, which is the failure this check cannot afford.
+#
+# Only a file expanding some array onto ssh can be reported, so only those files
+# are read as code, which is the slow part.
 array_offenders=""
 while IFS= read -r f; do
   [ -n "$f" ] || continue
@@ -477,7 +480,7 @@ while IFS= read -r f; do
     array_offenders="${array_offenders}${hit}
 "
   done <<< "$ssh_arrays"
-done < <(printf '%s\n' "${SH_FILES[@]}")
+done < <(scan_sh '\bssh\b[^|;&]*\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}' | cut -d: -f1 | sort -u)
 
 if [ -n "$(printf '%s' "$array_offenders" | tr -d '[:space:]')" ]; then
   report "$array_offenders" \
@@ -647,6 +650,8 @@ while IFS= read -r f; do
       printf '%s\n' "$candidates" | grep -E "$STDIN_SOURCE_RE" || true
     } | sort -u
   )
+  # No candidate read, nothing to judge: reading the file as code is the slow part.
+  [ -n "$(printf '%s' "$hits_in_file" | tr -d '[:space:]')" ] || continue
   code=$(normalize_shell_source "$f")
   # A leaf that refuses a terminal on stdin, so its caller must pipe or redirect
   # the host sudo password in, reads that line as the credential it is: no

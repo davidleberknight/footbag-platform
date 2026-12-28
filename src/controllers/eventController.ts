@@ -394,7 +394,7 @@ export const eventController = {
 
   /**
    * GET /events/year/:year
-   * Full-year archive page, all completed events for a given year.
+   * Full-year archive page, all past events for a given year.
    */
   year(req: Request, res: Response, next: NextFunction): void {
     try {

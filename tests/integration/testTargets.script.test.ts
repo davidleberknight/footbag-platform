@@ -11,7 +11,7 @@ import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, rmSync } from 'node:fs';
 import { totalmem } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { listFiles, scanSource } from '../fixtures/sourceTree';
@@ -875,6 +875,131 @@ describe('test-targets.sh — a test asset reaches the tests loading it by name'
     // No suite names the asset but this one, so the app-wide sweeps would be noise.
     for (const f of CANARY) expect(r.tests, f).not.toContain(f);
     expect(r.notes).not.toContain(`${asset} is high fan-out; the full gate is needed at session end`);
+  });
+});
+
+describe('test-targets.sh — a stylesheet change measures only the pages it reaches', () => {
+  const repo = createScratchDir('test-targets-css');
+  const cssFile = 'src/public/css/style.css';
+  const css = [
+    ':root { --gap: 8px; }',
+    '@font-face { font-family: "Site"; src: url("a.woff2"); }',
+    'hr { border: 0; }',
+    '.site-nav { color: red; }',
+    '/* Tiles sit on the .news-list page. */',
+    '.news-list {',
+    '  margin: 0;',
+    '}',
+    '.news-list .btn { color: red; }',
+    '.event-card { margin: 0; }',
+    '.score-badge { margin: 0; }',
+    '.level--gold { margin: 0; }',
+    '.picker-row { margin: 0; }',
+    ':is(.news-list, .event-table) > li { margin: 0; }',
+    ':is(.news-list, li) > em { margin: 0; }',
+    'p a:not(.event-table) { margin: 0; }',
+    '.used-nowhere { margin: 0; }',
+    '.catalog-note { margin: 0; }',
+    '@media (max-width: 480px) {',
+    '  .event-table { margin: 0; }',
+    '  .event-table td { margin: 0; }',
+    '}',
+    '@keyframes spin { from { opacity: 0; } }',
+    '',
+  ].join('\n');
+  const files: Record<string, string> = {
+    [cssFile]: css,
+    'src/views/layouts/main.hbs': '<nav class="site-nav">{{> crumbs}}</nav>{{{body}}}\n',
+    'src/views/partials/crumbs.hbs': '<ol></ol>\n',
+    'src/views/partials/event-card.hbs': '<div class="event-card"></div>\n',
+    'src/views/news/index.hbs': '<ul class="news-list"><a class="btn">x</a></ul>\n',
+    'src/views/events/detail.hbs': '{{> event-card}}<a class="btn">x</a><b class="level--{{level}}"></b>\n',
+    'src/views/events/results.hbs': '<table class="event-table"></table>\n',
+    'src/views/members/picker.hbs': '<script src="{{{asset \'js/picker.js\'}}}"></script>\n',
+    'src/public/js/picker.js': "row.className = 'picker-row';\n",
+    'src/services/scoreService.ts': "export const badge = () => '<i class=\"score-badge\"></i>';\n",
+    'src/controllers/scoreController.ts': "import { badge } from '../services/scoreService';\nres.render('events/results', { badge });\n",
+    'src/content/catalog.ts': "export const NOTE = '<i class=\"catalog-note\"></i>';\n",
+    'tests/unit/a.txt': '',
+    'tests/integration/a.txt': '',
+  };
+  const WHOLE = 'npm run test:rendered-style';
+  const only = (...views: string[]) => [`RENDERED_STYLE_VIEWS=${views.join(',')} ${WHOLE}`];
+  /** The style check asked for once `from` in the stylesheet reads `to`. */
+  const styleCheck = (from: string, to: string) => {
+    expect(css.split(from), `"${from}" must occur once`).toHaveLength(2);
+    writeFileSync(join(repo, cssFile), css.replace(from, to));
+    const r = run([cssFile], join(repo, 'scripts/test-targets.sh'), repo);
+    expect(r.status, r.stderr).toBe(0);
+    return r.checks.filter((c) => c.endsWith(WHOLE));
+  };
+
+  beforeAll(() => {
+    for (const [f, c] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, f)), { recursive: true });
+      writeFileSync(join(repo, f), c);
+    }
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    copyFileSync(SCRIPT, join(repo, 'scripts/test-targets.sh'));
+    const git = (...a: string[]) =>
+      spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, encoding: 'utf8', ...SPAWN_GUARD });
+    expect(git('init', '-q').status).toBe(0);
+    expect(git('add', '.').status).toBe(0);
+    expect(git('commit', '-qm', 'base').status).toBe(0);
+  });
+  afterAll(() => removeScratch(repo));
+
+  // Defect caught: an edit to one page's style measures the whole site, and every
+  // session making one waits for a run that proves nothing more.
+  it('measures the pages using the class, wherever the class is written', () => {
+    expect(styleCheck('  margin: 0;\n}\n.news-list .btn', '  margin: 1px;\n}\n.news-list .btn'), 'a page template').toEqual(only('news/index'));
+    expect(styleCheck('.event-card { margin: 0', '.event-card { margin: 1px'), 'a partial').toEqual(only('events/detail'));
+    expect(styleCheck('.score-badge { margin: 0', '.score-badge { margin: 1px'), 'a service').toEqual(only('events/results'));
+    expect(styleCheck('.level--gold { margin: 0', '.level--gold { margin: 1px'), 'a name built from data').toEqual(only('events/detail'));
+    expect(styleCheck('.picker-row { margin: 0', '.picker-row { margin: 1px'), 'a browser script').toEqual(only('members/picker'));
+  });
+
+  // Defect caught: a selector is read wrongly, so a page it styles is left out of
+  // the run and its broken layout reports a pass.
+  it('reads what a selector needs: every name, any alternative, and nothing it excludes', () => {
+    expect(styleCheck('.news-list .btn { color: red', '.news-list .btn { color: blue'), 'the rarer of two names').toEqual(only('news/index'));
+    expect(styleCheck('.event-table) > li { margin: 0', '.event-table) > li { margin: 1px'), 'alternatives').toEqual(only('events/results', 'news/index'));
+    expect(styleCheck('li) > em { margin: 0', 'li) > em { margin: 1px'), 'an alternative with no name').toEqual([WHOLE]);
+    expect(styleCheck('a:not(.event-table) { margin: 0', 'a:not(.event-table) { margin: 1px'), 'an excluded name').toEqual([WHOLE]);
+    expect(styleCheck('.event-card { margin: 0', '.event-card,\n.news-list { margin: 1px'), 'a list').toEqual(only('events/detail', 'news/index'));
+  });
+
+  // Defect caught: taking a rule away, or changing the width it applies at,
+  // changes a page nobody then measures.
+  it('follows a removed rule, a renamed selector and a changed screen width', () => {
+    expect(styleCheck('.event-card { margin: 0; }\n', ''), 'removed').toEqual(only('events/detail'));
+    expect(styleCheck('.event-card {', '.news-list li {'), 'renamed').toEqual(only('events/detail', 'news/index'));
+    expect(styleCheck('(max-width: 480px)', '(max-width: 640px)'), 'width').toEqual(only('events/results'));
+  });
+
+  // Defect caught: rewording a comment costs a browser run.
+  it('measures nothing for a comment or a blank line', () => {
+    expect(styleCheck('/* Tiles sit on the .news-list page. */', '/* Tiles, .event-card\n   among them. */\n')).toEqual([]);
+  });
+
+  // Defect caught: a change every page shows is measured on a few pages, or on
+  // none, and the rest of the site breaks unseen.
+  it('measures the whole site for a change that reaches every page or cannot be placed', () => {
+    const wide: Array<[string, string, string]> = [
+      ['a root token', '--gap: 8px', '--gap: 9px'],
+      ['a font', 'a.woff2', 'b.woff2'],
+      ['a bare element', 'hr { border: 0', 'hr { border: 1px'],
+      ['a name in the layout', '.site-nav { color: red', '.site-nav { color: blue'],
+      ['an animation', 'from { opacity: 0', 'from { opacity: 1'],
+      ['a name used nowhere', '.used-nowhere { margin: 0', '.used-nowhere { margin: 1px'],
+      ['a name in a module not followed', '.catalog-note { margin: 0', '.catalog-note { margin: 1px'],
+      ['rules let out of their screen width by its closing line',
+        '  .event-table { margin: 0; }\n  .event-table td { margin: 0; }\n}\n',
+        '}\n  .event-table { margin: 0; }\n  .event-table td { margin: 0; }\n'],
+    ];
+    for (const [what, from, to] of wide) expect(styleCheck(from, to), what).toEqual([WHOLE]);
+    writeFileSync(join(repo, cssFile), css);
+    expect(run([cssFile], join(repo, 'scripts/test-targets.sh'), repo).checks, 'no change to read').toContain(WHOLE);
   });
 });
 

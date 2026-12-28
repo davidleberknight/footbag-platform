@@ -141,6 +141,10 @@
  *     acknowledged and an administrator gets one work item to end it by hand,
  *     whose text says that and names the provider's subscription, never the
  *     giver or the amount.
+ *   - Both also close every checkout the member left open, whatever it is for,
+ *     so nobody pays for a membership or a place the account can no longer hold,
+ *     or gives through an account that has ended. A yearly gift's row is left to
+ *     its expiry webhook, as every other change to that row is.
  *   - Recurring donations mirror Stripe, never lead it. Stripe owns the annual
  *     billing cycle, the dunning schedule, and every retry; the local
  *     subscription row moves only in response to a webhook. A cancellation of a
@@ -5108,6 +5112,37 @@ async function closeEventRegistrationCheckout(paymentId: string): Promise<boolea
 }
 
 /**
+ * Close every checkout a member whose account is ending still has open, so a
+ * payment page left open cannot take money the account can no longer use.
+ * Returns the payments the provider holds closed, for the caller to release
+ * inside its own transaction; one that was paid meanwhile settles by its
+ * webhook. A yearly gift is closed at the provider only: its row moves by the
+ * expiry webhook that follows. Asked all at once, so a provider that is not
+ * answering costs the request one time limit, not one per page.
+ */
+async function closeCheckoutsOfEndingAccount(memberId: string): Promise<string[]> {
+  type OpenCheckout = { id: string; session_id: string };
+  const payments = paymentsDb.listOpenCheckoutsForMember.all(memberId) as OpenCheckout[];
+  const gifts = subsDb.listOpenCheckoutsForMember.all(memberId) as OpenCheckout[];
+  const [closed] = await Promise.all([
+    Promise.all(payments.map((p) => closeCheckout(p.session_id, p.id))),
+    Promise.all(gifts.map((g) => closeCheckout(g.session_id, null))),
+  ]);
+  return payments.filter((_, i) => closed[i]).map((p) => p.id);
+}
+
+/** Cancel a payment of an ending account whose checkout the provider closed. */
+function releaseEndedAccountCheckoutInTx(
+  paymentId: string,
+  actorMemberId: string,
+  reason: string,
+  actorType: 'member' | 'admin',
+): void {
+  const payment = paymentsDb.findById.get(paymentId) as PaymentRow | undefined;
+  if (payment) releaseClosedCheckoutInTx(payment, actorMemberId, reason, actorType);
+}
+
+/**
  * Cancel the payment of a registration whose checkout the provider closed:
  * by default the member's own withdrawal, or an organizer's or
  * administrator's cancellation, which names itself in `reason`.
@@ -5357,6 +5392,8 @@ export const paymentService = {
   startDonation,
   startEventRegistrationPayment,
   closeEventRegistrationCheckout,
+  closeCheckoutsOfEndingAccount,
+  releaseEndedAccountCheckoutInTx,
   releaseEventRegistrationCheckoutInTx,
   cancelRecurringDonation,
   listRecurringDonationsForMember,

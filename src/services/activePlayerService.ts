@@ -683,6 +683,7 @@ export function applyVouch(
       metadata: {
         reason_code: 'tier2_vouch_active_player',
         vouch_id: vouchId,
+        target_tier: targetTierInTx.tier_status,
         old_expires_at: oldExpires,
         new_expires_at: newExpiresAt,
       },

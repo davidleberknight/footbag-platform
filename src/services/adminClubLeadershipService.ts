@@ -19,6 +19,9 @@
  *   - A member appears at most once per club (ux_club_leaders). A member
  *     co-leads at most three clubs, counted before insert, so assigning a
  *     member who already co-leads three is refused with direction.
+ *   - Leading a club takes Tier 1 benefits, so assigning a member without them
+ *     is refused, saying how they can get them. One who already co-leads the
+ *     club and has lapsed since is a repeat, never a refusal.
  *   - A member holds at most three current clubs, so assigning a member who
  *     already holds three others is refused.
  *   - Members must be able to reach a co-leader, so assigning a member whose
@@ -44,8 +47,8 @@
  *   - The member assigned is chosen in the page's member picker, which
  *     searches the administrator's member lookup (AdminMemberService), so it
  *     reaches members who opted out of member search, and offers only
- *     onboarded, living members who do not already co-lead the club; the
- *     club's own members who are not co-leaders are offered as ready choices
+ *     onboarded, living members with Tier 1 benefits who do not already co-lead
+ *     the club; the club's own members among them are offered as ready choices
  *     before any search. The choice is posted by member id, and a slug or
  *     profile address is never accepted in its place.
  *
@@ -69,6 +72,7 @@ import { optionalReason } from '../lib/textSanitizer';
 import { PageViewModel } from '../types/page';
 import { adminMemberService } from './adminMemberService';
 import { contactEmailShown, contactHiddenRefusal } from './memberService';
+import { hasTier1Benefits } from './tierPredicates';
 import { personLocation } from './countryUtils';
 import { PICKER_LIMIT, buildMemberPicker, type MemberPickerView, type PickIntent } from './memberPicker';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -105,8 +109,8 @@ export interface ClubLeadershipContent {
   name: string;
   needsLeader: boolean;
   leaders: Array<{ memberId: string; displayName: string; slug: string; role: string; roleLabel: string }>;
-  /** Members of this club who are not co-leaders, each a ready choice for the
-   *  assign form's picker, with the way through to their record. */
+  /** Members of this club with Tier 1 benefits who are not co-leaders, each a
+   *  ready choice for the assign form's picker, with the way through to their record. */
   affiliatedMembers: Array<{
     memberId: string; displayName: string; slug: string; recordHref: string;
     chooseValue: string; chooseAriaLabel: string;
@@ -161,7 +165,7 @@ function getClubLeadershipPage(
   const affiliated = (clubLeaders.listAffiliatedMembersForAdmin.all(clubId) as Array<{
     member_id: string; display_name: string; slug: string; is_leader: number;
   }>)
-    .filter((m) => !m.is_leader)
+    .filter((m) => !m.is_leader && hasTier1Benefits(m.member_id))
     .map((m) => ({
       memberId:    m.member_id,
       displayName: m.display_name,
@@ -175,11 +179,12 @@ function getClubLeadershipPage(
   const chosenId = intent?.kind === 'choose' && intent.key === PICKER_KEY ? intent.memberId : opts.form?.memberId ?? '';
   const chosen = findAppointable(chosenId);
   // The administrator's lookup population, which member search hides some
-  // of, narrowed to living members who do not already co-lead the club.
+  // of, narrowed to living members with Tier 1 benefits who do not already
+  // co-lead the club.
   const search = intent?.kind === 'search' && intent.key === PICKER_KEY
     ? adminMemberService.lookupMembersForPicker(opts.form?.query ?? '', {
       limit: PICKER_LIMIT,
-      accept: (id) => !leaderIds.has(id) && findAppointable(id) !== undefined,
+      accept: (id) => !leaderIds.has(id) && findAppointable(id) !== undefined && hasTier1Benefits(id),
     })
     : null;
   const leaderPicker = buildMemberPicker({
@@ -214,7 +219,7 @@ function getClubLeadershipPage(
         what: 'Shows a club\'s co-leaders, and assigns or removes one.',
         how: 'Search for a member or choose one of the club\'s members to assign, or remove a co-leader. Give a reason if you wish.',
         headsUp: [
-          'A club has at most five co-leaders, and a member co-leads at most three clubs.',
+          'A co-leader needs Tier 1 benefits, so members without them are not offered. A club has at most five co-leaders, and a member co-leads at most three clubs.',
           'Assigning a co-leader to an inactive club makes it active again. An archived club accepts no assignment, and a member who already holds three clubs cannot be assigned.',
           'Assigning and removing are both recorded in the audit log, with any reason you give.',
           'Nobody is emailed.',
@@ -264,7 +269,8 @@ function audit(
 
 /**
  * Assign a member from the member base as a co-leader. Creates or reactivates
- * the affiliation when absent. A member co-leads at most three clubs, so a
+ * the affiliation when absent. A member without Tier 1 benefits is refused.
+ * A member co-leads at most three clubs, so a
  * member who already co-leads three is refused with direction (step down at
  * one first). A club at five co-leaders refuses a sixth, a member who already
  * holds three other current clubs is refused a fourth, and an archived club
@@ -302,6 +308,12 @@ function assignLeader(
     return ownIsThisMember
       ? { ending: 'own_repeat', text: ASSIGNED_NOTICE }
       : { ending: 'already_held', text: ALREADY_LEADS_NOTICE };
+  }
+  if (!hasTier1Benefits(member.id)) {
+    throw new ValidationError(
+      `${member.display_name} was not made a co-leader, because a co-leader needs Tier 1 benefits and they do not have them. `
+      + 'They can upgrade their membership, attend a qualifying event, or ask a Tier 2 or Tier 3 member to vouch for them. Then assign them here.',
+    );
   }
 
   const now = new Date().toISOString();

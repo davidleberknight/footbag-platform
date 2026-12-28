@@ -831,8 +831,8 @@ export const adminClubService = {
       hashtagLabel: row.tag_normalized,
       summary: "The club's own co-leaders are the ordinary path for these fields, and this surface "
         + 'is the backstop for when they cannot use it. Every value here passes the same rules '
-        + 'their own form applies, including the block on two clubs sharing an exact name in one '
-        + "country. The club's co-leaders are emailed any reason you give.",
+        + 'their own form applies, including the block on two clubs sharing a name in one country, '
+        + "ignoring capitals, accents, punctuation and spacing. The club's co-leaders are emailed any reason you give.",
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'Those are the details the club already holds. Nothing would change.',

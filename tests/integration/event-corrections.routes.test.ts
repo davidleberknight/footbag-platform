@@ -405,21 +405,21 @@ describe('Add Entrant', () => {
     }
   });
 
-  it('gives no link once the event has results, when that registration can no longer be canceled', async () => {
+  it('once the event has results, gives an organizer no link and an administrator the record to cancel it on', async () => {
     // Defect caught: the organizer is sent to cancel a registration on an
-    // event that refuses every cancellation.
+    // event that refuses them, or the administrator, who can, is told nobody can.
     for (const held of [{ status: 'confirmed', registration_type: 'attendee_supporter' }, { status: 'pending' }] as const) {
       const ev = seedEvent({ startInDays: -1 });
       withDb((db) => insertRegistration(db, ev.id, ada, held));
       publish(ev, ev.doubles);
-      for (const [who, add, asAdmin] of [
-        [olive, `${ev.base}/participants/add`, false], [adam, `${ev.record}/registrations/add`, true],
+      for (const [who, add, asAdmin, link] of [
+        [olive, `${ev.base}/participants/add`, false, null], [adam, `${ev.record}/registrations/add`, true, ev.record],
       ] as const) {
         const res = await post(who, add, { member_id: ada, division: ev.singles }, asAdmin);
         expect(res.status, who).toBe(422);
         const refusal = refusalOf(res.text);
         expect(refusal.text, who).toContain('Ada Walkup');
-        expect(refusal.href, who).toBeNull();
+        expect(refusal.href, who).toBe(link);
       }
     }
   });
@@ -869,7 +869,7 @@ describe('corrections while only some divisions have results', () => {
     expect(entriesOf(reg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: ada }]);
   });
 
-  it('refuses adding, dropping or re-partnering an entry in a division that has results, writing nothing', async () => {
+  it('refuses an organizer adding, dropping or re-partnering an entry in a division that has results, writing nothing', async () => {
     // Defect caught: a form opened before the upload, or a hand-made one,
     // changes an entry the published results already rest on.
     const ev = seedEvent({ startInDays: -1 });
@@ -883,10 +883,8 @@ describe('corrections while only some divisions have results', () => {
       await post(olive, `${ev.base}/participants/${solo}/edit`, { division: [ev.singles, ev.doubles], ...doublesWith('') }),
       await post(olive, `${ev.base}/participants/${paired}/edit`, { division: ev.singles }),
       await post(olive, `${ev.base}/participants/${paired}/edit`, { division: ev.doubles, ...doublesWith(cy) }),
-      await post(adam, `${ev.record}/registrations/${paired}/edit/confirm`, { division: ev.singles, reason: 'Mistake' }, true),
-      await post(adam, `${ev.record}/registrations/add/confirm`, { member_id: dee, division: ev.doubles, reason: 'Mistake' }, true),
     ];
-    expect(refused.map((r) => r.status)).toEqual([422, 422, 422, 422, 422, 422]);
+    expect(refused.map((r) => r.status)).toEqual([422, 422, 422, 422]);
     expect(writes(ev.id)).toBe(before);
     expect(entriesOf(paired)).toEqual([{ discipline_id: ev.doubles, partner_member_id: ada }]);
   });
@@ -1174,6 +1172,46 @@ describe('an administrator\'s Add Entrant and Edit Entry', () => {
     const change = await post(adam, path, { division: [prize, ev.singles], amateur: prize }, true);
     expect((await post(adam, `${path}/confirm`, hiddenOf(change.text), true)).status).toBe(303);
     expect(amateursOf(reg)).toEqual([prize]);
+  });
+
+  it('adds a missed walk-up and corrects an entry after every competition has results, which an organizer cannot', async () => {
+    // Defect caught: once results are in, nobody at all can put right who was
+    // registered, so a competitor left off the list stays off it.
+    const ev = seedEvent({ startInDays: -3 });
+    const prize = prizeDivision(ev);
+    const reg = enter(ev, bo, ev.doubles, cy);
+    for (const d of [ev.singles, ev.doubles, prize]) publish(ev, d);
+
+    const turnedAway = await post(olive, `${ev.base}/participants/add`, { member_id: ada, division: ev.singles });
+    expect((await landedOn(olive, turnedAway as never)).text).toContain('class="form-error-banner"');
+    expect(registrationOf(ev.id, ada)).toBeUndefined();
+
+    const addPath = `${ev.record}/registrations/add`;
+    expect((await get(adam, ev.record, true)).text).toContain(`href="${addPath}"`);
+    const form = await get(adam, addPath, true);
+    expect(form.status).toBe(200);
+    expect(renderedFields(form.text).division).toBeUndefined();
+    expect(form.text).toMatch(new RegExp(`<input [^>]*name="division" value="${ev.singles}"`));
+    const adding = { member_id: ada, division: ev.singles, reason: 'Left off the list' };
+    expect((await post(adam, addPath, adding, true)).status).toBe(200);
+    expect((await post(adam, `${addPath}/confirm`, adding, true)).status).toBe(303);
+    expect(entriesOf(registrationOf(ev.id, ada)?.id ?? '')).toEqual([{ discipline_id: ev.singles, partner_member_id: null }]);
+    expect(mailTo('event_registration_added', ada, ev.id)).toBe(1);
+
+    const editPath = `${ev.record}/registrations/${reg}/edit`;
+    expect((await get(adam, editPath, true)).text).toContain(`value="${cy}"`);
+    const changing = {
+      division: [ev.doubles, prize], partner_division: ev.doubles, partner: dee, amateur: prize, reason: 'Wrong partner',
+    };
+    expect((await post(adam, `${editPath}/confirm`, changing, true)).status).toBe(303);
+    expect(entriesOf(reg)).toEqual(expect.arrayContaining([
+      { discipline_id: ev.doubles, partner_member_id: dee }, { discipline_id: prize, partner_member_id: null },
+    ]));
+    expect(amateursOf(reg)).toEqual([prize]);
+    // The Amateur choice alone can be put right too.
+    const competing = { ...changing, amateur: [] as string[], reason: 'Played for the prize' };
+    expect((await post(adam, `${editPath}/confirm`, competing, true)).status).toBe(303);
+    expect(amateursOf(reg)).toEqual([]);
   });
 
   it('gives a member who is not an administrator the admin area\'s refusal', async () => {

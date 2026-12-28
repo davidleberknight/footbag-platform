@@ -2426,7 +2426,7 @@ function claimLegacyAccountInTxInner(
   // decided by the matching before this runs, and a legacy-side typo must not
   // lock a member out.
   const claimant = legacyClaim.findClaimingMember.get(requestingMemberId) as
-    | { birth_date: string | null; slug: string; real_name: string }
+    | { birth_date: string | null; slug: string; real_name: string; historical_person_id: string | null }
     | undefined;
   const dobComparison = legacyMatchingService.dobComparison(claimant?.birth_date ?? null, row);
 
@@ -2476,11 +2476,14 @@ function claimLegacyAccountInTxInner(
   const place = importedPlaceFor(requestingMemberId, hp?.country ?? null, row);
   let yearReplaced = false;
   const filledFields = recordingFilledFields(requestingMemberId, () => {
-    if (hp) {
+    // A member who already holds this very record took its fields when they
+    // claimed it, so only the account is left to bring over; a year they have
+    // corrected since stands.
+    if (hp && claimant?.historical_person_id !== hp.person_id) {
       // The link write is WHERE historical_person_id IS NULL; a 0-row result means
-      // this member already holds an HP link (e.g. from a prior direct-HP claim
-      // that left legacy_member_id NULL, which checkAlreadyClaimed does not catch).
-      // Roll the whole claim back rather than proceeding with a stale link.
+      // this member already holds a different HP link (e.g. from a prior direct-HP
+      // claim that left legacy_member_id NULL, which checkAlreadyClaimed does not
+      // catch). Roll the whole claim back rather than proceeding with a stale link.
       const linked = legacyMembers.setMemberHistoricalPersonId.run(hp.person_id, now, requestingMemberId);
       if (linked.changes === 0) {
         throw new ValidationError('Your account is already linked to a historical player record.');

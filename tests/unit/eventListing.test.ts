@@ -33,6 +33,7 @@ const open: EventListingRow = {
   attendee_fee_cents: null,
   payment_enabled: 0,
   has_enterable_division: 1,
+  not_held: 0,
 };
 
 const before = '2031-05-01T00:00:00.000Z';

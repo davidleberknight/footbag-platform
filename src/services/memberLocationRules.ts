@@ -56,6 +56,11 @@ import {
 export const MAX_LOCATION_FIELD = 64;
 export const FIRST_COMPETITION_YEAR_MIN = 1972;
 
+/** The latest first competition year a member may give: this year. */
+export function firstCompetitionYearMax(): number {
+  return new Date().getFullYear();
+}
+
 export const REGION_REQUIRED_MESSAGE = 'Region or state is required for the USA and Canada.';
 export const REGION_CODE_MESSAGE =
   'Region must be a state or province name, such as Oregon or Ontario.';
@@ -202,7 +207,7 @@ export function canonicalCountryOrThrow(country: string, storedCountry: string |
 export function parseFirstCompetitionYearOrThrow(rawYear: string): number | null {
   if (rawYear === '') return null;
   const parsed = parseInt(rawYear, 10);
-  const thisYear = new Date().getFullYear();
+  const thisYear = firstCompetitionYearMax();
   if (
     !Number.isFinite(parsed) ||
     String(parsed) !== rawYear ||

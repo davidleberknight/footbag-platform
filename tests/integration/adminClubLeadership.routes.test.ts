@@ -16,9 +16,10 @@ import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   insertMember, insertClub, createTestSessionJwt, insertClubBootstrapLeader, insertMemberClubAffiliation,
-  insertClubLeader,
+  insertClubLeader, insertMemberTierGrant, insertActivePlayerGrant,
 } from '../fixtures/factories';
 import { flashCookieOf } from '../fixtures/flashCookie';
+import { isoDaysFromNow } from '../fixtures/clock';
 
 const { dbPath } = setTestEnv('3081');
 
@@ -146,11 +147,16 @@ function currentClubs(memberId: string): Array<{ club_id: string; is_primary: nu
     'SELECT club_id, is_primary FROM member_club_affiliations WHERE member_id = ? AND is_current = 1 ORDER BY club_id',
   ).all(memberId) as Array<{ club_id: string; is_primary: number }>;
 }
-function seedMember(): string {
+/** A member who can co-lead: Tier 1 unless said otherwise, because leading a club takes Tier 1 benefits. */
+function seedMember(o: { tier?: 'tier0' | 'tier1' } = {}): string {
   _n += 1;
   const id = `acl-mem-${_n}`;
   insertMember(db, { id, slug: `acl_mem_${_n}`, login_email: `${id}@example.com`, display_name: `ACL Member ${_n}`, email_visibility: 'members' });
+  if (o.tier !== 'tier0') giveTier1(id);
   return id;
+}
+function giveTier1(memberId: string): void {
+  insertMemberTierGrant(db, { member_id: memberId, new_tier_status: 'tier1', reason_code: 'purchase.tier1' });
 }
 /**
  * An affiliation whose join time is the given instant. The factory stamps its
@@ -271,12 +277,56 @@ describe('assign', () => {
     expect(page.text).not.toContain('Dee Departed');
   });
 
+  // Defect caught: a member without Tier 1 benefits is put in charge of a club,
+  // is offered for it and then refused, or loses out though Active Player
+  // status gives them those benefits; or one who already leads and has since
+  // lapsed turns a repeated assignment into a refusal.
+  it('takes only a member with Tier 1 benefits, offering no other and saying how to get them', async () => {
+    const clubId = seedClub();
+    const without = seedMember({ tier: 'tier0' });
+    const lapsed = seedMember({ tier: 'tier0' });
+    insertActivePlayerGrant(db, { member_id: lapsed, new_active_player_expires_at: isoDaysFromNow(-2) });
+    const active = seedMember({ tier: 'tier0' });
+    insertActivePlayerGrant(db, { member_id: active, new_active_player_expires_at: isoDaysFromNow(60) });
+    for (const m of [without, lapsed, active]) insertMemberClubAffiliation(db, m, clubId, { is_primary: 1 });
+    const path = `/admin/clubs/${clubId}/leadership`;
+    const send = (body: Record<string, string>) => request(createApp())
+      .post(`${path}/assign`).set('Cookie', adminCookie()).type('form').send(body);
+    const offered = (text: string) => [without, lapsed, active].filter((m) => text.includes(`value="choose:leader:${m}"`));
+
+    expect(offered((await request(createApp()).get(path).set('Cookie', adminCookie())).text)).toEqual([active]);
+    for (const m of [without, lapsed, active]) {
+      const found = await send({ pick: 'search:leader', pick_q: `${m}@example.com`, reason: '' });
+      const results = found.text.split('class="search-box-results"')[1]?.split('</section>')[0].split('id="assign_reason"')[0] ?? '';
+      expect(offered(results), m).toEqual(m === active ? [active] : []);
+    }
+
+    for (const m of [without, lapsed]) {
+      const refused = await send({ member_id: m, reason: 'Steps up.' });
+      expect(refused.status).toBe(422);
+      expect(refused.text).toContain('class="form-error-banner"');
+      expect(refused.text).toContain('Tier 1');
+    }
+    expect(leaders(clubId)).toHaveLength(0);
+    expect(assignAuditCount(clubId)).toBe(0);
+
+    expect((await send({ member_id: active, reason: 'Steps up.' })).status).toBe(303);
+    insertActivePlayerGrant(db, {
+      member_id: active, change_type: 'expire', old_active_player_expires_at: isoDaysFromNow(60), new_active_player_expires_at: null,
+      created_at: isoDaysFromNow(1),
+    });
+    expect((await send({ member_id: active, reason: 'Steps up.' })).status).toBe(303);
+    expect(leaders(clubId)).toHaveLength(1);
+  });
+
   // Defect caught: the search offers a member who already co-leads the club or
   // one recorded as deceased, either of whom the assignment then refuses.
   it('searches by name, leaving out current co-leaders and deceased members', async () => {
     const clubId = seedClub();
-    const named = (id: string, name: string, extra: { is_deceased?: 0 | 1 } = {}) =>
+    const named = (id: string, name: string, extra: { is_deceased?: 0 | 1 } = {}) => {
       insertMember(db, { id, slug: id.replace(/-/g, '_'), login_email: `${id}@example.com`, display_name: name, ...extra });
+      giveTier1(id);
+    };
     named('acl-sitta-sitting', 'Sitta Sitting');
     insertClubLeader(db, { club_id: clubId, member_id: 'acl-sitta-sitting' });
     named('acl-sitta-free', 'Sitta Free');

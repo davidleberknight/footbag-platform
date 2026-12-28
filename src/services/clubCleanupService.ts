@@ -1842,7 +1842,7 @@ function resolveClub(
 
   // Archiving retires a club for good, so a club somebody still belongs to is
   // never archived: doing so would leave them affiliated to a club they can neither
-  // reach nor leave, holding one of their two club slots. Demotion is the
+  // reach nor leave, holding one of their three club slots. Demotion is the
   // action for a club that looks junk but still has people; it takes the
   // club off the public list and any member joining or claiming it revives it.
   if (action === 'archive') {

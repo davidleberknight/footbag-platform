@@ -11,7 +11,7 @@
  * organizer's own setting after, and their WhatsApp only where they chose to
  * show it. A visitor, or a registrant still signing up, sees neither.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
@@ -495,6 +495,50 @@ describe('the email choice while the role is held', () => {
     const saved = await post(m.id, `/members/${m.slug}/edit`, editForm('private'));
     expect(saved.status).toBe(303);
     expect(settings(m.id).email).toBe(locked ? 'members' : 'private');
+  });
+
+  // Defect caught: an organizer whose event ended without results is locked in
+  // until somebody uploads them, and members go on reading an address the
+  // organizer now hides; or entering results on the last day hides it from
+  // people still at the event.
+  it.each([
+    ['closed', -3, false], ['draft', -3, false], ['completed', 2, true],
+  ] as const)('a %s event whose last day is %d days away locks it and shows it by role: %s', async (status, days, held) => {
+    const m = member({ shown: true });
+    const e = event(status, [m.id]);
+    const day = isoDaysFromNow(days).slice(0, 10);
+    db.prepare('UPDATE events SET start_date = ?, end_date = ? WHERE id = ?').run(day, day, e.id);
+    const own = select((await get(m.id, `/members/${m.slug}/edit`)).text, 'emailVisibility');
+    expect(/<select[^>]*\sdisabled/.test(own)).toBe(held);
+    await post(m.id, `/members/${m.slug}/edit`, editForm('private'));
+    expect(settings(m.id).email).toBe(held ? 'members' : 'private');
+
+    if (status === 'draft') return;
+    db.prepare("UPDATE members SET email_visibility = 'private' WHERE id = ?").run(m.id);
+    const page = (await get(member().id, `/events/${e.key}`)).text;
+    expect(page).toContain(m.name);
+    expect(page.includes(`mailto:${m.email}`)).toBe(held);
+  });
+
+  // Defect caught: an organizer's address is hidden during the last evening of
+  // an event west of Greenwich, because the date there is still the last day
+  // when the UTC date has moved on.
+  it('counts the last day where the event is', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2031-06-16T05:00:00.000Z') });
+    try {
+      for (const [zone, held] of [['Pacific/Honolulu', true], [null, false]] as const) {
+        const m = member({ shown: true });
+        const e = event('closed', [m.id]);
+        db.prepare("UPDATE events SET start_date = '2031-06-15', end_date = '2031-06-15', time_zone = ? WHERE id = ?").run(zone, e.id);
+        const own = select((await get(m.id, `/members/${m.slug}/edit`)).text, 'emailVisibility');
+        expect(/<select[^>]*\sdisabled/.test(own), String(zone)).toBe(held);
+        db.prepare("UPDATE members SET email_visibility = 'private' WHERE id = ?").run(m.id);
+        const page = (await get(member().id, `/events/${e.key}`)).text;
+        expect(page.includes(`mailto:${m.email}`), String(zone)).toBe(held);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Defect caught: a refused save redraws the locked choice as hidden, telling

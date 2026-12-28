@@ -538,6 +538,36 @@ describe('emailing participants', () => {
     expect((await get(eve, `${ev.base}/email`)).status).toBe(404);
   });
 
+  // Defect caught: once an event is canceled its organizer has no way from its
+  // Manage page back to what they told its participants, or is led to a page
+  // with nothing on it.
+  it('leads the organizer of a canceled event to the emails sent, and only when there are some', async () => {
+    const cancel = (ev: SeededEvent) => post(olive, `${ev.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' });
+    const manage = async (ev: SeededEvent): Promise<string> => (await get(olive, `${ev.base}/manage`)).text;
+    const linkTo = (ev: SeededEvent): string => `href="${ev.base}/email#sent-emails"`;
+
+    const emailed = seedEvent();
+    register(emailed, ada);
+    const body = 'Bring a jacket for the evening circle.';
+    expect((await post(olive, `${emailed.base}/email`, {
+      subject: 'What to bring', body_text: body, send_token: 'tok-om-canceled', step: 'send',
+    })).status).toBe(303);
+    expect(await manage(emailed), 'the participant tools lead there while it stands').not.toContain(linkTo(emailed));
+    expect((await cancel(emailed)).status).toBe(303);
+
+    expect(await manage(emailed)).toContain(linkTo(emailed));
+    const page = await get(olive, `${emailed.base}/email`);
+    expect(page.status).toBe(200);
+    const sent = page.text.split('id="sent-emails"');
+    expect(sent, 'the place the link lands on').toHaveLength(2);
+    expect(sent[1]).toContain(body);
+
+    const quiet = seedEvent();
+    register(quiet, ada);
+    expect((await cancel(quiet)).status).toBe(303);
+    expect(await manage(quiet)).not.toContain(linkTo(quiet));
+  });
+
   // Defect caught: words typed in angle brackets are dropped from the message,
   // or the preview shows something other than what participants receive.
   it('keeps text in angle brackets, and previews exactly what is sent', async () => {

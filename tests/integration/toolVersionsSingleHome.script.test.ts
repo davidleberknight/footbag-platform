@@ -94,6 +94,17 @@ describe('one home for every tool version', () => {
     expect(res.status).toBe(0);
   });
 
+  // Defect caught: a file named for a tool has every line carrying that number
+  // refused, though the line is about something else.
+  it('reads the tool\'s name from the line, never from the file\'s name', () => {
+    put('scripts/jq-notes.sh', 'retry_after=1.7.1\n');
+    const res = gate();
+    expect(res.stderr).not.toContain('FAIL');
+    expect(res.status).toBe(0);
+    put('scripts/jq-notes.sh', 'retry_after=1.7.1\nget jq 1.7.1\n');
+    expect(gate().stderr).toContain('scripts/jq-notes.sh:2 pins jq');
+  });
+
   // Defect caught: a placeholder in the list matches every line that merely
   // names the tool, refusing the whole tree.
   it('skips a key whose pin is still a placeholder', () => {

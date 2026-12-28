@@ -99,8 +99,8 @@
  *     their WhatsApp too if they choose (`agreeToContactInTx`, inside the
  *     transaction that gives the role), the box a form asks it with
  *     (`contactConsentView`), and the lock on the email choice while the member
- *     co-leads a club or organizes an event that is not completed or canceled
- *     (`contactEmailLocked`). Nobody agrees for somebody else.
+ *     co-leads a club or organizes an event that was not canceled and whose last
+ *     day has not ended (`contactEmailLocked`). Nobody agrees for somebody else.
  *   - The Active Player vouch is the one control another member's profile
  *     carries, and it renders only for a viewer who may use it: a signed-in
  *     Tier 2 or Tier 3 member, on the profile of a Tier 0 member who is not
@@ -198,8 +198,9 @@ import { account, publicPlayers, memberClubAffiliations, memberLinks, clubBootst
 import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
 import { toEventDatedItem, type EventListingRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
-import { biographyHasContactDetail } from '../lib/clubDescriptionPrivacy';
+import { textHasContactDetail } from '../lib/clubDescriptionPrivacy';
 import { formatDateRange } from '../lib/handlebarsHelpers';
+import { dateInZone } from '../lib/placeTime';
 import { validateExternalUrl } from '../lib/externalUrlValidator';
 import { searchRefusalMeta } from '../lib/searchRefusal';
 import { cleanUserText, sanitizeUserText, type TextShape } from '../lib/textSanitizer';
@@ -245,6 +246,7 @@ import {
   personLocation,
 } from './countryUtils';
 import {
+  firstCompetitionYearMax,
   regionPickerEntries,
   regionRequiredForCountry,
   validateMemberLocationAndYear,
@@ -593,6 +595,8 @@ export interface ProfileEditContent extends OwnProfileContent, LocationPickers {
   birthMonth: string;
   birthYear: string;
   birthMonthOptions: SelectOption[];
+  /** The latest first competition year the form takes, the save's own limit. */
+  firstCompetitionYearMax: number;
   // True while the member holds a co-leader (or organizer) role: contact-email
   // visibility is required at members-only and the control renders locked.
   emailVisibilityLocked: boolean;
@@ -946,12 +950,15 @@ export function contactEmailShown(memberId: string): boolean {
 
 /**
  * The email choice is fixed at members-only while people may need to reach the
- * member: while they co-lead a club, or organize an event that is not completed
- * or canceled.
+ * member: while they co-lead a club, or organize an event that was not canceled
+ * and whose last day has not ended where it is.
  */
 export function contactEmailLocked(memberId: string): boolean {
-  return clubLeaders.memberCoLeadsAnyClub.get(memberId) !== undefined
-    || eventOrganizers.listOpenEventsForMember.get(memberId) !== undefined;
+  if (clubLeaders.memberCoLeadsAnyClub.get(memberId) !== undefined) return true;
+  const now = new Date();
+  return (eventOrganizers.listLastDaysForMember.all(memberId, now.toISOString()) as Array<{
+    end_date: string; time_zone: string | null;
+  }>).some((e) => e.end_date >= dateInZone(now, e.time_zone));
 }
 
 /**
@@ -1756,14 +1763,14 @@ export const memberService = {
       : false;
 
     // Who may vouch, and for whom: a signed-in Tier 2 or Tier 3 member, for a
-    // Tier 0 member other than themselves. Active Player status applies to
+    // living Tier 0 member other than themselves. Active Player status applies to
     // Tier 0 alone, so offering the control anywhere else would promise a
     // change the vouch would refuse to make. A pending account never reaches
     // here, because the early return above gives it no profile at all.
     const viewerMemberId = showsMemberDetails ? (viewer.memberId ?? null) : null;
     const vouch: VouchActionView | null =
       viewerMemberId && viewerMemberId !== row.id
-        && tierStatus === 'tier0'
+        && tierStatus === 'tier0' && row.is_deceased !== 1
         && holdsVouchingTier(viewerMemberId)
         ? {
           href: `/members/${encodeURIComponent(slug)}/vouch`,
@@ -1780,7 +1787,7 @@ export const memberService = {
         displayName:    row.display_name,
         city:           showsMemberDetails ? row.city : null,
         country:        row.country,
-        bio:            viewer.authenticated || !biographyHasContactDetail(row.bio ?? '') ? row.bio : '',
+        bio:            viewer.authenticated || !textHasContactDetail(row.bio ?? '') ? row.bio : '',
         avatarThumbUrl: buildAvatarUrl(row.avatar_thumb_key, row.avatar_media_id),
         hofMember:      isHof,
         bapMember:      isBap,
@@ -1822,14 +1829,17 @@ export const memberService = {
    * The slug is resolved here rather than in the controller, and a target whose
    * onboarding is unfinished is refused exactly as the profile read refuses it:
    * an account with no profile for any viewer cannot be vouched for through
-   * one, and the not-found answer keeps a pending account unenumerable. Every
+   * one, and the not-found answer keeps a pending account unenumerable. An
+   * honoree's page outlives the account, so its slug still resolves after the
+   * account is deleted or its owner has died; there is no standing left to give
+   * then, and the answer is the same. Every
    * rule of the vouch itself belongs to ActivePlayerService and is delegated to
    * unchanged; what comes back is the outcome as a code, so the controller
    * hands it to the flash cookie without reading domain state.
    */
   vouchForActivePlayer(voucherMemberId: string, targetSlug: string): VouchOutcome {
     const row = fetchMemberBySlug(targetSlug);
-    if (!memberOnboardingService.isOnboardingComplete(row.id)) {
+    if (row.deleted_at !== null || row.is_deceased === 1 || !memberOnboardingService.isOnboardingComplete(row.id)) {
       throw new NotFoundError(`Member not found: ${targetSlug}`);
     }
     const result = applyVouch(voucherMemberId, row.id, null);
@@ -1956,6 +1966,7 @@ export const memberService = {
         birthMonth: effectiveBirth.month,
         birthYear:  effectiveBirth.year,
         birthMonthOptions: birthMonthOptions(effectiveBirth.month),
+        firstCompetitionYearMax: firstCompetitionYearMax(),
         emailVisibilityLocked,
         bioIsPublic: isHonoree(row),
         legacyClaimCtaHref:  cta?.href  ?? null,
@@ -2079,10 +2090,10 @@ export const memberService = {
       ? postedGender
       : null;
 
-    // Only the member writes their biography. An administrator's correction
-    // carries the stored one unchanged, which an old account may have brought
-    // over longer than this form takes.
-    if (actor.kind === 'self' && bio.length > MAX_BIO) {
+    // An old account may have brought over a biography longer than this form
+    // takes. It stands until the member changes it, so it never blocks saving
+    // something else, by the member or by an administrator's correction.
+    if (bio.length > MAX_BIO && bio !== asCleaned(row.bio ?? '', 'multi_line') && actor.kind === 'self') {
       throw new ValidationError(`Bio must be ${MAX_BIO} characters or fewer.`);
     }
     if (phone && phone.length > MAX_PHONE) {
@@ -2595,7 +2606,7 @@ export const memberService = {
         isBap: Boolean(isClaimed ? r.linked_is_bap : r.bap_member),
         isBoard: Boolean(r.linked_is_board),
         isHistorical: !isClaimed,
-        genderLabel: null,
+        genderLabel: genderPublicLabel(r.linked_gender, r.linked_show_gender ?? 0, true),
         playerTag: r.linked_member_slug
           ? playerTagForMemberSlug(r.linked_member_slug)
           : playerTagForName(r.person_name),
@@ -2911,8 +2922,7 @@ function buildMyClubsView(memberId: string, slug: string): MyClubsView {
   // Volunteering to co-lead follows the Tier-1-benefits rule (Tier 1+ OR an
   // active Active-Player period).
   const volunteerBenefits = holdsPaidTier || getActivePlayerStatus(memberId).is_active_player === 1;
-  // Creating a club uses the bootstrap eligibility: Tier 1 IFPA Member benefits, or a Tier 0
-  // member who has never held Active Player (create grants the one-time period).
+  // Creating a club takes Tier 1 benefits, and grants no Active Player period.
   const canCreateClubBenefits = mayCreateClub(memberId);
   const atColeadCap = memberAtColeadCap(memberId);
 

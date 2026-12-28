@@ -238,20 +238,6 @@ test('every page view meets the layout standard at phone and desktop width', asy
     await probe.close();
   }
 
-  // Discover one page per view.
-  const plan = new Map<string, Reach>();
-  const walkNotes: string[] = [];
-  for (const v of VIEWERS) {
-    const context = contexts.get(v.name)!;
-    const cookies = (await context.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
-    const walked = await walkViews(context.request, v.seeds, cookies || null);
-    if (walked.capped) walkNotes.push(`${v.name} walk stopped at its page budget after ${walked.fetched} pages`);
-    for (const [template, url] of walked.views) {
-      if (!plan.has(template)) plan.set(template, { template, viewer: v.name, url, why: 'found by the walk' });
-    }
-  }
-  for (const r of REACH) if (!plan.has(r.template)) plan.set(r.template, r);
-
   // A scoped run measures only the named views, so a per-change check sees a
   // template's own layout without rendering the whole site. Whole-site claims
   // (every view reached, the baseline rewritten or lowered) are left to the
@@ -261,6 +247,24 @@ test('every page view meets the layout standard at phone and desktop width', asy
   if (scope.length > 0 && process.env.RENDERED_STYLE_WRITE_BASELINE === '1') {
     throw new Error('RENDERED_STYLE_WRITE_BASELINE needs the whole-site run; unset RENDERED_STYLE_VIEWS');
   }
+
+  // Discover one page per view. A scoped run walks only until each named view
+  // is found; one listed with its URL is not walked for, because no link leads
+  // to it and the walk would cover the whole site looking.
+  const plan = new Map<string, Reach>();
+  const walkNotes: string[] = [];
+  const listed = new Set(REACH.map((r) => r.template));
+  for (const v of VIEWERS) {
+    const wanted = scope.length > 0 ? new Set(scope.filter((t) => !listed.has(t) && !plan.has(t))) : null;
+    const context = contexts.get(v.name)!;
+    const cookies = (await context.cookies()).map((c) => `${c.name}=${c.value}`).join('; ');
+    const walked = await walkViews(context.request, v.seeds, cookies || null, undefined, undefined, wanted);
+    if (walked.capped) walkNotes.push(`${v.name} walk stopped at its page budget after ${walked.fetched} pages`);
+    for (const [template, url] of walked.views) {
+      if (!plan.has(template)) plan.set(template, { template, viewer: v.name, url, why: 'found by the walk' });
+    }
+  }
+  for (const r of REACH) if (!plan.has(r.template)) plan.set(r.template, r);
 
   const onDisk = listPageTemplates();
   const unmeasured = scope.length > 0

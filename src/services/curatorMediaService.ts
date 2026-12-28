@@ -1124,6 +1124,7 @@ function resolveTagIdOrCreate(
   display: string,
   now: string,
   field: string,
+  actor: string,
 ): string {
   const existing = mediaTagsDb.findTagByNormalized.get(normalized) as
     | { id: string; retired_at: string | null; unheld: number }
@@ -1136,11 +1137,13 @@ function resolveTagIdOrCreate(
     return existing.id;
   }
   const tagId = newTagId();
-  mediaTagsDb.insertTag.run(tagId, now, now, normalized, display);
+  mediaTagsDb.insertTag.run(tagId, now, actor, now, actor, normalized, display);
   return tagId;
 }
 
-function applyTags(mediaId: string, tags: string[], now: string): string[] {
+// `actor` stamps the rows: the member for their own media, the curator token
+// the curated media row itself carries otherwise.
+function applyTags(mediaId: string, tags: string[], now: string, actor: string): string[] {
   const tagIds: string[] = [];
   // Tags are matched case-insensitively on the lowercased form; the original
   // capitalization is kept for display. Two case variants of the same tag
@@ -1152,8 +1155,8 @@ function applyTags(mediaId: string, tags: string[], now: string): string[] {
     if (seen.has(normalized)) continue;
     seen.add(normalized);
 
-    const tagId = resolveTagIdOrCreate(normalized, tag, now, 'tags');
-    mediaTagsDb.insertMediaTag.run(newMediaTagId(), now, now, mediaId, tagId, tag);
+    const tagId = resolveTagIdOrCreate(normalized, tag, now, 'tags', actor);
+    mediaTagsDb.insertMediaTag.run(newMediaTagId(), now, actor, now, actor, mediaId, tagId, tag);
     tagIds.push(tagId);
   }
   return tagIds;
@@ -1165,7 +1168,7 @@ function applyTags(mediaId: string, tags: string[], now: string): string[] {
 // sole source of the tag.
 function applyTagsForCurator(mediaId: string, userTags: string[], now: string): string[] {
   const canonical = [...userTags, CURATED_TAG];
-  return applyTags(mediaId, canonical, now);
+  return applyTags(mediaId, canonical, now, 'admin-act-as');
 }
 
 // Member tag application: prepends `#by_<slug>` (the uploader-attribution
@@ -1182,10 +1185,11 @@ function applyTagsForMember(
   slug: string,
   userTags: string[],
   now: string,
+  memberId: string,
 ): string[] {
   const uploaderTag = `${UPLOADER_TAG_PREFIX}${slug.toLowerCase()}`;
   const canonical = [uploaderTag, ...userTags];
-  return applyTags(mediaId, canonical, now);
+  return applyTags(mediaId, canonical, now, memberId);
 }
 
 // Which of the caption, tags and link an edit really changes. The edit form
@@ -1374,7 +1378,7 @@ function ensureDefaultPersonalGalleryTx(
     tagId = existingTag.id;
   } else {
     tagId = newTagId();
-    mediaTagsDb.insertTag.run(tagId, now, now, uploaderTag, uploaderTag);
+    mediaTagsDb.insertTag.run(tagId, now, memberId, now, memberId, uploaderTag, uploaderTag);
   }
   media.insertMemberGalleryTag.run(galleryId, tagId, now, memberId);
   media.markMemberGalleryAsDefault.run(now, memberId, galleryId);
@@ -3915,7 +3919,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           if (normalizedExternalUrl !== null) {
             media.setMediaItemExternalUrl.run(normalizedExternalUrl, now, mediaId, input.memberId);
           }
-          appliedTagIds = applyTagsForMember(mediaId, input.slug, input.tags, now);
+          appliedTagIds = applyTagsForMember(mediaId, input.slug, input.tags, now, input.memberId);
           ensureDefaultPersonalGalleryTx(input.memberId, input.slug, now);
           appendAuditEntry({
             actionType: 'media.member_uploaded',
@@ -4069,7 +4073,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         }
         if (dedupedTags !== undefined) {
           mediaTagsDb.deleteMediaTagsByMediaId.run(input.mediaId);
-          newTagIds = applyTagsForMember(input.mediaId, input.slug, dedupedTags, now);
+          newTagIds = applyTagsForMember(input.mediaId, input.slug, dedupedTags, now, input.memberId);
         }
         if (normalizedExternalUrlEdit !== undefined) {
           media.updateMediaItemExternalUrl.run(
@@ -4294,7 +4298,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         if (normalizedExternalUrl !== null) {
           media.setMediaItemExternalUrl.run(normalizedExternalUrl, now, mediaId, input.memberId);
         }
-        appliedTagIds = applyTagsForMember(mediaId, input.slug, input.tags, now);
+        appliedTagIds = applyTagsForMember(mediaId, input.slug, input.tags, now, input.memberId);
         ensureDefaultPersonalGalleryTx(input.memberId, input.slug, now);
         appendAuditEntry({
           actionType: 'media.member_uploaded',
@@ -4654,7 +4658,7 @@ function authorizeGalleryActor(
       const normalized = tag.toLowerCase();
       if (seenCriteria.has(normalized)) continue;
       seenCriteria.add(normalized);
-      const tagId = resolveTagIdOrCreate(normalized, tag, now, 'criteriaTags');
+      const tagId = resolveTagIdOrCreate(normalized, tag, now, 'criteriaTags', actorMemberId);
       media.insertMemberGalleryTag.run(galleryId, tagId, now, actorMemberId);
     }
 
@@ -4664,7 +4668,7 @@ function authorizeGalleryActor(
       const normalized = tag.toLowerCase();
       if (seenExclude.has(normalized)) continue;
       seenExclude.add(normalized);
-      const tagId = resolveTagIdOrCreate(normalized, tag, now, 'excludeTags');
+      const tagId = resolveTagIdOrCreate(normalized, tag, now, 'excludeTags', actorMemberId);
       media.insertMemberGalleryExcludeTag.run(galleryId, tagId, now, actorMemberId);
     }
   }

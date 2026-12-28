@@ -22,7 +22,7 @@ import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/
 const { dbPath } = setTestEnv('4977');
 process.env.PAYMENT_ADAPTER = 'stub';
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { isoDaysFromNow } from '../fixtures/clock';
@@ -31,6 +31,7 @@ import {
   createMemberAtTier,
   completeOnboarding,
   createTestSessionJwt,
+  insertMember,
   insertEvent,
   insertEventOrganizer,
   insertDiscipline,
@@ -171,9 +172,12 @@ function expectFormKept(res: { status: number; text: string }, ev: SeededEvent, 
 }
 
 let organizer: string;
+const admin = 'paidreg-admin';
+const adminCookie = `__Host-footbag_session=${createTestSessionJwt({ memberId: admin, role: 'admin' })}`;
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
+  insertMember(db, { id: admin, slug: 'paidreg_admin', login_email: `${admin}@example.com`, is_admin: 1 });
   db.close();
   organizer = makeMember();
   createApp = await importApp();
@@ -520,6 +524,64 @@ describe('withdrawing and registering again', () => {
     expect(reg.cancel_reason).not.toBe(CHECKOUT_EXPIRED);
     expect(paymentById(reg.payment_id!).status).toBe('canceled');
     expect(await (await stub()).openCheckoutUrl(sessionId)).toBeNull();
+  });
+
+  // Defect caught: the account ends, its place at the event with it, and the
+  // payment page still open in a browser goes on to take the money.
+  it.each([
+    ['the member deletes the account', 'self'],
+    ['an administrator deletes the account', 'admin'],
+    ['an administrator marks the member deceased', 'deceased'],
+  ] as const)('ends the open checkout when %s', async (_what, how) => {
+    const m = makeMember();
+    const slug = m.replace(/-/g, '_');
+    const ev = seedEvent();
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const bystander = sessionOf(await post(makeMember(), `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const res = how === 'self'
+      ? await post(m, `/members/${slug}/delete`, { confirmed: '1' })
+      : await request(createApp()).post(how === 'admin' ? `/admin/members/${m}/delete/confirm` : `/admin/members/${m}/deceased/confirm`)
+        .set('Cookie', adminCookie).type('form').send(how === 'admin' ? { reason: 'Broke the rules' } : {});
+    expect(res.status).toBe(how === 'self' ? 200 : 303);
+
+    expect(await (await stub()).openCheckoutUrl(sessionId)).toBeNull();
+    expect(await (await stub()).openCheckoutUrl(bystander), 'another member\'s checkout stays open').not.toBeNull();
+    const reg = registrationOf(ev.id, m)!;
+    expect(reg.status).toBe('canceled');
+    expect(paymentById(reg.payment_id!).status).toBe('canceled');
+    const [audit] = withDb((db) => db.prepare(
+      "SELECT actor_type, actor_member_id, reason_text FROM audit_entries WHERE action_type = 'payment.canceled' AND entity_id = ?",
+    ).all(reg.payment_id)) as Array<{ actor_type: string; actor_member_id: string; reason_text: string | null }>;
+    expect(audit).toMatchObject(how === 'self'
+      ? { actor_type: 'member', actor_member_id: m }
+      : { actor_type: 'admin', actor_member_id: admin });
+  });
+
+  // Defect caught: a payment provider that cannot be reached, or a payment that
+  // went through a moment before, stops the account from being deleted or its
+  // owner from being marked deceased, or the money goes unrecorded.
+  it.each(['self', 'deceased'] as const)('still ends the account (%s) when the checkout was paid meanwhile, and keeps the payment', async (how) => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const sessionId = sessionOf(await post(m, `/events/${ev.key}/register`, body({ divisions: [ev.singles] })));
+    const adapter = await stub();
+    const paid = adapter.buildSignedStubWebhookEvent(sessionId);
+    const asked = vi.spyOn(adapter, 'closeCheckoutSession').mockRejectedValue(new Error('provider unreachable'));
+    try {
+      const res = how === 'self'
+        ? await post(m, `/members/${m.replace(/-/g, '_')}/delete`, { confirmed: '1' })
+        : await request(createApp()).post(`/admin/members/${m}/deceased/confirm`).set('Cookie', adminCookie).type('form').send({});
+      expect(res.status).toBe(how === 'self' ? 200 : 303);
+      expect(asked).toHaveBeenCalledTimes(1);
+    } finally {
+      asked.mockRestore();
+    }
+    const ended = withDb((db) => db.prepare('SELECT deleted_at, is_deceased FROM members WHERE id = ?').get(m)) as { deleted_at: string | null; is_deceased: number };
+    expect(how === 'self' ? ended.deleted_at !== null : ended.is_deceased === 1).toBe(true);
+    expect((await deliver(paid)).status).toBe(200);
+    const reg = registrationOf(ev.id, m)!;
+    expect(reg.status).toBe('canceled');
+    expect(paymentById(reg.payment_id!).status).toBe('succeeded');
   });
 
   // Defect caught: a checkout paid as the member withdrew reinstates the

@@ -5,7 +5,7 @@
  * saying so would leave views unmeasured or the check running for hours. The
  * walk is driven here over a fake site, so each of those is shown directly.
  */
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import type { APIRequestContext } from '@playwright/test';
 import { walkViews } from '../e2e/helpers/pageWalk';
 import { URLS_PER_SHAPE } from '../fixtures/pageLists';
@@ -97,5 +97,54 @@ describe('walkViews', () => {
     const walked = await walkViews(request, ['/'], null, 2);
     expect(asked).toHaveLength(2);
     expect(walked).toMatchObject({ fetched: 2, capped: true });
+  });
+
+  it('stops at the page completing the views it was asked for, at the URLs a full walk keeps', async () => {
+    // A check of one page that walks the whole site first spends minutes finding pages it will not
+    // open; one that stopped early at another URL would measure a page the baseline does not describe.
+    const site = {
+      '/': { view: 'home/index', html: links('/clubs', '/events', '/news') },
+      '/clubs': { view: 'clubs/index', html: links('/clubs/a') },
+      '/events': { view: 'events/index' },
+      '/news': { view: 'news/index' },
+      '/clubs/a': { view: 'clubs/index' },
+    };
+    const wanted = new Set(['clubs/index', 'events/index']);
+    const { request, asked } = fakeSite(site);
+    const walked = await walkViews(request, ['/'], null, undefined, undefined, wanted);
+    expect(asked.map((a) => a.url)).toEqual(['/', '/clubs', '/events']);
+    expect(walked.capped).toBe(false);
+    const full = await walkViews(fakeSite(site).request, ['/'], null);
+    for (const view of wanted) expect(walked.views.get(view), view).toBe(full.views.get(view));
+  });
+
+  it('fetches nothing when no view is left to find, and walks everything looking for one that is not there', async () => {
+    // An empty set read as "the whole site" makes the narrowest run the slowest; giving up early on a
+    // missing view would report it unreachable without having looked.
+    const site = { '/': { view: 'home/index', html: links('/clubs') }, '/clubs': { view: 'clubs/index' } };
+    const none = fakeSite(site);
+    await walkViews(none.request, ['/'], null, undefined, undefined, new Set());
+    expect(none.asked).toEqual([]);
+    const absent = fakeSite(site);
+    await walkViews(absent.request, ['/'], null, undefined, undefined, new Set(['news/index']));
+    expect(absent.asked).toHaveLength(2);
+  });
+});
+
+describe('the rendered-style configuration', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('records no trace for the whole site, and keeps one for a failing run of named views', async () => {
+    // A whole-site trace reaches gigabytes and is deleted on a pass; without one, a failing targeted run has nothing to replay.
+    const traceWith = async (views: string) => {
+      vi.stubEnv('RENDERED_STYLE_VIEWS', views);
+      vi.resetModules();
+      return (await import('../playwright.rendered-style.config')).default.use?.trace;
+    };
+    expect(await traceWith('')).toBe('off');
+    expect(await traceWith('news/index')).toBe('retain-on-failure');
   });
 });

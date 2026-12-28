@@ -10,7 +10,7 @@
  *   - Mandatory city/country rejected when blank
  *   - Phone whitespace trimming
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import type { Test } from 'supertest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -336,6 +336,22 @@ describe('firstCompetitionYear validation', () => {
     expect(row.first_competition_year).toBe(Number(currentYear));
   });
 
+  // Defect caught: once a new year starts, the browser still stops a member at
+  // the old one, so somebody who first competed this year cannot save it.
+  it('the form offers, and the save takes, the year the clock is in', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2031-06-15T12:00:00.000Z') });
+    try {
+      const page = await request(createApp()).get(`/members/${MEMBER_SLUG}/edit`).set('Cookie', ownCookie());
+      expect(page.status).toBe(200);
+      const field = page.text.match(/<input[^>]*id="firstCompetitionYear"[^>]*>/)?.[0] ?? '';
+      expect(field).toContain('max="2031"');
+      expect((await postEdit({ firstCompetitionYear: '2031' })).status).toBe(303);
+      expect(readMember().first_competition_year).toBe(2031);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a non-numeric year is refused rather than erasing the stored year', async () => {
     const before = readMember().first_competition_year;
     const res = await postEdit({ firstCompetitionYear: 'abc' });
@@ -393,6 +409,28 @@ describe('bio validation', () => {
     const res = await postEdit({ bio });
     expect(res.status).toBe(422);
     expect(res.text).toContain('1000 characters');
+  });
+
+  // Defect caught: a member whose old account brought over a long biography can
+  // save nothing on this page, not even a new city, until they cut it down.
+  it('a longer bio brought over from an old account stands until the member changes it', async () => {
+    const longBio = `First line\n${'y'.repeat(1500)}`;
+    // A browser sends a line break in a text box as a carriage return and a line
+    // feed, and an old account stored its biography the same way, unclean.
+    const asPosted = longBio.replace('\n', '\r\n');
+    const db = new BetterSqlite3(dbPath);
+    db.prepare('UPDATE members SET bio = ? WHERE id = ?').run(`${asPosted} `, MEMBER_ID);
+    db.close();
+
+    const untouched = await postEdit({ bio: asPosted, city: 'Salem' });
+    expect(untouched.status).toBe(303);
+    expect(readMember().city).toBe('Salem');
+    expect(readMember().bio).toBe(longBio);
+
+    const touched = await postEdit({ bio: `${asPosted}z`, city: 'Bend' });
+    expect(touched.status).toBe(422);
+    expect(readMember().bio).toBe(longBio);
+    expect(readMember().city).toBe('Salem');
   });
 
   // Adversarial unicode: an RTL override (U+202E), a zero-width joiner

@@ -98,6 +98,9 @@ export function readMultipart(
   try {
     busboy = Busboy({
       headers: req.headers,
+      // Browsers send a file's name in UTF-8; the parser otherwise reads it as
+      // Latin-1 and garbles every accented letter.
+      defParamCharset: 'utf8',
       limits: { ...opts.limits, fileSize: opts.limits.fileSize + 1 },
     });
   } catch (err) {

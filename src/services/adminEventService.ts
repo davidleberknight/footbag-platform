@@ -118,7 +118,7 @@ export interface AdminEventRecordContent {
     editHref: string | null;
     /** The member's administrator record, where their Active Player standing is corrected. */
     memberRecordHref: string;
-    /** Canceling the registration; null once the event is completed or canceled. */
+    /** Canceling the registration; null once the event is canceled. */
     cancelAction: string | null;
     attendedLabel: string | null;
     /** Marking or unmarking attendance, on a confirmed registration. */
@@ -343,7 +343,7 @@ export const adminEventService = {
             ? `${base}/registrations/${encodeURIComponent(r.id)}/edit`
             : null,
           memberRecordHref: `/admin/members/${encodeURIComponent(r.member_id)}`,
-          cancelAction: isTerminal ? null : `${base}/registrations/${encodeURIComponent(r.id)}/cancel`,
+          cancelAction: row.status === 'canceled' ? null : `${base}/registrations/${encodeURIComponent(r.id)}/cancel`,
           attendedLabel: r.attended_at ? 'Attended' : null,
           attendance: r.status === 'confirmed'
             ? {

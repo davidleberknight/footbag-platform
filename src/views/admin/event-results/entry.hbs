@@ -14,6 +14,9 @@
     </div>
 
     <form method="POST" action="{{content.previewAction}}" class="form-block" id="{{content.formId}}">
+      {{#each content.hiddenFields}}
+        <input type="hidden" name="{{name}}" value="{{value}}" />
+      {{/each}}
       <div class="form-field">
         <label for="er_placement">Placement</label>
         <input type="text" id="er_placement" name="placement" value="{{content.form.placement}}" inputmode="numeric" maxlength="4" required />
@@ -35,9 +38,10 @@
       {{#each content.form.names}}
         <div class="form-field">
           <label for="{{inputId}}">{{label}}</label>
-          <input type="text" id="{{inputId}}" name="{{fieldName}}" value="{{value}}" maxlength="200" required />
+          <input type="text" id="{{inputId}}" name="{{fieldName}}" value="{{value}}" maxlength="200"{{#if required}} required{{/if}} />
         </div>
         {{> member-picker creditPicker}}
+        {{> member-picker memberPicker}}
       {{/each}}
       <div class="form-field">
         <label for="er_reason">Published evidence (required)</label>
@@ -45,8 +49,10 @@
         <small class="form-hint" id="er_reason_help">{{content.evidenceHelp}}</small>
       </div>
       <div class="form-actions">
-        <button type="submit" class="btn btn-primary">Review the Correction</button>
-        <button type="submit" formaction="{{content.removeAction}}" class="btn btn-outline">Remove This Result</button>
+        <button type="submit" class="btn btn-primary">{{content.submitLabel}}</button>
+        {{#if content.removeAction}}
+          <button type="submit" formaction="{{content.removeAction}}" class="btn btn-outline">Remove This Result</button>
+        {{/if}}
       </div>
     </form>
     <script src="{{{asset 'js/member-picker-enter.js'}}}" defer></script>

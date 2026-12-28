@@ -496,8 +496,8 @@ describe('the receipt for a payer the platform may no longer mail', () => {
     ] as const) {
       const { paymentService, stub } = await services();
       const started = await paymentService.startDonation(memberId, 2500, null, false, '/x');
-      await makeUnmailable(memberId, state);
       const evt = stub.buildSignedStubWebhookEvent(started.sessionId);
+      await makeUnmailable(memberId, state);
       expect(paymentService.handleWebhook(evt.rawBody, evt.signature), state)
         .toEqual({ outcome: 'processed' });
 

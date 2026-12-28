@@ -38,6 +38,7 @@ import {
 import { CreateInvalidationCommand, type CloudFrontClient } from '@aws-sdk/client-cloudfront';
 
 import { insertMember, createTestSessionJwt, completeOnboarding, insertSystemConfig } from '../fixtures/factories';
+import { DAMAGED_IMAGE_MESSAGE } from '../../src/lib/imageProcessing';
 
 // imageProcessingAdapter imports config from env.ts, which freezes its
 // singleton on first import. Defer those module loads to beforeAll so that
@@ -243,6 +244,67 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       .attach('avatar', tiny, 'tiny.jpg');
     expect(res.status).toBe(422);
     expect(res.text).toContain('Image is too small');
+  });
+
+  // Defect caught: the page a refused picture leaves the member on is at the
+  // upload's own address, so its Save button sends the profile there, and the
+  // member's changes are lost behind a message about a missing picture.
+  it('after a refused picture, the profile form on that page still saves the profile', async () => {
+    const app = createApp();
+    const refused = await request(app)
+      .post(`/members/${OWN_SLUG}/avatar`)
+      .set('Cookie', ownCookie())
+      .attach('avatar', Buffer.from('not an image'), 'test.txt');
+    expect(refused.status).toBe(422);
+
+    const form = refused.text.match(/<form[^>]*id="profileEditForm"[^>]*>/)?.[0] ?? '';
+    const action = form.match(/action="([^"]+)"/)?.[1] ?? `/members/${OWN_SLUG}/avatar`;
+    const saved = await request(app).post(action).set('Cookie', ownCookie()).type('form').send({
+      city: 'Salem', region: 'OR', country: 'USA', birthDay: '14', birthMonth: '3', birthYear: '1978',
+      bio: 'Saved after the refusal',
+    });
+    expect(saved.status).toBe(303);
+    const conn = new BetterSqlite3(dbPath, { readonly: true });
+    const row = conn.prepare('SELECT bio FROM members WHERE id = ?').get(OWN_ID) as { bio: string };
+    conn.close();
+    expect(row.bio).toBe('Saved after the refusal');
+  });
+
+  // Defect caught: a picture cut short in copying is reported as an outage of
+  // the site, so the member keeps sending the same broken file.
+  it('a damaged picture -> 422 saying the file is the problem (not 503)', async () => {
+    const whole = await sharp({
+      create: {
+        width: 600, height: 600, channels: 3, background: { r: 9, g: 90, b: 200 },
+        noise: { type: 'gaussian', mean: 120, sigma: 40 },
+      },
+    }).jpeg().toBuffer();
+    const res = await request(createApp())
+      .post(`/members/${OWN_SLUG}/avatar`)
+      .set('Cookie', ownCookie())
+      .attach('avatar', whole.subarray(0, Math.floor(whole.length / 2)), 'cut.jpg');
+    expect(res.status).toBe(422);
+    expect(res.text).toContain(DAMAGED_IMAGE_MESSAGE);
+  });
+
+  // Defect caught: a tag a member's own upload creates is recorded as made by
+  // an administrator acting for them.
+  it('records the member as the maker of the tags their upload creates', async () => {
+    const picture = await sharp({
+      create: { width: 256, height: 256, channels: 3, background: { r: 4, g: 5, b: 6 } },
+    }).jpeg().toBuffer();
+    const res = await request(createApp())
+      .post(`/members/${OWN_SLUG}/avatar`)
+      .set('Cookie', ownCookie())
+      .attach('avatar', picture, 'stamped.jpg');
+    expect(res.status).toBe(303);
+    const conn = new BetterSqlite3(dbPath, { readonly: true });
+    const makers = conn.prepare(
+      `SELECT t.created_by AS tag_by, t.updated_by AS tag_updated_by, mt.created_by AS link_by, mt.updated_by AS link_updated_by
+         FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.media_id = ?`,
+    ).all(currentAvatarRow().id);
+    conn.close();
+    expect(makers).toEqual([{ tag_by: OWN_ID, tag_updated_by: OWN_ID, link_by: OWN_ID, link_updated_by: OWN_ID }]);
   });
 
   // An avatar is cropped square, so it keeps the 4:1 limit rather than the

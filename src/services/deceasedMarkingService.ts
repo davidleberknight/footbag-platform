@@ -67,12 +67,17 @@
  * Side effects: audit_entries append (with `tier.governance_removed` for a
  * director); work-queue raise on marking and resolve
  * on reversal (`needs_organizer`); mail queued to the member is moved to
- * dead_letter in the marking transaction. No email: the platform sends nothing
- * to a member it has marked deceased, which the outbox enqueue gate enforces
- * for every audience. A reversal does not replay the dead-lettered mail. After
+ * dead_letter in the marking transaction. No email to the member: the platform
+ * sends nothing to a member it has marked deceased, which the outbox enqueue
+ * gate enforces for every audience. A doubles partner at a coming event is
+ * released and told by EventService in the marking transaction, in the words any
+ * withdrawal uses, so the email does not mention a death. A reversal does not replay the dead-lettered mail. After
  * the marking commits, each active recurring donation is cancelled at the
  * payment provider; a refusal leaves the marking in place, is logged
- * at error level, and is counted in the result for the administrator. A
+ * at error level, and is counted in the result for the administrator. Then
+ * PaymentService closes every payment page still open and its payment is
+ * released (`payment.canceled`); one that cannot be closed settles by its
+ * webhook, as a yearly gift's row always does. A
  * reversal does not restore a cancelled donation or board standing the marking
  * ended; an administrator sets that standing again.
  *
@@ -89,6 +94,7 @@ import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { readIntConfig } from './configReader';
 import { endBoardStandingInTx } from './membershipTieringService';
 import { paymentService } from './paymentService';
+import { eventService } from './eventService';
 import { ConflictError, NotFoundError } from './serviceErrors';
 import { workQueueService } from './workQueueService';
 
@@ -244,6 +250,8 @@ export const deceasedMarkingService = {
         { type: 'admin', id: actorId }, memberId, BOARD_STANDING_END_REASON,
       );
 
+      eventService.releasePartnersOfEndingAccountInTx(memberId, now, { memberId: actorId, type: 'admin' });
+
       deceasedMarking.markMember.run(now, now, actorId, memberId);
 
       // An event whose last living organizer has died has nobody left who can
@@ -325,6 +333,18 @@ export const deceasedMarkingService = {
         });
       }
     }
+
+    // A payment page still open would charge for a membership nobody can use, a
+    // place already withdrawn or a gift nobody is there to give. One the provider
+    // cannot close settles by its webhook.
+    const closedCheckouts = await paymentService.closeCheckoutsOfEndingAccount(memberId);
+    transaction(() => {
+      for (const paymentId of closedCheckouts) {
+        paymentService.releaseEndedAccountCheckoutInTx(
+          paymentId, actorId, 'released because the member was marked deceased', 'admin',
+        );
+      }
+    });
 
     return {
       status: 'marked' as const,

@@ -225,6 +225,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
       'POST /admin/historical-records/:personId/deceased/revert/confirm',
       'POST /admin/historical-records/:personId/correction/confirm',
       'POST /admin/events/:eventId/results/entries/:entryId/confirm',
+      'POST /admin/events/:eventId/results/entries/add/confirm',
       'POST /admin/events/:eventId/results/disciplines/:disciplineId/confirm',
       'POST /admin/work-queue/:id/link-help/approve/confirm',
       'POST /admin/clubs/:clubId/content/confirm', 'POST /admin/clubs/:clubId/hashtag/confirm',
@@ -258,7 +259,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
   ...group('fixture-gap',
     'The crawl fixture seeds no row or state that renders a link or form to this route (no '
     + 'avatar, restricted account, deceased record, work-queue item of this kind, payment report, flagged media, curator '
-    + 'media, notation candidate, net team, past event, '
+    + 'media, notation candidate, net team, event with results, '
     + 'organizer task, archive configuration, claimable record, second club for the persona, '
     + 'club the cleanup rules would demote, club quiet for two years, admin club or event search '
     + 'result, bounced address, event or club cover photo, or standing report that a club is no '
@@ -275,7 +276,9 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
       'POST /admin/members/:memberId/reset-link',
       'POST /admin/historical-records/:personId/deceased','POST /admin/historical-records/:personId/deceased/revert',
       'GET /admin/historical-records/:personId/correction', 'POST /admin/historical-records/:personId/correction',
-      'GET /admin/events/:eventId/results', 'GET /admin/events/:eventId/results/entries/:entryId',
+      'GET /admin/events/:eventId/results',
+      'GET /admin/events/:eventId/results/entries/add', 'POST /admin/events/:eventId/results/entries/add',
+      'GET /admin/events/:eventId/results/entries/:entryId',
       'POST /admin/events/:eventId/results/entries/:entryId',
       'POST /admin/events/:eventId/results/entries/:entryId/remove',
       'GET /admin/events/:eventId/results/disciplines/:disciplineId',
@@ -302,7 +305,6 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
       'POST /admin/media-flags/:mediaId/no-action', 'POST /admin/media-flags/:mediaId/flag',
       'POST /admin/media-flags/:mediaId/retry-removal',
       'GET /archive', 'POST /clubs/make-primary', 'POST /clubs/:key/reactivate',
-      'GET /events/year/:year',
       'GET /history/:personId/claim', 'POST /members/:memberKey/vouch',
       'POST /register/wizard/legacy_claim/claim', 'POST /register/wizard/legacy_claim/claim-with-surname',
       'POST /register/wizard/legacy_claim/birth-date',

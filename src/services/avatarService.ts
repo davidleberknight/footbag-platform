@@ -182,10 +182,10 @@ export function createAvatarService(deps: AvatarServiceDeps) {
             tagId = tagRow.id;
           } else {
             tagId = `tag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-            mediaTagsDb.insertTag.run(tagId, now, now, uploaderTag, uploaderTag);
+            mediaTagsDb.insertTag.run(tagId, now, memberId, now, memberId, uploaderTag, uploaderTag);
           }
           const mediaTagId = `mtag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-          mediaTagsDb.insertMediaTag.run(mediaTagId, now, now, mediaId, tagId, uploaderTag);
+          mediaTagsDb.insertMediaTag.run(mediaTagId, now, memberId, now, memberId, mediaId, tagId, uploaderTag);
 
           media.setMemberAvatar.run(mediaId, now, memberId);
 

@@ -55,7 +55,7 @@
     {{! The club's own members are the likeliest co-leaders, so each is a ready
         choice for the assign form's picker; anyone else is found by searching. }}
     {{#if content.club.affiliatedMembers.length}}
-      <p class="mt-4 fs-sm">Members of this club who are not co-leaders. Any member can be assigned, not only these.</p>
+      <p class="mt-4 fs-sm">Members of this club who have Tier 1 benefits and are not co-leaders. You can also search for a member outside the club.</p>
       {{#each content.club.affiliatedMembers}}
         <div class="card">
           <div class="card-title">{{displayName}} <span class="text-muted fs-sm">{{memberId}}</span></div>
@@ -65,7 +65,7 @@
         </div>
       {{/each}}
     {{else}}
-      <p class="mt-4 fs-sm">No member of this club is available to assign. Any member can be assigned, not only members of the club.</p>
+      <p class="mt-4 fs-sm">No member of this club is available to assign. You can search for any member with Tier 1 benefits.</p>
     {{/if}}
   </section>
 

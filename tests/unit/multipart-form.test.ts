@@ -53,6 +53,22 @@ describe('a file sent under a name every object already has', () => {
   });
 });
 
+describe('a file whose name has accented letters', () => {
+  // Defect caught: a member who uploads "Müller.jpg" is told that a file with
+  // garbled letters in its name was accepted.
+  it('keeps its name', async () => {
+    const files = await new Promise<Record<string, Array<{ filename: string }>>>((resolve, reject) => {
+      readMultipart(
+        requestOf(`${part('Content-Disposition: form-data; name="photo"; filename="Müller Žižkov.jpg"', 'abc')}--X--\r\n`),
+        { limits: { fileSize: 10, files: 2, fields: 2 }, fileFields: ['photo'] },
+        (parsed) => resolve(parsed.files as Record<string, Array<{ filename: string }>>),
+        reject,
+      );
+    });
+    expect(files.photo.map((f) => f.filename)).toEqual(['Müller Žižkov.jpg']);
+  });
+});
+
 describe('a body with an oversized file', () => {
   // Defect caught: an error event nobody listens to. The refusal drops the
   // parser's listeners, and a broken part later in the same packet then stops

@@ -68,6 +68,16 @@ allowed() {
   return 1
 }
 
+PRESENT=()
+for file in "${FILES[@]}"; do
+  if [[ -f "$file" ]]; then PRESENT+=("$file"); fi
+done
+[[ "${#PRESENT[@]}" -gt 0 ]] || { echo "[tool-versions-home] FAIL: no file to check." >&2; exit 1; }
+
+# Every file is searched in one pass per tool: a pass per file and tool starts
+# thousands of processes and took most of a minute. Each hit reads
+# file:line:text, and the tool's name is looked for in the text alone, so a file
+# named for a tool does not make each of its lines name that tool.
 violations=0
 while IFS= read -r entry; do
   key="${entry%%=*}"
@@ -76,22 +86,21 @@ while IFS= read -r entry; do
   prefix="${key%_VERSION}"
   name="$(printf '%s' "$prefix" | tr 'A-Z_' 'a-z-')"
   name_re="$(printf '%s' "$prefix" | tr 'A-Z' 'a-z')"
-  for file in "${FILES[@]}"; do
-    [[ -f "$file" ]] || continue
-    while IFS= read -r hit; do
-      [[ -n "$hit" ]] || continue
-      lineno="${hit%%:*}"
-      text="${hit#*:}"
-      [[ "$text" =~ ^[[:space:]]*# ]] && continue
-      allowed "$file" "$text" && continue
-      echo "  FAIL: ${file}:${lineno} pins ${name} outside ${LIST}: ${text#"${text%%[![:space:]]*}"}" >&2
-      violations=$((violations + 1))
-    done < <(
-      { grep -nF -- "$value" "$file" 2>/dev/null | grep -iF -- "$name" || true
-        grep -niE -- "(^|[^a-z0-9])(tool_)?${name_re}_version[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[0-9]" "$file" 2>/dev/null || true
-      } | sort -u -t: -k1,1n
-    )
-  done
+  while IFS= read -r hit; do
+    [[ "$hit" =~ ^([^:]+):([0-9]+):(.*)$ ]] || continue
+    file="${BASH_REMATCH[1]}"
+    lineno="${BASH_REMATCH[2]}"
+    text="${BASH_REMATCH[3]}"
+    [[ "$text" =~ ^[[:space:]]*# ]] && continue
+    allowed "$file" "$text" && continue
+    echo "  FAIL: ${file}:${lineno} pins ${name} outside ${LIST}: ${text#"${text%%[![:space:]]*}"}" >&2
+    violations=$((violations + 1))
+  done < <(
+    { grep -nHF -- "$value" "${PRESENT[@]}" 2>/dev/null \
+        | awk -v name="$name" '{ text = $0; sub(/^[^:]*:[0-9]+:/, "", text) } index(tolower(text), name)' || true
+      grep -nHiE -- "(^|[^a-z0-9])(tool_)?${name_re}_version[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[0-9]" "${PRESENT[@]}" 2>/dev/null || true
+    } | sort -u -t: -k1,1 -k2,2n
+  )
 done < <(grep -E '^[A-Z0-9_]+_VERSION=' "$LIST")
 
 if (( violations )); then

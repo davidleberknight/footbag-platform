@@ -7,14 +7,15 @@
  * that would have shown the control and the refusal that replaces the generic
  * permission wall.
  *
- * Two sentences and one button. The first names what is out of reach, the
+ * A few sentences and one button. The first names what is out of reach, the
  * second sells the tier that unlocks it and states the price, and the button is
  * the only control, because the other routes to the benefit are not this
  * member's click to make: a vouch is given by a Tier 2 or Tier 3 member, and an
- * event or a first club is a choice made on another page. The Active Player
- * clause is short and last, but present: the IFPA rules give a Tier 0 member the
- * same benefits while that status is current, so a card offering only the
- * purchase would tell the member that paying is the only road when it is not.
+ * event or a first club is a choice made on another page. Active Player status
+ * and the free ways to earn it come last, but are present: the IFPA rules give
+ * a Tier 0 member the same benefits while that status is current, so a card
+ * offering only the purchase would tell the member that paying is the only road
+ * when it is not.
  *
  * The price comes from the payment service, the same source that prints it
  * beside the real purchase buttons, so the two cannot drift apart. The button
@@ -38,7 +39,9 @@ const LEADS: Record<TierBenefitKind, string> = {
 function explanation(): string {
   return (
     `IFPA membership costs a one-time ${paymentService.getTierPriceDisplay('tier1')}, lasts for ` +
-    'life, and includes it; you can also hold Tier 1 benefits while Active Player status is current.'
+    'life, and includes it. You can also hold Tier 1 benefits while Active Player status is current. ' +
+    'You earn it by attending a qualifying event, by a vouch from a Tier 2 or Tier 3 member, or by ' +
+    'joining your first club that has a co-leader, if you have never held it.'
   );
 }
 

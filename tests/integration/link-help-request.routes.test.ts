@@ -1548,6 +1548,33 @@ describe('an approval names every record it is about to bind', () => {
     expect(preview.text).toContain(chosen === 'account' ? pair.account : pair.record);
     expect(preview.text).not.toContain(chosen === 'account' ? pair.record : pair.account);
   });
+
+  // Defect caught: the confirm page offers the old account tied to the record a
+  // member already holds, confirming refuses it, and the member never gets it;
+  // or making the link puts back a first competition year they have since
+  // corrected. A member holding some other person's record is still refused.
+  it('gives a member the old account tied to the record they already hold, and refuses it to a holder of another record', async () => {
+    const memberId = seedRequester();
+    const pair = seedPair('held-confirm');
+    db.prepare('UPDATE historical_persons SET first_year = 1985 WHERE person_id = ?').run(pair.record);
+    db.prepare('UPDATE members SET historical_person_id = ?, first_competition_year = 1999 WHERE id = ?').run(pair.record, memberId);
+    await askAdminToLink(memberId, 'Please link my old account too.');
+    const itemId = String(openItems(memberId)[0].id);
+    const done = await post(itemId, 'link-help/approve/confirm', { target_legacy_member_id: pair.account });
+    expect(done.status).toBe(303);
+    expect(heldBy(memberId)).toEqual(pair);
+    expect(openItems(memberId)[0].status).toBe('resolved');
+    expect(db.prepare('SELECT first_competition_year AS y FROM members WHERE id = ?').get(memberId)).toEqual({ y: 1999 });
+
+    const otherId = seedRequester();
+    const other = seedPair('held-other');
+    insertHistoricalPerson(db, { person_id: 'hp-pair-somebody', person_name: 'Somebody Else' });
+    db.prepare("UPDATE members SET historical_person_id = 'hp-pair-somebody' WHERE id = ?").run(otherId);
+    await askAdminToLink(otherId, 'Please link this one.');
+    const refused = await post(String(openItems(otherId)[0].id), 'link-help/approve/confirm', { target_legacy_member_id: other.account });
+    expect(refused.status).toBe(422);
+    expect(heldBy(otherId)).toEqual({ account: null, record: 'hp-pair-somebody' });
+  });
 });
 
 describe('what the card says about each candidate', () => {

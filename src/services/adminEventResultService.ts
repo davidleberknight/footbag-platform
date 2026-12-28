@@ -8,6 +8,9 @@
  *     under (another division of the same event and team format, which is how
  *     swapped divisions are put right), each competitor's displayed name, and
  *     the person each competitor is credited to; or its removal.
+ *   - a result entry that was left out, added under a competition (or the
+ *     event's general ranking) that already has results. The first results of a
+ *     competition are the organizer's upload, which also completes the event.
  *   - a division: its sport family and its aggregate-standing mark. A division
  *     with no sport family must be an aggregate standing, as the schema requires.
  *
@@ -22,26 +25,37 @@
  *     success.
  *   - write the rows and one audit row (`event.result_corrected` or
  *     `event.discipline_corrected`, carrying every changed value before and
- *     after, or `event.result_removed`, carrying the whole entry) in one
- *     transaction.
+ *     after, or `event.result_added` or `event.result_removed`, carrying the
+ *     whole entry) in one transaction.
  *   - credit a competitor to a historical record, and through it to the member
- *     who holds it, or to nobody. A record is chosen from the ones that exist;
- *     nothing here creates a person. A competitor credited only to a member
- *     keeps that credit unless it is changed.
+ *     who holds it; to a member who holds no record; or to nobody. The person is
+ *     chosen from the ones that exist; nothing here creates one.
  *   - edit a competitor's displayed name on the result row only. The credited
  *     person's own name is corrected on its own surface.
- *   - leave event fields (title, dates, sanction status), attendance, Active
- *     Player status and news alone.
+ *   - leave event fields (title, dates, sanction status) and news alone.
+ *
+ * An added entry:
+ *   - carries the id its preview chose, so confirming twice adds it once, and an
+ *     old confirmation never puts back an entry removed since.
+ *   - is refused for a person who already has a result in that competition.
+ *   - marks attended, through EventService and in the same transaction, a
+ *     credited member with a confirmed registration, with the standing and
+ *     emails any mark brings. A name alone never marks anybody. Correcting or
+ *     removing an entry leaves attendance and Active Player status alone.
  *
  * Persistence: reads `events`, `tags`, `event_disciplines`,
  * `event_result_entries`, `event_result_entry_participants`,
  * `historical_persons` and `members`; writes the middle three; appends to
- * `audit_entries`. No outbox, no work-queue insert.
+ * `audit_entries`. An added entry's attendance mark also reaches
+ * `registrations`, `active_player_grants` and `outbox_emails`, through
+ * EventService. No work-queue insert.
  *
  * Audience: admin only, behind the route gate.
  */
+import { randomUUID } from 'node:crypto';
 import {
   eventResultCorrection,
+  eventResults,
   historicalRecordCorrection,
   publicEvents,
   transaction,
@@ -55,9 +69,12 @@ import {
 import { PUBLIC_EVENT_DETAIL_VISIBLE_STATUSES } from './eventVisibility';
 import { ALL_SPORTS, sportOptions } from './sportCategories';
 import { NotFoundError, ValidationError } from './serviceErrors';
-import { appendAuditEntry, findStandingOwnAct } from './auditService';
+import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct } from './auditService';
 import { adminHistoricalRecordService } from './adminHistoricalRecordService';
-import { buildRecordPicker, PICKER_LIMIT, type MemberPickerView, type PickIntent } from './memberPicker';
+import { adminMemberService } from './adminMemberService';
+import { eventService } from './eventService';
+import { personLocation } from './countryUtils';
+import { buildMemberPicker, buildRecordPicker, PICKER_LIMIT, type MemberPickerView, type PickIntent } from './memberPicker';
 import { cleanUserText } from '../lib/textSanitizer';
 import { typedQuery } from '../lib/nameSearch';
 import type { PageViewModel } from '../types/page';
@@ -71,9 +88,14 @@ const MAX_NAME = 200;
 const MAX_SCORE = 200;
 const MAX_PLACEMENT = 1000;
 const ENTRY_CORRECTED = 'event.result_corrected';
+const ENTRY_ADDED = 'event.result_added';
 const ENTRY_REMOVED = 'event.result_removed';
 const DISCIPLINE_CORRECTED = 'event.discipline_corrected';
 const ENTRY_FORM_ID = 'result-entry-form';
+const GENERAL_RANKING = 'General Ranking';
+// A team is entered as a pair or more; the largest in the published results is four.
+const MIN_TEAM = 2;
+const MAX_TEAM = 4;
 const EVIDENCE_HELP = 'Name the published results that prove this, such as the event\'s results sheet or a magazine issue. A person\'s word is not enough.';
 
 /**
@@ -114,6 +136,7 @@ interface SectionView {
   name: string;
   facts: string[];
   correctHref: string | null;
+  addHref: string;
   entries: EntryView[];
 }
 
@@ -135,6 +158,8 @@ export interface EntryCorrectionInput {
   /** Who each competitor is credited to, keyed the same way: a historical
    *  record's id, or blank for nobody. A competitor not named keeps theirs. */
   credits: ReadonlyMap<string, string>;
+  /** The member credited instead of a record, keyed the same way; blank for none. */
+  members: ReadonlyMap<string, string>;
 }
 
 export interface AdminEntryCorrectionContent {
@@ -146,14 +171,19 @@ export interface AdminEntryCorrectionContent {
     scoreText: string;
     reason: string;
     names: Array<{
-      fieldName: string; inputId: string; label: string; value: string; creditPicker: MemberPickerView;
+      fieldName: string; inputId: string; label: string; value: string; required: boolean;
+      creditPicker: MemberPickerView; memberPicker: MemberPickerView;
     }>;
   };
+  /** What the form carries besides its fields: the competition an addition is filed under. */
+  hiddenFields: Array<{ name: string; value: string }>;
   evidenceHelp: string;
   divisionOptions: SelectOptionView[];
   canMoveDivision: boolean;
   previewAction: string;
-  removeAction: string;
+  submitLabel: string;
+  /** Null on an addition, which has nothing to remove. */
+  removeAction: string | null;
   cancelHref: string;
   errorMessage?: string;
 }
@@ -199,6 +229,17 @@ function resultsHref(eventId: string): string {
 
 function entryHref(eventId: string, entryId: string): string {
   return `${resultsHref(eventId)}/entries/${entryId}`;
+}
+
+function additionHref(eventId: string): string {
+  return `${resultsHref(eventId)}/entries/add`;
+}
+
+/** The addition form for one competition, or for the general ranking. */
+function additionFormHref(eventId: string, disciplineId: string | null): string {
+  return disciplineId === null
+    ? additionHref(eventId)
+    : `${additionHref(eventId)}?competition=${encodeURIComponent(disciplineId)}`;
 }
 
 function disciplineHref(eventId: string, disciplineId: string): string {
@@ -287,15 +328,40 @@ function creditFieldValue(p: EventResultParticipantRow): string {
   return p.historical_person_id ?? (p.member_id === null ? '' : MEMBER_ONLY_CREDIT);
 }
 
-/** The credit a submission asks for: the stored one when it is not changed. */
-function resolveCredit(p: EventResultParticipantRow, submitted: string | undefined): Credit {
-  if (submitted === undefined || submitted === creditFieldValue(p)) return currentCredit(p);
-  if (submitted === '') return { personId: null, memberId: null, name: null };
-  const record = historicalRecordCorrection.findRecord.get(submitted) as
+interface CreditableMemberRow {
+  id: string; display_name: string; historical_person_id: string | null;
+  city: string | null; region: string | null; country: string | null;
+}
+
+function findCreditableMember(memberId: string): CreditableMemberRow | null {
+  return (eventResultCorrection.findCreditableMember.get(memberId) as CreditableMemberRow | undefined) ?? null;
+}
+
+const CHOOSE_PERSON = 'Choose the person to credit from the search.';
+
+function recordCredit(personId: string): Credit {
+  const record = historicalRecordCorrection.findRecord.get(personId) as
     | { person_id: string; person_name: string; claimed_by_member_id: string | null }
     | undefined;
-  if (!record) throw new ValidationError('Choose the person to credit from the search.');
+  if (!record) throw new ValidationError(CHOOSE_PERSON);
   return { personId: record.person_id, memberId: record.claimed_by_member_id, name: record.person_name };
+}
+
+/** The credit a submission asks for: the stored one when it is not changed. */
+function resolveCredit(p: EventResultParticipantRow, input: EntryCorrectionInput): Credit {
+  const memberId = input.members.get(p.participant_row_id) ?? '';
+  if (memberId !== '') {
+    const member = findCreditableMember(memberId);
+    if (!member) throw new ValidationError(CHOOSE_PERSON);
+    // A member linked to a record since they were chosen is credited through it.
+    return member.historical_person_id !== null
+      ? recordCredit(member.historical_person_id)
+      : { personId: null, memberId: member.id, name: member.display_name };
+  }
+  const submitted = input.credits.get(p.participant_row_id);
+  if (submitted === undefined || submitted === creditFieldValue(p)) return currentCredit(p);
+  if (submitted === '') return { personId: null, memberId: null, name: null };
+  return recordCredit(submitted);
 }
 
 const sameCredit = (a: Credit, b: Credit): boolean => a.personId === b.personId && a.memberId === b.memberId;
@@ -338,10 +404,10 @@ function validateEntry(
   }
 
   const credits = new Map(participants.map((p) =>
-    [p.participant_row_id, resolveCredit(p, input.credits.get(p.participant_row_id))] as const));
+    [p.participant_row_id, resolveCredit(p, input)] as const));
   const creditChanged = participants.some((p) =>
     !sameCredit(credits.get(p.participant_row_id)!, currentCredit(p)));
-  const credited = [...credits.values()].map((c) => c.personId).filter((id) => id !== null);
+  const credited = [...credits.values()].map((c) => c.personId ?? c.memberId).filter((id) => id !== null);
   if (creditChanged && new Set(credited).size !== credited.length) {
     throw new ValidationError('One person cannot be credited twice in the same result.');
   }
@@ -405,28 +471,58 @@ function diffEntry(
     const credit = facts.credits.get(p.participant_row_id)!;
     if (!sameCredit(was, credit)) {
       add(`credited_to:competitor_${p.participant_order}`, `Competitor ${p.participant_order} credited to`,
-        was.personId ?? was.memberId, credit.personId, shown(was.name), shown(credit.name));
+        was.personId ?? was.memberId, credit.personId ?? credit.memberId, shown(was.name), shown(credit.name));
       diff.credits.push({ competitor: p.participant_order, before: creditIds(was), after: creditIds(credit) });
     }
   }
   return diff;
 }
 
-/** The credit search beside one competitor's name, drawn with the credit the form holds. */
-function creditPicker(
+/**
+ * The credit searches beside one competitor's name, drawn with the credit the
+ * form holds: one over the historical records, and one over the members who
+ * hold none. A competitor has one credit, so choosing in either clears the other.
+ */
+function creditPickers(
   p: EventResultParticipantRow,
   formAction: string,
-  submitted: string | undefined,
+  input: EntryCorrectionInput | undefined,
   pick: EntryPick | null,
   alone: boolean,
-): MemberPickerView {
+): { creditPicker: MemberPickerView; memberPicker: MemberPickerView } {
   const fieldKey = `credit${p.participant_order}`;
+  const memberKey = `member${p.participant_order}`;
   const intent = pick?.intent?.key === fieldKey ? pick.intent : null;
-  let value = submitted ?? creditFieldValue(p);
-  if (intent?.kind === 'choose') value = intent.memberId;
+  const memberIntent = pick?.intent?.key === memberKey ? pick.intent : null;
+  let value = input?.credits.get(p.participant_row_id) ?? creditFieldValue(p);
+  let memberId = input?.members.get(p.participant_row_id) ?? '';
+  if (intent?.kind === 'choose') { value = intent.memberId; memberId = ''; }
   if (intent?.kind === 'remove') value = '';
+  if (memberIntent?.kind === 'choose') { memberId = memberIntent.memberId; value = ''; }
+  if (memberIntent?.kind === 'remove') memberId = '';
   const query = pick?.query ?? '';
-  return buildRecordPicker({
+  const member = memberId === '' ? null : findCreditableMember(memberId);
+  const memberSearch = memberIntent?.kind === 'search'
+    ? adminMemberService.lookupMembersForPicker(query, {
+      limit: PICKER_LIMIT,
+      accept: (id) => findCreditableMember(id)?.historical_person_id === null,
+    })
+    : null;
+  const memberPicker = buildMemberPicker({
+    formId: ENTRY_FORM_ID, formAction,
+    fieldName: `member_${p.participant_row_id}`, fieldKey: memberKey,
+    label: 'Or a member with no historical record',
+    openLabel: 'Choose a Member',
+    searchLabel: 'Name or login email',
+    rowAction: { label: 'Choose', completes: false, ariaLabel: (name) => `Choose ${name}` },
+    chosen: member && {
+      memberId: member.id, displayName: member.display_name,
+      location: personLocation(member.city, member.region, member.country)?.text ?? null,
+    },
+    intent: memberIntent, openOnLoad: false, query, canRemove: true, removeLabel: 'Credit Nobody', notFoundHint: null,
+    search: memberSearch && { ...memberSearch, rateLimited: false, retryAfterSeconds: null },
+  });
+  const creditPicker = buildRecordPicker({
     formId: ENTRY_FORM_ID, formAction,
     fieldName: `credit_${p.participant_row_id}`, fieldKey,
     label: alone ? 'Credited to' : `Competitor ${p.participant_order} credited to`,
@@ -442,7 +538,97 @@ function creditPicker(
       : null,
     notFoundNoun: 'record',
   });
+  return { creditPicker, memberPicker };
 }
+
+/** The name boxes of a result form, each with the searches that say who it is. */
+function competitorFields(
+  slots: readonly CompetitorSlot[], formAction: string, input: EntryCorrectionInput | undefined, pick: EntryPick | null,
+): AdminEntryCorrectionContent['form']['names'] {
+  const alone = slots.length === 1;
+  return slots.map(({ row, required }) => ({
+    fieldName: `name_${row.participant_row_id}`,
+    inputId: `er_name_${row.participant_order}`,
+    label: alone ? 'Competitor name' : `Competitor ${row.participant_order} name`,
+    value: input?.names.get(row.participant_row_id) ?? row.display_name,
+    required,
+    ...creditPickers(row, formAction, input, pick, alone),
+  }));
+}
+
+/** A place for one competitor on a result form; a team's later places may be left empty. */
+interface CompetitorSlot { row: EventResultParticipantRow; required: boolean }
+
+interface AdditionTarget {
+  event: EventResultEventRow;
+  disciplineId: string | null;
+  sectionName: string;
+  slots: CompetitorSlot[];
+}
+
+/**
+ * The competition an added result is filed under, a blank key naming the
+ * event's general ranking. One with no results yet is not found here: its first
+ * results are the organizer's upload.
+ */
+function readAdditionTarget(eventId: string, competition: string): AdditionTarget {
+  const disciplineId = competition === '' ? null : competition;
+  const { event, discipline } = disciplineId === null
+    ? { event: readCorrectableEvent(eventId), discipline: null }
+    : readDiscipline(eventId, disciplineId);
+  const size = eventResultCorrection.sectionSize.get(eventId, disciplineId) as { entries: number; most_competitors: number };
+  if (size.entries === 0) throw new NotFoundError('That competition has no published results.');
+  const isTeam = discipline?.team_type === 'team';
+  let places = Math.max(size.most_competitors, 1);
+  if (discipline?.team_type === 'singles') places = 1;
+  if (discipline?.team_type === 'doubles') places = 2;
+  if (isTeam) places = Math.max(MAX_TEAM, size.most_competitors);
+  return {
+    event, disciplineId, sectionName: discipline?.name ?? GENERAL_RANKING,
+    slots: Array.from({ length: places }, (_unused, i) => ({
+      row: {
+        participant_row_id: String(i + 1), participant_order: i + 1,
+        display_name: '', historical_person_id: null, member_id: null, credited_name: null,
+      },
+      required: !isTeam || i < MIN_TEAM,
+    })),
+  };
+}
+
+interface Addition {
+  placement: number;
+  scoreText: string | null;
+  competitors: Array<{ order: number; name: string; credit: Credit }>;
+}
+
+/** The entry a submission adds, refused where a person credited is already placed in the competition. */
+function validateAddition(eventId: string, target: AdditionTarget, input: EntryCorrectionInput): Addition {
+  const filled = (values: ReadonlyMap<string, string>, id: string) => (values.get(id) ?? '').trim() !== '';
+  const rows = target.slots
+    .filter(({ row, required }) => required
+      || [input.names, input.credits, input.members].some((values) => filled(values, row.participant_row_id)))
+    .map(({ row }, i) => ({ ...row, participant_order: i + 1 }));
+  const facts = validateEntry(eventId, {
+    result_entry_id: '', event_id: eventId, discipline_id: target.disciplineId,
+    discipline_name: target.sectionName, team_type: null, placement: 0, score_text: null,
+  }, rows, input);
+  const competitors = rows.map((row) => ({
+    order: row.participant_order,
+    name: facts.names.get(row.participant_row_id)!,
+    credit: facts.credits.get(row.participant_row_id)!,
+  }));
+  for (const { credit } of competitors) {
+    if (eventResultCorrection.findPersonInSection.get(eventId, target.disciplineId, credit.personId, credit.memberId)) {
+      throw new ValidationError(
+        `The result was not added, because ${credit.name} already has a result in this competition. Correct that result instead.`,
+      );
+    }
+  }
+  return { placement: facts.placement, scoreText: facts.scoreText, competitors };
+}
+
+const creditedMemberIds = (addition: Addition): string[] =>
+  addition.competitors.map((c) => c.credit.memberId).filter((id) => id !== null);
 
 /** A press of one of the form's credit pickers, which draws the form again and writes nothing. */
 export interface EntryPick { intent: PickIntent | null; query: string }
@@ -454,6 +640,7 @@ function entryHiddenFields(input: EntryCorrectionInput, reason: string): Array<{
     { name: 'discipline_id', value: input.disciplineId },
     ...[...input.names].map(([id, value]) => ({ name: `name_${id}`, value })),
     ...[...input.credits].map(([id, value]) => ({ name: `credit_${id}`, value })),
+    ...[...input.members].map(([id, value]) => ({ name: `member_${id}`, value })),
     { name: 'reason',        value: reason },
   ];
 }
@@ -488,11 +675,12 @@ function shapeSections(eventId: string, rows: PublicEventResultRow[]): SectionVi
     let section = bySection.get(key);
     if (!section) {
       section = {
-        name: row.discipline_name ?? 'General Ranking',
+        name: row.discipline_name ?? GENERAL_RANKING,
         facts: row.discipline_id === null
           ? []
           : [familyLabel(row.discipline_category), aggregateLabel(row.discipline_is_aggregate_standing ?? 0)],
         correctHref: row.discipline_id === null ? null : disciplineHref(eventId, row.discipline_id),
+        addHref: additionFormHref(eventId, row.discipline_id),
         entries: [],
       };
       bySection.set(key, section);
@@ -523,7 +711,11 @@ function eventFacts(event: EventResultEventRow): string[] {
   return [dates, [event.city, event.region, event.country].filter(Boolean).join(', ')];
 }
 
-const CONFIRM_INSTRUCTIONS_HEADS_UP = 'Nothing is written until you confirm. The correction shows on the public event page straight away, and it is recorded in the audit log with the evidence you named and the values before and after.';
+const ADDITION_WHAT = 'Adds a result that was left out of a competition whose results are already published.';
+// The shape of the id a preview chooses for the entry it is about to add.
+const ENTRY_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+const CONFIRM_INSTRUCTIONS_HEADS_UP ='Nothing is written until you confirm. The correction shows on the public event page straight away, and it is recorded in the audit log with the evidence you named and the values before and after.';
 
 export const adminEventResultService = {
   /** The finder, by part of an event's title or its start year. */
@@ -582,7 +774,7 @@ export const adminEventResultService = {
         instructions: {
           what: 'Shows this event\'s published results as the public sees them.',
           why: 'To find the result or competition that needs correcting.',
-          how: 'Choose Correct beside a result to fix its placement, score, competition, a competitor\'s name or who it is credited to, or to remove it, or beside a competition to fix its sport family or whether it is an overall or club ranking.',
+          how: 'Choose Correct beside a result to fix its placement, score, competition, a competitor\'s name or who it is credited to, or to remove it, or beside a competition to fix its sport family or whether it is an overall or club ranking. To add a result that was left out, choose Add a Result under its competition.',
           headsUp: [
             'Every correction names the published evidence for it. A person\'s word is not enough.',
             'A competitor\'s name is corrected on this result only. To correct a person\'s name everywhere, use Historical Records or their member record.',
@@ -629,29 +821,24 @@ export const adminEventResultService = {
       },
       content: {
         eventTitle: event.title,
-        divisionName: entry.discipline_name ?? 'General Ranking',
+        divisionName: entry.discipline_name ?? GENERAL_RANKING,
         formId: ENTRY_FORM_ID,
+        hiddenFields: [],
         evidenceHelp: EVIDENCE_HELP,
         form: {
           reason: opts.reason ?? '',
           placement: input?.placement ?? String(entry.placement),
           scoreText: input?.scoreText ?? entry.score_text ?? '',
-          names: participants.map((p) => ({
-            fieldName: `name_${p.participant_row_id}`,
-            inputId: `er_name_${p.participant_order}`,
-            label: participants.length === 1 ? 'Competitor name' : `Competitor ${p.participant_order} name`,
-            value: input?.names.get(p.participant_row_id) ?? p.display_name,
-            creditPicker: creditPicker(
-              p, entryHref(eventId, entryId), input?.credits.get(p.participant_row_id),
-              opts.pick ?? null, participants.length === 1,
-            ),
-          })),
+          names: competitorFields(
+            participants.map((row) => ({ row, required: true })), entryHref(eventId, entryId), input, opts.pick ?? null,
+          ),
         },
         divisionOptions: divisions.map((d) => ({
           value: d.discipline_id, label: d.name, selected: d.discipline_id === currentDivision,
         })),
         canMoveDivision: divisions.length > 1,
         previewAction: entryHref(eventId, entryId),
+        submitLabel: 'Review the Correction',
         removeAction: `${entryHref(eventId, entryId)}/remove`,
         cancelHref: resultsHref(eventId),
         ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
@@ -748,6 +935,148 @@ export const adminEventResultService = {
       return { ending: 'own_repeat', text: changedText };
     }
     return { ending: 'already_held', text: 'Those are the values the result already holds, so nothing changed.' };
+  },
+
+  /** The form for a result left out of a competition, empty or holding what was submitted. */
+  getEntryAdditionPage(
+    eventId: string,
+    competition: string,
+    opts: { input?: EntryCorrectionInput; reason?: string; pick?: EntryPick; errorMessage?: string } = {},
+  ): PageViewModel<AdminEntryCorrectionContent> {
+    const target = readAdditionTarget(eventId, competition);
+    const input = opts.input;
+    const title = 'Add a Result';
+    return {
+      seo:  { title, noindex: true },
+      page: {
+        sectionKey: '', pageKey: 'admin_event_result_add', title,
+        instructions: {
+          what: ADDITION_WHAT,
+          why: 'So that everyone who competed is in the official results.',
+          how: 'Enter the placement, the score if there was one, and each competitor\'s name, choose who each is credited to, and name the published evidence.',
+          headsUp: ['Other placements are not renumbered.'],
+        },
+      },
+      content: {
+        eventTitle: target.event.title,
+        divisionName: target.sectionName,
+        formId: ENTRY_FORM_ID,
+        hiddenFields: [{ name: 'competition', value: competition }],
+        evidenceHelp: EVIDENCE_HELP,
+        form: {
+          reason: opts.reason ?? '',
+          placement: input?.placement ?? '',
+          scoreText: input?.scoreText ?? '',
+          names: competitorFields(target.slots, additionHref(eventId), input, opts.pick ?? null),
+        },
+        divisionOptions: [],
+        canMoveDivision: false,
+        previewAction: additionHref(eventId),
+        submitLabel: 'Review the Result',
+        removeAction: null,
+        cancelHref: resultsHref(eventId),
+        ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
+      },
+    };
+  },
+
+  /** Preview an addition, choosing the id the entry will carry. Nothing is written. */
+  previewEntryAddition(
+    eventId: string, competition: string, input: EntryCorrectionInput, rawReason: string,
+  ): PageViewModel<AdminEventResultConfirmContent> {
+    const target = readAdditionTarget(eventId, competition);
+    const reason = requireEvidence(rawReason);
+    const addition = validateAddition(eventId, target, input);
+    const attending = eventService.listUnmarkedRegistrants(eventId, creditedMemberIds(addition));
+    const title = 'Confirm: Add the Result';
+    const added = (label: string, after: string | number | null): ChangeView =>
+      ({ label, before: shown(null), after: shown(after) });
+    return {
+      seo:  { title, noindex: true },
+      page: {
+        sectionKey: '', pageKey: 'admin_event_result_confirm', title,
+        instructions: { what: ADDITION_WHAT, headsUp: [CONFIRM_INSTRUCTIONS_HEADS_UP] },
+      },
+      content: {
+        eventTitle: target.event.title,
+        subject: target.sectionName,
+        changes: [
+          added('Placement', addition.placement),
+          ...(addition.scoreText === null ? [] : [added('Score', addition.scoreText)]),
+          ...addition.competitors.flatMap((c) => [
+            added(`Competitor ${c.order} name`, c.name),
+            added(`Competitor ${c.order} credited to`, c.credit.name),
+          ]),
+        ],
+        hasChanges: true,
+        noChangeMessage: null,
+        reason,
+        summary: [
+          ...(attending.length === 0 ? ['No competitor is emailed.'] : attending.map((a) =>
+            `${a.displayName} has a confirmed registration, so they will be marked as attended. That may give them Active Player status, and they are emailed if it does.`)),
+          'The event\'s organizers are emailed if attendance changes.',
+        ].join(' '),
+        hiddenFields: [
+          { name: 'entry_id', value: randomUUID() },
+          { name: 'competition', value: competition },
+          ...entryHiddenFields(input, reason),
+        ],
+        confirmAction: `${additionHref(eventId)}/confirm`,
+        confirmLabel: 'Yes, Add the Result',
+        cancelHref: additionFormHref(eventId, target.disciplineId),
+      },
+    };
+  },
+
+  /** Commit an addition under the id its preview chose, and say how it ended. */
+  applyEntryAddition(
+    actorId: string, eventId: string, competition: string, rawEntryId: string,
+    input: EntryCorrectionInput, rawReason: string,
+  ): Outcome {
+    const addedText = 'The result has been added, and the change is in the audit log.';
+    const entryId = ENTRY_ID.test(rawEntryId) ? rawEntryId : randomUUID();
+    readCorrectableEvent(eventId);
+    return transaction((): Outcome => {
+      if (eventResultCorrection.findEntry.get(entryId, eventId)) {
+        return findStandingOwnAct(actorId, ENTRY_ADDED, ENTRY_REMOVED, 'event_result_entry', entryId)
+          ? { ending: 'own_repeat', text: addedText }
+          : { ending: 'already_held', text: 'Those are the values the result already holds, so nothing changed.' };
+      }
+      if (findOwnLatestAudit(actorId, ENTRY_ADDED, 'event_result_entry', entryId)) {
+        return { ending: 'already_held', text: 'That result is no longer there, so nothing changed.' };
+      }
+      const target = readAdditionTarget(eventId, competition);
+      const reason = requireEvidence(rawReason);
+      const addition = validateAddition(eventId, target, input);
+      const now = new Date().toISOString();
+      eventResults.insertEntry.run(
+        entryId, now, actorId, now, actorId, eventId, target.disciplineId, null, addition.placement, addition.scoreText,
+      );
+      for (const c of addition.competitors) {
+        eventResults.insertParticipant.run(
+          randomUUID(), now, actorId, now, actorId, entryId, c.order, c.credit.memberId, c.name, c.credit.personId,
+        );
+      }
+      appendAuditEntry({
+        actionType:    ENTRY_ADDED,
+        actorType:     'admin',
+        actorMemberId: actorId,
+        entityType:    'event_result_entry',
+        entityId:      entryId,
+        reasonText:    reason,
+        metadata: {
+          event_id: eventId,
+          discipline_id: target.disciplineId,
+          placement: addition.placement,
+          score_text: addition.scoreText,
+          competitors: addition.competitors.map((c) => ({
+            order: c.order, display_name: c.name, ...creditIds(c.credit),
+          })),
+        },
+      });
+      eventService.markResultCompetitorsAttendedInTx(actorId, eventId, creditedMemberIds(addition), reason, now);
+      return { ending: 'advance', text: addedText };
+    });
   },
 
   /** Preview removing an entry. Nothing is written. */

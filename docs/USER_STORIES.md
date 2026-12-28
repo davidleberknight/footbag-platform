@@ -1194,6 +1194,7 @@ Success Criteria:
 
 - Member profile creation and editing (photo, bio, contact preferences).
 - Avatar upload: JPEG or PNG up to 5 MB, with the same size limits as M_Upload_Photo (at least 200×200, at most 16.8 megapixels (4096×4096 pixels)) and an aspect within 4:1, since an avatar is cropped square. A rejected image re-renders the profile-edit form with a clear inline error.
+- A biography is at most 1,000 characters. A longer one brought over from an old account stands until the member changes it.
 - **Name display:** Display name is set at registration and the member cannot change it. The surname constraint is enforced at registration: the display name must end with the member's recorded family name. Contact IFPA admin for corrections.
 - **Date of birth:** editable, entered as three labelled parts (day, a month chosen by name, and a four-digit year). It is owner-and-admin private and never appears on any other surface. It is editable because it is the private matching anchor that ties a member to their old footbag.org account and their competition records, so a member who registered with a wrong one must be able to put it right. A change is audit-logged, naming the field but never the value, and raises nothing for an administrator: the member owns this field, so putting it right is an ordinary profile edit.
 - City and country are mandatory fields; phone is optional.
@@ -1273,7 +1274,7 @@ Success Criteria:
 - Support substring matching (e.g., "foot" matches "Jane Footbag").
 - Minimum 2-character query length; maximum 20 results per page.
 - Members may opt out via `searchable: false` profile flag. `searchable` means eligible for authenticated member lookup only; it does not mean publicly discoverable or contactable. Members set this via the "Discoverable in member search" toggle in M_Edit_Profile.
-- Search results exclude: (a) members with `searchable: false`, (b) members in the deletion grace period (account deleted but not yet purged), (c) deceased members, and (d) prospective members. Alongside the members it returns, the search also returns matching canonical historical-person records that have a page, except one claimed by a member with `searchable: false`, each marked as historical and linking to its public history page rather than to a member profile, so a member searching for someone who competed before the platform existed finds the historical record. A historical result carries only the name and that link; it does not make the person a member, a searchable current member, or contactable.
+- Search results exclude: (a) members with `searchable: false`, (b) members in the deletion grace period (account deleted but not yet purged), (c) deceased members, and (d) prospective members. Alongside the members it returns, the search also returns matching canonical historical-person records that have a page, except one claimed by a member with `searchable: false`, each marked as historical and linking to its public history page rather than to a member profile, so a member searching for someone who competed before the platform existed finds the historical record. A historical result carries only the name, country, honors and that link; it does not make the person a member, a searchable current member, or contactable.
 - Broad queries return a capped result set with a "refine your query" prompt; no exhaustive browse-all or full pagination.
 - This is the only member search feature, and every form where a member or an organizer chooses a member by name finds only the members it finds, apart from a doubles partner who has named them or whom the entry already holds; an administrator's lookup finds every member (`A_Override_Member_Data`). Member search is authenticated-only and deliberately narrowing; not a member directory.
 
@@ -1650,7 +1651,7 @@ Story: As a Tier 2 or Tier 3 member, I can vouch for a Tier 0 member so that the
 Success Criteria:
 
 - Vouching action is available to Tier 2 and Tier 3 members at any time. There is no time-windowed direct-roster-access mechanism and no admin-approval workflow.
-- The target member must be Tier 0. If the target is Tier 1, Tier 2, or Tier 3, the action is a no-op and the UI displays "No change needed - Active Player status applies only to Tier 0 members."
+- The target member must be Tier 0. If the target is Tier 1, Tier 2, or Tier 3, the action is a no-op and the UI displays "No change needed - Active Player status applies only to Tier 0 members." A member who has deleted their account or is marked deceased cannot be vouched for.
 - If the target is Tier 0 with no current Active Player status, vouching grants Active Player for the configured duration (default: 730 days from the vouch date).
 - If the target is Tier 0 with current Active Player status, vouching extends Active Player only if the new expiry date (vouch date + 730 days) would be later than the existing expiry date. An older vouch must not shorten an existing later Active Player expiry date.
 - Vouching never changes membership tier.
@@ -3207,7 +3208,7 @@ Success Criteria:
 - Admins can open a specific event and view its official results (for example competition categories and divisions, placements, scores, and medalists) and other key event metadata that are treated as official records.
 - Admins can make limited corrections to official event results and metadata (for example fixing a misspelled competitor name, wrong placement, or swapped divisions) without editing free-form content such as news posts or arbitrary descriptions.
 - Every correction names the published evidence for it.
-- Admin can credit a result to a different member or historical person, or to nobody, remove an entry that should not be there, and add an entry left out of a division that already has results. An added entry that matches a confirmed registration links to that member and marks their attendance, as an upload does (`EO_Upload_Results`).
+- Admin can credit a result to a different member or historical person, or to nobody, remove an entry that should not be there, and add an entry left out of a division that already has results. An added entry links to a member only when the admin chooses that person, never from a matching name alone; where they hold a confirmed registration, it marks their attendance, as an upload does (`EO_Upload_Results`).
 - Each correction is recorded in an audit log that includes before/after values, admin identity, timestamp, and the evidence named.
 - Participants and organizers see the corrected results in all normal views; where appropriate.
 - Corrections do not bypass normal publishing or sanctioning rules: only events that are otherwise valid (for example sanctioned where required) can have their official results corrected. Historical events migrated from the legacy site are valid official records for this purpose, so their results are corrected here too once the migrated data is live.
@@ -3222,7 +3223,7 @@ Success Criteria:
 
 - Admin can edit any event's fields, including fields the organizer is barred from changing after the fact, such as an event's sanctioned status or a division whose entries are already confirmed.
 - Admin can cancel any event, with the same registrant notification, reason, and audit trail the organizer's own cancellation carries.
-- Admin can cancel any registration, with the same member notification, reason, and audit trail the organizer's own cancellation carries.
+- Admin can cancel any registration, with the same member notification, reason, and audit trail the organizer's own cancellation carries. On a completed event, a member marked as attended has that mark removed first, and partners' entries stay as they were played.
 - Admin can add an entrant to any event or change any entry's divisions, partner and payment at the event, as the organizer does in `EO_Correct_Registrations`, with the same member notification.
 - Admin can assign an event organizer from the member base where an event has none (see `A_Reassign_Event_Organizer`).
 - Every correction takes an optional reason, mandatory when it revokes the sanction, clears the description or removes a division that has entries. It previews before it writes, and writes an audit row carrying the before and after values, the admin's identity, the timestamp, and any reason given.

@@ -469,21 +469,48 @@ describe('canceling as an administrator', () => {
     expect(mailTo('event_registration_canceled', ada)).toBe(1);
   });
 
-  // Defect caught: the record offers to cancel a registration of a completed
-  // event, and the administrator types a reason only to be refused; or the
-  // offer is left as a form that posts nowhere.
-  it('offers to cancel a registration while the event is open, and not once it is completed', async () => {
-    const ev = seedEvent();
+  // Defect caught: a registration that should never have stood stays on a
+  // completed event for good; canceling it leaves an attendance mark nobody can
+  // take off, strips the partner who did play, or opens the organizer's own
+  // cancellation after the results.
+  it('cancels a registration of a completed event, once any attendance mark is off, leaving the partner alone', async () => {
+    const ev = seedEvent({ startInDays: -4 });
     const reg = register(ev, ada);
-    const record = async () => (await request(createApp()).get(ev.record).set('Cookie', cookieFor(adam, true))).text;
-    const cancel = `action="${ev.record}/registrations/${reg}/cancel"`;
-    expect(await record()).toContain(cancel);
+    const ben = makeMember('ar-ben');
+    const { theirs, doubles } = withDb((db) => {
+      const doubles = insertDiscipline(db, ev.id, { name: 'Open Doubles Footbag Net', discipline_category: 'net', team_type: 'doubles', sort_order: 2 });
+      insertRegistrationDisciplineSelection(db, reg, doubles, { partner_member_id: ben });
+      const theirs = insertRegistration(db, ev.id, ben, { status: 'confirmed' });
+      insertRegistrationDisciplineSelection(db, theirs, doubles, { partner_member_id: ada });
+      db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(ev.id);
+      db.prepare('UPDATE registrations SET attended_at = ? WHERE id = ?').run(isoDaysFromNow(-3), reg);
+      return { theirs, doubles };
+    });
+    const statusOf = () => one<{ status: string }>('SELECT status FROM registrations WHERE id = ?', reg).status;
+    const cancel = `${ev.record}/registrations/${reg}/cancel`;
+    const record = await request(createApp()).get(ev.record).set('Cookie', cookieFor(adam, true));
+    expect(record.text).toContain(`action="${cancel}"`);
 
-    withDb((db) => db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(ev.id));
-    const completed = await record();
-    // The registration is still listed, with what can still be done to it.
-    expect(completed).toContain(`action="${ev.record}/registrations/${reg}/attendance"`);
-    expect(completed).not.toContain(cancel);
-    expect(completed).not.toContain('action=""');
+    const before = written(ev.id);
+    for (const confirmed of [{}, { confirmed: '1' }] as Array<Record<string, string>>) {
+      const refused = await adminPost(cancel, { reason: 'Never came', ...confirmed });
+      expect(refused.status).toBe(422);
+      expect(refused.text).toContain('Member ar-ada is marked as attended');
+    }
+    expect([statusOf(), written(ev.id)]).toEqual(['confirmed', before]);
+
+    await adminPost(`${ev.record}/registrations/${reg}/attendance/confirm`, { attended: 'no', reason: '' });
+    const mailed = mailTo('event_registration_canceled', ada);
+    expect((await adminPost(cancel, { reason: 'Never came' })).status).toBe(200);
+    expect((await adminPost(cancel, { reason: 'Never came', confirmed: '1' })).status).toBe(303);
+    expect(statusOf()).toBe('canceled');
+    expect(mailTo('event_registration_canceled', ada)).toBe(mailed + 1);
+    expect(one('SELECT partner_member_id FROM registration_discipline_selections WHERE registration_id = ? AND discipline_id = ?', theirs, doubles))
+      .toEqual({ partner_member_id: ada });
+
+    const tag = one<{ t: string }>('SELECT t.tag_normalized AS t FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?', ev.id).t.slice(1);
+    await request(createApp()).post(`/events/${tag}/registrations/${theirs}/cancel`).set('Cookie', cookieFor(olive))
+      .type('form').send({ reason: 'x', confirmed: '1' });
+    expect(one<{ status: string }>('SELECT status FROM registrations WHERE id = ?', theirs).status).toBe('confirmed');
   });
 });

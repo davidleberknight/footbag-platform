@@ -53,9 +53,9 @@ export function hasTier1Benefits(memberId: string): boolean {
  * Create-club eligibility. A member may create a club only if they hold Tier 1
  * benefits (Tier 1+, admin, or a Tier 0 member with a current Active Player
  * period). A Tier 0 member without current Active Player status cannot create a
- * club; they earn Active Player first by joining an existing club, attending a
- * qualifying event, or being vouched for. Creating a club grants no Active
- * Player period.
+ * club; they earn Active Player first by attending a qualifying event, by being
+ * vouched for, or, if they have never held it, by joining their first club that
+ * has a co-leader. Creating a club grants no Active Player period.
  */
 export function mayCreateClub(memberId: string): boolean {
   return hasTier1Benefits(memberId);

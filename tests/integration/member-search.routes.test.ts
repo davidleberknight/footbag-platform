@@ -478,6 +478,37 @@ describe('GET /members/<slug>?q= — member search on personal home', () => {
     resetRateLimitForTests();
   });
 
+  // Defect caught: a member who chose to show their gender shows it when found
+  // by their own name and loses it when found by the name they competed under,
+  // or a member who chose to hide it has it shown.
+  it('shows the gender of a member found by their historical name only where they chose to show it', async () => {
+    const BetterSqlite3 = (await import('better-sqlite3')).default;
+    const db = new BetterSqlite3(dbPath);
+    for (const [key, shown] of [['shown', 1], ['hidden', 0]] as const) {
+      insertHistoricalPerson(db, { person_id: `person-gender-${key}`, person_name: `Oldname Gender${key}` });
+      insertMember(db, {
+        id: `mem-gender-${key}`, slug: `gender_${key}`, display_name: `Newname Gender${key}`,
+        real_name: `Newname Gender${key}`, historical_person_id: `person-gender-${key}`,
+        gender: 'female', show_gender: shown,
+      });
+    }
+    db.close();
+    const { resetRateLimitForTests } = await import('../../src/services/rateLimitService');
+    const found = async (q: string, slug: string): Promise<string> => {
+      resetRateLimitForTests();
+      const res = await request(createApp())
+        .get(`/members/${SEARCHER_SLUG}?q=${encodeURIComponent(q)}`)
+        .set('Cookie', searcherCookie());
+      const results = resultsBlock(res.text);
+      expect(results, q).toContain(`href="/members/${slug}"`);
+      return results;
+    };
+    expect(await found('newname gendershown', 'gender_shown')).toContain('Female');
+    expect(await found('oldname gendershown', 'gender_shown')).toContain('Female');
+    expect(await found('oldname genderhidden', 'gender_hidden')).not.toContain('Female');
+    resetRateLimitForTests();
+  });
+
   it('caps results at 20 with refine prompt when 21+ matches exist (M_Search_Members A6)', async () => {
     const app = createApp();
     const res = await request(app)

@@ -208,9 +208,13 @@ adminRouter.get('/events/sanctions',                   adminEventSanctionControl
 adminRouter.post('/events/:eventId/sanction-award',    adminEventSanctionController.award);
 // Correcting an event's published results: the finder, the event's results,
 // and for a result or a division the form, its preview, and the write on
-// confirm, longer path first.
+// confirm, longer path first. Adding a left-out result comes before the entry
+// paths, so "add" is never read as an entry's id.
 adminRouter.get('/events/results',                    adminEventResultController.index);
 adminRouter.get('/events/:eventId/results',           adminEventResultController.event);
+adminRouter.get('/events/:eventId/results/entries/add',               adminEventResultController.addition);
+adminRouter.post('/events/:eventId/results/entries/add/confirm',      adminEventResultController.confirmAddition);
+adminRouter.post('/events/:eventId/results/entries/add',              adminEventResultController.previewAddition);
 adminRouter.get('/events/:eventId/results/entries/:entryId',          adminEventResultController.entry);
 adminRouter.post('/events/:eventId/results/entries/:entryId/remove/confirm', adminEventResultController.confirmEntryRemoval);
 adminRouter.post('/events/:eventId/results/entries/:entryId/remove',  adminEventResultController.previewEntryRemoval);

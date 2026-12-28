@@ -103,8 +103,8 @@
                 <form method="POST" action="{{mine.withdrawAction}}" class="inline-form">
                   <button type="submit" class="btn btn-outline">Withdraw Registration</button>
                 </form>
-              {{else}}
-                <p>Registration has closed. To withdraw now, contact an organizer.</p>
+              {{else if mine.askOrganizerToWithdraw}}
+                <p data-registration-closed>Registration has closed. To withdraw now, contact an organizer.</p>
               {{/if}}
             </div>
           {{/if}}
@@ -129,7 +129,7 @@
         {{/with}}
       {{/if}}
 
-      {{! ── Results, once the event has taken place ────────────── }}
+      {{! ── Results, once the event is over ────────────── }}
       {{#if content.showResults}}
       <div id="results">
         <div class="section-heading"><h2>Results</h2></div>
@@ -145,9 +145,11 @@
             {{/each}}
           </div>
         {{else}}
-          <div class="no-results-notice">
-            Results are not yet available.
-          </div>
+          {{#if content.event.isNotHeld}}
+            <div class="no-results-notice" data-not-held>This event was not held.</div>
+          {{else}}
+            <div class="no-results-notice">Results are not yet available.</div>
+          {{/if}}
         {{/if}}
       </div>
       {{/if}}

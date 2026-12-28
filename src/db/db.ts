@@ -234,10 +234,19 @@ const REGISTRATION_OFFER_COLUMNS_SQL = `
       e.competitor_fee_cents,
       e.attendee_fee_cents,
       e.is_attendee_registration_open,
+      e.not_held_at IS NOT NULL AS not_held,
       EXISTS(
         SELECT 1 FROM event_disciplines AS ed_offer
         WHERE ed_offer.event_id = e.id AND ed_offer.is_aggregate_standing = 0
       ) AS has_enterable_division`;
+
+// A past public event: one whose results are complete, or one that was held and
+// whose last day may have ended (the one `?`, the current instant). Its last day
+// ends at midnight where it is, which is never before the UTC date reaches it,
+// so the caller keeps a row that is not completed only once that has happened.
+const PAST_EVENT_CANDIDATE = `(e.status = 'completed'
+        OR (e.status IN (${PUBLIC_UPCOMING_VISIBLE_STATUS_SQL})
+            AND e.not_held_at IS NULL AND e.end_date <= date(?)))`;
 
 // A news item with the facts of the event or club it is about. An event
 // item's card shows the event itself (its dates, place, registration status
@@ -267,6 +276,7 @@ interface RegistrationOfferRow {
   competitor_fee_cents: number | null;
   attendee_fee_cents: number | null;
   is_attendee_registration_open: number;
+  not_held: number;
   has_enterable_division: number;
 }
 
@@ -291,16 +301,15 @@ export interface PublicEventSummaryRow extends RegistrationOfferRow {
   tag_display: string;
 }
 
-export interface PublicCompletedEventSummaryRow extends PublicEventSummaryRow {
+export interface PublicPastEventRow extends PublicEventSummaryRow {
   has_results: number;
 }
 
 export interface PublicArchiveYearRow {
   archive_year: number;
-}
-
-export interface PublicCompletedEventCountRow {
-  completed_event_count: number;
+  status: string;
+  end_date: string;
+  time_zone: string | null;
 }
 
 export interface PublicEventDetailRow extends PublicEventSummaryRow {
@@ -464,6 +473,9 @@ export function checkpointAndCloseDatabase(): void {
 // tests/unit/db-lazy-prepare.test.ts (test D).
 
 export const publicEvents = {
+  // Events whose last day may not have ended yet, given the current instant. A
+  // place behind UTC is still on the day before, so the caller drops a row whose
+  // last day has ended where it is.
   get listUpcoming() { return db.prepare(`
     SELECT
       e.id AS event_id,
@@ -491,7 +503,7 @@ export const publicEvents = {
       ON c.id = e.host_club_id
     WHERE
       e.status IN (${PUBLIC_UPCOMING_VISIBLE_STATUS_SQL})
-      AND e.end_date >= date(?)
+      AND e.end_date >= date(?, '-1 day')
       AND t.is_standard = 1
       AND t.standard_type = 'event'
     ORDER BY
@@ -501,35 +513,26 @@ export const publicEvents = {
       e.id ASC
   `); },
 
+  // The years of past public events, newest first, with what decides whether a
+  // year's candidates have ended. Parameter: the current instant.
   get listArchiveYears() { return db.prepare(`
     SELECT DISTINCT
-      ${ARCHIVE_YEAR_SQL} AS archive_year
+      ${ARCHIVE_YEAR_SQL} AS archive_year,
+      e.status,
+      CASE WHEN e.status = 'completed' THEN '' ELSE e.end_date END AS end_date,
+      CASE WHEN e.status = 'completed' THEN NULL ELSE e.time_zone END AS time_zone
     FROM events AS e
     INNER JOIN tags AS t
       ON t.id = e.hashtag_tag_id
     WHERE
-      e.status = 'completed'
+      ${PAST_EVENT_CANDIDATE}
       AND t.is_standard = 1
       AND t.standard_type = 'event'
     ORDER BY archive_year DESC
   `); },
 
-  get countCompletedByYear() { return db.prepare(`
-    SELECT
-      COUNT(*) AS completed_event_count
-    FROM events AS e
-    INNER JOIN tags AS t
-      ON t.id = e.hashtag_tag_id
-    LEFT JOIN clubs AS c
-      ON c.id = e.host_club_id
-    WHERE
-      e.status = 'completed'
-      AND ${ARCHIVE_YEAR_SQL} = ?
-      AND t.is_standard = 1
-      AND t.standard_type = 'event'
-  `); },
-
-  get listCompletedByYear() { return db.prepare(`
+  // One year's past public events. Parameters: the current instant, the year.
+  get listPastByYear() { return db.prepare(`
     SELECT
       e.id AS event_id,
       e.title,
@@ -561,7 +564,7 @@ export const publicEvents = {
     LEFT JOIN clubs AS c
       ON c.id = e.host_club_id
     WHERE
-      e.status = 'completed'
+      ${PAST_EVENT_CANDIDATE}
       AND ${ARCHIVE_YEAR_SQL} = ?
       AND t.is_standard = 1
       AND t.standard_type = 'event'
@@ -700,6 +703,8 @@ export interface HistoricalPersonSearchRow {
   linked_is_board: number | null;
   linked_tier_status: string | null;
   linked_is_active_player: number | null;
+  linked_gender: string | null;
+  linked_show_gender: number | null;
 }
 
 export const publicPlayers = {
@@ -719,7 +724,9 @@ export const publicPlayers = {
       m.is_bap AS linked_is_bap,
       m.is_board AS linked_is_board,
       s.tier_status AS linked_tier_status,
-      s.is_active_player AS linked_is_active_player
+      s.is_active_player AS linked_is_active_player,
+      m.gender AS linked_gender,
+      m.show_gender AS linked_show_gender
     FROM historical_persons AS hp
     LEFT JOIN members_searchable AS m ON m.historical_person_id = hp.person_id
     LEFT JOIN member_membership_status_current AS s ON s.member_id = m.id
@@ -4548,6 +4555,7 @@ export interface MemberProfileRow {
   login_email: string;
   /** Set only on an honoree's record, the one that outlives its account. */
   deleted_at: string | null;
+  is_deceased: number;
   avatar_thumb_key: string | null;
   avatar_media_id: string | null;
   historical_person_name: string | null;
@@ -4644,6 +4652,7 @@ export const account = {
       m.historical_person_id,
       m.login_email,
       m.deleted_at,
+      m.is_deceased,
       mi.s3_key_thumb AS avatar_thumb_key,
       mi.id           AS avatar_media_id,
       hp.person_name AS historical_person_name,
@@ -8092,7 +8101,7 @@ export const mediaTags = {
       id, created_at, created_by, updated_at, updated_by, version,
       tag_normalized, tag_display,
       is_standard, standard_type
-    ) VALUES (?, ?, 'admin-act-as', ?, 'admin-act-as', 1,
+    ) VALUES (?, ?, ?, ?, ?, 1,
               ?, ?,
               0, NULL)
   `); },
@@ -8111,7 +8120,7 @@ export const mediaTags = {
     INSERT INTO media_tags (
       id, created_at, created_by, updated_at, updated_by, version,
       media_id, tag_id, tag_display
-    ) VALUES (?, ?, 'admin-act-as', ?, 'admin-act-as', 1,
+    ) VALUES (?, ?, ?, ?, ?, 1,
               ?, ?, ?)
   `); },
 
@@ -12405,6 +12414,38 @@ export const eventResultCorrection = {
     ORDER BY sort_order ASC, name COLLATE NOCASE ASC, id ASC
   `); },
 
+  // What one competition of an event already holds: how many results, and the
+  // most competitors any of them names. A null competition is the event's
+  // general ranking. Params: (eventId, disciplineId).
+  get sectionSize() { return db.prepare(`
+    SELECT COUNT(*) AS entries, COALESCE(MAX(competitors), 0) AS most_competitors
+    FROM (
+      SELECT (SELECT COUNT(*) FROM event_result_entry_participants AS p
+              WHERE p.result_entry_id = ere.id) AS competitors
+      FROM event_result_entries AS ere
+      WHERE ere.event_id = ? AND ere.discipline_id IS ?
+    )
+  `); },
+
+  // Whether a person already has a result in one competition, by their
+  // historical record or their account; a null id matches nobody.
+  // Params: (eventId, disciplineId, personId, memberId).
+  get findPersonInSection() { return db.prepare(`
+    SELECT ere.id
+    FROM event_result_entries AS ere
+    INNER JOIN event_result_entry_participants AS p ON p.result_entry_id = ere.id
+    WHERE ere.event_id = ? AND ere.discipline_id IS ?
+      AND (p.historical_person_id = ? OR p.member_id = ?)
+    LIMIT 1
+  `); },
+
+  // A member a result may be credited to, with the record they hold if any.
+  get findCreditableMember() { return db.prepare(`
+    SELECT id, display_name, historical_person_id, city, region, country
+    FROM members_onboarded
+    WHERE id = ? AND is_system = 0
+  `); },
+
   get updateEntry() { return db.prepare(`
     UPDATE event_result_entries
        SET placement = ?, score_text = ?, discipline_id = ?,
@@ -13428,6 +13469,17 @@ export const eventOrganizers = {
     ORDER BY e.start_date, e.id
   `); },
 
+  // The last day of each event a member organizes that was not canceled and may
+  // not have ended, given the current instant. A place behind UTC is still on the
+  // day before, so the caller drops a row whose last day has ended where it is.
+  // Parameters: the member's id, the current instant.
+  get listLastDaysForMember() { return db.prepare(`
+    SELECT e.end_date, e.time_zone
+    FROM event_organizers_current AS eo
+    INNER JOIN events AS e ON e.id = eo.event_id
+    WHERE eo.member_id = ? AND e.status <> 'canceled' AND e.end_date >= date(?, '-1 day')
+  `); },
+
   get isCurrentOrganizer() { return db.prepare(`
     SELECT 1 AS present FROM event_organizers_current WHERE event_id = ? AND member_id = ?
   `); },
@@ -13880,7 +13932,7 @@ export const eventRegistrations = {
   // it: the member, the status and the payment it holds.
   get findForEventById() { return db.prepare(`
     SELECT r.id, r.member_id, r.status, r.registration_type, r.cancel_reason, r.payment_id,
-           r.updated_by, r.paid_at_event_at, r.tshirt_size,
+           r.updated_by, r.paid_at_event_at, r.tshirt_size, r.attended_at,
            p.status AS payment_status,
            m.display_name
     FROM registrations AS r
@@ -14126,6 +14178,18 @@ export const eventRegistrations = {
     INNER JOIN members_onboarded AS m ON m.id = r.member_id AND m.is_deceased = 0
     WHERE r.event_id = ? AND rds.partner_member_id = ? AND r.status = 'confirmed'
     ORDER BY ed.sort_order, ed.id, m.display_name COLLATE NOCASE, r.id
+  `); },
+
+  // The events still to come where a standing entry names this member as
+  // doubles partner. Params: (memberId, today).
+  get listUpcomingEventIdsNamingMember() { return db.prepare(`
+    SELECT DISTINCT r.event_id
+    FROM registration_discipline_selections AS rds
+    INNER JOIN registrations AS r ON r.id = rds.registration_id
+    INNER JOIN events AS e ON e.id = r.event_id
+    WHERE rds.partner_member_id = ? AND r.status IN ('pending', 'confirmed')
+      AND e.start_date >= ? AND e.status NOT IN ('completed', 'canceled')
+    ORDER BY r.event_id
   `); },
 
   // Every standing entry of an event, confirmed or awaiting payment, naming
@@ -14813,6 +14877,13 @@ export const payments = {
 
   get findById() { return db.prepare(`SELECT * FROM payments WHERE id = ?`); },
 
+  // Every checkout of a member's still waiting to be paid, whatever it is for.
+  get listOpenCheckoutsForMember() { return db.prepare(`
+    SELECT id, stripe_checkout_session_id AS session_id FROM payments
+    WHERE member_id = ? AND status = 'pending' AND stripe_checkout_session_id IS NOT NULL
+    ORDER BY id
+  `); },
+
   // Closes a pending checkout the provider has just confirmed expired, from the
   // provider's own reply rather than its webhook. Guarded on pending, so it
   // never moves a row a webhook already settled; the provider event time is
@@ -15077,6 +15148,13 @@ export const recurringDonationSubscriptions = {
     WHERE member_id = ? AND status = 'incomplete' AND amount_cents = ? AND donation_note IS ?
     ORDER BY created_at DESC, id DESC
     LIMIT 1
+  `); },
+
+  // Every recurring gift of a member's still at checkout, whatever its amount.
+  get listOpenCheckoutsForMember() { return db.prepare(`
+    SELECT id, checkout_session_id AS session_id FROM recurring_donation_subscriptions
+    WHERE member_id = ? AND status = 'incomplete' AND checkout_session_id IS NOT NULL
+    ORDER BY id
   `); },
 
   // Promotes the row the checkout opened once the provider confirms the

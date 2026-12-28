@@ -4,13 +4,14 @@
  * overdue, or still at the payment provider's checkout. Each case follows one
  * person's gift until the provider reports it ended, and checks that nobody is
  * charged again or written to, and that the money and the note given stay on
- * record for the administrators.
+ * record for the administrators. Also what becomes of every payment page the
+ * person left open, membership and one-time gift included.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { DAY_MS } from '../fixtures/clock';
 import { decode, theForm, type Browser, type Page } from '../fixtures/formBrowser';
 import {
-  usePaymentSite, startGift, detailsIn, tableRows, templatesOf, type Person,
+  usePaymentSite, startGift, startUpgrade, detailsIn, tableRows, templatesOf, type Checkout, type Person,
 } from '../fixtures/paymentJourney';
 
 const YEAR_MS = 365 * DAY_MS;
@@ -39,10 +40,32 @@ async function markDeceased(admin: Browser, who: Person): Promise<void> {
   expect(isDeceased(who)).toBe(1);
 }
 
+/** An administrator deletes the account from the member's record. */
+async function deleteAsAdministrator(admin: Browser, who: Person): Promise<void> {
+  const record = await admin.visit(`/admin/members/${who.id}`);
+  const asked = await admin.submit(theForm(record, `/admin/members/${who.id}/delete`), { reason: 'Broke the rules' });
+  const done = await admin.submit(theForm(asked, `/admin/members/${who.id}/delete/confirm`));
+  expect(done.status).toBe(200);
+  expect(isDeleted(who)).toBe(true);
+}
+
+/** The buyer paid on the checkout page moments ago, and the confirmation is
+ *  still on its way: asked to close the page, the provider says it was paid. */
+async function paidMomentsBefore(checkout: Checkout, endAccount: () => Promise<void>): Promise<void> {
+  const asked = vi.spyOn(site.stripe.stub, 'closeCheckoutSession').mockResolvedValue(false);
+  try {
+    await endAccount();
+    expect(asked.mock.calls).toEqual([[checkout.sessionId]]);
+  } finally {
+    asked.mockRestore();
+  }
+}
+
 const memberRow = (who: Person) => site.db.prepare(
-  'SELECT is_deceased, login_email, phone, password_hash, personal_data_purged_at FROM members WHERE id = ?',
+  'SELECT is_deceased, deleted_at, login_email, phone, password_hash, personal_data_purged_at FROM members WHERE id = ?',
 ).get(who.id) as Record<string, unknown>;
 const isDeceased = (who: Person) => memberRow(who).is_deceased;
+const isDeleted = (who: Person) => memberRow(who).deleted_at !== null;
 
 /** All Payments searched for one payment: its row, and the page it opens. */
 async function asAdministratorsSee(admin: Browser, paymentId: string) {
@@ -124,7 +147,7 @@ describe('a giver who deletes their account', () => {
     const admin = await site.administrator('late_gift_admin');
     const browser = await site.logIn(giver);
     const gift = await startGift(browser, { dollars: 30, yearly: true, note: 'General fund' });
-    await deleteAccount(browser, giver);
+    await paidMomentsBefore(gift, () => deleteAccount(browser, giver));
     expect(site.stripe.endRequests, 'nothing to end yet').toEqual([]);
     expect((await site.deliverMail()).filter((m) => m.to === giver.email)).toHaveLength(1);
     const news = site.watch(giver);
@@ -161,7 +184,7 @@ describe('a giver who deletes their account', () => {
     const admin = await site.administrator('outage_admin');
     const browser = await site.logIn(giver);
     const gift = await startGift(browser, { dollars: 35, yearly: true });
-    await deleteAccount(browser, giver);
+    await paidMomentsBefore(gift, () => deleteAccount(browser, giver));
     await site.deliverMail();
     const news = site.watch(giver);
     const newWork = site.watchWork();
@@ -315,7 +338,7 @@ describe('a giver who dies', () => {
     const giver = await site.member('unconfirmed_giver');
     const gift = await startGift(await site.logIn(giver), { dollars: 60, yearly: true, note: 'Worlds' });
     const adminBrowser = await site.logIn(admin);
-    await markDeceased(adminBrowser, giver);
+    await paidMomentsBefore(gift, () => markDeceased(adminBrowser, giver));
     expect(site.stripe.endRequests, 'nothing to end yet').toEqual([]);
     const news = site.watch(giver);
     const newWork = site.watchWork();
@@ -340,5 +363,118 @@ describe('a giver who dies', () => {
     expect(news()).toMatchObject({ mail: [], payments: [] });
     expect(newWork()).toEqual([]);
     expect(site.paymentsOf(giver)).toMatchObject([{ status: 'succeeded' }]);
+  });
+});
+
+describe('payment pages left open when the account ends', () => {
+  const ENDINGS = [
+    ['the member deletes it', 'self'],
+    ['an administrator deletes it', 'admin'],
+    ['an administrator marks the member deceased', 'deceased'],
+  ] as const;
+
+  async function openPages(slug: string) {
+    const who = await site.member(slug);
+    const browser = await site.logIn(who);
+    const pages = {
+      membership: await startUpgrade(browser, who, 'tier1'),
+      gift: await startGift(browser, { dollars: 20 }),
+      yearly: await startGift(browser, { dollars: 40, yearly: true }),
+    };
+    return { who, browser, pages };
+  }
+
+  async function end(how: 'self' | 'admin' | 'deceased', who: Person, browser: Browser, admin: Person): Promise<void> {
+    if (how === 'self') return deleteAccount(browser, who);
+    const adminBrowser = await site.logIn(admin);
+    return how === 'admin' ? deleteAsAdministrator(adminBrowser, who) : markDeceased(adminBrowser, who);
+  }
+
+  const canStillPay = async (page: Checkout): Promise<boolean> =>
+    await site.stripe.stub.openCheckoutUrl(page.sessionId) !== null;
+
+  const paymentStatuses = (who: Person) =>
+    Object.fromEntries(site.paymentsOf(who).map((p) => [p.payment_type, p.status]));
+
+  // Defect caught: the account is gone, and a page still open in a browser takes
+  // the money for a membership nobody can use or a gift nobody is there to give.
+  it.each(ENDINGS)('closes every one of them when %s, and nobody else\'s', async (_what, how) => {
+    const admin = await site.administrator(`pages_admin_${how}`);
+    const { who, browser, pages } = await openPages(`pages_${how}`);
+    const other = await openPages(`pages_other_${how}`);
+    const news = site.watch(who);
+    const newWork = site.watchWork();
+
+    await end(how, who, browser, admin);
+
+    for (const [kind, page] of Object.entries(pages)) expect(await canStillPay(page), `${kind} page`).toBe(false);
+    for (const [kind, page] of Object.entries(other.pages)) expect(await canStillPay(page), `another member's ${kind} page`).toBe(true);
+    expect(paymentStatuses(who)).toEqual({ membership: 'canceled', donation: 'canceled' });
+    expect(paymentStatuses(other.who)).toEqual({ membership: 'pending', donation: 'pending' });
+    const paymentIds = site.paymentsOf(who).map((p) => p.id);
+    const closed = () => news().audit.filter((a) => paymentIds.includes(a.entity_id));
+    const actor = how === 'self'
+      ? { actor_type: 'member', actor_member_id: who.id }
+      : { actor_type: 'admin', actor_member_id: admin.id };
+    expect(closed()).toMatchObject([{ action_type: 'payment.canceled', ...actor }, { action_type: 'payment.canceled', ...actor }]);
+
+    // The provider then reports each page expired: the yearly gift closes, and
+    // the two already closed are not recorded again.
+    for (const page of Object.values(pages)) await site.stripe.reports(page, 'expired');
+    expect(site.giftOf(who).status).toBe('canceled');
+    expect(paymentStatuses(who)).toEqual({ membership: 'canceled', donation: 'canceled' });
+    expect(closed()).toEqual([]);
+    expect(newWork(), 'nothing left for anyone to do').toEqual([]);
+  });
+
+  // Defect caught: a provider that cannot be reached, or a payment made a moment
+  // before, stops the account from ending, or the money taken goes unrecorded.
+  it.each(ENDINGS)('still ends the account when the provider does not answer and %s, and records what was paid', async (_what, how) => {
+    const admin = await site.administrator(`silent_admin_${how}`);
+    const { who, browser, pages } = await openPages(`silent_${how}`);
+    const asked = vi.spyOn(site.stripe.stub, 'closeCheckoutSession').mockRejectedValue(new Error('provider unreachable'));
+    try {
+      await end(how, who, browser, admin);
+      expect(asked.mock.calls.map(([id]) => id).sort()).toEqual(Object.values(pages).map((p) => p.sessionId).sort());
+    } finally {
+      asked.mockRestore();
+    }
+    expect(how === 'deceased' ? isDeceased(who) === 1 : isDeleted(who)).toBe(true);
+    expect(paymentStatuses(who)).toEqual({ membership: 'pending', donation: 'pending' });
+
+    await site.stripe.reports(pages.membership, 'paid');
+    await site.stripe.reports(pages.gift, 'paid');
+    expect(paymentStatuses(who)).toEqual({ membership: 'succeeded', donation: 'succeeded' });
+  });
+
+  // Defect caught: ending the account rewrites payments settled long before it,
+  // so a gift that was paid, or a page that had expired, is recorded as closed
+  // by whoever ended the account; or a member with years of payments waits while
+  // the provider is asked about every page they ever opened.
+  it.each(ENDINGS)('leaves payments settled earlier as they were when %s', async (_what, how) => {
+    const admin = await site.administrator(`settled_admin_${how}`);
+    const who = await site.member(`settled_${how}`);
+    const browser = await site.logIn(who);
+    await site.stripe.reports(await startGift(browser, { dollars: 25 }), 'paid');
+    await site.stripe.reports(await startGift(browser, { dollars: 15 }), 'expired');
+    await site.stripe.reports(await startGift(browser, { dollars: 35, yearly: true }), 'expired');
+    const records = () => site.paymentsOf(who)
+      .map((p) => ({ id: p.id, amount: p.amount_cents, status: p.status }))
+      .sort((a, b) => a.amount - b.amount);
+    const before = records();
+    expect(before).toMatchObject([{ amount: 1500, status: 'canceled' }, { amount: 2500, status: 'succeeded' }]);
+    const news = site.watch(who);
+    const asked = vi.spyOn(site.stripe.stub, 'closeCheckoutSession');
+
+    try {
+      await end(how, who, browser, admin);
+      expect(asked.mock.calls, 'pages the provider was asked to close').toEqual([]);
+    } finally {
+      asked.mockRestore();
+    }
+
+    expect(records()).toEqual(before);
+    const ids = before.map((p) => p.id);
+    expect(news().audit.filter((a) => ids.includes(a.entity_id))).toEqual([]);
   });
 });

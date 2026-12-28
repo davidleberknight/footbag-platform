@@ -573,11 +573,19 @@ describe('the twenty-day rule', () => {
     await commitStep(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\n`, 'commit');
     const [summaryOnly] = items(olive, 'er_olive');
     expect(summaryOnly.options.map((o) => o.href)).toEqual(['/members/er_olive/announce']);
+    // The co-organizer who cannot send it is still told it is owed, and led to
+    // the event, never to the form that would refuse them.
+    const [toldOnly, ...more] = items(coOrganizer, 'er_co');
+    expect(more).toEqual([]);
+    expect(toldOnly.isUrgent).toBe(true);
+    expect(toldOnly.options.map((o) => o.href)).toEqual([`${ev.base}/manage`]);
+    expect(toldOnly.detail).not.toBe(summaryOnly.detail);
     // With only the summary left, the item no longer says the same as when both were owed.
     expect(summaryOnly.detail).not.toBe(both.detail);
 
     withDb((db) => insertMemberAnnouncement(db, { member_id: olive, status: 'approved', summary_event_id: ev.id }));
     expect(items(olive, 'er_olive')).toEqual([]);
+    expect(items(coOrganizer, 'er_co')).toEqual([]);
 
     // With only the results left, the item says something different again.
     const resultsLeft = seedEvent({ sanctioned: true, endDaysAgo: 25, singlesOnly: true });

@@ -213,9 +213,8 @@ it('carries a country corrected on the member to the record they hold, and says 
   })]);
 
   const member = new Browser((await importApp())()).signedInAs({ id });
-  // The form names no action, so a browser posts it back to its own page.
-  const own = theForm(await member.visit('/members/casey_country/edit'), '');
-  await member.submit({ ...own, action: '/members/casey_country/edit' }, { country: 'Sweden' });
+  const own = theForm(await member.visit('/members/casey_country/edit'), '/members/casey_country/edit');
+  await member.submit(own, { country: 'Sweden' });
   expect(db.prepare('SELECT country FROM members WHERE id = ?').get(id)).toEqual({ country: 'Sweden' });
   expect(person(held).country).toBe('Finland');
 });

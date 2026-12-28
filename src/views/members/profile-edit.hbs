@@ -59,7 +59,7 @@
     </fieldset>
 
     {{!-- Editable profile fields --}}
-    <form method="POST" class="form-block" id="profileEditForm">
+    <form method="POST" action="/members/{{content.memberKey}}/edit" class="form-block" id="profileEditForm">
 
       <fieldset class="form-fieldset">
         <legend>About You</legend>
@@ -86,7 +86,7 @@
             name="firstCompetitionYear"
             value="{{content.firstCompetitionYear}}"
             min="1972"
-            max="2026"
+            max="{{content.firstCompetitionYearMax}}"
             placeholder="e.g. 1995"
           />
           <small class="form-hint">Leave blank to hide from your profile.</small>

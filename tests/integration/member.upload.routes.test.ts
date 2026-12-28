@@ -333,6 +333,30 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
     }
   });
 
+  // Defect caught: a tag a member's own upload creates, or the row tying it to
+  // their photo, is recorded as an administrator's.
+  it('records the member as the maker of the tags on their upload', async () => {
+    const res = await request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'photo')
+      .field('caption', 'whose tags')
+      .field('tags', '#made_by_owner')
+      .attach('photoFiles', await makeJpeg({ r: 7, g: 8, b: 9 }), 'whose-tags.jpg');
+    expect(res.status).toBe(303);
+
+    const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+    try {
+      const makers = db.prepare(
+        `SELECT t.created_by AS tag_by, t.updated_by AS tag_updated_by, mt.created_by AS link_by, mt.updated_by AS link_updated_by
+           FROM media_tags mt JOIN tags t ON t.id = mt.tag_id WHERE mt.media_id = ? AND t.tag_normalized = '#made_by_owner'`,
+      ).all(mediaIdByFilename('whose-tags.jpg'));
+      expect(makers).toEqual([{ tag_by: OWNER_ID, tag_updated_by: OWNER_ID, link_by: OWNER_ID, link_updated_by: OWNER_ID }]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('second upload does not duplicate Personal Gallery', async () => {
     const app = createApp();
     const jpeg = await makeJpeg();

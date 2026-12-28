@@ -31,7 +31,11 @@
  */
 import { config } from '../config/env';
 import { blogPostHref, newsItemHref } from './newsService';
-import { publicEvents, clubs, freestyleTricks, media, newsItems, publicPlayers } from '../db/db';
+import { isEventOver } from './eventListing';
+import {
+  publicEvents, clubs, freestyleTricks, media, newsItems, publicPlayers,
+  type PublicArchiveYearRow, type PublicEventSummaryRow, type PublicPastEventRow,
+} from '../db/db';
 import { freestyleService } from './freestyleService';
 import { listGroupedByCategory } from '../lib/rulesLoader';
 import { getIfpaDocs } from '../lib/ifpaLoader';
@@ -104,24 +108,26 @@ function keyFromTag(tagNormalized: string): string {
 function collectPublicPaths(): string[] {
   const paths = new Set<string>(STATIC_PUBLIC_PATHS);
 
-  // Events: upcoming events, plus every completed event grouped by archive year
+  // Events: upcoming events, plus every past event grouped by archive year
   // and the per-year archive pages. Together these are the publicly browseable
   // event set.
-  const todayIso = new Date().toISOString().slice(0, 10);
-  for (const row of publicEvents.listUpcoming.all(todayIso) as Array<{ tag_normalized: string }>) {
-    paths.add(`/events/${keyFromTag(row.tag_normalized)}`);
+  const nowIso = new Date().toISOString();
+  for (const row of publicEvents.listUpcoming.all(nowIso) as PublicEventSummaryRow[]) {
+    if (!isEventOver(row, nowIso)) paths.add(`/events/${keyFromTag(row.tag_normalized)}`);
   }
-  for (const yr of publicEvents.listArchiveYears.all() as Array<{ archive_year: number }>) {
-    paths.add(`/events/year/${yr.archive_year}`);
-    for (const row of publicEvents.listCompletedByYear.all(yr.archive_year) as Array<{ tag_normalized: string }>) {
-      paths.add(`/events/${keyFromTag(row.tag_normalized)}`);
+  const archiveYears = (publicEvents.listArchiveYears.all(nowIso) as PublicArchiveYearRow[])
+    .filter((row) => isEventOver(row, nowIso))
+    .map((row) => row.archive_year);
+  for (const year of new Set(archiveYears)) {
+    paths.add(`/events/year/${year}`);
+    for (const row of publicEvents.listPastByYear.all(nowIso, year) as PublicPastEventRow[]) {
+      if (isEventOver(row, nowIso)) paths.add(`/events/${keyFromTag(row.tag_normalized)}`);
     }
   }
 
   // News: each earlier year holding public items (the current year is the
   // landing page, which redirects from its year address), and every public
   // item's own page.
-  const nowIso = new Date().toISOString();
   const currentNewsYear = Number(nowIso.slice(0, 4));
   for (const yr of newsItems.listPublicYears.all(nowIso) as Array<{ year: number }>) {
     if (yr.year !== currentNewsYear) paths.add(`/news/year/${yr.year}`);

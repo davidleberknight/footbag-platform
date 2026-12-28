@@ -786,11 +786,12 @@ describe('withdrawing', () => {
     }
     expect(written()).toEqual(before);
 
-    // The whole section, with its button and its closed line, is gone.
+    // They still see their own registration, with no button and no closed line.
     const page = await get(wren, `/events/${ev.key}`);
     expect(page.status).toBe(200);
+    expect(page.text).toContain('id="your-registration"');
     expect(page.text).not.toContain(withdraw);
-    expect(page.text).not.toContain('id="your-registration"');
+    expect(page.text).not.toContain('data-registration-closed');
   });
 
   // Defect caught: a member whose event has closed but not finished is left

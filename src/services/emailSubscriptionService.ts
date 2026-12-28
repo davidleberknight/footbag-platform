@@ -326,6 +326,9 @@ export const emailSubscriptionService = {
     // ledger saying who did it or when, which is precisely the governance
     // record this action exists to leave.
     transaction(() => {
+      const held = mailingListSubscriptions.findStatus.get(
+        read.target.slug, read.memberId,
+      ) as { status: string } | undefined;
       const result = mailingListSubscriptions.markUnsubscribed.run(
         nowIso, nowIso, read.target.slug, read.memberId,
       );
@@ -344,6 +347,7 @@ export const emailSubscriptionService = {
           entityType:    'mailing_list',
           entityId:      read.target.slug,
           reasonText:    'Member withdrew a mailing-list subscription through the one-click unsubscribe header',
+          metadata:      { before: held?.status, after: 'unsubscribed' },
         });
       }
     });

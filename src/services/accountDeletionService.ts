@@ -39,6 +39,13 @@
  *     failure and whatever survives with it still resolves to real objects.
  *   - The irreversible provider call happens before anything else, because it is
  *     the only step that cannot be reconsidered.
+ *   - Every payment page still open is closed at the provider (through
+ *     PaymentService) once nothing can refuse the deletion, and its payment
+ *     released with the account's other writes. A provider that cannot be
+ *     reached, or a payment already made, never stops the deletion: that
+ *     payment settles by its webhook.
+ *   - Doubles partners at coming events are released and told (by EventService)
+ *     inside the same transaction, before the account changes.
  *   - The account-level writes are one transaction, so an account is never half
  *     deleted.
  *   - An administrator's deletion re-reads that its actor is an administrator
@@ -47,16 +54,18 @@
  * Persistence:
  *   member_tier_grants (a director's board standing ended),
  *   members (soft-delete columns), media_items, media_tags, member_galleries,
- *   registrations, outbox_emails, work_queue_items, member_announcements,
- *   news_items (the member's Community posts and blog posts, deleted),
+ *   registrations, registration_discipline_selections (through EventService),
+ *   payments (through PaymentService), outbox_emails, work_queue_items,
+ *   member_announcements, news_items (the member's Community posts and blog posts, deleted),
  *   audit_entries.
  *
  * Side effects:
  *   - audit_entries append (`auth.account_deleted`; `tier.governance_removed`
- *     for a director)
+ *     for a director; `payment.canceled` for each open checkout;
+ *     `event.registration_partner_changed` where a partner was released)
  *   - outbox enqueue (the deletion confirmation, the administrator's
  *     deletion notice, or the expulsion notice when the deletion carries out a
- *     board expulsion)
+ *     board expulsion; the notice to each doubles partner left behind)
  *   - work-queue insert (an event left without an organizer)
  *   - object-storage deletes (the member's media), each cleared from the edge
  *     cache in the same adapter call
@@ -83,6 +92,7 @@ import { readIntConfig } from './configReader';
 import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
 import { paymentService } from './paymentService';
+import { eventService } from './eventService';
 import { assertAdministrator } from './adminActGuards';
 import { endBoardStandingInTx } from './membershipTieringService';
 import { workQueueService } from './workQueueService';
@@ -245,6 +255,10 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
         .map((g) => g.id);
       const orphanedEvents = account.listEventsLosingLastOrganizer.all(input.memberId) as OrphanedEventRow[];
 
+      // Nothing above can refuse any more, so every payment page left open is
+      // closed now, before the account it would pay for goes.
+      const closedCheckouts = await paymentService.closeCheckoutsOfEndingAccount(input.memberId);
+
       const now = new Date();
       const nowIso = now.toISOString();
       const graceExpiresAt = new Date(now.getTime() + graceDays * 86_400_000).toISOString();
@@ -294,6 +308,10 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
           byAdmin ? { type: 'admin', id: actorId } : { type: 'member', id: actorId },
           input.memberId, byAdmin ? byAdmin.reason : null,
         );
+        // Also while the row is live, so a doubles partner's notice names them.
+        eventService.releasePartnersOfEndingAccountInTx(
+          input.memberId, nowIso, { memberId: actorId, type: byAdmin ? 'admin' : 'member' },
+        );
         const res = account.softDeleteMember.run(
           nowIso, actorId, nowIso, graceExpiresAt, nowIso, byAdmin ? actorId : 'member', input.memberId,
         );
@@ -306,6 +324,11 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
           byAdmin ? 'Account deleted by an administrator' : 'Account deleted',
           nowIso, nowIso, actorId, input.memberId, nowIso.slice(0, 10),
         );
+        for (const paymentId of closedCheckouts) {
+          paymentService.releaseEndedAccountCheckoutInTx(
+            paymentId, actorId, `released because ${deletedBy}`, byAdmin ? 'admin' : 'member',
+          );
+        }
         // A deleted account has no restore, so an announcement still waiting
         // for review will never be sent: its review closes and it is withdrawn,
         // with no email, since the member has just been told what deletion does.

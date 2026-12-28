@@ -23,8 +23,13 @@ export interface WalkResult {
  * `cookie` is sent explicitly on every request: the session cookie is a
  * `__Host-` cookie and so always Secure, which the request API will not send
  * over the local stack's plain http although the browser will.
+ *
+ * `wanted` names the only views the caller needs: the walk stops at the page
+ * that completes them, each at the URL a full walk would have kept, and fetches
+ * nothing when the set is empty. Left out, the walk covers the site.
  */
-export async function walkViews(request: APIRequestContext, seeds: readonly string[], cookie: string | null, maxPages = 1500, urlsPerShape = URLS_PER_SHAPE): Promise<WalkResult> {
+export async function walkViews(request: APIRequestContext, seeds: readonly string[], cookie: string | null, maxPages = 1500, urlsPerShape = URLS_PER_SHAPE, wanted: ReadonlySet<string> | null = null): Promise<WalkResult> {
+  const missing = wanted ? new Set(wanted) : null;
   const views = new Map<string, string>();
   const pages: string[] = [];
   const seen = new Set<string>();
@@ -42,7 +47,7 @@ export async function walkViews(request: APIRequestContext, seeds: readonly stri
   };
   for (const s of seeds) seen.add(s);
 
-  while (queue.length > 0 && fetched < maxPages) {
+  while (queue.length > 0 && fetched < maxPages && missing?.size !== 0) {
     const url = queue.shift() as string;
     fetched++;
     const res = await request.get(url, { maxRedirects: 0, failOnStatusCode: false, headers: cookie ? { cookie } : {} });
@@ -55,9 +60,10 @@ export async function walkViews(request: APIRequestContext, seeds: readonly stri
     }
     const view = headers[VIEW_HEADER];
     if (view && !views.has(view)) views.set(view, url);
+    if (view) missing?.delete(view);
     if (!(headers['content-type'] ?? '').includes('text/html')) continue;
     if (res.status() === 200) pages.push(url);
     for (const target of extractTargets(await res.text(), url).gets) enqueue(target);
   }
-  return { views, pages, fetched, capped: queue.length > 0 };
+  return { views, pages, fetched, capped: queue.length > 0 && missing?.size !== 0 };
 }

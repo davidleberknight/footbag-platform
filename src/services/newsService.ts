@@ -39,7 +39,7 @@
  *         a dated item card (date, label, headline, excerpt; an event
  *         item's cover as its thumbnail). An item about an event describes
  *         the event: its dates as the card's date, its registration status
- *         beside the label while it is upcoming, its location and host club
+ *         beside the label until its results are complete, its location and host club
  *         on the meta line, and its description as the excerpt when it has
  *         one; the card carries no hashtag. The year navigation links only to
  *         years holding items, the current year by its landing address.
@@ -192,6 +192,7 @@ export interface PublicNewsItemRow extends NewsItemRow {
   competitor_fee_cents: number | null;
   attendee_fee_cents: number | null;
   is_attendee_registration_open: number | null;
+  not_held: number | null;
   has_enterable_division: number | null;
   event_tag_normalized: string | null;
   event_tag_display: string | null;
@@ -300,7 +301,7 @@ function eventHrefFromTag(tagNormalized: string): string {
  * One item as a list entry: its label, headline linking to its page, excerpt,
  * and an event item's cover as the thumbnail. An item about an event describes
  * the event rather than the post: the event's dates in place of the publication
- * date, its registration status beside the label while it is upcoming, its
+ * date, its status beside the label until its results are complete, its
  * location and host club on the meta line, and its description as the excerpt
  * when it has one. The hashtag is left to the event's own page.
  */
@@ -322,7 +323,9 @@ export function toNewsDatedItem(
         registration_status: row.event_registration_status ?? '',
         registration_deadline: row.event_registration_deadline,
         start_date: row.event_start_date,
+        end_date: row.event_end_date,
         time_zone: row.event_time_zone,
+        not_held: row.not_held ?? 0,
         is_attendee_registration_open: row.is_attendee_registration_open ?? 0,
         competitor_fee_cents: row.competitor_fee_cents,
         attendee_fee_cents: row.attendee_fee_cents,

@@ -14,11 +14,13 @@ import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody'
 import { parsePickIntent } from '../services/memberPicker';
 
 const CONTEXT = 'admin event result controller';
-const COMPETITOR_FIELD = /^(name|credit)_(.+)$/;
+const COMPETITOR_FIELD = /^(name|credit|member)_(.+)$/;
 
 // The entry form carries, per competitor, a name input `name_<rowId>` and the
-// person credited `credit_<rowId>`; every field beyond the fixed ones is read
-// as text and only those are used. A credit picker's controls post the form
+// person credited, a historical record in `credit_<rowId>` or a member in
+// `member_<rowId>`; every field beyond the fixed ones is read as text and only
+// those are used. An addition also names its `competition`, and on its confirm
+// page the `entry_id` the preview chose. A credit picker's controls post the form
 // back under `pick`, with the search text in `pick_q`.
 const entryForm = z.object({
   placement: formText('Placement'),
@@ -60,9 +62,10 @@ function entryInputFrom(fields: Record<string, string>): EntryCorrectionInput {
   // A Map, so a posted field name is only ever a key, never a property.
   const names = new Map<string, string>();
   const credits = new Map<string, string>();
+  const members = new Map<string, string>();
   for (const [key, value] of Object.entries(fields)) {
     const match = COMPETITOR_FIELD.exec(key);
-    if (match) (match[1] === 'name' ? names : credits).set(match[2]!, value ?? '');
+    if (match) ({ name: names, credit: credits, member: members })[match[1] as 'name' | 'credit' | 'member'].set(match[2]!, value ?? '');
   }
   return {
     placement:    fields.placement ?? '',
@@ -70,6 +73,7 @@ function entryInputFrom(fields: Record<string, string>): EntryCorrectionInput {
     disciplineId: fields.discipline_id ?? '',
     names,
     credits,
+    members,
   };
 }
 
@@ -94,6 +98,19 @@ function renderEntryError(req: Request, res: Response, err: unknown, next: NextF
         reason: fields.reason ?? '',
         errorMessage: err.message,
       },
+    ));
+  } catch (inner) {
+    handleControllerError(inner, res, next, CONTEXT);
+  }
+}
+
+function renderAdditionError(req: Request, res: Response, err: unknown, next: NextFunction): void {
+  if (!(err instanceof ValidationError)) { handleControllerError(err, res, next, CONTEXT); return; }
+  try {
+    const fields = typed(entryForm, req);
+    res.status(422).render('admin/event-results/entry', adminEventResultService.getEntryAdditionPage(
+      param(req, 'eventId'), fields.competition ?? '',
+      { input: entryInputFrom(fields), reason: fields.reason ?? '', errorMessage: err.message },
     ));
   } catch (inner) {
     handleControllerError(inner, res, next, CONTEXT);
@@ -137,6 +154,58 @@ export const adminEventResultController = {
         adminEventResultService.getEventResultsPage(param(req, 'eventId'), { notice }));
     } catch (err) {
       handleControllerError(err, res, next, CONTEXT);
+    }
+  },
+
+  /** GET /admin/events/:eventId/results/entries/add */
+  addition(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const competition = typeof req.query['competition'] === 'string' ? req.query['competition'] : '';
+      res.render('admin/event-results/entry',
+        adminEventResultService.getEntryAdditionPage(param(req, 'eventId'), competition));
+    } catch (err) {
+      handleControllerError(err, res, next, CONTEXT);
+    }
+  },
+
+  /** POST /admin/events/:eventId/results/entries/add */
+  previewAddition(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const form = read(entryForm, req);
+      const eventId = param(req, 'eventId');
+      const competition = form.competition ?? '';
+      if (form.pick !== undefined) {
+        res.render('admin/event-results/entry', adminEventResultService.getEntryAdditionPage(eventId, competition, {
+          input: entryInputFrom(form),
+          reason: form.reason,
+          pick: { intent: parsePickIntent(form.pick), query: form.pick_q ?? '' },
+        }));
+        return;
+      }
+      res.render('admin/event-results/confirm', adminEventResultService.previewEntryAddition(
+        eventId, competition, entryInputFrom(form), form.reason,
+      ));
+    } catch (err) {
+      renderAdditionError(req, res, err, next);
+    }
+  },
+
+  /** POST /admin/events/:eventId/results/entries/add/confirm */
+  confirmAddition(req: Request, res: Response, next: NextFunction): void {
+    const eventId = param(req, 'eventId');
+    try {
+      const form = read(entryForm, req);
+      const outcome = adminEventResultService.applyEntryAddition(
+        req.user!.userId, eventId, form.competition ?? '', form.entry_id ?? '', entryInputFrom(form), form.reason,
+      );
+      redirectWithOutcome(req, res, {
+        flash: FLASH_KIND.EVENT_RESULT_OUTCOME,
+        to: `/admin/events/${encodeURIComponent(eventId)}/results`,
+        ending: outcome.ending,
+        text: outcome.text,
+      });
+    } catch (err) {
+      renderAdditionError(req, res, err, next);
     }
   },
 

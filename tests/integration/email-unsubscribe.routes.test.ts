@@ -62,13 +62,14 @@ interface UnsubscribeAuditRow {
   actor_member_id: string;
   entity_type: string;
   entity_id: string;
+  metadata_json: string;
 }
 
 /** Every one-click-unsubscribe audit row so far, oldest first. */
 function unsubscribeAuditRows(): UnsubscribeAuditRow[] {
   const db = new BetterSqlite3(dbPath, { readonly: true });
   const rows = db.prepare(
-    `SELECT actor_type, actor_member_id, entity_type, entity_id
+    `SELECT actor_type, actor_member_id, entity_type, entity_id, metadata_json
        FROM audit_entries WHERE action_type = 'email.unsubscribed_one_click'
       ORDER BY rowid`,
   ).all() as UnsubscribeAuditRow[];
@@ -110,6 +111,7 @@ describe('POST /email/unsubscribe', () => {
       entity_type:     'mailing_list',
       entity_id:       LIST,
     });
+    expect(JSON.parse(added[0].metadata_json)).toEqual({ before: 'subscribed', after: 'unsubscribed' });
   });
 
   it('writes no audit row when the token is rejected', async () => {
@@ -173,7 +175,8 @@ describe('POST /email/unsubscribe', () => {
   });
 
   // Defect caught: a withdrawal pressed while a bounce holds the list is lost
-  // with nothing on the ledger, or the control starts overturning a block an
+  // with nothing on the ledger, or a ledger that cannot say the list was paused
+  // when it was withdrawn, or the control starts overturning a block an
   // administrator set or the record of a spam report.
   it('withdraws a list a bounce paused and records it once, and moves no suppressed or complained row', async () => {
     const setStatus = (status: string): void => {
@@ -198,7 +201,9 @@ describe('POST /email/unsubscribe', () => {
     await press();
     await press();
     expect(statusOf(LIST, MEMBER_ID)).toBe('unsubscribed');
-    expect(unsubscribeAuditRows()).toHaveLength(before + 1);
+    const added = unsubscribeAuditRows().slice(before);
+    expect(added).toHaveLength(1);
+    expect(JSON.parse(added[0].metadata_json)).toEqual({ before: 'bounced', after: 'unsubscribed' });
   });
 });
 

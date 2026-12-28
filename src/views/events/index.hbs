@@ -1,5 +1,5 @@
 {{! Events landing page: upcoming events, as dated item cards, then the
-    archive years as pill buttons. Completed events are not listed here one by
+    archive years as pill buttons. Past events are not listed here one by
     one; each sits on its year's page. }}
 
 <div class="hero hero-sm">
@@ -73,7 +73,7 @@
     <div class="section-heading">
       <h2>Past Events</h2>
     </div>
-    <p class="mb-4">Browse completed events and results by year.</p>
+    <p class="mb-4">Browse past events and results by year.</p>
     <div class="year-grid">
       {{#each content.archiveYears}}
         <a href="/events/year/{{this}}" class="year-pill">{{this}}</a>

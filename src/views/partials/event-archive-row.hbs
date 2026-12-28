@@ -1,6 +1,7 @@
-{{! One completed event as a compact ruled row on its year's page: the title
-    linking to the event and its description on the left, the date and the
-    meta line (location, host club, hashtag, gallery) on the right. It draws
+{{! One past event as a compact ruled row on its year's page: the title
+    linking to the event and its description on the left; the date, its results
+    or word that there are none yet, and the meta line (location, host club,
+    hashtag, gallery) on the right. It draws
     the same service-shaped fields as a dated item. The title is the row's
     link, since the meta line carries links of its own. }}
 <div class="event-list-row">
@@ -10,6 +11,7 @@
   </div>
   <div class="event-list-meta">
     <span class="event-list-date">{{date}}</span>
+    {{#if results}}<span class="event-list-location">{{#if results.href}}<a href="{{siteHref results.href}}">Results<span class="visually-hidden"> of {{title}}</span></a>{{else}}<span data-results-pending>Results are not yet available.</span>{{/if}}</span>{{/if}}
     {{#each meta}}<span class="event-list-location">{{#if isHashtag}}{{#if href}}<a class="hashtag hashtag--media" href="{{siteHref href}}">{{text}}</a>{{else}}<span class="hashtag">{{text}}</span>{{/if}}{{else}}{{#if href}}<a href="{{siteHref href}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/if}}</span>{{/each}}
   </div>
 </div>

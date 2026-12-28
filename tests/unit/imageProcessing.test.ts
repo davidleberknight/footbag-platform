@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import {
+  DAMAGED_IMAGE_MESSAGE,
   photoShapeRefusal,
   PHOTO_TOO_TALL_MESSAGE,
   PHOTO_TOO_WIDE_MESSAGE,
@@ -60,6 +61,48 @@ describe('image processing decode guard', () => {
 
   it('processAvatar rejects an image whose aspect ratio is too extreme', async () => {
     await expect(processAvatar(await solidPng(200, 1000))).rejects.toThrow(/long and thin/i);
+  });
+});
+
+describe('a picture the site cannot read', () => {
+  async function noisy(format: 'jpeg' | 'png'): Promise<Buffer> {
+    return sharp({
+      create: {
+        width: 600, height: 600, channels: 3, background: { r: 9, g: 90, b: 200 },
+        noise: { type: 'gaussian', mean: 120, sigma: 40 },
+      },
+    })[format]().toBuffer();
+  }
+
+  // Defect caught: a file cut short in copying is reported as an outage of the
+  // site, so the member keeps sending the same broken file. A cut can fall in
+  // the picture itself or in its header, and each is refused at its own step.
+  it('is refused as a damaged file, wherever the damage falls', async () => {
+    for (const format of ['jpeg', 'png'] as const) {
+      const whole = await noisy(format);
+      for (const cutAt of [Math.floor(whole.length / 2), 40]) {
+        for (const run of [processAvatar, processPhoto]) {
+          await expect(run(whole.subarray(0, cutAt)), `${format} cut at ${cutAt}`)
+            .rejects.toMatchObject({ name: 'ImageRejectedError', message: DAMAGED_IMAGE_MESSAGE });
+        }
+      }
+    }
+  });
+});
+
+describe('the clear parts of a picture', () => {
+  // Defect caught: a logo with a clear background is stored on solid black.
+  it('become white in every copy', async () => {
+    const clear = await sharp({
+      create: { width: 400, height: 400, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+    }).png().toBuffer();
+    for (const run of [processAvatar, processPhoto]) {
+      const out = await run(clear);
+      for (const copy of [out.thumb, out.display]) {
+        const { data } = await sharp(copy).raw().toBuffer({ resolveWithObject: true });
+        expect([...data.subarray(0, 3)]).toEqual([255, 255, 255]);
+      }
+    }
   });
 });
 

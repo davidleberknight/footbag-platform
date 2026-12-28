@@ -69,9 +69,9 @@ A **dated item** (the `dated-item` partial) is one entry in a list of things tha
 published on a date (upcoming events, news): date, title link, optional badge, an optional second
 badge (the registration status of the upcoming event a news item is about), meta line, excerpt
 and square thumbnail; a compact form drops the excerpt and thumbnail. Every page that lists upcoming
-events draws each as a dated item; a completed event on a year page is an **archive row** (the
+events draws each as a dated item; a past event on a year page is an **archive row** (the
 `event-archive-row` partial). The page service shapes the date as one preformatted range, the label
-as the registration status of an upcoming event (a completed event carries none) and the meta line
+as the registration status of an upcoming event (a past event carries none) and the meta line
 as location, host club and hashtag token. A template never lays out an event, compares its dates or
 derives its status.
 

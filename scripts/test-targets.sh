@@ -76,9 +76,14 @@
 #     what those declarations reach are followed, so a change to one public
 #     read does not measure every page of every service importing it for
 #     another reason. A line no declaration owns (an import, module-level
-#     code), or a service with no diff to read, follows every importer. The
-#     stylesheet, a layout, or a partial a layout includes reaches every page,
-#     so the whole site is measured.
+#     code), or a service with no diff to read, follows every importer. A
+#     stylesheet rule reaches the pages using a class or id its selector needs,
+#     found by name in the templates, the services and controllers, and the
+#     browser scripts, a name built from data by its fixed start. A layout, or a
+#     partial a layout includes, reaches every page, so the whole site is
+#     measured; so it is for a stylesheet change no such name pins down (a root
+#     token, a bare element, a font, an animation, a name used in the layout,
+#     found nowhere, or found in a module not followed) or with no diff to read.
 #   - The conventions gate and the linter read the source, and the conventions
 #     gate also the templates, the stylesheet and the tests, so a change to
 #     any of them runs that check.
@@ -420,6 +425,217 @@ service_layout_views() {
       [ -n "$f" ] && queue+=("$(basename "${f%.ts}")")
     done < <(grep -lE "from ['\"]\./${stem}['\"]" src/services/*.ts 2>/dev/null || true)
   done
+}
+
+# What the stylesheet lines numbered in $1 (space-separated) belong to, for the
+# stylesheet read from stdin. Each output line holds the names (.class or #id)
+# one selector needs, any one of which finds every page it can style; `@site`
+# stands for a change no name pins down. A line of comment or blank space
+# belongs to nothing.
+css_selector_names() {
+  awk -v lines="$1" '
+    # The end of the group opening at s[i], or 0 when it never closes.
+    function closing(s, i,   d, c) {
+      for (d = 0; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "(") d++
+        else if (c == ")" && --d == 0) return i
+      }
+      return 0
+    }
+    # The requirement lines of a selector list, newline-ended; "" when some
+    # selector in it names no class or id.
+    function needs(list,   out, part, d, i, c, one) {
+      out = ""; part = ""; d = 0
+      list = list ","
+      for (i = 1; i <= length(list); i++) {
+        c = substr(list, i, 1)
+        if (c == "(") d++
+        if (c == ")") d--
+        if (c == "," && d == 0) {
+          one = need(part)
+          if (one == "") return ""
+          out = out one; part = ""
+        } else part = part c
+      }
+      return out
+    }
+    # One selector: the names outside its groups, else the alternatives of the
+    # first group that names one in each. What :not() holds is never needed.
+    function need(s,   plain, names, group, fn, open, end, n) {
+      gsub(/\[[^]]*\]/, "", s)
+      plain = ""; group = ""
+      while ((open = index(s, "(")) > 0) {
+        end = closing(s, open)
+        if (end == 0) return ""
+        fn = substr(s, 1, open - 1)
+        plain = plain fn " "
+        if (group == "" && fn ~ /:(is|where|has)$/) group = needs(substr(s, open + 1, end - open - 1))
+        s = substr(s, end + 1)
+      }
+      plain = plain s
+      names = ""
+      while (match(plain, /[.#][A-Za-z_-][A-Za-z0-9_-]*/)) {
+        names = names (names == "" ? "" : " ") substr(plain, RSTART, RLENGTH)
+        plain = substr(plain, RSTART + RLENGTH)
+      }
+      return names == "" ? group : names "\n"
+    }
+    function rule(sel,   out) {
+      out = index(sel, "\\") ? "" : needs(sel)
+      printf "%s", (out == "" ? "@site\n" : out)
+    }
+    BEGIN { n = split(lines, l, " "); for (i = 1; i <= n; i++) changed[l[i]] = 1; depth = 0 }
+    {
+      hot = (NR in changed)
+      text = $0
+      for (i = 1; i <= length(text); i++) {
+        c = substr(text, i, 1)
+        if (comment) { if (c == "*" && substr(text, i + 1, 1) == "/") { comment = 0; i++ } continue }
+        if (quote != "") {
+          if (c == "\\") i++
+          else if (c == quote) quote = ""
+          if (hot) touched[depth] = pre = 1
+          continue
+        }
+        if (c == "/" && substr(text, i + 1, 1) == "*") { comment = 1; i++; continue }
+        if (c ~ /[[:space:]]/) { head = head " "; continue }
+        if (c == "\"" || c == "\047") quote = c
+        if (c == "{") {
+          gsub(/^ +| +$/, "", head)
+          depth++
+          prelude[depth] = pre || hot
+          sel[depth] = head
+          kind[depth] = head ~ /^@(media|supports|container|layer)/ ? "wrap" : (head ~ /^@/ || kind[depth - 1] == "rule" || kind[depth - 1] == "whole" ? "whole" : "rule")
+          # A changed condition reaches every rule under it.
+          touched[depth] = prelude[depth] || (kind[depth - 1] == "wrap" && prelude[depth - 1])
+          head = ""; pre = 0
+        } else if (c == "}") {
+          if (hot) touched[depth] = 1
+          if (kind[depth] == "rule" && touched[depth]) rule(sel[depth])
+          if (kind[depth] == "whole" && touched[depth]) print "@site"
+          # A moved closing line lets rules in or out without touching them.
+          if (kind[depth] == "wrap" && hot && !prelude[depth]) print "@site"
+          delete kind[depth]
+          if (depth > 0) depth--
+          head = ""; pre = 0
+        } else if (kind[depth] == "rule" || kind[depth] == "whole") {
+          if (hot) touched[depth] = 1
+        } else if (c == ";") {
+          if (hot || pre) print "@site"
+          head = ""; pre = 0
+        } else {
+          head = head c
+          if (hot) pre = 1
+        }
+      }
+      head = head " "
+    }
+    END { if (depth > 0 || pre) print "@site" }
+  ' | sort -u
+}
+
+# The page views using the class or id $1, one per line, or `@site` when it is
+# on every page or cannot be followed. Run in a subshell, it collects into views
+# of its own through the same helpers a change to each file would use.
+css_name_views() {
+  local name="${1#?}" LAYOUT_VIEWS=() RENDERED_STYLE=0 f p start starts="" found=0
+  local edge='[^A-Za-z0-9_-]'
+  # A name built from data shows only its fixed start, region-{{slug}} or
+  # bar--w{{width}}; joined in code, that start ends at a dash and a quote.
+  start="$name"
+  while [[ "$start" == *-* ]]; do
+    case "$start" in *-) starts+="|${start}['\"\`]" ;; esac
+    starts+="|${start}([{][{]|[$][{])"
+    start="${start%?}"
+  done
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    found=1
+    case "$f" in
+      src/views/layouts/*) echo "@site"; return 0 ;;
+      src/views/partials/*) p="${f#src/views/partials/}"; partial_layout_views "${p%.hbs}" ;;
+      src/views/*) p="${f#src/views/}"; add_layout_view "${p%.hbs}" ;;
+      src/services/*) service_layout_views "$f" ;;
+      src/controllers/*) controller_layout_views "$f" ;;
+      src/public/js/*)
+        # A script puts the name on the pages that load it.
+        while IFS= read -r p; do
+          case "$p" in
+            '') ;;
+            src/views/layouts/*) echo "@site"; return 0 ;;
+            src/views/partials/*) p="${p#src/views/partials/}"; partial_layout_views "${p%.hbs}" ;;
+            *) p="${p#src/views/}"; add_layout_view "${p%.hbs}" ;;
+          esac
+        done < <(grep -rlF "js/$(basename "$f")" src/views 2>/dev/null || true) ;;
+      *) echo "@site"; return 0 ;;
+    esac
+  done < <(grep -rnE "(^|${edge})(${name}(${edge}|\$)${starts})" src --include='*.hbs' --include='*.ts' --include='*.js' 2>/dev/null \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|/?\*)' \
+    | css_name_uses "$name" | sort -u || true)
+  if [ "$found" -eq 0 ] || [ "$RENDERED_STYLE" -eq 1 ] || [ "${#LAYOUT_VIEWS[@]}" -eq 0 ]; then
+    echo "@site"
+    return 0
+  fi
+  printf '%s\n' "${LAYOUT_VIEWS[@]}"
+}
+
+# The files among file:line:text hits on stdin that can hold the class or id $1.
+# A one-word name is also an ordinary word, so in a module it counts only on a
+# line holding a string or markup; database statements count only as markup.
+css_name_uses() {
+  awk -v word="$1" '
+    {
+      file = $0; sub(/:.*/, "", file)
+      text = $0; sub(/^[^:]*:[0-9]+:/, "", text)
+      if (file ~ /^src\/db\// && text !~ /class=/) next
+      if (file ~ /\.ts$/ && word !~ /[-_]/ && text !~ /["\047`<]/) next
+      print file
+    }
+  '
+}
+
+# Selects the pages a working-tree change to the stylesheet $1 reaches: for each
+# changed selector, those of the needed name the fewest pages use.
+stylesheet_layout_views() {
+  local p="$1" old new need name views count best best_count
+  local -a needed=()
+  local -A pages=()
+  old="$(git diff -U0 HEAD -- "$p" 2>/dev/null | diff_side_lines -)"
+  new="$(git diff -U0 HEAD -- "$p" 2>/dev/null | diff_side_lines +)"
+  if [ -z "$old$new" ]; then RENDERED_STYLE=1; return 0; fi
+  mapfile -t needed < <(
+    { if [ -n "$new" ] && [ -f "$p" ]; then css_selector_names "$new" < "$p"; fi
+      if [ -n "$old" ]; then git show "HEAD:$p" 2>/dev/null | css_selector_names "$old"; fi
+    } | sort -u
+  )
+  for need in "${needed[@]+"${needed[@]}"}"; do
+    best="@site"; best_count=0
+    if [ "$need" != "@site" ]; then
+      for name in $need; do
+        [ -n "${pages[$name]+set}" ] || pages[$name]="$(css_name_views "$name")"
+        views="${pages[$name]}"
+        [ "$views" != "@site" ] || continue
+        count="$(printf '%s\n' "$views" | wc -l)"
+        if [ "$best" = "@site" ] || [ "$count" -lt "$best_count" ]; then best="$views"; best_count="$count"; fi
+      done
+    fi
+    if [ "$best" = "@site" ]; then RENDERED_STYLE=1; return 0; fi
+    while IFS= read -r name; do add_layout_view "$name"; done <<< "$best"
+  done
+}
+
+# The line numbers a zero-context diff on stdin changes on one side: - for the
+# committed file, + for the working tree.
+diff_side_lines() {
+  awk -v side="$1" '
+    /^@@ / {
+      r = side == "-" ? $2 : $3
+      n = split(substr(r, 2), a, ",")
+      count = n == 2 ? a[2] : 1
+      for (i = 0; i < count; i++) printf "%d ", a[1] + i
+    }
+  '
 }
 
 # Owner markers of a TypeScript module read from $1, ascending, one per line as
@@ -1078,9 +1294,9 @@ map_path() {
             if [ "$named" -eq 0 ]; then no_tests "$p"; fi
           fi ;;
         # A stylesheet: the asset, header and policy suites name it by file,
-        # and every page it styles is measured.
+        # and the pages its changed rules style are measured.
         *) collect naming "$base" || true
-           RENDERED_STYLE=1 ;;
+           stylesheet_layout_views "$p" ;;
       esac
       for g in "${CONFORMANCE_GLOBS[@]}"; do
         collect find tests/unit -maxdepth 1 -name "$g" -type f || true
@@ -1164,7 +1380,7 @@ if [ "${#SPECS[@]}" -gt 0 ]; then
   add_check "npm run test:e2e -- ${SPECS[*]}"
 fi
 # The layout check measures exactly the page views a change can reach: the whole
-# site for the stylesheet, a layout or the check itself, otherwise only the named
+# site for a site-wide style, a layout or the check itself, otherwise only the named
 # views, which costs one page per view rather than every view on the site.
 if [ "$RENDERED_STYLE" -eq 1 ]; then
   add_check "npm run test:rendered-style"

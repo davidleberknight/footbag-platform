@@ -89,6 +89,10 @@ export class ImageRejectedError extends Error {
 const TOO_MANY_PIXELS_MESSAGE =
   'Image resolution is too high; the maximum is about 16.8 megapixels (4096 by 4096 pixels)';
 
+export const DAMAGED_IMAGE_MESSAGE =
+  'This picture was not uploaded, because the file is damaged or incomplete. Open it on your device to check it, '
+  + 'save a new copy or choose another picture, then upload it again.';
+
 /**
  * Read image dimensions with the same decode ceiling the rendition pipelines
  * use. The ceiling has to apply here too, because this is the first decode of
@@ -104,7 +108,32 @@ async function readImageMetadata(data: Buffer) {
     if (err instanceof Error && /pixel limit/i.test(err.message)) {
       throw new ImageRejectedError(TOO_MANY_PIXELS_MESSAGE);
     }
-    throw err;
+    throw asRejection(err);
+  }
+}
+
+// What the decoder says of a file it cannot read: a header it cannot parse, or
+// picture data that ends early or does not decode. Anything else, a timeout
+// above all, is the site's own trouble and stays a server fault.
+const UNREADABLE_IMAGE = /^(?:Input buffer (?:has corrupt header|contains unsupported image format)|VipsJpeg: |vipspng: )/;
+
+function asRejection(err: unknown): unknown {
+  return err instanceof Error && UNREADABLE_IMAGE.test(err.message) && !/timeout/i.test(err.message)
+    ? new ImageRejectedError(DAMAGED_IMAGE_MESSAGE)
+    : err;
+}
+
+// Both stored copies of a picture, made together. A damaged file often has a
+// readable header, so the damage shows only here.
+type Copy = ReturnType<typeof sharp>;
+async function renderCopies(thumb: Copy, display: Copy): Promise<[Buffer, Buffer]> {
+  // JPEG has no clear parts, and the encoder would fill them with black.
+  const encode = (copy: Copy): Promise<Buffer> =>
+    copy.rotate().flatten({ background: '#ffffff' }).jpeg({ quality: JPEG_QUALITY }).toBuffer();
+  try {
+    return await Promise.all([encode(thumb), encode(display)]);
+  } catch (err) {
+    throw asRejection(err);
   }
 }
 
@@ -168,21 +197,15 @@ export async function processAvatar(data: Buffer): Promise<ProcessedImage> {
     throw new ImageRejectedError(TOO_MANY_PIXELS_MESSAGE);
   }
 
-  const [thumb, display] = await Promise.all([
+  const [thumb, display] = await renderCopies(
     sharp(data, SHARP_OPTS)
       .timeout({ seconds: SHARP_TIMEOUT_SECONDS })
-      .resize(AVATAR_THUMB_SIZE, AVATAR_THUMB_SIZE, { fit: 'cover' })
-      .rotate()
-      .jpeg({ quality: JPEG_QUALITY })
-      .toBuffer(),
+      .resize(AVATAR_THUMB_SIZE, AVATAR_THUMB_SIZE, { fit: 'cover' }),
 
     sharp(data, SHARP_OPTS)
       .timeout({ seconds: SHARP_TIMEOUT_SECONDS })
-      .resize(DISPLAY_WIDTH, undefined, { fit: 'inside', withoutEnlargement: true })
-      .rotate()
-      .jpeg({ quality: JPEG_QUALITY })
-      .toBuffer(),
-  ]);
+      .resize(DISPLAY_WIDTH, undefined, { fit: 'inside', withoutEnlargement: true }),
+  );
 
   return { thumb, display, widthPx: width, heightPx: height };
 }
@@ -223,21 +246,15 @@ export async function processPhoto(data: Buffer): Promise<ProcessedImage> {
     throw new ImageRejectedError(TOO_MANY_PIXELS_MESSAGE);
   }
 
-  const [thumb, display] = await Promise.all([
+  const [thumb, display] = await renderCopies(
     sharp(data, SHARP_OPTS)
       .timeout({ seconds: SHARP_TIMEOUT_SECONDS })
-      .resize(PHOTO_THUMB_SIZE, PHOTO_THUMB_SIZE, { fit: 'inside', withoutEnlargement: true })
-      .rotate()
-      .jpeg({ quality: JPEG_QUALITY })
-      .toBuffer(),
+      .resize(PHOTO_THUMB_SIZE, PHOTO_THUMB_SIZE, { fit: 'inside', withoutEnlargement: true }),
 
     sharp(data, SHARP_OPTS)
       .timeout({ seconds: SHARP_TIMEOUT_SECONDS })
-      .resize(DISPLAY_WIDTH, undefined, { fit: 'inside', withoutEnlargement: true })
-      .rotate()
-      .jpeg({ quality: JPEG_QUALITY })
-      .toBuffer(),
-  ]);
+      .resize(DISPLAY_WIDTH, undefined, { fit: 'inside', withoutEnlargement: true }),
+  );
 
   return { thumb, display, widthPx: width, heightPx: height };
 }

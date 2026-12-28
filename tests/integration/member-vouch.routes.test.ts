@@ -511,6 +511,52 @@ describe('POST /members/:memberKey/vouch', () => {
     expect(grantRows(TARGET_PENDING)).toHaveLength(0);
   });
 
+  // Defect caught: a vouch gives Active Player status to somebody who has died
+  // or closed their account. An honoree's page outlives the account, so their
+  // address still finds a record. A live honoree beside them still takes one.
+  it('answers an ended honoree account with not-found, and writes nothing', async () => {
+    const db = openDb();
+    insertMember(db, { id: 'mv-target-gone', slug: 'mv_target_gone', is_hof: 1, deleted_at: '2025-01-01T00:00:00.000Z' });
+    insertMember(db, { id: 'mv-target-dead', slug: 'mv_target_dead', is_hof: 1, is_deceased: 1 });
+    insertMember(db, { id: 'mv-target-live', slug: 'mv_target_live', is_bap: 1 });
+    createMemberAtTier(db, { id: 'mv-voucher-ended', slug: 'mv_voucher_ended', tier: 'tier2' });
+    db.close();
+    const vouch = async (slug: string): Promise<number> => (await request(createApp())
+      .post(`/members/${slug}/vouch`).set('Cookie', cookieFor('mv-voucher-ended')).send({})).status;
+
+    const offersVouch = async (slug: string): Promise<boolean> => (await request(createApp())
+      .get(`/members/${slug}`).set('Cookie', cookieFor('mv-voucher-ended')).expect(200)).text.includes(`action="/members/${slug}/vouch"`);
+
+    expect([await offersVouch('mv_target_gone'), await offersVouch('mv_target_dead'), await offersVouch('mv_target_live')])
+      .toEqual([false, false, true]);
+    expect(await vouch('mv_target_gone')).toBe(404);
+    expect(await vouch('mv_target_dead')).toBe(404);
+    expect(vouchCount('mv-target-gone') + vouchCount('mv-target-dead')).toBe(0);
+    expect(grantRows('mv-target-gone')).toHaveLength(0);
+    expect(grantRows('mv-target-dead')).toHaveLength(0);
+    const beforeLive = vouchCount('mv-target-live');
+    const live = await vouch('mv_target_live');
+    expect([live, vouchCount('mv-target-live') - beforeLive]).toEqual([303, 1]);
+  });
+
+  // Defect caught: the audit log cannot show which tier the member held when
+  // they were vouched for.
+  it('records the tier the member held in the audit log', async () => {
+    const db = openDb();
+    insertMember(db, { id: 'mv-target-audited', slug: 'mv_target_audited' });
+    createMemberAtTier(db, { id: 'mv-voucher-audited', slug: 'mv_voucher_audited', tier: 'tier2' });
+    db.close();
+    const res = await request(createApp())
+      .post('/members/mv_target_audited/vouch').set('Cookie', cookieFor('mv-voucher-audited')).send({});
+    expect(res.status).toBe(303);
+    const read = openDb();
+    const rows = read.prepare(
+      `SELECT metadata_json FROM audit_entries WHERE entity_id = 'mv-target-audited' AND action_type LIKE 'active_player.%'`,
+    ).all() as Array<{ metadata_json: string }>;
+    read.close();
+    expect(rows.map((r) => (JSON.parse(r.metadata_json) as { target_tier?: string }).target_tier)).toEqual(['tier0']);
+  });
+
   it('persists nothing a padded body asks for', async () => {
     const before = tierOf(TARGET_MASS);
     const res = await request(createApp())

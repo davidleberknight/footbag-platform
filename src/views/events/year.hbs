@@ -1,4 +1,4 @@
-{{! Year archive page: every completed event of the year, each an archive row }}
+{{! Year archive page: every past event of the year, each an archive row }}
 
 <div class="hero hero-sm">
   <div>
@@ -27,7 +27,7 @@
         {{#each content.events}}{{> event-archive-row this}}{{/each}}
       </div>
     {{else}}
-      <p>No completed events for {{content.year}} yet.</p>
+      <p>No past events for {{content.year}} yet.</p>
     {{/if}}
 
   </section>

@@ -757,8 +757,8 @@ Example:
 
 - shows the full selected year
 - is not paginated
-- includes completed public events for that year
-- shows inline grouped results when rows exist
+- includes that year's past public events: each one completed, or whose last day has passed, except one marked "Event Not Held"
+- links to an event's results when rows exist
 - still shows the event when rows do not exist
 - explicitly says when results are not yet available
 

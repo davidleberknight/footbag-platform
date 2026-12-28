@@ -502,6 +502,48 @@ describe('a partner left behind', () => {
     expect(mailCount('event_partner_left', fay, ev)).toBe(1);
   });
 
+  // Defect caught: a member's account ends, and the partner who entered with
+  // them is never told and arrives at the event with nobody to play with. An
+  // event already under way or canceled is left as it stands.
+  it.each([
+    ['the member deletes their account', false],
+    ['an administrator marks the member deceased', true],
+  ])('clears and emails the standing entries for coming events when %s', async (_what, deceased) => {
+    const leaver = makeMember(`pr-leaver-${deceased ? 'dead' : 'gone'}`, 'female');
+    const [coming, unpaid, underWay, off] = [seedEvent(), seedEvent(), seedEvent(), seedEvent()];
+    for (const ev of [coming, unpaid, underWay, off]) {
+      await enterDoubles(ev, leaver, wren);
+      await enterDoubles(ev, wren, leaver);
+      await enterDoubles(ev, olive, fay);
+    }
+    withDb((db) => {
+      db.prepare("UPDATE registrations SET status = 'pending' WHERE event_id = ? AND member_id = ?").run(unpaid.id, wren);
+      db.prepare('UPDATE events SET start_date = ?, end_date = ? WHERE id = ?')
+        .run(isoDaysFromNow(-2).slice(0, 10), isoDaysFromNow(2).slice(0, 10), underWay.id);
+      db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(off.id);
+    });
+
+    const res = deceased
+      ? await request(createApp()).post(`/admin/members/${leaver}/deceased/confirm`)
+        .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: adam, role: 'admin' })}`).type('form').send({})
+      : await post(leaver, `/members/${leaver.replace(/-/g, '_')}/delete`, { confirmed: '1' });
+    expect(res.status).toBe(deceased ? 303 : 200);
+
+    for (const ev of [coming, unpaid]) {
+      expect(partnerOf(ev, wren)).toBeNull();
+      expect(mailCount('event_partner_left', wren, ev)).toBe(1);
+    }
+    expect(partnerOf(coming, olive)).toBe(fay);
+    const body = withDb((db) => db.prepare(
+      "SELECT body_text FROM outbox_emails WHERE template_key = 'event_partner_left' AND recipient_member_id = ? AND body_text LIKE ?",
+    ).get(wren, `%Member ${leaver}%`)) as { body_text: string } | undefined;
+    expect(body, 'the email names the member who left').toBeDefined();
+    for (const ev of [underWay, off]) {
+      expect(partnerOf(ev, wren)).toBe(leaver);
+      expect(mailCount('event_partner_left', wren, ev)).toBe(0);
+    }
+  });
+
   // Defect caught: a member who only changes partner, and stays entered, wipes
   // the choice of someone who named them and whom they never named.
   it('leaves a one-way partner alone when the member only changes partner', async () => {

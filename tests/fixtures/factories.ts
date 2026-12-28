@@ -271,7 +271,8 @@ export function insertResultEntry(
   eventId: string,
   // Null is a result the historical load wrote, which no upload produced.
   uploadId: string | null,
-  disciplineId: string,
+  // Null is a general ranking, filed under no competition.
+  disciplineId: string | null,
   o: { id?: string; placement?: number; score_text?: string | null } = {},
 ): string {
   const id = o.id ?? `entry-test-${uid()}`;
