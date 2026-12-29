@@ -40,8 +40,12 @@ export function metadataKeys(file: string, text: string): WrittenKey[] {
       const key = node.name.getText(source).replace(/['"]/g, '');
       keys.push({ key, at: `${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}` });
     }
-    // A value built just above the call is followed to where it is built.
-    if (ts.isIdentifier(node)) for (const value of declared.get(node.text) ?? []) {
+    // A value built just above the call is followed to where it is built. In
+    // `a.b` the object `a` is not, because the entry holds one field of it. The
+    // name `b` still is, because a function that returns `{ b }` built it under
+    // that name; a variable that only shares the name is followed too.
+    const onlyReadFrom = ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node;
+    if (ts.isIdentifier(node) && !onlyReadFrom) for (const value of declared.get(node.text) ?? []) {
       if (ts.isObjectLiteralExpression(value)) walk(value);
     }
     ts.forEachChild(node, walk);

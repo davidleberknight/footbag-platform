@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -86,6 +86,34 @@ describe('a picture the site cannot read', () => {
             .rejects.toMatchObject({ name: 'ImageRejectedError', message: DAMAGED_IMAGE_MESSAGE });
         }
       }
+    }
+  });
+
+  // Defect caught: a damaged picture whose decoder error came out empty is
+  // reported as an outage of the site. The decoder does that rarely and never
+  // on demand, so the error is fed in: the text is the literal in sharp's
+  // src/pipeline.cc, with the decoder warnings it appends on their own lines. A
+  // decode that ran out of time is still the site's own trouble.
+  it('is refused as a damaged file when the decoder names no reason, and a timeout is not', async () => {
+    const picture = await noisy('jpeg');
+    const unnamed = 'Warning treated as error due to failOn setting';
+    const toBuffer = vi.spyOn(sharp.prototype, 'toBuffer');
+    try {
+      for (const run of [processAvatar, processPhoto]) {
+        for (const message of [unnamed, `${unnamed}\nVipsJpeg: premature end of JPEG image`]) {
+          toBuffer.mockRejectedValue(new Error(message));
+          await expect(run(picture), message)
+            .rejects.toMatchObject({ name: 'ImageRejectedError', message: DAMAGED_IMAGE_MESSAGE });
+        }
+        // The decoder keeps every complaint of one decode, a line each, so a
+        // timeout can follow a complaint about the picture.
+        for (const message of ['timeout: 40% complete', 'VipsJpeg: premature end of JPEG image\ntimeout: 40% complete']) {
+          toBuffer.mockRejectedValue(new Error(message));
+          await expect(run(picture), message).rejects.toMatchObject({ name: 'Error', message });
+        }
+      }
+    } finally {
+      toBuffer.mockRestore();
     }
   });
 });

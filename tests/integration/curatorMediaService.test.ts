@@ -2304,6 +2304,7 @@ describe('curatorMediaService.createGallery', () => {
         updates: { name: 'Twice Made', description: '', sortOrder: 'upload_desc', criteriaTags: ['#alpha', '#beta'], excludeTags: [] },
       })).rejects.toThrow(/already exists for this owner/);
 
+      const { memberGalleryAuditId } = await import('../../src/lib/galleryAuditId');
       const check = openDb();
       try {
         const galleries = check.prepare(
@@ -2312,7 +2313,7 @@ describe('curatorMediaService.createGallery', () => {
         expect(galleries.n).toBe(1);
         const audits = check.prepare(
           "SELECT COUNT(*) AS n FROM audit_entries WHERE action_type = 'media.member_gallery_created' AND entity_id = ?",
-        ).get(first.id) as { n: number };
+        ).get(memberGalleryAuditId(first.id)) as { n: number };
         expect(audits.n).toBe(1);
       } finally { check.close(); }
     } finally {

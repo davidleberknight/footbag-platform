@@ -147,6 +147,7 @@ function detailsBody(o: Partial<Record<string, string>> = {}): Record<string, st
 let olive: string;
 let ada: string;
 let adam: string;
+let ownSanctionRefusal: string;
 
 beforeAll(async () => {
   createTestDb(dbPath).close();
@@ -154,6 +155,7 @@ beforeAll(async () => {
   ada = makeMember('ar-ada');
   adam = makeAdmin('ar-adam');
   createApp = await importApp();
+  ownSanctionRefusal = (await import('../../src/services/eventService')).SANCTION_SELF_CORRECT;
 });
 
 afterAll(() => cleanupTestDb(dbPath));
@@ -294,6 +296,49 @@ describe('correcting the event', () => {
     expect(one<{ sanction_status: string; payment_enabled: number; competitor_fee_cents: number }>(
       'SELECT sanction_status, payment_enabled, competitor_fee_cents FROM events WHERE id = ?', ev.id))
       .toEqual({ sanction_status: 'approved', payment_enabled: 1, competitor_fee_cents: 2500 });
+  });
+
+  // Defect caught: an administrator sanctions an event they organize, turning on
+  // its online payments, or takes its sanction away, with nobody else deciding.
+  it('refuses to let an administrator grant or revoke the sanction of an event they organize, writing nothing', async () => {
+    const free = seedEvent({ title: 'Own Free Open' });
+    const sanctioned = seedEvent({ title: 'Own Sanctioned Open', sanctioned: true });
+    withDb((db) => {
+      insertEventOrganizer(db, free.id, adam);
+      insertEventOrganizer(db, sanctioned.id, adam);
+    });
+    for (const [ev, body] of [
+      [free, detailsBody({ title: 'Own Free Open', sanction_state: 'approved', competitor_fee: '20' })],
+      [sanctioned, detailsBody({ title: 'Own Sanctioned Open', sanction_state: 'none', reason: 'Insurance lapsed' })],
+    ] as Array<[SeededEvent, Record<string, string>]>) {
+      const before = written(ev.id);
+      for (const step of ['details', 'details/confirm']) {
+        const res = await adminPost(`${ev.record}/${step}`, body);
+        expect(res.status, `${body.title} ${step}`).toBe(422);
+        const banner = res.text.match(/class="form-error-banner"[^>]*>([\s\S]*?)<\/div>/)?.[1];
+        expect(banner, `${body.title} ${step}`).toContain(ownSanctionRefusal);
+      }
+      expect(written(ev.id)).toEqual(before);
+
+      // The same form lands once they no longer organize it, so that is what refused it.
+      withDb((db) => db.prepare('DELETE FROM event_organizers WHERE event_id = ? AND member_id = ?').run(ev.id, adam));
+      expect((await adminPost(`${ev.record}/details/confirm`, body)).status, body.title).toBe(303);
+    }
+  });
+
+  // Defect caught: an administrator is shut out of every correction to an event
+  // they organize, not only its sanction.
+  it('lets an administrator correct the rest of a sanctioned event they organize', async () => {
+    const ev = seedEvent({ title: 'Own Fee Open', sanctioned: true });
+    withDb((db) => {
+      insertEventOrganizer(db, ev.id, adam);
+      db.prepare('UPDATE events SET competitor_fee_cents = 2000, payment_enabled = 1 WHERE id = ?').run(ev.id);
+    });
+    const body = detailsBody({ title: 'Own Fee Cup', sanction_state: 'approved', competitor_fee: '30' });
+    expect((await adminPost(`${ev.record}/details`, body)).status).toBe(200);
+    expect((await adminPost(`${ev.record}/details/confirm`, body)).status).toBe(303);
+    expect(one('SELECT title, sanction_status, payment_enabled, competitor_fee_cents FROM events WHERE id = ?', ev.id))
+      .toEqual({ title: 'Own Fee Cup', sanction_status: 'approved', payment_enabled: 1, competitor_fee_cents: 3000 });
   });
 
   // Defect caught: an administrator cannot put right the fee of an event

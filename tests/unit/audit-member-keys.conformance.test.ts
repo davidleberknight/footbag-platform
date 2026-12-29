@@ -40,4 +40,16 @@ describe('audit metadata keys that name a member', () => {
     expect(keys.filter((k) => MEMBER_KEY.test(k)).sort())
       .toEqual(['first_member_id', 'fourth_member_id', 'second_member_id', 'thirdMemberId']);
   });
+
+  // Defect caught: a key reported as written because an unrelated value in the
+  // same file shares a name with one the entry only reads a field from. The
+  // field's own name is followed, to where a helper built it under that name.
+  it('reads no key from a value the entry only takes a field of', () => {
+    const keys = metadataKeys('probe.ts', `
+      const act = { row, first_member_id: a };
+      const whole = { second_member_id: b };
+      const moveInto = () => { const trace = { third_member_id: c }; return { trace }; };
+      append({ metadata: { memberId: act.row.uploader, ...whole, ...moved.trace } });`).map((k) => k.key);
+    expect(keys).toEqual(['memberId', 'second_member_id', 'third_member_id']);
+  });
 });

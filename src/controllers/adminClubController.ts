@@ -64,13 +64,18 @@ function renderRecordError(
     handleControllerError(err, res, next, CONTEXT);
     return;
   }
-  res.status(422).render(
-    'admin/clubs/record',
-    adminClubService.getClubRecordPage(clubId, {
+  let page;
+  try {
+    page = adminClubService.getClubRecordPage(clubId, {
       errorMessage: err.message,
       errorMatches: err instanceof PossibleDuplicateError ? err.matches : [],
-    }),
-  );
+    });
+  } catch (pageErr) {
+    // A form refused before the service ran can name a club that does not exist.
+    handleControllerError(pageErr, res, next, CONTEXT);
+    return;
+  }
+  res.status(422).render('admin/clubs/record', page);
 }
 
 function isHandled(err: unknown): err is NotFoundError | ValidationError | ConflictError {

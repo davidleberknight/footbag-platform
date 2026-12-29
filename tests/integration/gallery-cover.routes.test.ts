@@ -44,6 +44,9 @@ const ADMIN_ID = 'member-gc-admin';
 const SYSTEM_ID = 'member-gc-system';
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
+// The name a member gallery goes by in the audit log.
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports
+let memberGalleryAuditId: typeof import('../../src/lib/galleryAuditId').memberGalleryAuditId;
 let curatedRoot: string;
 let BY_OWNER = '';
 let CURATED = '';
@@ -155,7 +158,7 @@ function galleryState(galleryId: string): { version: number; audits: number } {
   const db = writeDb();
   try {
     const { version } = db.prepare('SELECT version FROM member_galleries WHERE id = ?').get(galleryId) as { version: number };
-    const { n } = db.prepare('SELECT COUNT(*) AS n FROM audit_entries WHERE entity_id = ?').get(galleryId) as { n: number };
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM audit_entries WHERE entity_id = ?').get(memberGalleryAuditId(galleryId)) as { n: number };
     return { version, audits: n };
   } finally {
     db.close();
@@ -184,6 +187,7 @@ beforeAll(async () => {
   CURATED = insertFreeformTag(db, { tag_normalized: '#curated' });
   db.close();
   createApp = await importApp();
+  ({ memberGalleryAuditId } = await import('../../src/lib/galleryAuditId'));
   curatedRoot = createScratchDir('gallery-cover-curated');
   const svcMod = await import('../../src/services/curatorMediaService');
   svcMod.setCuratedRootDirForTests(curatedRoot);

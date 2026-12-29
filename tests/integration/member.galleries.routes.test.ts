@@ -17,6 +17,7 @@
  * branch — the cross-site-POST and verb-discipline invariants live
  * with the central CSRF tests.
  */
+import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -39,6 +40,9 @@ process.env.SESSION_SECRET  = 'member-galleries-routes-test-secret';
 
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 let createApp: typeof import('../../src/app').createApp;
+// The name a member gallery goes by in the audit log.
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports
+let memberGalleryAuditId: typeof import('../../src/lib/galleryAuditId').memberGalleryAuditId;
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
@@ -121,6 +125,7 @@ beforeAll(async () => {
 
   const mod = await import('../../src/app');
   createApp = mod.createApp;
+  ({ memberGalleryAuditId } = await import('../../src/lib/galleryAuditId'));
 
   // FH-owned writes from this suite (admin moderation tests, etc.)
   // would touch /curated/galleries/ in the repo. Redirect to a temp
@@ -430,7 +435,7 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
       const audit = db.prepare(
         `SELECT actor_type, actor_member_id, entity_type FROM audit_entries
          WHERE entity_id = ? AND action_type = 'media.member_gallery_updated'`,
-      ).get(id) as Record<string, unknown> | undefined;
+      ).get(memberGalleryAuditId(id)) as Record<string, unknown> | undefined;
       expect(audit).toBeDefined();
       expect(audit!.actor_type).toBe('member');
       expect(audit!.actor_member_id).toBe(OWNER_ID);
@@ -739,7 +744,7 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
       const audits = db.prepare(
         "SELECT id, reason_text, metadata_json FROM audit_entries"
         + " WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
-      ).all(id) as Array<{ id: string; reason_text: string | null; metadata_json: string }>;
+      ).all(memberGalleryAuditId(id)) as Array<{ id: string; reason_text: string | null; metadata_json: string }>;
       expect(audits.map((a) => a.reason_text)).toEqual([null]);
       const mail = db.prepare('SELECT body_text FROM outbox_emails WHERE idempotency_key = ?')
         .get(`gallery_moderated_member:${audits[0]!.id}:${OWNER_ID}`) as { body_text: string };
@@ -771,7 +776,7 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
       }
       expect(db.prepare(
         "SELECT id FROM audit_entries WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
-      ).all(id)).toHaveLength(0);
+      ).all(memberGalleryAuditId(id))).toHaveLength(0);
       expect(noticesTo(db)).toBe(noticesBefore);
       const row = db.prepare(
         'SELECT name, sort_order FROM member_galleries WHERE id = ?',
@@ -799,7 +804,7 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
       const rows = db.prepare(
         "SELECT actor_type, actor_member_id, reason_text, metadata_json FROM audit_entries"
         + " WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
-      ).all(id) as Array<{
+      ).all(memberGalleryAuditId(id)) as Array<{
         actor_type: string; actor_member_id: string;
         reason_text: string; metadata_json: string;
       }>;
@@ -894,7 +899,7 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
       const row = db.prepare(
         "SELECT reason_text, metadata_json FROM audit_entries"
         + " WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
-      ).get(id) as { reason_text: string; metadata_json: string };
+      ).get(memberGalleryAuditId(id)) as { reason_text: string; metadata_json: string };
       expect(row.reason_text).toBe(reason);
       const meta = JSON.parse(row.metadata_json) as {
         fields: string[]; before: Record<string, unknown>; after: Record<string, unknown>;
@@ -929,7 +934,7 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
       const rows = db.prepare(
         "SELECT id FROM audit_entries"
         + " WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
-      ).all(id);
+      ).all(memberGalleryAuditId(id));
       expect(rows).toHaveLength(0);
     } finally { db.close(); }
   });
@@ -958,7 +963,7 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
     try {
       const audits = db.prepare(
         "SELECT id FROM audit_entries WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
-      ).all(id) as Array<{ id: string }>;
+      ).all(memberGalleryAuditId(id)) as Array<{ id: string }>;
       expect(audits).toHaveLength(2);
       const keys = (db.prepare(
         "SELECT idempotency_key FROM outbox_emails WHERE template_key = 'gallery_moderated_member'"
@@ -1206,6 +1211,66 @@ describe('POST /members/:memberKey/galleries — rate limit', () => {
   });
 });
 
+// A gallery's address is made of its owner's profile address and its name, and
+// the audit log outlives an erased account, so the log must hold neither.
+describe('the audit entries of a member gallery', () => {
+  // Defect caught: a member erases their account, and for years afterwards the
+  // audit log still shows their name and the title they gave a gallery.
+  it('name the member by id, never by profile address or gallery name', async () => {
+    // Other cases here tune the hourly limit on gallery writes down and spend
+    // it; this one is not about the limit, so each act starts with none spent.
+    const rlMod = await import('../../src/services/rateLimitService');
+    const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+    try {
+      const before = (db.prepare('SELECT COUNT(*) AS n FROM audit_entries').get() as { n: number }).n;
+      rlMod.resetRateLimitForTests();
+      expect((await createGalleryViaApi('Zanzibar Holiday', '#auditwords')).status).toBe(303);
+      const id = findGalleryIdByName('Zanzibar Holiday')!;
+      expect(id).toBe(`gallery_${OWNER_SLUG}_zanzibar_holiday`);
+      const post = (url: string, cookie: string, body: Record<string, string>) => {
+        rlMod.resetRateLimitForTests();
+        return request(createApp()).post(url).set('Cookie', cookie).type('form').send(body);
+      };
+      const form = { name: 'Zanzibar Holiday', description: '', criteriaTags: '#auditwords', excludeTags: '' };
+
+      expect((await post(`/members/${OWNER_SLUG}/galleries/${id}/edit`, ownerCookie(),
+        { ...form, sortOrder: 'caption_asc' })).status).toBe(303);
+      expect((await post(`/admin/curator/galleries/${id}/edit`, adminCookie(),
+        { ...form, sortOrder: 'upload_asc', criteriaTags: '#auditwords #auditmod', reason: '' })).status).toBe(303);
+      expect((await post(`/members/${OWNER_SLUG}/galleries/${id}/delete`, ownerCookie(),
+        { confirmed: '1' })).status).toBe(303);
+
+      // The table is append-only, so the rows past the first count are the ones
+      // these four acts wrote.
+      const rows = db.prepare(
+        'SELECT action_type, actor_member_id, entity_id, metadata_json FROM audit_entries ORDER BY rowid LIMIT -1 OFFSET ?',
+      ).all(before) as Array<{ action_type: string; actor_member_id: string; entity_id: string; metadata_json: string }>;
+      expect(rows.map((r) => [r.action_type, r.actor_member_id])).toEqual([
+        ['media.member_gallery_created', OWNER_ID],
+        ['media.member_gallery_updated', OWNER_ID],
+        ['media.member_gallery_moderated', ADMIN_ID],
+        ['media.member_gallery_deleted', OWNER_ID],
+      ]);
+      for (const row of rows) {
+        const stored = `${row.entity_id} ${row.metadata_json}`.toLowerCase();
+        expect(stored, row.action_type).not.toContain(OWNER_SLUG);
+        expect(stored, row.action_type).not.toContain('zanzibar');
+        // Both halves of the address can be guessed, so a hash anyone can
+        // compute from them names the member as plainly as the address does.
+        expect(stored, row.action_type).not.toContain(createHash('sha256').update(id).digest('hex'));
+        expect((JSON.parse(row.metadata_json) as { ownerMemberId: string }).ownerMemberId, row.action_type).toBe(OWNER_ID);
+      }
+      // The hashtag naming the owner is on every member gallery and nobody can
+      // change it, so it is left out; the ones the administrator changed stay.
+      const moderated = JSON.parse(rows[2]!.metadata_json) as Record<'before' | 'after', { criteriaTags: string[] }>;
+      expect(moderated.before.criteriaTags).toEqual(['#auditwords']);
+      expect(moderated.after.criteriaTags).toEqual(['#auditmod', '#auditwords']);
+      // One gallery's entries still read as one gallery's.
+      expect(new Set(rows.map((r) => r.entity_id)).size).toBe(1);
+    } finally { db.close(); }
+  });
+});
+
 // A double click, a back-button re-post or a second tab sends the same create
 // or delete again. The repeat reports the first outcome (same redirect, same
 // banner), writes no second row or audit entry, and spends no gallery-write
@@ -1272,7 +1337,7 @@ describe('POST /members/:memberKey/galleries — submitted twice', () => {
       const n = db.prepare('SELECT COUNT(*) AS n FROM member_galleries WHERE owner_member_id = ?').get(OWNER_ID) as { n: number };
       expect(n.n).toBe(1);
     } finally { db.close(); }
-    expect(auditCount('media.member_gallery_created', id)).toBe(1);
+    expect(auditCount('media.member_gallery_created', memberGalleryAuditId(id))).toBe(1);
 
     // One slot spent so far, so the second of two still lands; the third
     // create proves the limit of two is the one in force.
@@ -1293,7 +1358,7 @@ describe('POST /members/:memberKey/galleries — submitted twice', () => {
     expect(second.headers.location).toBe(first.headers.location);
     expect(flashOf(first)).toContain('media_saved%3Adelete');
     expect(flashOf(second)).toBe(flashOf(first));
-    expect(auditCount('media.member_gallery_deleted', id)).toBe(1);
+    expect(auditCount('media.member_gallery_deleted', memberGalleryAuditId(id))).toBe(1);
   });
 
   // A same-name gallery with different hashtags is refused by the form's own
@@ -1343,7 +1408,7 @@ describe('POST /members/:memberKey/galleries — submitted twice', () => {
     expect(second.status, 'a repeated edit is not an error').toBe(303);
     expect(second.headers.location).toBe(first.headers.location);
     expect(flashOf(second)).toBe(flashOf(first));
-    expect(auditCount('media.member_gallery_updated', id)).toBe(1);
+    expect(auditCount('media.member_gallery_updated', memberGalleryAuditId(id))).toBe(1);
   });
 
   // Defect caught: renaming a gallery to a name the member already uses is a
@@ -1750,7 +1815,7 @@ describe('gallery text is cleaned before it is checked and stored', () => {
         criteriaTags: '#older', excludeTags: '',
       });
     expect(res.status).toBe(303);
-    expect(galleryAuditCount('media.member_gallery_updated', id)).toBe(0);
+    expect(galleryAuditCount('media.member_gallery_updated', memberGalleryAuditId(id))).toBe(0);
     expect(galleryRow(id).description).toBe('<b>desc</b>');
   });
 
@@ -1780,7 +1845,7 @@ describe('gallery text is cleaned before it is checked and stored', () => {
     try {
       const rows = db.prepare(
         "SELECT reason_text FROM audit_entries WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
-      ).all(id) as Array<{ reason_text: string }>;
+      ).all(memberGalleryAuditId(id)) as Array<{ reason_text: string }>;
       expect(rows).toEqual([{ reason_text: 'Abusive name here' }]);
     } finally { db.close(); }
   });

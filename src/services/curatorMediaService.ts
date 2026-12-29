@@ -250,7 +250,10 @@
  *     and its deletion keeps the text, tags and source, while a member's edit
  *     of their own keeps no values), including
  *     `media.member_gallery_moderated` when an administrator acts on a gallery
- *     another member owns
+ *     another member owns. A member gallery's entries name it by a keyed hash,
+ *     never by its id, which holds the owner's profile address and the
+ *     gallery's name and would outlive an erased account; they leave out its
+ *     automatic `#by_` hashtag, which holds the profile address too
  *   - work-queue close of an item's open report when the item is deleted,
  *     emailing nobody, because no decision was made on the report
  *   - outbox enqueue of the gallery owner's notice on that moderation, inside
@@ -354,6 +357,7 @@ import { getTranscodeDispatchClient, TranscodeDispatchError } from './transcodeD
 import { hasTier1Benefits } from './tierPredicates';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
 import { AuditChanges } from '../lib/auditChanges';
+import { memberGalleryAuditId } from '../lib/galleryAuditId';
 import { runSqliteRead } from './sqliteRetry';
 import {
   hashtagDiscoveryService,
@@ -3518,19 +3522,25 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           // acted on a member's gallery, listing no change, is a false record
           // of an intervention that did not happen.
           if (changed.length > 0) {
+            const auditGalleryId = memberGalleryAuditId(galleryId);
+            // The owner's `#by_` hashtag holds their profile address and is no
+            // administrator's to change, so the entry's hashtags leave it out.
+            const auditValue = (field: string, value: unknown): unknown => (field === 'criteriaTags'
+              ? (value as string[]).filter((t) => !t.toLowerCase().startsWith(UPLOADER_TAG_PREFIX))
+              : value);
             moderationAuditId = appendAuditEntry({
               actionType:    'media.member_gallery_moderated',
               actorType:     'admin',
               actorMemberId,
               entityType:    'gallery',
-              entityId:      galleryId,
+              entityId:      auditGalleryId,
               reasonText:    moderationReason,
               metadata: {
-                galleryId,
+                galleryId: auditGalleryId,
                 ownerMemberId: existing.owner_member_id,
                 fields: changed.map((c) => c.field),
-                before: Object.fromEntries(changed.map((c) => [c.field, c.before])),
-                after:  Object.fromEntries(changed.map((c) => [c.field, c.after])),
+                before: Object.fromEntries(changed.map((c) => [c.field, auditValue(c.field, c.before)])),
+                after:  Object.fromEntries(changed.map((c) => [c.field, auditValue(c.field, c.after)])),
               },
             });
             notifyGalleryOwnerOfModeration(
@@ -3539,6 +3549,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
             );
           }
         } else {
+          const auditGalleryId = existing.is_system === 1 ? galleryId : memberGalleryAuditId(galleryId);
           appendAuditEntry({
             actionType: existing.is_system === 1
               ? 'media.curated_gallery_updated'
@@ -3546,9 +3557,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
             actorType: actorIsAdmin ? 'admin' : 'member',
             actorMemberId,
             entityType: 'gallery',
-            entityId: galleryId,
+            entityId: auditGalleryId,
             metadata: {
-              galleryId,
+              galleryId: auditGalleryId,
               ownerMemberId: existing.owner_member_id,
               isSystem: existing.is_system === 1,
               ...(existing.is_system === 1 ? {
@@ -3728,6 +3739,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
             );
             rewriteGalleryTagSets(galleryId, validated, now, actorMemberId);
             rewriteGalleryExternalLinks(galleryId, validated.externalLinks, now, actorMemberId);
+            const auditGalleryId = isFhOwned ? galleryId : memberGalleryAuditId(galleryId);
             appendAuditEntry({
               actionType: isFhOwned
                 ? 'media.curated_gallery_created'
@@ -3735,9 +3747,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
               actorType: actorIsAdmin ? 'admin' : 'member',
               actorMemberId,
               entityType: 'gallery',
-              entityId: galleryId,
+              entityId: auditGalleryId,
               metadata: {
-                galleryId,
+                galleryId: auditGalleryId,
                 ownerMemberId,
                 isSystem: isFhOwned,
               },
@@ -3805,7 +3817,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         // The row goes with the delete, so a repeated delete is traced to the
         // actor's own deletion row. Gallery ids are guessable, so anyone
         // else's gone gallery stays a plain not-found and leaks nothing.
-        const ownDeletion = findOwnLatestAudit(actorMemberId, 'media.member_gallery_deleted', 'gallery', galleryId)
+        const ownDeletion = findOwnLatestAudit(actorMemberId, 'media.member_gallery_deleted', 'gallery', memberGalleryAuditId(galleryId))
           ?? findOwnLatestAudit(actorMemberId, 'media.curated_gallery_deleted', 'gallery', galleryId);
         if (ownDeletion) return 'own_repeat';
         throw new NotFoundError(`gallery ${galleryId} not found`);
@@ -3871,6 +3883,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         : null;
       writeFileThenCommit(removeFile, () => transaction(() => {
         media.deleteMemberGalleryById.run(galleryId);
+        const auditGalleryId = existing.is_system === 1 ? galleryId : memberGalleryAuditId(galleryId);
         appendAuditEntry({
           actionType: existing.is_system === 1
             ? 'media.curated_gallery_deleted'
@@ -3878,9 +3891,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           actorType: actorIsAdmin ? 'admin' : 'member',
           actorMemberId,
           entityType: 'gallery',
-          entityId: galleryId,
+          entityId: auditGalleryId,
           metadata: {
-            galleryId,
+            galleryId: auditGalleryId,
             ownerMemberId: existing.owner_member_id,
             isSystem: existing.is_system === 1,
             ...(removed ? { changes: removed } : {}),

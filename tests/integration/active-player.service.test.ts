@@ -503,15 +503,17 @@ describe('applyVouch', () => {
     expect(vouchRows(target)).toHaveLength(0);
   });
 
-  it('preserves unicode mischief verbatim in vouch and AP grant rows', () => {
+  // Defect caught: a stored reason that reads differently from the characters
+  // it holds, because a hidden one reverses how the page shows it.
+  it('removes text-reversing characters from a vouch reason and keeps the rest, in the vouch and AP grant rows', () => {
     const voucher = buildVoucher('tier2');
     const target = freshMember();
-    const sneaky = '‮reversed‬ + ‍joiner';
+    const sneaky = '\u202Ereversed\u202C + \u200Djoiner';
 
     aps.applyVouch(voucher, target, sneaky);
 
-    expect(vouchRows(target)[0].reason_text).toBe(sneaky);
-    expect(apGrants(target)[0].reason_text).toBe(sneaky);
+    expect(vouchRows(target)[0].reason_text).toBe('reversed + \u200Djoiner');
+    expect(apGrants(target)[0].reason_text).toBe('reversed + \u200Djoiner');
   });
 
   // Defect caught: the voucher's note, text a member typed, is copied into the

@@ -28,6 +28,9 @@ process.env.FOOTBAG_CURATED_MEDIA_DIR = TEST_MEDIA_DIR;
 
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 let createApp: typeof import('../../src/app').createApp;
+// The name a member gallery goes by in the audit log.
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports
+let memberGalleryAuditId: typeof import('../../src/lib/galleryAuditId').memberGalleryAuditId;
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
@@ -158,6 +161,7 @@ beforeAll(async () => {
   db.close();
 
   createApp = await importApp();
+  ({ memberGalleryAuditId } = await import('../../src/lib/galleryAuditId'));
 
   // In-process Sharp pipeline injected at the HTTP-adapter boundary so the
   // suite runs without a real image worker. Mirrors the avatar suite.
@@ -1202,7 +1206,7 @@ describe('POST /members/:memberKey/media/upload (Share Media: several photos, a 
     const mediaId = mediaIdByFilename('worlds.jpg');
     expect(tagsOf(mediaId)).toContain('#event_2026_worlds');
     expect(res.headers.location).toBe(`/media/${gallery.id}/${mediaId}`);
-    expect(auditCountFor('media.member_gallery_created', gallery.id)).toBe(1);
+    expect(auditCountFor('media.member_gallery_created', memberGalleryAuditId(gallery.id))).toBe(1);
     expect(auditCountFor('media.member_uploaded', mediaId)).toBe(1);
   });
 
@@ -1328,7 +1332,7 @@ describe('POST /members/:memberKey/media/upload (Share Media: several photos, a 
     expect(notice).toContain('Held Unchanged');
     const banner = /class="form-success-banner"[\s\S]*?<\/div>/.exec(landed.text)?.[0] ?? '';
     expect(banner).not.toContain(`/media/${gallery.id}`);
-    expect(auditCountFor('media.member_gallery_created', gallery.id)).toBe(1);
+    expect(auditCountFor('media.member_gallery_created', memberGalleryAuditId(gallery.id))).toBe(1);
   });
 
   // Defect caught: the member's own share sent twice reports the gallery as

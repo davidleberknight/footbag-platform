@@ -128,6 +128,26 @@ describe('direct edit (authoritative editors)', () => {
     expect(res.status).toBe(422);
     expect(clubRow(clubId).external_url).toBeNull();
   });
+
+  // Defect caught: the refusal draws the club page again, that fails too for an
+  // address naming no club, and the escaped error ends the whole server, so one
+  // member's request takes the site down for everyone.
+  it.each([
+    ['an ordinary body', 'description=Hi'],
+    ['a body the form never sends', 'description=a&description=b'],
+  ])('an edit posted to an address that is no club answers 404 and the site stays up: %s', async (_label, body) => {
+    const { clubKey, leaderId } = seedClubWithLeader();
+    const app = createApp();
+    const res = await request(app)
+      .post('/clubs/usa/content/edit')
+      .set('Cookie', cookieFor(leaderId))
+      .type('form')
+      .send(body);
+    expect(res.status).toBe(404);
+
+    const page = await request(app).get(`/clubs/${clubKey}`);
+    expect(page.status).toBe(200);
+  });
 });
 
 describe('a club does not move between countries', () => {

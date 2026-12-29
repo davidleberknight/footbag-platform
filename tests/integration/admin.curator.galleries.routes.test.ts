@@ -713,6 +713,31 @@ describe('POST /admin/curator/galleries/:id/delete', () => {
     });
   });
 
+  // Defect caught: an administrator reading what happened to a curated gallery
+  // finds entries that no longer say which gallery they are about.
+  it('every audit entry of a curated gallery names it by its own id, in the details too', async () => {
+    const id = 'gallery_plainly_named';
+    const send = (action: string, body: Record<string, string>) => request(createApp())
+      .post(`/admin/curator/galleries/${id}/${action}`)
+      .set('Cookie', adminCookie()).type('form').send(body);
+    expect((await nameGallery({ name: 'Plainly Named', tags: '#freestyle' })).status).toBe(303);
+    expect((await send('edit', {
+      name: 'Plainly Named', description: 'changed', sortOrder: 'caption_asc',
+      criteriaTags: '#freestyle #curated', excludeTags: '',
+    })).status).toBe(303);
+    expect((await send('delete', { confirmed: '1' })).status).toBe(303);
+
+    const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+    const rows = db.prepare('SELECT action_type, metadata_json FROM audit_entries WHERE entity_id = ? ORDER BY rowid')
+      .all(id) as Array<{ action_type: string; metadata_json: string }>;
+    db.close();
+    expect(rows.map((r) => [r.action_type, (JSON.parse(r.metadata_json) as { galleryId: string }).galleryId])).toEqual([
+      ['media.curated_gallery_created', id],
+      ['media.curated_gallery_updated', id],
+      ['media.curated_gallery_deleted', id],
+    ]);
+  });
+
   it('returns 404 for an unknown gallery id', async () => {
     const res = await request(createApp())
       .post('/admin/curator/galleries/gallery_does_not_exist/delete')
@@ -766,11 +791,12 @@ describe('POST /admin/curator/galleries/:id/delete', () => {
       .send({ confirmed: '1' });
     expect(res.status).toBe(404);
 
+    const { memberGalleryAuditId } = await import('../../src/lib/galleryAuditId');
     const check = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
     const still = check.prepare('SELECT id, owner_member_id FROM member_galleries WHERE id = ?').get('gallery_admin_owned');
     const audits = (check.prepare(
-      "SELECT COUNT(*) AS n FROM audit_entries WHERE entity_id = ? AND action_type LIKE 'media.%gallery_deleted'",
-    ).get('gallery_admin_owned') as { n: number }).n;
+      "SELECT COUNT(*) AS n FROM audit_entries WHERE entity_id IN (?, ?) AND action_type LIKE 'media.%gallery_deleted'",
+    ).get('gallery_admin_owned', memberGalleryAuditId('gallery_admin_owned')) as { n: number }).n;
     check.close();
     expect(still).toEqual({ id: 'gallery_admin_owned', owner_member_id: ADMIN_ID });
     expect(audits).toBe(0);

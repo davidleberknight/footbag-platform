@@ -229,6 +229,23 @@ describe('an administrator is not the judge of their own upload', () => {
     expect(res.text).toContain('your own upload');
     expect(flagsFor(ITEM_ADMIN_OWN).map((f) => f.status)).toEqual(['open']);
   });
+
+  // Defect caught: clearing the last report closes the card, so an
+  // administrator quietly ends a complaint about themselves and no other
+  // administrator is ever asked to look.
+  it('refuses clearing a report on the same item, leaving the report and its card for another administrator', async () => {
+    const [flag] = flagsFor(ITEM_ADMIN_OWN);
+    const res = await request(createApp())
+      .post(`/admin/media-flags/flags/${flag!.id}/clear`)
+      .set('Cookie', admin())
+      .type('form')
+      .send({ reason: '' });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('your own upload');
+    expect(flagsFor(ITEM_ADMIN_OWN).map((f) => f.status)).toEqual(['open']);
+    expect(queueFor(ITEM_ADMIN_OWN).map((q) => q.status)).toEqual(['open']);
+    expect(auditFor(ITEM_ADMIN_OWN)).toEqual([]);
+  });
 });
 
 /**

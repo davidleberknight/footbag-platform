@@ -280,7 +280,9 @@
  *     because someone loses something and is emailed why. Each previews before
  *     it writes, refusing there what the write would refuse, writes nothing
  *     when nothing changes, records each changed value before and after, and
- *     emails the current organizers. Taking an attendance mark back leaves the
+ *     emails the current organizers. An administrator who organizes the event
+ *     cannot grant or revoke its sanction; every other correction to it stays
+ *     open to them. Taking an attendance mark back leaves the
  *     Active Player grant it caused, which is corrected on the member record.
  *   - Results upload: an organizer uploads a CSV file from the event's last day
  *     onward, on an event that opened. The file is read into a preview that
@@ -2709,6 +2711,8 @@ const SANCTION_DECISION_TEXT_MAX = 500;
 const SANCTION_TIER_NOTE = `Requesting sanction takes ${TIER_NAMES.tier2} or ${TIER_NAMES.tier3}.`;
 const SANCTION_SELF_DECIDE =
   'You organize this event, so you cannot decide its sanction request. Another administrator must decide.';
+export const SANCTION_SELF_CORRECT =
+  'You organize this event, so you cannot grant or revoke its sanction. Another administrator must do it. Every other correction is open to you.';
 const SANCTION_TIER_LAPSED =
   'The organizer who sent this request no longer holds Tier 2 or Tier 3, so it cannot be approved. Reject it with a reason.';
 const SANCTION_ALREADY_IN = 'This event\'s sanction request is already waiting for review.';
@@ -8171,13 +8175,21 @@ export class EventService {
     changes.note('sanction_status', event.sanction_status, nextSanction);
     changes.note('payment_enabled', event.payment_enabled, paymentEnabled);
     const after = { sanctionStatus: nextSanction, description: details.description };
+    const refuseOwnSanction = (before: { sanction_status: string }): void => {
+      if (before.sanction_status !== nextSanction && eventOrganizers.isCurrentOrganizer.get(event.id, adminMemberId)) {
+        throw new ValidationError(SANCTION_SELF_CORRECT);
+      }
+    };
+    refuseOwnSanction(event);
     detailsCorrectionReason(rawReason, event, after);
     if (opts.preview || changes.isEmpty()) return changes.result(opts.preview);
 
     const now = new Date().toISOString();
     transaction(() => {
       // Asked again of the event as the write finds it.
-      const reason = detailsCorrectionReason(rawReason, this.requireEventById(event.id), after);
+      const found = this.requireEventById(event.id);
+      refuseOwnSanction(found);
+      const reason = detailsCorrectionReason(rawReason, found, after);
       eventWrites.correctEvent.run(
         details.title, details.description, details.startDate, details.endDate,
         details.startTime, details.endTime, details.timeZone,

@@ -118,9 +118,11 @@ async function readImageMetadata(data: Buffer) {
 }
 
 // What the decoder says of a file it cannot read: a header it cannot parse, or
-// picture data that ends early or does not decode. Anything else, a timeout
-// above all, is the site's own trouble and stays a server fault.
-const UNREADABLE_IMAGE = /^(?:Input buffer (?:has corrupt header|contains unsupported image format)|VipsJpeg: |vipspng: )/;
+// picture data that ends early or does not decode. Now and then the decoder
+// fails on such data without saying why, and sharp names its failOn setting
+// instead. Anything else, a timeout above all, is the site's own trouble and
+// stays a server fault.
+const UNREADABLE_IMAGE = /^(?:Input buffer (?:has corrupt header|contains unsupported image format)|VipsJpeg: |vipspng: |Warning treated as error due to failOn setting)/;
 
 function asRejection(err: unknown): unknown {
   return err instanceof Error && UNREADABLE_IMAGE.test(err.message) && !/timeout/i.test(err.message)

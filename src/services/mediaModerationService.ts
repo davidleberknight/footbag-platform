@@ -68,7 +68,7 @@
  *     IP-derived is stored, read or displayed.
  *   - A decision another administrator already took reports as settled rather than
  *     overwriting their reason.
- *   - An administrator never decides a report about an item they uploaded
+ *   - An administrator never decides or clears a report about an item they uploaded
  *     themselves: they would be both the subject and the judge, and the decision
  *     is final one way and unappealable the other. Deciding a report the
  *     administrator filed is deliberately allowed, because that is the designed
@@ -440,7 +440,7 @@ function requireDecisionReason(raw: unknown): string {
 }
 
 /**
- * An administrator may not decide a report about an item they uploaded
+ * An administrator may not decide or clear a report about an item they uploaded
  * themselves: they would be both the subject and the judge, and the decision is
  * final in one direction and unappealable in the other. The platform refuses
  * the same shape elsewhere, where an administrator cannot approve their own
@@ -1025,6 +1025,9 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
         mediaFlags.findFlagById.get(input.flagId),
       ) as { id: string; media_id: string; status: string } | undefined;
       if (!flag) throw new NotFoundError(`Media flag not found: ${input.flagId}`);
+      // Clearing the last report closes the card, which ends the case as surely
+      // as a decision does.
+      assertNotDecidingOwnUpload(loadItemForModeration(flag.media_id), input.adminMemberId);
 
       const nowIso = new Date().toISOString();
       let cleared = false;

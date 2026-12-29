@@ -263,6 +263,20 @@ describe('the club record opens on what the club holds', () => {
       .get('/admin/clubs/club-test-nobody').set('Cookie', adminCookie());
     expect(res.status).toBe(404);
   });
+
+  // Defect caught: the refused form draws the record again, that fails too for
+  // an unknown club, and the escaped error can end the whole server.
+  it.each(['content', 'content/confirm', 'hashtag', 'hashtag/confirm'])(
+    'answers 404 to a form the page never sends, for a club id that resolves to nothing: %s',
+    async (action) => {
+      const res = await request(createApp())
+        .post(`/admin/clubs/club-test-nobody/${action}`)
+        .set('Cookie', adminCookie())
+        .type('form')
+        .send('reason=a&reason=b');
+      expect(res.status).toBe(404);
+    },
+  );
 });
 
 describe('the details preview writes nothing and reports what would move', () => {

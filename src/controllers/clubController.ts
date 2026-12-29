@@ -280,16 +280,23 @@ export const clubController = {
       if (err instanceof ValidationError) {
         // Re-render the club page carrying what was typed, so one bad field
         // does not cost the co-leader everything else in the form.
-        const vm = clubService.getPublicClubPage(
-          req.params.key,
-          req.isMember,
-          req.user?.userId,
-          {
-            editErrors: err.fieldErrors ?? { form: err.message },
-            editValues: parsed.ok ? keptEditValues(parsed.data) : null,
-            editDuplicates: err instanceof PossibleDuplicateError ? err : null,
-          },
-        );
+        let vm;
+        try {
+          vm = clubService.getPublicClubPage(
+            req.params.key,
+            req.isMember,
+            req.user?.userId,
+            {
+              editErrors: err.fieldErrors ?? { form: err.message },
+              editValues: parsed.ok ? keptEditValues(parsed.data) : null,
+              editDuplicates: err instanceof PossibleDuplicateError ? err : null,
+            },
+          );
+        } catch (pageErr) {
+          // The address itself can be what was refused, so there is no club page to draw.
+          handleControllerError(pageErr, res, next, 'clubs controller');
+          return;
+        }
         res.status(422).render('clubs/detail', vm);
         return;
       }

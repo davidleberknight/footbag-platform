@@ -3222,6 +3222,7 @@ Story: As an administrator, I can correct any event or registration record when 
 Success Criteria:
 
 - Admin can edit any event's fields, including fields the organizer is barred from changing after the fact, such as an event's sanctioned status or a division whose entries are already confirmed.
+- An administrator who organizes the event cannot grant or revoke its sanction here; the platform refuses and says another administrator must do it. Every other correction to it stays open to them.
 - Admin can cancel any event, with the same registrant notification, reason, and audit trail the organizer's own cancellation carries.
 - Admin can cancel any registration, with the same member notification, reason, and audit trail the organizer's own cancellation carries. On a completed event, a member marked as attended has that mark removed first, and partners' entries stay as they were played.
 - Admin can add an entrant to any event or change any entry's divisions, partner and payment at the event, as the organizer does in `EO_Correct_Registrations`, with the same member notification.
@@ -3358,7 +3359,7 @@ Success Criteria:
 - Visibility into flagging patterns: who flagged what, when, and any relevant aggregate patterns (for example: repeated flagging by the same accounts), without storing IP-derived data.
 - Admin decision buttons: Delete hides immediately, removes origin access immediately, and clears the item's cached CDN copies.
 - All actions append to immutable audit log with actor, any reason given, and affected mediaId.
-- An administrator cannot decide a report against an item they uploaded; the platform refuses and says another administrator must review it. An administrator who reports an item and then decides it is taking the designed moderation path, because the bar is on being the subject, not on having touched the item.
+- An administrator cannot decide or clear a report against an item they uploaded; the platform refuses and says another administrator must review it. An administrator who reports an item and then decides it is taking the designed moderation path, because the bar is on being the subject, not on having touched the item.
 - A report's reason text is the reporter's own words: an administrator can redact it but does not rewrite it.
 - System emails uploader with decision, naming the item by its kind, caption and upload date, and the 30-day appeal to an administrator who did not make the decision (`V_View_Community_Standards`).
 - Each member who reported the item is emailed the outcome, removed or no action, without the administrator's reason, which is addressed to the uploader.
