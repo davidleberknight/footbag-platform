@@ -1539,7 +1539,7 @@ An administrator path matters most where one of six things is true:
 - A dispute between members needs a neutral decision. A report sets a reporter against an uploader, and an identity claim sets two members against one record.
 - The platform itself left the row wrong. That is repair rather than correction, and it touches no member-generated data.
 
-Every administrative write onto somebody else's record carries an audit row recording each changed field's value before and after, the administrator's identity, and the timestamp. A reason is optional, at the administrator's discretion, and mandatory in three cases only. The first is an act that takes something from a person or refuses them something, where the notice to them carries the reason so they can put it right or contest it. The second is a serious act whose reason is the only record of why it was done: replacing a login email, taking a claimed record off an account, taking away a lifetime honor or the administrator role, correcting a competition result, or changing dues. The third is a board discipline decision, because the bylaws require the member to be given the reasons. Marking a member deceased collects no reason at all, because a note about a named person's death would be stored where no erasure path can reach it and read back nowhere.
+Every administrative write onto somebody else's record carries an audit row recording each changed field's value before and after, the administrator's identity, and the timestamp. A reason is optional, at the administrator's discretion, and mandatory in three cases only. The first is an act that takes something from a person or refuses them something, where the notice to them carries the reason so they can put it right or contest it. The second is a serious act whose reason is the only record of why it was done: replacing a login email, taking a claimed record off an account, taking away a lifetime honor or the administrator role, correcting a competition result, or changing a system parameter, dues included. The third is a board discipline decision, because the bylaws require the member to be given the reasons. Marking a member deceased collects no reason at all, because a note about a named person's death would be stored where no erasure path can reach it and read back nowhere.
 
 Two limits on administrative action are specified in the administrative stories, each of which names the decisions and fields it covers: no administrator decides a case they are the subject of, and a member's own words are removed or redacted, never rewritten under their name. A small administrative team makes the first more necessary rather than less, because the alternative is a privileged role with no check on it at all.
 
@@ -2336,6 +2336,7 @@ Scheme allowlist:
 Domain validation:
 
 - Reject Facebook addresses in every external URL field except a member's own profile links: `facebook.com`, `fb.com`, `fb.me` and `fb.watch`, matched as the whole host or a subdomain of it, never as text inside another address.
+- Reject an address that carries a user name or password before the host: it can pass for another site and can publish a password.
 - Reject private IP ranges: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16.
 - Reject loopback addresses: 127.0.0.0/8.
 - Reject the unspecified address range: 0.0.0.0/8 (a literal 0.0.0.0 connects to the local host, reaching loopback services).
@@ -2362,7 +2363,7 @@ Public render gate:
 
 Error responses:
 
-- Rejections for a private, loopback, unspecified, or link-local address and for a Safe Browsing match share one generic message, so the response never reveals which check fired or what lies behind an internal address. A scheme rejection and a reachability failure each carry their own message. The user-facing wording is in the user stories' Global Behaviors (external links).
+- Rejections for a private, loopback, unspecified, or link-local address, for an address that carries a user name or password, and for a Safe Browsing match share one generic message, so the response never reveals which check fired or what lies behind an internal address. A scheme rejection and a reachability failure each carry their own message. The user-facing wording is in the user stories' Global Behaviors (external links).
 
 Display attributes:
 
@@ -3091,7 +3092,7 @@ The `/login?returnTo=...` redirect from the authentication gate (`requireAuth`, 
 
 HTTP Response Convention:
 
-State-changing POST handlers follow Post-Redirect-Get: on success, the handler issues an explicit `303 See Other` to the GET URL that owns the resulting state. A repeated submit the server recognises takes the same 303 and message as the first (Every State-changing Action Is Safe to Submit Twice). Inline validation failures re-render the same form at 422 with submitted values preserved. Rate-limit responses re-render at 429 with a `Retry-After` header. Resource-not-found and anti-enumeration responses use 404. Authenticated-but-not-permitted responses use 403. Parser-level failures (malformed token, JSON-API field validation) use 400. Permanent URL canonicalization uses 301. A transient outage (database contention, a dependency down) uses 503 with a `Retry-After` header. A form that cannot open a checkout, because payments are paused or the payment provider does not answer, re-renders at 422 with the submitted values and the reason instead, because the site itself is working and the member's choices are kept. The framework's implicit 302 default does not reach the wire: every redirect site sets its status explicitly, and the only 302 emitted anywhere is the auth-gate redirect described above.
+State-changing POST handlers follow Post-Redirect-Get: on success, the handler issues an explicit `303 See Other` to the GET URL that owns the resulting state. A repeated submit the server recognises takes the same 303 and message as the first (Every State-changing Action Is Safe to Submit Twice). Inline validation failures re-render the same form at 422 with submitted values preserved. Rate-limit responses re-render at 429 with a `Retry-After` header. Resource-not-found and anti-enumeration responses use 404. Authenticated-but-not-permitted responses use 403. Parser-level failures (malformed token, JSON-API field validation) use 400. Permanent URL canonicalization uses 301. A transient outage (database contention, a dependency down) uses 503 with a `Retry-After` header. A form that cannot open a checkout, because payments are paused or the payment provider does not answer, re-renders at 422 with the submitted values and the reason instead, because the site itself is working and the member's choices are kept. A profile save whose photo cannot be processed, because the image worker is down or busy, does the same and raises the operator alarm. The framework's implicit 302 default does not reach the wire: every redirect site sets its status explicitly, and the only 302 emitted anywhere is the auth-gate redirect described above.
 
 | Code | Use |
 |------|-----|
@@ -4216,7 +4217,7 @@ Concurrency control: Limit concurrent image processing via a semaphore sized per
 
 Error handling: Processing failures reach the uploader without implementation details or library error messages that could aid attackers.
 
-Both processed variants are stored in S3 and edge-cached under the single immutable `/media-store/*` cache policy, versioned by the `?v={media_id}` token (§6.7). Error responses: 422 with an inline form error for a limit rejection, 429 for a rate-limited upload, and 503 when the image worker is unavailable.
+Both processed variants are stored in S3 and edge-cached under the single immutable `/media-store/*` cache policy, versioned by the `?v={media_id}` token (§6.7). Error responses: 422 with an inline form error for a limit rejection, 429 for a rate-limited upload, and 503 when the image worker is unavailable, except that a profile save returns its form at 422 with the submitted values.
 
 Curator Media Processing:
 

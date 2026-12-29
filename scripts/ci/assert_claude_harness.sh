@@ -496,6 +496,21 @@ else
   fail=1
 fi
 
+# --- Check 16: every skill the skill gate names exists and Claude can load it ---
+# A renamed skill would otherwise leave its edits refused with nothing to load.
+gate_bad=""
+gate_skills="$(grep -oE 'NEED=[a-z-]+' .claude/hooks/require-skill.sh | sed 's/NEED=//')"
+for s in $gate_skills; do
+  f=".claude/skills/$s/SKILL.md"
+  if [ ! -f "$f" ] || grep -q '^disable-model-invocation:[[:space:]]*true' "$f"; then gate_bad="$gate_bad $s"; fi
+done
+if [ -n "$gate_bad" ]; then
+  echo "[harness] FAIL: require-skill.sh demands skill(s) Claude cannot load:$gate_bad" >&2
+  fail=1
+else
+  echo "[harness] every skill the skill gate names can be loaded"
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "[harness] FAIL: one or more harness checks failed." >&2
   exit 1

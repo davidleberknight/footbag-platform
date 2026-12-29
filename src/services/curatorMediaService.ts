@@ -320,6 +320,7 @@ import { buildTierBenefitNotice } from './tierBenefitNotice';
 // already imports this one, and a value import would close the loop.
 import type { GalleryItem, ShareNotices } from './mediaService';
 import type { ShareOutcome } from '../lib/flashCookie';
+import { waitInMinutes } from '../lib/waitText';
 import { memberService } from './memberService';
 import { PICKER_LIMIT, buildRecordPicker, playerSearchOutcome, type MemberPickerView, type PickIntent } from './memberPicker';
 import { foldTypedHashtags, hasUnconvertibleLetters, slugifyForTag, typedTag, typedTagForDisplay } from './slugify';
@@ -5233,8 +5234,7 @@ export async function shareMemberMedia(
         everyItemRepeat = false;
         if (err instanceof RateLimitedError) {
           const perHour = readIntConfig('photo_upload_rate_limit_per_hour', 30);
-          const minutes = Math.max(1, Math.ceil((err.retryAfterSeconds ?? 60) / 60));
-          const reason = `You can share ${perHour} photos an hour. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`;
+          const reason = `You can share ${perHour} photos an hour. Try again in ${waitInMinutes(err.retryAfterSeconds)}.`;
           for (const rest of goodPhotos.slice(i)) rejected.push({ filename: rest.filename, reason });
           if (mediaIds.length === 0 && !gallery) {
             // Every photo refused, as the all-refused form below reports it,

@@ -3050,6 +3050,8 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 .avatar-edit-form {
   flex: 1;
 }
+/* The row keeps its field's margin inside it; the fieldset owns the gap below. */
+.avatar-edit-form > .form-field { margin-bottom: 0; }
 .form-field-error {
   color: var(--danger-accent);
   font-size: 0.9rem;
@@ -4241,7 +4243,8 @@ a.hashtag--media:hover {
 /* A link on its own line under a line of text sits at the label step. */
 .dict-trick-row-notation > .action-link { margin-top: var(--space-xs); }
 
-/* Ambient demo clip shown under the intro heading on portal landing pages */
+/* Video figure on portal landing pages: the ambient demo clip under the intro
+   heading, or a click-to-play clip in a section of its own */
 /* The margins are deliberately larger than the gap between the paragraphs
    beside it: at paragraph spacing the video reads as another line of the prose
    block rather than as the illustration for it. Where the figure opens or

@@ -87,11 +87,16 @@ export class ImageRejectedError extends Error {
 // image is too big: the decoder refuses it while reading the header, and the
 // explicit dimension check below. Both say the same thing to the uploader.
 const TOO_MANY_PIXELS_MESSAGE =
-  'Image resolution is too high; the maximum is about 16.8 megapixels (4096 by 4096 pixels)';
+  'This picture was not uploaded, because its resolution is too high: the maximum is about 16.8 megapixels '
+  + '(4096 by 4096 pixels). Make it smaller or choose another picture.';
+
+const TOO_LONG_AND_THIN_MESSAGE =
+  `This picture was not uploaded, because it is too long and thin: the longest side may be at most ${MAX_ASPECT_RATIO} `
+  + 'times the shortest. Crop it or choose another picture.';
 
 export const DAMAGED_IMAGE_MESSAGE =
   'This picture was not uploaded, because the file is damaged or incomplete. Open it on your device to check it, '
-  + 'save a new copy or choose another picture, then upload it again.';
+  + 'then save a new copy or choose another picture.';
 
 /**
  * Read image dimensions with the same decode ceiling the rendition pipelines
@@ -191,7 +196,7 @@ export async function processAvatar(data: Buffer): Promise<ProcessedImage> {
     throw new ImageRejectedError(`Image is too small; please upload at least ${MIN_INPUT_EDGE} by ${MIN_INPUT_EDGE} pixels`);
   }
   if (Math.max(width / height, height / width) > MAX_ASPECT_RATIO) {
-    throw new ImageRejectedError(`Image is too long and thin; the longest side may be at most ${MAX_ASPECT_RATIO} times the shortest`);
+    throw new ImageRejectedError(TOO_LONG_AND_THIN_MESSAGE);
   }
   if (width * height > MAX_INPUT_PIXELS) {
     throw new ImageRejectedError(TOO_MANY_PIXELS_MESSAGE);
@@ -240,7 +245,7 @@ export async function processPhoto(data: Buffer): Promise<ProcessedImage> {
     throw new ImageRejectedError(`Image is too small; please upload at least ${MIN_INPUT_EDGE} by ${MIN_INPUT_EDGE} pixels`);
   }
   if (Math.max(width / height, height / width) > MAX_ASPECT_RATIO) {
-    throw new ImageRejectedError(`Image is too long and thin; the longest side may be at most ${MAX_ASPECT_RATIO} times the shortest`);
+    throw new ImageRejectedError(TOO_LONG_AND_THIN_MESSAGE);
   }
   if (width * height > MAX_INPUT_PIXELS) {
     throw new ImageRejectedError(TOO_MANY_PIXELS_MESSAGE);

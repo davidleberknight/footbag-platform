@@ -32,34 +32,32 @@
       {{/if}}
     </div>
 
-    {{!-- Avatar upload (separate form, multipart) --}}
-    <fieldset class="form-fieldset">
-      <legend>Avatar</legend>
+    {{!-- One form and one Save: the photo and every profile field --}}
+    <form method="POST" action="/members/{{content.memberKey}}/edit" enctype="multipart/form-data" class="form-block" id="profileEditForm">
 
-      {{#if content.avatarError}}
-        {{> outcome-notice text=content.avatarError tone='no'}}
-      {{/if}}
-      {{> outcome-notice text=content.avatarSuccess tone='ok'}}
+      <fieldset class="form-fieldset">
+        <legend>Avatar</legend>
 
-      <div class="avatar-edit-row">
-        {{#if content.avatarThumbUrl}}
-          <img src="{{content.avatarThumbUrl}}" alt="Current avatar" class="avatar-edit-thumb" />
-        {{else}}
-          <div class="avatar-edit-placeholder">?</div>
+        {{#if content.avatarError}}
+          {{> outcome-notice text=content.avatarError tone='no'}}
         {{/if}}
 
-        <form method="POST" action="/members/{{content.memberKey}}/avatar" enctype="multipart/form-data" class="avatar-edit-form">
-          <div class="form-field">
-            <label for="avatar">Upload new photo (JPEG or PNG, max 5 MB)</label>
-            <input type="file" id="avatar" name="avatar" accept="image/jpeg,image/png" required />
-          </div>
-          <button type="submit" class="btn btn-primary btn-sm">Upload</button>
-        </form>
-      </div>
-    </fieldset>
+        <div class="avatar-edit-row">
+          {{#if content.avatarThumbUrl}}
+            <img src="{{content.avatarThumbUrl}}" alt="Current avatar" class="avatar-edit-thumb" />
+          {{else}}
+            <div class="avatar-edit-placeholder">?</div>
+          {{/if}}
 
-    {{!-- Editable profile fields --}}
-    <form method="POST" action="/members/{{content.memberKey}}/edit" class="form-block" id="profileEditForm">
+          <div class="avatar-edit-form">
+            <div class="form-field">
+              <label for="avatar">New photo (JPEG or PNG, max 5 MB)</label>
+              <input type="file" id="avatar" name="avatar" accept="image/jpeg,image/png" aria-describedby="avatar-hint" />
+              <small class="form-hint" id="avatar-hint">Your new photo is saved when you press Save.</small>
+            </div>
+          </div>
+        </div>
+      </fieldset>
 
       <fieldset class="form-fieldset">
         <legend>About You</legend>

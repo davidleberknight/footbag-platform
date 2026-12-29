@@ -5,9 +5,8 @@
  * An admin-only surface over the runtime-mutable configuration store. The
  * store is append-only and effective-dated, so a change is a new row
  * superseding the old one and the current value is the latest row whose start
- * date has arrived. Every change carries the acting administrator and any
- * reason given, which a price change requires, and appends one audit entry in
- * the same transaction as the configuration row. Values are validated against the safe range for their key
+ * date has arrived. Every change carries the acting administrator and the
+ * reason they must give, and appends one audit entry in the same transaction as the configuration row. Values are validated against the safe range for their key
  * before anything is stored. Membership prices are changed by scheduling a new
  * one from a start date, never by editing an entry that already exists. The
  * three emergency switches are displayed read-only, because the application
@@ -19,13 +18,15 @@
  * administrator's change, and the price schedule with its same-date
  * replacement and its refusal of past and impossible dates.
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, insertSystemConfig, createTestSessionJwt } from '../fixtures/factories';
+import { insertMember, insertMemberTierGrant, insertSystemConfig, createTestSessionJwt } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4147');
 
@@ -486,31 +487,50 @@ describe('POST /admin/system-parameters validation', () => {
     expect(res.text).toContain('fewer days before expiry than the first reminder');
   });
 
-  // Defect caught: a change with no reason is refused, or fails on the
-  // configuration row, which always holds one, or the trail claims a reason
-  // the administrator never gave. Only markup typed counts as none.
-  it('saves a change with no reason, saying none was given on the row and none in the trail', async () => {
-    const page = await request(createApp()).get('/admin/system-parameters').set('Cookie', admin());
-    const form = page.text.split('action="/admin/system-parameters"')[1]?.split('</form>')[0] ?? '';
-    const box = /<(?:input|textarea)[^>]*name="reason"[^>]*>/.exec(form)?.[0];
-    expect(box).toBeDefined();
-    expect(box).not.toContain('required');
-
-    for (const [value, reason] of [['120', '   '], ['121', '<script></script><b></b>']]) {
-      const res = await request(createApp())
-        .post('/admin/system-parameters').set('Cookie', admin()).type('form')
-        .send(saveBody({ outbox_retention_days: value, reason }));
-      expect(res.status, value).toBe(303);
-      expect(currentValue('outbox_retention_days'), value).toBe(value);
-      expect(configRows('outbox_retention_days').filter((r) => r.value_json === value).map((r) => r.reason_text), value)
-        .toEqual(['No reason given.']);
+  // Defect caught: a setting changes and nobody can later find out why, because
+  // a change with no reason is stored. Only markup typed counts as none. Or the
+  // refusal throws away what was typed.
+  it('refuses a change with no reason, stores nothing, and takes the same form with one given', async () => {
+    const drawn = renderedForm(await parametersPage());
+    const seeded = Number(drawn.outbox_retention_days);
+    const rows = configRows('outbox_retention_days').length;
+    const audits = auditRowsFor('outbox_retention_days').length;
+    let refused = '';
+    for (const reason of ['   ', '<script></script><b></b>']) {
+      const res = await postParameters({ ...drawn, outbox_retention_days: '120', reason });
+      expect(res.status, reason).toBe(422);
+      expect(res.text, reason).toMatch(/class="form-field-error" role="alert">Reason:/);
+      expect(configRows('outbox_retention_days'), reason).toHaveLength(rows);
+      expect(auditRowsFor('outbox_retention_days'), reason).toHaveLength(audits);
+      refused = res.text;
     }
-    expect(auditRowsFor('outbox_retention_days').filter((r) => r.reason_text === null)).toHaveLength(2);
-    expect(auditRowsFor('outbox_retention_days').map((r) => r.reason_text)).not.toContain('No reason given.');
+    expect(renderedForm(refused).outbox_retention_days).toBe('120');
+
+    expect((await postParameters({ ...renderedForm(refused), reason: 'Members asked for longer.' })).status).toBe(303);
+    expect(currentValue('outbox_retention_days')).toBe('120');
+    const trail = auditRowsFor('outbox_retention_days').filter((r) => r.reason_text === 'Members asked for longer.');
+    expect(trail).toHaveLength(1);
+    expect(trail[0]!.actor_member_id).toBe(ADMIN_ID);
+    expect(JSON.parse(trail[0]!.metadata_json)).toEqual({ previousValue: seeded, newValue: 120 });
 
     // Leave the value as the other cases expect it.
-    await request(createApp()).post('/admin/system-parameters').set('Cookie', admin()).type('form')
-      .send(saveBody({ reason: 'Back to the default.' }));
+    await postParameters({
+      ...renderedForm(await parametersPage()), outbox_retention_days: String(seeded), reason: 'Back again.',
+    });
+  });
+
+  // Defect caught: the administrator corrects one mistake only to be refused
+  // again for the missing reason; or a save that changes nothing is refused for
+  // want of a reason it has no use for.
+  it('reports a bad value and a missing reason together, and needs no reason where nothing changed', async () => {
+    const drawn = renderedForm(await parametersPage());
+    const both = await postParameters({ ...drawn, outbox_retention_days: '0', reason: '' });
+    expect(both.status).toBe(422);
+    expect(both.text.match(/class="form-field-error"/g)).toHaveLength(2);
+
+    const unchanged = await postParameters({ ...drawn, reason: '' });
+    expect(unchanged.status).toBe(303);
+    expect(flashValueOf(unchanged)).toBe('admin_saved:unchanged');
   });
 
   // Defect caught: markup, a control character or a run of spaces typed into
@@ -776,6 +796,13 @@ async function parametersPage(): Promise<string> {
   return res.text;
 }
 
+/** One setting on the page, from its label to the next label. */
+function fieldOf(html: string, key: string): string {
+  const field = html.split(`<label for="${key}"`)[1];
+  expect(field, `${key} is on the page`).toBeDefined();
+  return field!.split('<label for="')[0]!;
+}
+
 function postParameters(body: Record<string, string>) {
   return request(createApp())
     .post('/admin/system-parameters').set('Cookie', admin()).type('form').send(body);
@@ -972,6 +999,183 @@ describe('the sign-in and abuse limits', () => {
     const statuses = [(await guess()).status, (await guess()).status, (await guess()).status];
     expect(statuses.slice(0, 2)).not.toContain(429);
     expect(statuses[2]).toBe(429);
+  });
+});
+
+describe('the settings the stories list as an administrator\'s to change', () => {
+  // Left off the form, each for its reason.
+  const NOT_FIELDS = [
+    // Changed by scheduling a price.
+    'tier1_price_cents', 'tier2_price_cents',
+    // Read-only here; an operator's script changes them.
+    'payments_paused', 'bulk_send_paused', 'email_outbox_paused',
+    // Groups are not built, so nothing reads it.
+    'group_email_rate_limit_per_hour',
+  ];
+
+  /** Each setting the stories list, with its default. One entry stands for every
+   *  work-queue area's own switch, off unless set, and names the areas. */
+  function listedDefaults(): Map<string, string> {
+    const stories = readFileSync(path.join(process.cwd(), 'docs/USER_STORIES.md'), 'utf8');
+    const list = stories.split(/\n## [\d.]+ Configurable Parameters\n/)[1]!.split(/\n## /)[0]!;
+    const areas = /one switch per work-queue topic: ([a-z, ]+);/.exec(list)![1]!.split(', ');
+    return new Map([...list.matchAll(/^ *- `([a-z0-9_]+)(?: = (\d+))?/gm)].flatMap(([, key, value]) => (
+      key!.endsWith('_route_') ? areas.map((area) => [key + area, '0'] as const) : [[key!, value!] as const])));
+  }
+
+  // Defect caught: a setting the stories give an administrator can only be
+  // changed by an operator, because it was never put on the page.
+  it('are each a field on the page', async () => {
+    const listed = [...listedDefaults().keys()];
+    expect(listed).toContain('system_health_window_hours');
+
+    const fields = Object.keys(renderedForm(await parametersPage()));
+    expect(listed.filter((key) => !fields.includes(key)).sort()).toEqual([...NOT_FIELDS].sort());
+  });
+
+  // Defect caught: an administrator sees a bare number with no word on why it
+  // was chosen, and changes a value whose reason they could not know; or puts a
+  // setting back to a default that is not the one the stories set.
+  it('each show the default and say why it was chosen, as each price and switch does', async () => {
+    const html = await parametersPage();
+    const keys = Object.keys(renderedForm(html)).filter((k) => k !== 'reason' && !k.startsWith('drawn_'));
+    const listed = listedDefaults();
+    expect(Object.fromEntries(keys.map((key) => [key, /Default (\d+)\. /.exec(fieldOf(html, key))?.[1]])))
+      .toEqual(Object.fromEntries(keys.map((key) => [key, listed.get(key)])));
+    expect(keys.filter((key) => !/Default \d+\. \w[^<]+\./.test(fieldOf(html, key)))).toEqual([]);
+    expect(html.match(/Default \$\d+\.\d\d\. \w[^<]+\./g)).toHaveLength(2);
+    expect(html.match(/Default: off\. \w[^<]+\./g)).toHaveLength(3);
+  });
+
+  // Defect caught: an administrator shortens a retention window without being
+  // told whether the record is cleared, removed or only held.
+  it('each say what a retention period does to the data', async () => {
+    const labels = [...sectionOf(await parametersPage(), 'Data Retention and Cleanup')
+      .matchAll(/<label for="([^"]+)">([\s\S]*?)<\/label>/g)];
+    expect(labels.map((m) => m[1])).toContain('unfinished_account_cleanup_days');
+    expect(labels.filter((m) => !/<span class="badge">(Anonymize|Delete|Hold)<\/span>/.test(m[2]!)).map((m) => m[1]))
+      .toEqual([]);
+  });
+
+  const settings: Array<[key: string, seeded: string, below: string, above: string]> = [
+    ['purchase_tier_rate_limit_per_hour', '20', '0', '101'],
+    ['donation_rate_limit_per_hour', '20', '0', '101'],
+    ['event_registration_rate_limit_per_hour', '20', '0', '101'],
+    ['announce_send_rate_limit_per_day', '1', '0', '11'],
+    ['outbox_batch_limit', '10', '1', '101'],
+    ['outbox_bulk_batch_limit', '5', '0', '101'],
+    ['outbox_retry_base_seconds', '60', '9', '3601'],
+    ['outbox_throttle_retry_seconds', '120', '9', '3601'],
+    ['outbox_sending_lease_seconds', '600', '299', '3601'],
+    ['bounce_rate_alarm_threshold_per_10k', '500', '49', '501'],
+    ['complaint_rate_alarm_threshold_per_10k', '25', '4', '51'],
+    ['bulk_halt_min_sent_in_window', '500', '99', '2001'],
+    ['avatar_upload_rate_limit_per_hour', '10', '0', '101'],
+    ['video_submission_rate_limit_per_hour', '20', '0', '201'],
+    ['media_edit_rate_limit_per_hour', '60', '0', '501'],
+    ['gallery_write_rate_limit_per_hour', '30', '0', '501'],
+    ['profile_edit_rate_limit_per_hour', '20', '0', '201'],
+    ['media_flag_rate_limit_per_hour', '10', '0', '101'],
+    ['club_report_rate_limit_per_hour', '10', '0', '101'],
+    ['onboarding_birth_date_change_max', '3', '0', '11'],
+    ['work_queue_resolve_rate_limit_per_hour', '120', '19', '1001'],
+    ['bootstrap_claim_rate_limit_max_per_member', '5', '0', '101'],
+    ['bootstrap_claim_rate_limit_max_per_ip', '5', '0', '101'],
+    ['bootstrap_claim_rate_limit_window_minutes', '60', '0', '1441'],
+    ['unfinished_account_cleanup_days', '90', '29', '3651'],
+    ['token_cleanup_threshold_days', '7', '0', '366'],
+    ['active_player_duration_days', '730', '364', '3651'],
+    ['media_page_size', '24', '11', '97'],
+    ['system_health_window_hours', '24', '0', '8761'],
+  ];
+
+  // Defect caught: a value that stops mail, deletes people early or locks
+  // everybody out is stored; or the edge of the safe range is refused.
+  it('are offered at the seeded value, refuse a value outside the safe range, and store its edge', async () => {
+    const form = renderedForm(await parametersPage());
+    expect(Object.fromEntries(settings.map(([key]) => [key, form[key]])))
+      .toEqual(Object.fromEntries(settings.map(([key, seeded]) => [key, seeded])));
+    for (const side of [2, 3] as const) {
+      const refused = await postParameters({
+        ...form, ...Object.fromEntries(settings.map((row) => [row[0], row[side]])), reason: 'Out of range.',
+      });
+      expect(refused.status).toBe(422);
+      expect(refused.text.match(/class="form-field-error"/g)).toHaveLength(settings.length);
+    }
+    expect(settings.filter(([key]) => configRows(key).length !== 1)).toEqual([]);
+
+    const edges: Array<Record<string, string>> = [
+      Object.fromEntries(settings.map(([key, , below]) => [key, String(Number(below) + 1)])),
+      Object.fromEntries(settings.map(([key, , , above]) => [key, String(Number(above) - 1)])),
+      Object.fromEntries(settings.map(([key, seeded]) => [key, seeded])),
+    ];
+    for (const values of edges) {
+      expect((await postParameters({
+        ...renderedForm(await parametersPage()), ...values, reason: 'To the edge and back.',
+      })).status).toBe(303);
+      expect(Object.fromEntries(settings.map(([key]) => [key, currentValue(key)]))).toEqual(values);
+    }
+  });
+
+  // Defect caught: a raised limit is stored, and the flow it governs goes on
+  // refusing as before.
+  it('take effect: a raised announcement limit lets a second post of the day through', async () => {
+    /** The titles published once one organizer has posted twice in a day. */
+    const publishedOfTwo = async (slug: string): Promise<string[]> => {
+      const db = new BetterSqlite3(dbPath);
+      const author = insertMember(db, { slug, login_email: `${slug.replace(/_/g, '-')}@example.com` });
+      insertMemberTierGrant(db, {
+        member_id: author, new_tier_status: 'tier2',
+        new_underlying_tier_status: 'tier2', reason_code: 'purchase.tier2',
+      });
+      db.close();
+      const announce = `/members/${slug}/announce`;
+      const session = cookieFor(author, 'member');
+      for (const subject of ['First post', 'Second post']) {
+        const form = await request(createApp()).get(announce).set('Cookie', session);
+        const sendToken = /name="sendToken" value="([^"]+)"/.exec(form.text)?.[1] ?? '';
+        const res = await request(createApp()).post(announce).set('Cookie', session).type('form').send({
+          sendToken, subject, bodyText: 'Body', agree: '1', publishList: '0', publishFeed: '0', publishBlog: '1',
+        });
+        expect(res.status, `${slug}: ${subject}`).toBe(303);
+      }
+      const read = new BetterSqlite3(dbPath, { readonly: true });
+      const rows = read.prepare('SELECT title FROM news_items WHERE author_member_id = ?').all(author) as
+        Array<{ title: string }>;
+      read.close();
+      return rows.map((r) => r.title).sort();
+    };
+
+    expect(await publishedOfTwo('sp_author_one')).toEqual(['First post']);
+    expect((await postParameters({
+      ...renderedForm(await parametersPage()), announce_send_rate_limit_per_day: '2', reason: 'Worlds week.',
+    })).status).toBe(303);
+    expect(await publishedOfTwo('sp_author_two')).toEqual(['First post', 'Second post']);
+  });
+
+  // Defect caught: an administrator looking at an unusual value cannot tell
+  // that it was changed, when, or why; or a setting nobody has changed shows
+  // the note the database was built with as somebody's reason.
+  it('each show when and why the value last changed, and nothing where nobody has changed it', async () => {
+    const key = 'vouch_rate_limit_window_minutes';
+    const [seeded, ...others] = configRows(key);
+    expect(others).toEqual([]);
+    const before = fieldOf(await parametersPage(), key);
+    expect(before).not.toContain('Last changed');
+    expect(before).not.toContain(seeded!.reason_text.slice(0, 20));
+
+    for (const [value, reason] of [['90', 'Summer camp.'], ['120', 'Longer camp.']]) {
+      expect((await postParameters({
+        ...renderedForm(await parametersPage()), [key]: value!, reason: reason!,
+      })).status).toBe(303);
+    }
+    const latest = configRows(key).find((r) => r.value_json === '120')!;
+    const html = await parametersPage();
+    const after = fieldOf(html, key);
+    expect(after).toContain(`Last changed ${latest.effective_start_at.slice(0, 19).replace('T', ' ')} UTC`);
+    expect(after).toContain('Longer camp.');
+    expect(after).not.toContain('Summer camp.');
+    expect(fieldOf(html, 'curator_write_rate_limit_per_hour')).not.toContain('Last changed');
   });
 });
 

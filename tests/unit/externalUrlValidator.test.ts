@@ -146,7 +146,9 @@ describe('validateExternalUrl', () => {
       const result = await validateExternalUrl(input, makeStubs());
       expect(result.valid).toBe(false);
       expect(result.normalizedUrl).toBeNull();
-      expect(result.error).toBe('Invalid URL format.');
+      expect(result.error).toBe(
+        'This URL is not written as a web address. Write it in full, with no spaces, such as https://example.com.',
+      );
     });
   });
 
@@ -202,6 +204,29 @@ describe('validateExternalUrl', () => {
     });
   });
 
+  describe('a user name or password before the host', () => {
+    // Defect caught: a link that reads as one site and opens another, or that
+    // publishes somebody's password, is accepted on a public page.
+    it('is refused with the message that names no check, on every kind of field', async () => {
+      for (const url of [
+        'https://user:secret@example.com/', 'https://user@example.com/', 'https://:secret@example.com/',
+        'https://footbag.org@evil.example/', 'https://footbag.org%2F@evil.example/',
+        'https://user:secret@www.facebook.com/someone',
+      ]) {
+        for (const allowFacebook of [true, false]) {
+          const result = await validateExternalUrl(url, { ...makeStubs(), allowFacebook });
+          expect(result, url).toEqual({ valid: false, normalizedUrl: null, error: 'This URL is not allowed.' });
+        }
+      }
+    });
+    // Defect caught: a site that writes an @ in its addresses is refused.
+    it('is told apart from an @ later in the address', async () => {
+      for (const url of ['https://example.com/@player', 'https://example.com/?mail=a@b.example', 'https://example.com/#@x']) {
+        expect((await validateExternalUrl(url, makeStubs())).valid, url).toBe(true);
+      }
+    });
+  });
+
   describe('host must be a full website address', () => {
     // A public website's host always carries a dot. A single label is either an
     // intranet name or prose typed into a website field, and nothing downstream
@@ -220,7 +245,7 @@ describe('validateExternalUrl', () => {
       const result = await validateExternalUrl(input, makeStubs());
       expect(result.valid).toBe(false);
       expect(result.normalizedUrl).toBeNull();
-      expect(result.error).toBe('URL needs a full website address, such as example.com.');
+      expect(result.error).toBe('URL needs a full website address, such as https://example.com.');
     });
 
     it.each([

@@ -5,8 +5,10 @@
  *   - Page shaping for /members/* surfaces (own-profile as authenticated personal
  *     home; member-viewable read-only
  *     profile of any other member, with the HoF/BAP exception as the only
- *     anonymous-public render; profile edit including inline avatar upload)
- *   - Member search (`searchMembers`)
+ *     anonymous-public render; profile edit, whose one save stores a new avatar
+ *     with the other changed fields)
+ *   - Member search (`searchMembers`), which lists a claimed historical record
+ *     as the member who holds it, under their current display name
  *   - Row-level PII clearing logic (`purgeAccountPII` full erasure;
  *     `scrubDeceasedMemberPII` contact-only erasure that preserves identity,
  *     honors, and historical links)
@@ -148,6 +150,11 @@
  *     index `ux_media_avatar_per_member`).
  *   - Avatar upload validates JPEG/PNG only with 5 MB size limit, processes to
  *     thumb and display sizes, and atomically replaces any existing avatar.
+ *   - A profile save is one act: every profile rule, the network check of a
+ *     changed link and the edit throttle come first, then the avatar's own
+ *     throttle, checks and storage, then one transaction holding both writes.
+ *     A refusal of either saves neither. The save spends one edit slot, and a
+ *     new avatar one avatar slot besides.
  *
  * Persistence:
  *   members, members_active, members_all, members_searchable,
@@ -189,8 +196,9 @@
  *     provider's suppression list (through the communication service); the
  *     deceased scrub makes the same calls
  *
- * Service shape: singleton object. Avatar upload is delegated to the factory
- * `createAvatarService(deps)` in `avatarService.ts` (uses MediaStorageAdapter).
+ * Service shape: singleton object. Storing the avatar is delegated to
+ * `avatarService.ts`, which takes this service's profile write into its own
+ * transaction and owns the stored objects and the avatar's audit row.
  * The profile Media section is delegated to `mediaService.getMemberProfileMedia`.
  */
 import { randomUUID } from 'crypto';
@@ -214,13 +222,13 @@ import {
 import { identityAccessService } from './identityAccessService';
 import { memberOnboardingService } from './memberOnboardingService';
 import { archiveLinkService, type MemberArchiveLinksView } from './archiveLinkService';
-import { NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
+import { NotFoundError, ProfilePhotoRefusedError, RateLimitedError, ValidationError } from './serviceErrors';
 import { hit as rateLimitHit } from './rateLimitService';
 import { readIntConfig } from './configReader';
 import { appendAuditEntry, isMember } from './auditService';
 import { runSqliteRead } from './sqliteRetry';
 import { playerTagForMemberSlug, playerTagForName } from './slugify';
-import { buildAvatarUrl } from './avatarService';
+import { buildAvatarUrl, getDefaultAvatarService } from './avatarService';
 import { emailService } from './emailService';
 import { PageViewModel, TierBenefitNotice } from '../types/page';
 import type { PersonLinkViewer } from './personLink';
@@ -239,6 +247,7 @@ import { getPaymentAdapter } from '../adapters/paymentAdapter';
 import { mediaService, type EntityMediaBlock, type ProfileMediaView } from './mediaService';
 import { formatDateDisplay } from './dateFormat';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
+import { waitInMinutes } from '../lib/waitText';
 import {
   canonicalCountryName,
   countryCode,
@@ -281,6 +290,9 @@ function auditProfileUpdate(memberId: string, fields: readonly string[]): void {
 
 export interface MemberSearchEntry {
   displayName: string;
+  /** The name on a member's competition record, when the search found them by
+   *  it and it differs from their current name; null otherwise. */
+  resultsName: string | null;
   /** The person's country as the canonical name, or null when none is on file. */
   location: string | null;
   href: string;
@@ -471,6 +483,9 @@ export interface OwnProfileContent {
   country: string | null;
   phone: string | null;
   whatsapp: string | null;
+  /** The member's gender as other members see it; absent or null when the
+   *  member has not chosen to show it. */
+  genderLabel?: string | null;
   emailVisibility: string;
   phoneVisible: boolean;
   whatsappVisible: boolean;
@@ -616,7 +631,6 @@ export interface ProfileEditContent extends OwnProfileContent, LocationPickers {
   /** One message per refused field, keyed by the field's form name. */
   fieldErrors?: Record<string, string>;
   avatarError?: string;
-  avatarSuccess?: string;
   /** Fixed-length edit slots (one per allowed link); empty slots carry blank
    *  label/url so the form always renders the full set of inputs. */
   linkSlots: MemberLinkView[];
@@ -809,21 +823,28 @@ export interface PublicProfileContent {
   vouchNotice: VouchNoticeView | null;
 }
 
-/**
- * The longest uploaded filename the avatar confirmation repeats back, so a
- * maliciously long name cannot blow out the banner.
- */
-export const AVATAR_BANNER_NAME_MAX_LEN = 120;
+/** Opens every refusal of a profile save that the photo alone caused. */
+export const PHOTO_REFUSED_PREFIX = 'Your profile was not saved, because of the photo.';
+
+/** Shown beside the photo when the photo service is down or too busy, so nothing was saved. */
+export const PHOTO_SERVICE_UNAVAILABLE = `${PHOTO_REFUSED_PREFIX} We cannot process photos right now. `
+  + 'Choose your photo again and press Save in a few minutes, or press Save now without it.';
+
+/** Closes the refusal of anything else, since a browser never hands a chosen file back. */
+export const CHOOSE_PHOTO_AGAIN = 'Choose your photo again before you press Save.';
+
+/** The photo that came with a profile save, or why it could not be read. */
+export type ProfilePhoto =
+  | { buffer: Buffer; filename: string; uploaderIsAdmin: boolean }
+  | { refusal: string };
 
 export interface ProfileEditPageOptions {
   /** Form-level error banner. */
   error?: string;
+  /** The photo's own refusal, shown beside the photo. */
   avatarError?: string;
-  /**
-   * Present when the member has just uploaded a new avatar: the uploaded
-   * file's name for the confirmation, or an empty string when it had none.
-   */
-  avatarUploadedName?: string;
+  /** The refused save carried a photo, so `error` also asks for it again. */
+  photoWasChosen?: boolean;
   /**
    * What the member just submitted, layered over the stored row. Supplied on a
    * validation or rate-limit re-render so the form returns their work; omitted
@@ -1657,6 +1678,7 @@ export const memberService = {
       },
       content: {
         ...rowToContent(row),
+        genderLabel: genderPublicLabel(row.gender, row.show_gender, true),
         heroData,
         editProfileHref: `/members/${slug}/edit`,
         profileBase: `/members/${slug}`,
@@ -1923,11 +1945,8 @@ export const memberService = {
     slug: string,
     opts: ProfileEditPageOptions = {},
   ): PageViewModel<ProfileEditContent> {
-    const { error, fieldErrors, avatarError, avatarUploadedName, submitted } = opts;
-    const shownName = avatarUploadedName?.slice(0, AVATAR_BANNER_NAME_MAX_LEN);
-    const avatarSuccess = avatarUploadedName === undefined
-      ? undefined
-      : shownName ? `Avatar updated: ${shownName}` : 'Avatar updated.';
+    const { fieldErrors, avatarError, submitted } = opts;
+    const error = opts.error && opts.photoWasChosen ? `${opts.error} ${CHOOSE_PHOTO_AGAIN}` : opts.error;
     const row = fetchMemberBySlug(slug);
     // The pickers and the region-required marker follow what the member just
     // chose, not what is stored, so a re-render after a validation error shows
@@ -1986,7 +2005,6 @@ export const memberService = {
         error,
         fieldErrors,
         avatarError,
-        avatarSuccess,
         linkSlots: submitted
           ? submittedLinkSlots(submitted.links)
           : buildMemberLinkSlots(row.id),
@@ -2001,12 +2019,18 @@ export const memberService = {
    * writing, which is what the administrator's confirmation screen renders. It
    * is the same code path as the commit rather than a second one, so a
    * confirmation can never promise a change the commit would refuse.
+   *
+   * `photo` is the new avatar the member's own save carried. It is judged only
+   * once every other field has passed, and it lands in the same transaction as
+   * them; a photo that is refused throws ProfilePhotoRefusedError, one the photo
+   * service cannot process throws ImageProcessingError, and neither saves
+   * anything.
    */
   async updateOwnProfile(
     slug: string,
     input: ProfileEditInput,
     actor: ProfileWriteActor = { kind: 'self' },
-    opts: { preview?: boolean } = {},
+    opts: { preview?: boolean; photo?: ProfilePhoto } = {},
   ): Promise<ProfileFieldChange[]> {
     const row = fetchMemberBySlug(slug);
     // Per-member edit throttle; admins are exempt. An administrator correcting
@@ -2028,7 +2052,7 @@ export const memberService = {
       const rl = rateLimitHit(bucketKey, max, 60);
       if (!rl.allowed) {
         throw new RateLimitedError(
-          `Too many profile edits. Try again in ${rl.retryAfterSeconds} seconds.`,
+          `Your profile was not saved, because you have saved changes too many times. Press Save again in ${waitInMinutes(rl.retryAfterSeconds)}.`,
           rl.retryAfterSeconds,
         );
       }
@@ -2149,7 +2173,7 @@ export const memberService = {
       validatedLinks = priorLinks;
     } else {
       takeSlot();
-      validatedLinks = await validateMemberLinks(input.links);
+      validatedLinks = await validateMemberLinks(input.links, actor.kind);
     }
     const writeValues: ProfileWriteValues = {
       bio, city: location.city, region: location.region, country: location.country,
@@ -2175,12 +2199,14 @@ export const memberService = {
     }
     const changedFields = changes.map((c) => c.field);
     // A save that moves nothing writes nothing: no version bump, no rewritten
-    // links, no audit row and, for a member, no throttle slot.
-    if (opts.preview || changes.length === 0) return changes;
+    // links, no audit row and, for a member, no throttle slot. A new photo is a
+    // change of its own.
+    const { photo } = opts;
+    if (opts.preview || (changes.length === 0 && !photo)) return changes;
     takeSlot();
 
-    const now = new Date().toISOString();
-    transaction(() => {
+    const writeProfile = (): void => {
+      const now = new Date().toISOString();
       if (actor.kind === 'administrator') assertAdministrator(actor.memberId);
       account.updateMemberProfile.run(
         bio,
@@ -2255,7 +2281,23 @@ export const memberService = {
         // not one.
         notifyRecordCorrected(row, describeProfileChanges(changedFields), actor.reason, correctionAuditId);
       }
-    });
+    };
+
+    if (!photo) {
+      transaction(writeProfile);
+      return changes;
+    }
+    if ('refusal' in photo) throw photoRefused(photo.refusal);
+    try {
+      await getDefaultAvatarService().uploadAvatar(row.id, slug, photo.buffer, photo.filename, {
+        actorIsAdmin: photo.uploaderIsAdmin,
+        alongside: changes.length > 0 ? writeProfile : undefined,
+      });
+    } catch (err) {
+      if (err instanceof RateLimitedError) throw photoRefused(err.message, err.retryAfterSeconds);
+      if (err instanceof ValidationError) throw photoRefused(err.message);
+      throw err;
+    }
     return changes;
   },
 
@@ -2567,6 +2609,7 @@ export const memberService = {
       seen.add(r.slug);
       const row = { rank: r.match_rank, entry: {
         displayName: r.display_name,
+        resultsName: null,
         location: personLocation(opts.fullLocation ? r.city : null, opts.fullLocation ? r.region : null, r.country)?.text ?? null,
         href: `/members/${r.slug}`,
         tierBadge: tierBadgeShort(r.tier_status),
@@ -2593,8 +2636,11 @@ export const memberService = {
       }
       if (r.linked_member_slug) seen.add(r.linked_member_slug);
       const isClaimed = Boolean(r.linked_member_slug);
+      const currentName = r.linked_display_name ?? r.person_name;
       ranked.push({ rank: r.match_rank, entry: {
-        displayName: r.person_name,
+        displayName: currentName,
+        // Only the old name matched, so the row says which name it was found by.
+        resultsName: currentName.toLowerCase() === r.person_name.toLowerCase() ? null : r.person_name,
         location: personLocation(null, null, r.country)?.text ?? null,
         href: isClaimed ? `/members/${r.linked_member_slug}` : `/history/${r.person_id}`,
         // A record nobody holds carries the person's honours and no membership
@@ -2641,7 +2687,7 @@ function welcomeTierContent(): MemberWelcomeTier[] {
       price: 'Free',
       benefits: [
         'Browse the platform and search the membership',
-        'Earn Active Player status (730 days) through qualifying event attendance or a vouch, or once by joining your first club that has a co-leader, if you have never held it',
+        `Earn Active Player status (${readIntConfig('active_player_duration_days', 730)} days) through qualifying event attendance or a vouch, or once by joining your first club that has a co-leader, if you have never held it`,
         'Active Player status unlocks Tier 1 IFPA Member benefits while current, including Official IFPA Roster inclusion',
       ],
     },
@@ -3204,6 +3250,10 @@ function buildMemberLinkSlots(memberId: string): MemberLinkView[] {
   return slots;
 }
 
+function photoRefused(reason: string, retryAfterSeconds?: number): ProfilePhotoRefusedError {
+  return new ProfilePhotoRefusedError(`${PHOTO_REFUSED_PREFIX} ${reason}`, retryAfterSeconds);
+}
+
 /** The submitted link rows the member filled in, labels cleaned, blank rows dropped. */
 function presentMemberLinks(
   pairs: Array<{ label: string; url: string }>,
@@ -3218,8 +3268,12 @@ function presentMemberLinks(
 // through the shared external-URL validator (scheme allowlist, SSRF guard,
 // Safe Browsing, reachability). Returns the normalized links in slot order.
 // The validator does network I/O, so this runs before any transaction opens.
+// A member's own refused save names the link it was refused for; an
+// administrator's correction is of somebody else's profile, so it gets the
+// refusal alone.
 async function validateMemberLinks(
   pairs: Array<{ label: string; url: string }>,
+  actorKind: ProfileWriteActor['kind'],
 ): Promise<MemberLinkView[]> {
   const present = presentMemberLinks(pairs);
 
@@ -3240,7 +3294,10 @@ async function validateMemberLinks(
     }
     const result = await validateExternalUrl(p.url, { allowFacebook: true });
     if (!result.valid || !result.normalizedUrl) {
-      throw new ValidationError(result.error ?? 'That link could not be verified.');
+      const reason = result.error ?? 'That link could not be verified.';
+      throw new ValidationError(actorKind === 'self'
+        ? `Your profile was not saved, because of the link "${p.label}". ${reason}`
+        : reason);
     }
     validated.push({ label: p.label, url: result.normalizedUrl });
   }

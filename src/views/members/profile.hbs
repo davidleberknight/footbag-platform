@@ -35,6 +35,7 @@
 
         <div class="profile-section">
           <h2 class="profile-section-heading">About</h2>
+          {{#if content.genderLabel}}<p class="text-muted">Gender: {{content.genderLabel}}</p>{{/if}}
           {{#if content.bio}}
             <p>{{content.bio}}</p>
           {{else}}
@@ -81,7 +82,7 @@
             <h2 class="profile-section-heading">Competitive Results <span class="section-count">{{content.eventGroups.length}} events</span></h2>
           {{/if}}
           {{#unless content.showCompetitiveResults}}
-            <p class="fs-sm">Only you can see this. Public viewers do not see your competition results because "Show my competition results on my profile" is off.</p>
+            <p class="fs-sm">Only you can see this. Other people do not see your competition results on your profile because "Show competitive results on my public profile" is off in Edit Profile.</p>
           {{/unless}}
           {{> player-results eventGroups=content.eventGroups hasDetailColumn=content.resultsHaveDetail firstCompetitionYear=content.firstCompetitionYear showCompetingSince=content.showCompetingSince}}
         </div>

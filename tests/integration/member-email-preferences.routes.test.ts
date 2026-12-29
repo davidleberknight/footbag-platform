@@ -83,6 +83,17 @@ function auditCountFor(slug: string): number {
   ).get(slug) as { c: number }).c);
 }
 
+/** Each choice the audit log holds for one member, with what it changed. */
+function choicesOf(memberId: string): Array<{ action: string; before: unknown; after: unknown }> {
+  return withDb((db) => (db.prepare(
+    `SELECT action_type, metadata_json FROM audit_entries
+     WHERE actor_member_id = ? AND action_type IN ('mailing_list.subscribed', 'mailing_list.unsubscribed')`,
+  ).all(memberId) as Array<{ action_type: string; metadata_json: string | null }>).map((r) => {
+    const meta = JSON.parse(r.metadata_json ?? '{}') as Record<string, unknown>;
+    return { action: r.action_type, before: meta.before, after: meta.after };
+  }));
+}
+
 beforeAll(async () => {
   const db = createTestDb(dbPath);
   insertMember(db, { id: MEMBER_ID, slug: MEMBER_SLUG, login_email: 'ep-member@example.com' });
@@ -476,6 +487,40 @@ describe('a list still paused by a bounce although the member\'s address works',
       expect(page, status).toContain(says);
       expect(page, status).not.toContain(never);
     }
+  });
+});
+
+describe('what the audit log keeps of a member\'s choice', () => {
+  // Defect caught: somebody asking why a member stopped or started receiving a
+  // mailing finds that a choice was made, and not what it was changed from.
+  it('is the status before and after, with none before where no choice was on file', async () => {
+    for (const [held, subscribe, after] of [
+      ['unsubscribed', '1', 'subscribed'],
+      ['subscribed', '0', 'unsubscribed'],
+      ['bounced', '1', 'subscribed'],
+      ['bounced', '0', 'unsubscribed'],
+      [null, '1', 'subscribed'],
+    ] as const) {
+      const m = memberWith('ok', `ep_kept_${held ?? 'none'}_${subscribe}`);
+      if (held) {
+        withDb((db) => insertMailingListSubscription(db, { member_id: m.id, list_slug: 'newsletter', status: held }));
+      }
+      await m.choose('newsletter', subscribe);
+      expect(choicesOf(m.id), `${held} to ${after}`)
+        .toEqual([{ action: `mailing_list.${after}`, before: held ?? 'none', after }]);
+    }
+
+    // Reminders are on with nothing on file, so a first choice is to leave.
+    const m = memberWith('ok', 'ep_kept_reminders');
+    await m.choose('active-player-reminders', '0');
+    expect(choicesOf(m.id)).toEqual([{ action: 'mailing_list.unsubscribed', before: 'none', after: 'unsubscribed' }]);
+
+    // Turning them back on after a spam report stores a pause of its own on the
+    // way, which was never the member's status.
+    const reporter = memberWith('complained', 'ep_kept_report');
+    await reporter.choose('active-player-reminders', '1');
+    expect(choicesOf(reporter.id))
+      .toEqual([{ action: 'mailing_list.subscribed', before: 'none', after: 'subscribed' }]);
   });
 });
 

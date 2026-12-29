@@ -4,6 +4,7 @@
 //   - length cap (rejects abusive payloads early)
 //   - URL parse (rejects malformed input)
 //   - scheme allowlist http/https (blocks javascript:, data:, file:, ftp:)
+//   - user name or password before the host refused
 //   - SSRF block: literal-IP rejection (private, loopback, link-local; v4 + v6)
 //     followed by DNS resolution and re-check of the resolved IP
 //   - Safe Browsing lookup via SafeBrowsingAdapter (stub or live Google v4)
@@ -17,7 +18,7 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { logger } from '../config/logger';
 import { isLiteralIp, isBlockedIp, stripIpv6Brackets } from './ipBlocklist';
-import { structuralUrlRejection as rejectByShape } from './externalUrlShape';
+import { structuralUrlRejection as rejectByShape, URL_NOT_ALLOWED_MESSAGE } from './externalUrlShape';
 import {
   getSafeBrowsingAdapter,
   type SafeBrowsingAdapter,
@@ -131,6 +132,6 @@ function notAllowed(): ValidatedExternalUrl {
   return {
     valid: false,
     normalizedUrl: null,
-    error: 'This URL is not allowed.',
+    error: URL_NOT_ALLOWED_MESSAGE,
   };
 }

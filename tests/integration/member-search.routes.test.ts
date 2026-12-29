@@ -478,6 +478,84 @@ describe('GET /members/<slug>?q= — member search on personal home', () => {
     resetRateLimitForTests();
   });
 
+  // Defect caught: a member found by the name they competed under is listed
+  // under a name they no longer use, so the searcher cannot tell who it is now;
+  // the old name goes unsaid; or it is said where the search did not need it.
+  it('lists a member found by their old competition name under their current name, with the old one beside it', async () => {
+    const BetterSqlite3 = (await import('better-sqlite3')).default;
+    const db = new BetterSqlite3(dbPath);
+    insertHistoricalPerson(db, { person_id: 'person-rename-1', person_name: 'Oldrename Tester' });
+    insertMember(db, {
+      slug: 'renamed_tester', display_name: 'Newrename Tester', real_name: 'Newrename Tester',
+      historical_person_id: 'person-rename-1',
+    });
+    insertHistoricalPerson(db, { person_id: 'person-rename-2', person_name: 'Samerename Keeper' });
+    insertMember(db, {
+      slug: 'same_keeper', display_name: 'Samerename Keeper', real_name: 'Samerename Keeper',
+      historical_person_id: 'person-rename-2',
+    });
+    insertHistoricalPerson(db, { person_id: 'person-rename-3', person_name: 'Unclaimedrename Player', hof_member: 1 });
+    db.close();
+    const { resetRateLimitForTests } = await import('../../src/services/rateLimitService');
+    const rows = async (q: string): Promise<string[]> => {
+      resetRateLimitForTests();
+      const res = await request(createApp())
+        .get(`/members/${SEARCHER_SLUG}?q=${encodeURIComponent(q)}`).set('Cookie', searcherCookie());
+      return resultsBlock(res.text).split('<div class="search-box-result">').slice(1);
+    };
+    const NOTE = 'Results under the name:';
+
+    const byOld = await rows('oldrename');
+    expect(byOld).toHaveLength(1);
+    expect(byOld[0]).toContain('<a href="/members/renamed_tester">Newrename Tester</a>');
+    expect(byOld[0]).toContain(`${NOTE} Oldrename Tester`);
+
+    // Both names match: one row, found by the current name.
+    const byBoth = await rows('rename tester');
+    expect(byBoth).toHaveLength(1);
+    expect(byBoth[0]).toContain('>Newrename Tester</a>');
+    expect(byBoth[0]).not.toContain(NOTE);
+
+    const same = await rows('samerename');
+    expect(same).toHaveLength(1);
+    expect(same[0]).not.toContain(NOTE);
+
+    const unclaimed = await rows('unclaimedrename');
+    expect(unclaimed).toHaveLength(1);
+    expect(unclaimed[0]).toContain('<a href="/history/person-rename-3">Unclaimedrename Player</a>');
+    expect(unclaimed[0]).not.toContain(NOTE);
+    resetRateLimitForTests();
+  });
+
+  // Defect caught: a search result gives away an email address, a phone number
+  // or a WhatsApp number, by either of the member's names, even for a member
+  // who shows all three on their profile.
+  it('shows no contact detail of a member found by their current or their old name', async () => {
+    const BetterSqlite3 = (await import('better-sqlite3')).default;
+    const db = new BetterSqlite3(dbPath);
+    insertHistoricalPerson(db, { person_id: 'person-contact-1', person_name: 'Oldcontact Sharer', country: 'Canada' });
+    insertMember(db, {
+      slug: 'contact_sharer', display_name: 'Newcontact Sharer', real_name: 'Newcontact Sharer',
+      historical_person_id: 'person-contact-1', country: 'Canada',
+      login_email: 'sharer@contact.example', email_visibility: 'members',
+      phone: '555-0142', phone_visible: 1, whatsapp: '+1 555 0177', whatsapp_visible: 1,
+    });
+    db.close();
+    const { resetRateLimitForTests } = await import('../../src/services/rateLimitService');
+    for (const q of ['newcontact', 'oldcontact']) {
+      resetRateLimitForTests();
+      const res = await request(createApp())
+        .get(`/members/${SEARCHER_SLUG}?q=${q}`).set('Cookie', searcherCookie());
+      const results = resultsBlock(res.text);
+      expect(results, q).toContain('<a href="/members/contact_sharer">Newcontact Sharer</a>');
+      for (const detail of ['sharer@contact.example', '555-0142', '555 0177']) {
+        expect(results, `${q}: ${detail}`).not.toContain(detail);
+      }
+      expect(results, q).toContain('Canada');
+    }
+    resetRateLimitForTests();
+  });
+
   // Defect caught: a member who chose to show their gender shows it when found
   // by their own name and loses it when found by the name they competed under,
   // or a member who chose to hide it has it shown.

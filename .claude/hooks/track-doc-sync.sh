@@ -21,6 +21,16 @@ proj="${CLAUDE_PROJECT_DIR:-$(jq -r '.cwd // empty' <<<"$input")}"
 case "$path" in /*) ;; *) path="$proj/$path" ;; esac
 case "$path" in
   "$proj"/docs/*|*.md) ;;
-  "$proj"/*) mkdir -p "$(dirname "$marker")" && printf '%s\n' "${path#"$proj"/}" >> "$marker" ;;
+  "$proj"/*)
+    first=0
+    [ -f "$marker" ] || first=1
+    mkdir -p "$(dirname "$marker")" && printf '%s\n' "${path#"$proj"/}" >> "$marker" || exit 0
+    # The Stop gate reads the receipt from this one path, so name it now: a check run
+    # before the final report then clears the gate, and the turn is reported once.
+    if [ "$first" -eq 1 ]; then
+      receipt="${marker%/*}/.doc-sync-receipt-$sid"
+      jq -cn --arg r "$receipt" '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:("This session changed code. After the last code edit and before the final report, run the doc-sync skill with `npx tsx scripts/doc-sync-diff.ts --receipt " + $r + "`. The Stop gate accepts a receipt only at that path.")}}'
+    fi
+    ;;
 esac
 exit 0

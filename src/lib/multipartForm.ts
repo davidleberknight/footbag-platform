@@ -25,7 +25,11 @@ export interface MultipartFile {
 }
 
 export interface ParsedMultipart {
+  // Every text field once, holding its last value where the name repeats.
   fields: Record<string, string>;
+  // The same fields as a urlencoded post delivers them: a name sent once is
+  // text, a name sent several times is the list of its values in order.
+  body: Record<string, string | string[]>;
   // Every file part that arrived whole, by field name, in arrival order.
   files: Record<string, MultipartFile[]>;
   limitExceeded: boolean;
@@ -36,8 +40,10 @@ export interface ParsedMultipart {
 
 export interface MultipartOptions {
   // fileSize is the largest file accepted, in bytes; a part one byte larger
-  // is flagged.
-  limits: { fileSize: number; files: number; fields: number };
+  // is flagged. fieldSize is the longest text value kept, in bytes; the rest of
+  // a longer one is cut, so it sits far above every length a service accepts.
+  // Omitted, the parser's own 1 MB stands.
+  limits: { fileSize: number; files: number; fields: number; fieldSize?: number };
   // File fields to collect; parts under any other name are drained unread.
   // Omitted, every file part is collected.
   fileFields?: readonly string[];
@@ -67,6 +73,7 @@ export function readMultipart(
   // Keyed by names the sender chose, so these start with no inherited keys: a
   // part named `constructor` is then a name like any other.
   const fields = Object.create(null) as Record<string, string>;
+  const body = Object.create(null) as Record<string, string | string[]>;
   const files = Object.create(null) as Record<string, MultipartFile[]>;
   const partsSeen = Object.create(null) as Record<string, number>;
   let limitExceeded = false;
@@ -116,6 +123,10 @@ export function readMultipart(
       return;
     }
     fields[name] = val;
+    const sentBefore = body[name];
+    if (sentBefore === undefined) body[name] = val;
+    else if (Array.isArray(sentBefore)) sentBefore.push(val);
+    else body[name] = [sentBefore, val];
   });
 
   busboy.on('file', (name, stream, info) => {
@@ -161,7 +172,7 @@ export function readMultipart(
 
   busboy.on('finish', () => {
     if (stopped) return;
-    done({ fields, files, limitExceeded, droppedNamelessFile });
+    done({ fields, body, files, limitExceeded, droppedNamelessFile });
   });
   busboy.on('error', (err: unknown) => {
     if (stopped) return;

@@ -125,6 +125,31 @@ describe('POST /members/:slug/edit — external links validation', () => {
     expect(readLinks(id)).toHaveLength(0);
   });
 
+  // Defect caught: with three links on the form, the member is not told which
+  // one is refused or that nothing was saved; or the label, which is the
+  // member's own text, is written into the sentence as markup.
+  it('names the refused link by its label, as text', async () => {
+    const { id, slug } = seedWriter();
+    const res = await postEdit(slug, id, {
+      link_label: ['Fine', 'Mine & <3 "x"', ''], link_url: [URL_A, 'https://exa mple.com', ''],
+    });
+    expect(res.status).toBe(422);
+    const banner = /<div class="form-error-banner"[^>]*>([\s\S]*?)<\/div>/.exec(res.text)?.[1] ?? '';
+    expect(banner).toContain('Your profile was not saved, because of the link &quot;Mine &amp; &lt;3 &quot;x&quot;&quot;. ');
+    expect(banner).not.toContain('Fine');
+    expect(readLinks(id)).toHaveLength(0);
+  });
+
+  // Defect caught: a member publishes a link that passes for another site, or
+  // that shows everyone a password.
+  it('refuses a link carrying a user name or password and writes no link', async () => {
+    const { id, slug } = seedWriter();
+    const res = await postEdit(slug, id, { link_label: 'Site', link_url: 'https://footbag.org:pw@93.184.216.34/' });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('This URL is not allowed.');
+    expect(readLinks(id)).toHaveLength(0);
+  });
+
   it('rejects more than three links and writes none', async () => {
     const { id, slug } = seedWriter();
     const res = await postEdit(slug, id, {

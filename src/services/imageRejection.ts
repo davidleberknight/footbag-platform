@@ -7,7 +7,7 @@ import { UploadedFileRefusedError } from './serviceErrors';
  * ValidationError, so the upload controllers
  * render it as an inline form error (422) instead of a generic "service
  * unavailable" (503). A worker-down / server failure keeps its
- * ImageProcessingError and the existing 503 path.
+ * ImageProcessingError, which each controller answers as an outage.
  */
 export async function rejectImageAsValidation<T>(work: Promise<T>): Promise<T> {
   try {

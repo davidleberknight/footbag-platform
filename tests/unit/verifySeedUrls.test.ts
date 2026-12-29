@@ -80,7 +80,7 @@ describe('verify-seed-urls: club verdict core', () => {
     expect(stats).toEqual({ verified: 0, quarantined: 1, kept: 0 });
     expect(out[0]!.verdict).toEqual({
       validated_at: null,
-      quarantine_reason: 'URL needs a full website address, such as example.com.',
+      quarantine_reason: 'URL needs a full website address, such as https://example.com.',
     });
   });
 

@@ -48,6 +48,16 @@ export class ValidationError extends ServiceError {
  */
 export class UploadedFileRefusedError extends ValidationError {}
 
+/**
+ * A profile save refused for its photo alone, so the page can say so beside the
+ * photo. `retryAfterSeconds` is set only when the photo limit refused it.
+ */
+export class ProfilePhotoRefusedError extends ValidationError {
+  constructor(message: string, public readonly retryAfterSeconds?: number) {
+    super(message);
+  }
+}
+
 export class NotFoundError extends ServiceError {
   constructor(message: string, details?: Record<string, unknown>) {
     super('not_found', message, details);

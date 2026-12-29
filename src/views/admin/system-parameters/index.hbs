@@ -14,7 +14,7 @@
 
     {{#each content.priceProducts}}
     <h3>{{this.label}}</h3>
-    <p class="text-muted">Price now: {{this.currentAmountLabel}}. Default {{this.defaultAmountLabel}}.</p>
+    <p class="text-muted">Price now: {{this.currentAmountLabel}}. Default {{this.defaultAmountLabel}}. {{this.defaultReason}}</p>
     {{#if this.hasEntries}}
     <div class="records-table-wrap" tabindex="0" role="region" aria-label="{{this.label}}">
       <table class="data-table">
@@ -94,7 +94,7 @@
           <tbody>
             {{#each this.switches}}
             <tr>
-              <td>{{this.label}}<p class="fs-sm">{{this.helpText}}</p><p class="fs-sm">Default: off.</p></td>
+              <td>{{this.label}}<p class="fs-sm">{{this.helpText}}</p><p class="fs-sm">Default: off. {{this.defaultReason}}</p></td>
               <td><span class="badge{{#unless this.isPaused}} badge-muted{{/unless}}">{{this.stateLabel}}</span></td>
               <td>{{this.sinceLabel}}</td>
               <td>{{#if this.hasReason}}{{this.reasonText}}{{/if}}</td>
@@ -115,7 +115,10 @@
         <input type="text" id="{{this.key}}" name="{{this.key}}" value="{{this.value}}" inputmode="numeric" />
         <input type="hidden" name="drawn_{{this.key}}" value="{{this.drawnValue}}" />
         <p class="fs-sm">{{this.helpText}}</p>
-        <small class="form-hint">Measured in {{this.unit}}. Default {{this.defaultValue}}.</small>
+        <small class="form-hint">Measured in {{this.unit}}. Default {{this.defaultValue}}. {{this.defaultReason}}</small>
+        {{#if this.isChanged}}
+        <p class="fs-sm">Last changed {{this.lastChangedLabel}}. Reason: {{this.lastChangeReason}}</p>
+        {{/if}}
         {{#if this.hasError}}
         <p class="form-field-error" role="alert">{{this.errorMessage}}</p>
         {{/if}}
@@ -125,7 +128,7 @@
     {{/each}}
 
     <div class="form-field mt-8">
-      <label for="reason">Reason (optional)</label>
+      <label for="reason">Reason</label>
       <input type="text" id="reason" name="reason" value="{{content.reason}}" maxlength="{{content.reasonMax}}" />
       <p class="text-muted fs-sm">Why these values are changing. It is kept with every value this save changes.</p>
       {{#if content.fieldErrors.reason}}

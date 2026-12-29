@@ -8,6 +8,7 @@
  *   - 200 response
  *   - Hero mascot image carries a version token
  *   - Demo video (self-hosted webm/mp4) renders in intro section
+ *   - Match-highlights video sits between the demo and the format cards, only once stored
  *   - Format videos load behind a click-to-play YouTube facade
  *   - Explore cards link to the events, rules and equipment pages, with or without results
  *   - The retired team and event listing addresses answer not-found
@@ -183,5 +184,41 @@ describe('GET /net — portal landing sections', () => {
     expect(res.text).toContain('class="video-facade-thumb"');
     expect(res.text).not.toMatch(/class="video-facade-thumb"[^>]*\salt="[^"]+"/);
     expect(res.text).not.toMatch(/alt="[^"]*"[^>]*class="video-facade-thumb"/);
+  });
+
+  // Defect caught: a visitor meets an empty highlights section while its video
+  // is unstored, or, once it is stored, finds it missing, out of its place
+  // between the demo clip and the full-length format videos, or playing by itself.
+  it('plays the match highlights on request, between the demo clip and the format cards, only once stored', async () => {
+    const app = createApp();
+    const before = await request(app).get('/net');
+    expect(before.status).toBe(200);
+    expect(before.text).not.toContain('id="highlights"');
+
+    const seedDb = new BetterSqlite3(dbPath);
+    try {
+      const system = seedDb.prepare('SELECT id FROM members WHERE is_system = 1 LIMIT 1').get() as { id: string } | undefined;
+      const fhId = system?.id ?? insertMember(seedDb, { is_system: 1, slug: 'fh-net-highlights' });
+      insertCuratorUrlReference(seedDb, {
+        uploaderMemberId: fhId,
+        curatedRoot,
+        category: 'site_videos',
+        primarySlug: 'net_highlights',
+        videoUrl: SITE_MEDIA_SLOTS.net_highlights.videoUrl,
+        videoPlatform: 'youtube',
+        videoId: 'NwSI9WzISiw',
+        tags: ['#net'],
+      });
+    } finally {
+      seedDb.close();
+    }
+
+    const res = await request(app).get('/net');
+    const section = res.text.indexOf('id="highlights"');
+    const player = res.text.indexOf('data-embed-url="https://www.youtube-nocookie.com/embed/NwSI9WzISiw?rel&#x3D;0"');
+    expect(section).toBeGreaterThan(res.text.indexOf('<video'));
+    expect(player).toBeGreaterThan(section);
+    expect(player).toBeLessThan(res.text.indexOf('class="card format-card"'));
+    expect(res.text.match(/\bautoplay\b/g)).toHaveLength((before.text.match(/\bautoplay\b/g) ?? []).length);
   });
 });

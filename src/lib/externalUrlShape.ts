@@ -23,6 +23,9 @@ const FACEBOOK_DOMAINS = ['facebook.com', 'fb.com', 'fb.me', 'fb.watch'] as cons
 export const FACEBOOK_LINK_MESSAGE =
   'Facebook links are not accepted here. Use another website or leave this blank.';
 
+/** The one message for every refusal that does not say which check fired. */
+export const URL_NOT_ALLOWED_MESSAGE = 'This URL is not allowed.';
+
 // Whole host or a subdomain of one, so a site whose own name merely holds the
 // word is not refused. A trailing dot names the same host.
 function isFacebookHost(hostname: string): boolean {
@@ -46,7 +49,7 @@ export function structuralUrlRejection(
   try {
     parsed = new URL(trimmed);
   } catch {
-    return 'Invalid URL format.';
+    return 'This URL is not written as a web address. Write it in full, with no spaces, such as https://example.com.';
   }
   if (!ALLOWED_SCHEMES.has(parsed.protocol)) {
     return 'This URL appears to use a disallowed protocol.';
@@ -64,6 +67,10 @@ export function structuralUrlRejection(
     return 'URL has a malformed or repeated scheme.';
   }
 
+  // Whatever stands before an @ in front of the host is not the site: it can pass
+  // for another one, and it can publish a password.
+  if (parsed.username || parsed.password) return URL_NOT_ALLOWED_MESSAGE;
+
   if (!options.allowFacebook && isFacebookHost(parsed.hostname)) return FACEBOOK_LINK_MESSAGE;
 
   // A public website's host always carries a dot: a registrable domain needs at
@@ -77,7 +84,7 @@ export function structuralUrlRejection(
   // something different from a malformed address.
   const bareHost = stripIpv6Brackets(parsed.hostname);
   if (!isLiteralIp(bareHost) && !bareHost.includes('.')) {
-    return 'URL needs a full website address, such as example.com.';
+    return 'URL needs a full website address, such as https://example.com.';
   }
 
   return null;

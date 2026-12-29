@@ -23,7 +23,7 @@ let createApp: Awaited<ReturnType<typeof importApp>>;
 let curatedRoot: string;
 
 const PAGE_SLOTS: Record<string, SiteMediaSlotKey[]> = {
-  '/net': ['net_demo', 'net_singles', 'net_doubles'],
+  '/net': ['net_demo', 'net_highlights', 'net_singles', 'net_doubles'],
   '/freestyle': [
     'freestyle_demo', 'freestyle_circle', 'freestyle_sick_3', 'freestyle_shred_30',
     'freestyle_reese_1988', 'freestyle_conlon_1998', 'freestyle_worlds_2023_team',

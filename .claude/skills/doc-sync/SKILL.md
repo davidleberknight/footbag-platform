@@ -60,7 +60,7 @@ Before making any recommendation, read selectively:
 ## Workflow
 
 ### 1) Identify the actual change
-Run `npx tsx scripts/doc-sync-diff.ts --receipt <path>`, with the path the Stop gate names. It prints the changed files, every document, rule, skill, comment and private-ops line that names an added or removed entity, the entities nothing mentions, and the comments around each changed hunk. That output is the work list; a behaviour change that names no entity is judged from the diff itself. Rerun it after any further code edit.
+Run `npx tsx scripts/doc-sync-diff.ts --receipt <path>`, with the path the edit hook names after the session's first code edit (the Stop gate names the same one). Run it after the last code edit and before the final report. It prints the changed files, every document, rule, skill, comment and private-ops line that names an added or removed entity, the entities nothing mentions, and the comments around each changed hunk. That output is the work list; a behaviour change that names no entity is judged from the diff itself. Rerun it after any further code edit.
 
 Focus on meaningful changes:
 - behavior

@@ -411,6 +411,16 @@
         ]
       },
       {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|mcp__playwright__browser_navigate",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/require-skill.sh",
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
         "matcher": "mcp__playwright__browser_take_screenshot|mcp__playwright__browser_run_code_unsafe|mcp__playwright__browser_network_requests",
         "hooks": [
           {
@@ -522,6 +532,15 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/track-doc-sync.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/require-skill.sh"
           }
         ]
       },

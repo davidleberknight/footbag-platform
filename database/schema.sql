@@ -4106,7 +4106,7 @@ VALUES
    '2000-01-01T00:00:00.000Z',
    'bounce_rate_alarm_threshold_per_10k', '500',
    '2000-01-01T00:00:00.000Z',
-   'Bulk mail stops at or above this bounce rate, in ten-thousandths of messages sent (default: 500, five per cent, the rate at which the provider places an account under review).',
+   'Bulk mail stops at or above this bounce rate, in ten-thousandths of messages sent (default: 500, five per cent; the provider advises staying below two per cent and reviews an account well above that).',
    NULL
   ),
 
@@ -4115,7 +4115,7 @@ VALUES
    '2000-01-01T00:00:00.000Z',
    'complaint_rate_alarm_threshold_per_10k', '25',
    '2000-01-01T00:00:00.000Z',
-   'Bulk mail stops at or above this complaint rate, in ten-thousandths of messages sent (default: 25, a quarter of one per cent, between the tenth of one per cent at which the provider places an account under review and the half of one per cent at which it may pause sending).',
+   'Bulk mail stops at or above this complaint rate, in ten-thousandths of messages sent (default: 25, a quarter of one per cent; the provider advises staying below a tenth of one per cent and reviews an account well above that).',
    NULL
   ),
 

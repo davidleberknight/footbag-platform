@@ -1,21 +1,22 @@
 import { Request, Response, NextFunction } from 'express';
+import { logger } from '../config/logger';
 import { nextPendingWizardHref } from '../middleware/auth';
-import { memberService, isVouchOutcome, ProfileEditInput, AVATAR_BANNER_NAME_MAX_LEN, type VouchOutcome } from '../services/memberService';
+import { memberService, isVouchOutcome, PHOTO_SERVICE_UNAVAILABLE, ProfileEditInput, type ProfilePhoto, type VouchOutcome } from '../services/memberService';
 import { outcomeNotice, type OutcomeNoticeView } from '../lib/outcomeNotice';
 import { getDefaultAccountDeletionService } from '../services/accountDeletionService';
 import { memberDataExportService } from '../services/memberDataExportService';
-import { AVATAR_MAX_BYTES, AVATAR_TOO_LARGE_MESSAGE, getDefaultAvatarService } from '../services/avatarService';
+import { AVATAR_MAX_BYTES, AVATAR_TOO_LARGE_MESSAGE } from '../services/avatarService';
 import { identityAccessService } from '../services/identityAccessService';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
 import { clearSessionCookie, issueSessionCookie } from '../lib/sessionCookie';
-import { ConflictError, RateLimitedError, ServiceUnavailableError, ValidationError, NotFoundError } from '../services/serviceErrors';
+import { ConflictError, ProfilePhotoRefusedError, RateLimitedError, ServiceUnavailableError, ValidationError, NotFoundError } from '../services/serviceErrors';
 import { paymentService } from '../services/paymentService';
 import { PageViewModel } from '../types/page';
-import { FLASH_KIND, writeFlash, readFlash, clearFlash, takeFlash } from '../lib/flashCookie';
-import { renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited, setRetryAfter } from '../lib/controllerErrors';
+import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
+import { renderInvalidRequest, renderNotFound, renderRateLimited, setRetryAfter } from '../lib/controllerErrors';
 import { statusForPage } from '../lib/searchRefusal';
 import { isAdminCaller, isOwnMemberRoute } from '../lib/routeOwnership';
-import { readMultipart, type ParsedMultipart } from '../lib/multipartForm';
+import { readPhotoForm, type PhotoForm } from '../lib/coverPhotoForm';
 
 interface MemberPasswordEditContent {
   memberKey: string;
@@ -90,6 +91,77 @@ function keptProfileInput(
   for (const key of Object.keys(refusal.fieldErrors)) delete kept[key];
   const reread = profileEditForm.safeParse(kept);
   return reread.success ? profileEditInput(reread.data) : undefined;
+}
+
+// The form sends about thirty text parts, and its longest value is a bio of a
+// thousand characters. Room is left above both, so what a member typed is
+// refused by the rule it breaks and never cut here.
+const PROFILE_FORM_MAX_TEXT_FIELDS = 60;
+const PROFILE_FORM_MAX_FIELD_BYTES = 100 * 1024;
+
+// The photo a profile save carried. An untouched file input sends an empty part
+// with no name, which is no photo.
+function profilePhoto(req: Request, form: PhotoForm): ProfilePhoto | undefined {
+  if (form.tooLarge) return { refusal: AVATAR_TOO_LARGE_MESSAGE };
+  const file = form.files.find((f) => f.filename.length > 0 || f.buffer.length > 0);
+  return file
+    ? { buffer: file.buffer, filename: file.filename, uploaderIsAdmin: isAdminCaller(req) }
+    : undefined;
+}
+
+// Every refusal hands back what was submitted, so the member fixes the one
+// thing the message names without retyping the rest of the form.
+async function saveProfileEdit(req: Request, res: Response, form: PhotoForm): Promise<void> {
+  const memberKey = req.params.memberKey;
+  const photo = profilePhoto(req, form);
+  const photoWasChosen = photo !== undefined;
+  const parsed = form.body
+    ? parseFormBody(profileEditForm, form.body)
+    : parseFormBody(profileEditForm, req.body);
+  if (!parsed.ok) {
+    res.status(422).render('members/profile-edit', memberService.getProfileEditPage(memberKey, {
+      error: parsed.message,
+      fieldErrors: parsed.fieldErrors,
+      submitted: keptProfileInput(parsed),
+      photoWasChosen,
+    }));
+    return;
+  }
+  const input = profileEditInput(parsed.data);
+  try {
+    await memberService.updateOwnProfile(memberKey, input, { kind: 'self' }, { photo });
+  } catch (err) {
+    if (err instanceof ProfilePhotoRefusedError) {
+      if (err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
+      res.status(err.retryAfterSeconds === undefined ? 422 : 429).render(
+        'members/profile-edit',
+        memberService.getProfileEditPage(memberKey, { avatarError: err.message, submitted: input }),
+      );
+      return;
+    }
+    if (err instanceof ValidationError || err instanceof RateLimitedError) {
+      const limited = err instanceof RateLimitedError;
+      if (limited && err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
+      res.status(limited ? 429 : 422).render(
+        'members/profile-edit',
+        memberService.getProfileEditPage(memberKey, { error: err.message, submitted: input, photoWasChosen }),
+      );
+      return;
+    }
+    // The site itself is working, so the member keeps the page they filled in;
+    // the error line is what raises the operator alarm.
+    if (err instanceof ImageProcessingError) {
+      logger.error('avatar upload: image worker unavailable', { error: err.message, status: err.status });
+      res.status(422).render(
+        'members/profile-edit',
+        memberService.getProfileEditPage(memberKey, { avatarError: PHOTO_SERVICE_UNAVAILABLE, submitted: input }),
+      );
+      return;
+    }
+    throw err;
+  }
+  writeFlash(res, req, FLASH_KIND.PROFILE_UPDATED);
+  res.redirect(303, `/members/${memberKey}`);
 }
 
 export const memberController = {
@@ -199,8 +271,7 @@ export const memberController = {
       return;
     }
     try {
-      const avatarUploadedName = takeFlash(req, res, FLASH_KIND.AVATAR_UPLOADED) ?? undefined;
-      const vm = memberService.getProfileEditPage(req.params.memberKey, { avatarUploadedName });
+      const vm = memberService.getProfileEditPage(req.params.memberKey);
       res.render('members/profile-edit', vm);
     } catch (err) {
       if (err instanceof NotFoundError) { renderNotFound(res); return; }
@@ -281,112 +352,22 @@ export const memberController = {
     }
   },
 
-  /** POST /members/:memberKey/edit */
-  async postProfileEdit(req: Request, res: Response, next: NextFunction): Promise<void> {
+  /** POST /members/:memberKey/edit, the one save of the profile, its photo
+   *  included. A post with no photo part may also arrive urlencoded. */
+  postProfileEdit(req: Request, res: Response, next: NextFunction): void {
     if (!isOwnMemberRoute(req)) {
       renderNotFound(res);
       return;
     }
-    const memberKey = req.params.memberKey;
-    try {
-      const parsed = parseFormBody(profileEditForm, req.body);
-      if (!parsed.ok) {
-        const vm = memberService.getProfileEditPage(memberKey, {
-          error: parsed.message,
-          fieldErrors: parsed.fieldErrors,
-          submitted: keptProfileInput(parsed),
-        });
-        res.status(422).render('members/profile-edit', vm);
-        return;
-      }
-      const input = profileEditInput(parsed.data);
-      try {
-        await memberService.updateOwnProfile(memberKey, input);
-        writeFlash(res, req, FLASH_KIND.PROFILE_UPDATED);
-        res.redirect(303, `/members/${memberKey}`);
-      } catch (err) {
-        // Both re-renders hand back what was submitted, so the member fixes the
-        // one field the message names without retyping the rest of the form.
-        if (err instanceof ValidationError) {
-          const vm = memberService.getProfileEditPage(memberKey, { error: err.message, submitted: input });
-          res.status(422).render('members/profile-edit', vm);
-          return;
-        }
-        if (err instanceof RateLimitedError) {
-          if (err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
-          const vm = memberService.getProfileEditPage(memberKey, { error: err.message, submitted: input });
-          res.status(429).render('members/profile-edit', vm);
-          return;
-        }
-        throw err;
-      }
-    } catch (err) {
-      next(err);
-    }
-  },
-
-  /** POST /members/:memberKey/avatar, handle avatar file upload. */
-  postAvatarUpload(req: Request, res: Response, next: NextFunction): void {
-    if (!isOwnMemberRoute(req)) {
-      renderNotFound(res);
-      return;
-    }
-
-    const memberKey = req.params.memberKey;
-    const memberId = req.user!.userId;
-
-    const renderError = (msg: string, status = 422) => {
-      const vm = memberService.getProfileEditPage(memberKey, { avatarError: msg });
-      res.status(status).render('members/profile-edit', vm);
-    };
-
-    const onParsed = ({ files, limitExceeded }: ParsedMultipart): void => {
-      if (limitExceeded) {
-        renderError(AVATAR_TOO_LARGE_MESSAGE);
-        return;
-      }
-      const file = Object.values(files).flat()[0];
-      if (!file || file.buffer.length === 0) {
-        renderError('Please select an image file to upload.');
-        return;
-      }
-
-      const fileBuffer = file.buffer;
-      const uploadedFilename = file.filename.slice(0, AVATAR_BANNER_NAME_MAX_LEN);
-      const avatarService = getDefaultAvatarService();
-
-      avatarService.uploadAvatar(memberId, req.user!.slug, fileBuffer, uploadedFilename, {
-        actorIsAdmin: isAdminCaller(req),
-      })
-        .then(() => {
-          writeFlash(res, req, FLASH_KIND.AVATAR_UPLOADED, uploadedFilename || undefined);
-          res.redirect(303, `/members/${memberKey}/edit`);
-        })
-        .catch((err: unknown) => {
-          if (err instanceof RateLimitedError) {
-            if (err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
-            renderError(err.message, 429);
-            return;
-          }
-          if (err instanceof ValidationError) {
-            renderError(err.message);
-            return;
-          }
-          if (err instanceof ImageProcessingError) {
-            renderImageWorkerUnavailable(res, 'avatar upload: image worker unavailable', err);
-            return;
-          }
-          next(err);
-        })
-        .catch(next);
-    };
-
-    readMultipart(
+    readPhotoForm(
       req,
-      // fields: 0 because the avatar form posts only the file input; busboy
-      // would otherwise buffer up to ~100 flooded field parts before rejecting.
-      { limits: { fileSize: AVATAR_MAX_BYTES, files: 1, fields: 0 } },
-      onParsed,
+      {
+        field: 'avatar',
+        maxBytes: AVATAR_MAX_BYTES,
+        maxTextFields: PROFILE_FORM_MAX_TEXT_FIELDS,
+        maxTextFieldBytes: PROFILE_FORM_MAX_FIELD_BYTES,
+      },
+      (form) => { saveProfileEdit(req, res, form).catch(next); },
       next,
     );
   },

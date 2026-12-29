@@ -2,10 +2,10 @@
  * NetService -- public footbag-net landing page (read-only).
  *
  * Serves (public):
- *   - GET /net: portal landing (hero/mascot, narrative, Singles/Doubles competition-format cards,
- *     a link to browse every #net video once a live clip beyond the page's demo carries #net, and
- *     Explore cards linking
- *     the events pages, the net rules and the net equipment section).
+ *   - GET /net: portal landing (hero/mascot, narrative with the demo clip, a short match-highlights
+ *     video once its curated item is stored, Singles/Doubles competition-format cards, a link to
+ *     browse every #net video once a live clip beyond the page's demo carries #net, and Explore
+ *     cards linking the events pages, the net rules and the net equipment section).
  *
  * Rendering contract:
  *   - The page method returns PageViewModel<NetHomeContent>. Its content is authored in this file,
@@ -39,6 +39,12 @@ interface NetDemoVideo {
   caption:   string;
 }
 
+interface NetHighlights {
+  heading: string;
+  caption: string;
+  media:   VideoMedia;
+}
+
 interface NetExploreCard {
   slug:       'events' | 'rules' | 'equipment';
   label:      string;
@@ -52,6 +58,7 @@ interface NetHomeContent {
   mascotAlt:             string;
   intro:                 NetLandingExplainer;
   demoVideo:             NetDemoVideo | null;
+  highlights:            NetHighlights | null;
   competitionFormats:    NetCompetitionFormat[];
   // The way on from the page's videos to every clip carrying #net; null while
   // no live clip beyond the page's demo carries it, so the link always leads
@@ -70,6 +77,19 @@ const NET_LANDING_INTRO: NetLandingExplainer = {
     'Footbag Net is an acrobatic discipline of footbag played on a badminton court. Players volley the footbag back and forth using only their feet or lower leg. Similar to Sepak Takraw, footbag net blends the court strategy of beach volleyball with the jumping and kicking skills of martial arts. Players demonstrate remarkable agility by flying through the air to spike the footbag over the net, or to block that spike on defense.',
   ],
 };
+
+// A few minutes of real play, for the visitor the demo clip has interested and
+// who is not ready for a full-length match. The section is only its video, so
+// it is left out whole until the curator seed has stored that video.
+function netHighlights(): NetHighlights | null {
+  const media = loadSiteVideoMedia('net_highlights', 'World Footbag Championships 2010, Open Doubles Net Final Highlights');
+  if (!media) return null;
+  return {
+    heading: 'Match Highlights',
+    caption: 'The open doubles final at the 2010 World Footbag Championships: a two-and-a-half-hour match in four minutes.',
+    media,
+  };
+}
 
 // Each format's video is a curated media row, read per request so a card shows
 // its video only once the curator seed has stored it; the card's text stands
@@ -115,6 +135,7 @@ export const netService = {
         mascotAlt:           'Footbag net icon',
         intro:               NET_LANDING_INTRO,
         demoVideo,
+        highlights:          netHighlights(),
         competitionFormats:  netCompetitionFormats(),
         browseNetVideos:     hashtagBrowseLink(sportHashtag('net'), 'Browse Net Videos', demoVideo ? 1 : 0),
         exploreCards:        NET_EXPLORE_CARDS,

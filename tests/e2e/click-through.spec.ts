@@ -99,7 +99,7 @@ async function expectImagesDecoded(images: import('@playwright/test').Locator): 
 
 test('Tier-1 member uploads avatar end-to-end against real image worker', { tag: ['@smoke'] }, async ({ browser, baseURL }) => {
   const db = openLiveDb();
-  const persona = seedTier1Member(db, { slug: `e2e_avatar_${Date.now()}` });
+  const persona = seedTier1Member(db, { slug: `e2e_avatar_${Date.now()}`, overrides: { birth_date: '1980-04-12' } });
   db.close();
 
   const context = await browser.newContext();
@@ -121,13 +121,12 @@ test('Tier-1 member uploads avatar end-to-end against real image worker', { tag:
   });
 
   const responsePromise = page.waitForResponse(
-    (r) => r.url().includes(`/members/${persona.slug}/avatar`) && r.request().method() === 'POST',
+    (r) => r.url().includes(`/members/${persona.slug}/edit`) && r.request().method() === 'POST',
   );
-  await page.locator('form.avatar-edit-form button[type=submit]').first().click();
+  await page.locator('button[type=submit][form=profileEditForm]').click();
   const uploadRes = await responsePromise;
 
-  // Pre-fix: 500 status with a 503-labeled body. Post-fix: 302 to the
-  // edit page (or 200 if redirects are auto-followed).
+  // Saved: a redirect to the profile (or 200 if redirects are auto-followed).
   expect(uploadRes.status()).toBeGreaterThanOrEqual(200);
   expect(uploadRes.status()).toBeLessThan(400);
   await expect(page.locator('text=Service Unavailable')).toHaveCount(0);

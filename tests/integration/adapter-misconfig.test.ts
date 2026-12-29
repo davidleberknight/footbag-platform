@@ -8,8 +8,10 @@
  *      regression: imageWorker.ts did not import dotenv, so the spawned
  *      worker process never saw INTERNAL_EVENT_SECRET and rejected every
  *      authenticated upload with `{"error":"INTERNAL_EVENT_SECRET not
- *      configured"}`). Web layer must surface this as 503 + the
- *      unavailable page, not as a misleading 500 in 503 clothing.
+ *      configured"}`). A profile save answers with its own form at 422,
+ *      everything typed still in it and nothing saved; every other upload
+ *      answers a truthful 503 + the unavailable page. Both log the error
+ *      that raises the operator alarm.
  *
  *   2. Image worker unreachable (ECONNREFUSED). Same observable contract.
  *
@@ -18,11 +20,12 @@
  *      must show "500", not "503".
  *
  * Verifies Bug A (dynamic statusCode in the unavailable template) and
- * Bug B (controllers route ImageProcessingError through 503) together.
+ * Bug B (controllers answer ImageProcessingError as an outage, never a 500) together.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { expectLoggedError } from '../setup-env';
 import request from '../fixtures/supertestWithOrigin';
+import BetterSqlite3 from 'better-sqlite3';
 import sharp from 'sharp';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
@@ -40,6 +43,7 @@ let ownerSlug: string;
 // in tests/integration/avatar.routes.test.ts.
 let adapterMod: typeof import('../../src/adapters/imageProcessingAdapter');
 let ImageProcessingError: typeof import('../../src/adapters/imageProcessingAdapter').ImageProcessingError;
+let PHOTO_SERVICE_UNAVAILABLE: string;
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
@@ -53,6 +57,7 @@ beforeAll(async () => {
   createApp = await importApp();
   adapterMod = await import('../../src/adapters/imageProcessingAdapter');
   ImageProcessingError = adapterMod.ImageProcessingError;
+  ({ PHOTO_SERVICE_UNAVAILABLE } = await import('../../src/services/memberService'));
 });
 
 afterAll(() => {
@@ -66,12 +71,38 @@ async function tinyJpeg(): Promise<Buffer> {
   }).jpeg().toBuffer();
 }
 
-describe('Adapter misconfig: avatar upload surfaces 503 truthfully', () => {
-  it('image worker reachable but returns 503 -> web returns 503 + unavailable page', async () => {
+// The mandatory profile fields a photo is saved with: they pass, so the save
+// reaches the image worker.
+const PROFILE_FIELDS = {
+  city: 'Portland', region: 'OR', country: 'USA', birthDay: '14', birthMonth: '3', birthYear: '1978',
+};
+
+// A member who loses the photo service mid-save keeps what they typed: the form
+// comes back with it, says so beside the photo, and the stored profile is as it was.
+function expectFormBackAndNothingSaved(res: { status: number; text: string }, typedCity: string): void {
+  expect(res.status).toBe(422);
+  const cityBox = res.text.match(/<input[^>]*name="city"[^>]*>/)?.[0] ?? '';
+  expect(cityBox).toContain(`value="${typedCity}"`);
+  const photoSection = res.text.match(/<legend>Avatar<\/legend>[\s\S]*?<\/fieldset>/)?.[0] ?? '';
+  expect(photoSection).toContain(PHOTO_SERVICE_UNAVAILABLE);
+
+  const db = new BetterSqlite3(dbPath, { readonly: true });
+  try {
+    const stored = db.prepare('SELECT city, avatar_media_id FROM members WHERE slug = ?').get(ownerSlug) as
+      { city: string | null; avatar_media_id: string | null };
+    expect(stored.city).not.toBe(typedCity);
+    expect(stored.avatar_media_id).toBeNull();
+  } finally {
+    db.close();
+  }
+}
+
+describe('Adapter misconfig: a profile save survives the photo service being down', () => {
+  it('image worker reachable but returns 503 -> the form comes back as typed, nothing saved', async () => {
     expectLoggedError('avatar upload: image worker unavailable');
     // Mirrors the production wire shape: HTTP fetch to the worker, worker
     // replies with 503 + JSON body. createHttpImageAdapter converts to
-    // ImageProcessingError; the controller must surface it as a 503 page.
+    // ImageProcessingError; the controller must hand the form back.
     const fakeFetch: typeof fetch = async () =>
       new Response(
         JSON.stringify({ error: 'INTERNAL_EVENT_SECRET not configured' }),
@@ -86,17 +117,15 @@ describe('Adapter misconfig: avatar upload surfaces 503 truthfully', () => {
     );
 
     const res = await request(createApp())
-      .post(`/members/${ownerSlug}/avatar`)
+      .post(`/members/${ownerSlug}/edit`)
       .set('Cookie', ownerCookie)
+      .field({ ...PROFILE_FIELDS, city: 'Busyworkerville' })
       .attach('avatar', await tinyJpeg(), 'a.jpg');
 
-    expect(res.status).toBe(503);
-    expect(res.text).toContain('Service Unavailable');
-    // Bug A: the rendered status code must match the HTTP status.
-    expect(res.text).toMatch(/<div class="error-code">503<\/div>/);
+    expectFormBackAndNothingSaved(res, 'Busyworkerville');
   });
 
-  it('image worker unreachable (ECONNREFUSED) -> 503 + unavailable page', async () => {
+  it('image worker unreachable (ECONNREFUSED) -> the form comes back as typed, nothing saved', async () => {
     expectLoggedError('avatar upload: image worker unavailable');
     const fakeFetch: typeof fetch = async () => {
       const err = new Error('connect ECONNREFUSED 127.0.0.1:4001');
@@ -111,12 +140,12 @@ describe('Adapter misconfig: avatar upload surfaces 503 truthfully', () => {
     );
 
     const res = await request(createApp())
-      .post(`/members/${ownerSlug}/avatar`)
+      .post(`/members/${ownerSlug}/edit`)
       .set('Cookie', ownerCookie)
+      .field({ ...PROFILE_FIELDS, city: 'Deadworkerville' })
       .attach('avatar', await tinyJpeg(), 'a.jpg');
 
-    expect(res.status).toBe(503);
-    expect(res.text).toMatch(/<div class="error-code">503<\/div>/);
+    expectFormBackAndNothingSaved(res, 'Deadworkerville');
   });
 
   it('generic non-ImageProcessingError from adapter -> 500 + page shows "500"', async () => {
@@ -136,8 +165,9 @@ describe('Adapter misconfig: avatar upload surfaces 503 truthfully', () => {
     adapterMod.setImageProcessingAdapterForTests(buggyAdapter);
 
     const res = await request(createApp())
-      .post(`/members/${ownerSlug}/avatar`)
+      .post(`/members/${ownerSlug}/edit`)
       .set('Cookie', ownerCookie)
+      .field(PROFILE_FIELDS)
       .attach('avatar', await tinyJpeg(), 'a.jpg');
 
     expect(res.status).toBe(500);

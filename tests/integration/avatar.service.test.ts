@@ -115,6 +115,23 @@ describe('avatarService.uploadAvatar storage lifecycle', () => {
     expect(avatarRows(GONE_MEMBER_ID)).toEqual([]);
   });
 
+  // Defect caught: a write saved together with the photo fails and the new
+  // photo stands without it, or its stored files are left behind.
+  it('a write made alongside lands with the photo, and its failure takes the photo back', async () => {
+    const storage = makeStubStorage();
+    const service = svcModule.createAvatarService({ storage, imageProcessor: stubImageProcessor });
+    let ran = 0;
+    await service.uploadAvatar(MEMBER_ID, MEMBER_SLUG, await jpeg(), 'kept.jpg', { alongside: () => { ran += 1; } });
+    expect(ran).toBe(1);
+    const kept = avatarRows(MEMBER_ID);
+    const files = [...storage.contents.keys()].sort();
+    await expect(service.uploadAvatar(MEMBER_ID, MEMBER_SLUG, await jpeg(), 'lost.jpg', {
+      alongside: () => { throw new Error('the write beside the photo failed'); },
+    })).rejects.toThrow('the write beside the photo failed');
+    expect(avatarRows(MEMBER_ID)).toEqual(kept);
+    expect([...storage.contents.keys()].sort()).toEqual(files);
+  });
+
   it('a failed clean-up after a failed swap still reports the swap failure, and alarms', async () => {
     // Defect caught: bytes nothing references kept for good, with no sign of it.
     expectLoggedError('orphaned');

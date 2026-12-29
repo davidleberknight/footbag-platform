@@ -607,12 +607,12 @@ describe('owner gate — member-owned routes (BOLA anti-enumeration)', () => {
   it('admits the owner past the ownership gate on key-addressed routes', async () => {
     // A sub-resource id that does not exist answers not-found for the owner too,
     // so only routes addressed by member key alone can show the owner passing
-    // the gate. The two multipart upload POSTs reject an empty JSON probe body
-    // before the handler resolves, so their owner-allow path is exercised by
-    // their own upload suites; the deny cells above still cover them.
+    // the gate. The multipart upload POST rejects an empty JSON probe body
+    // before the handler resolves, so its owner-allow path is exercised by its
+    // own upload suite; the deny cells above still cover it.
     const ownerAllow = ownedRoutes.filter(
       (r) => !r.hasResourceId
-        && !(r.method === 'post' && (r.path === '/avatar' || r.path === '/media/upload')),
+        && !(r.method === 'post' && r.path === '/media/upload'),
     );
     for (const { method, path } of ownerAllow) {
       const url = `/members/${VICTIM}${path}`;

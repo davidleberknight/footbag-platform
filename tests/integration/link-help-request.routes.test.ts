@@ -867,6 +867,42 @@ describe('admin review', () => {
     expect(res.text).not.toContain('declared_anchor_only');
   });
 
+  // Defect caught: the line prints a full stop before its colon, or puts the
+  // record's name where this page elsewhere names the holder, so an
+  // administrator takes the person claimed for the person who holds the record.
+  // Or an attempt that names no record prints a stray word where the name goes,
+  // or a refusal on the evidence loses its own form.
+  it('names the record a refused claim was for, then the reason it was refused', async () => {
+    const memberId = seedRequester('Tova Tried');
+    insertHistoricalPerson(db, { person_id: `hp-taken-${memberId}`, person_name: 'Ingvild Sorhaug' });
+    insertMember(db, {
+      real_name: 'Quite Another', display_name: 'Quite Another', historical_person_id: `hp-taken-${memberId}`,
+    });
+    insertLegacyMember(db, { legacy_member_id: `LM-second-${memberId}`, real_name: 'Second Oldaccount' });
+    for (const [recordId, accountId, refusal] of [
+      [`hp-taken-${memberId}`, null, 'held_by_other'],
+      [null, `LM-second-${memberId}`, 'incompatible_with_held'],
+      [null, null, 'held_by_other'],
+      [`hp-taken-${memberId}`, null, 'surname_mismatch'],
+    ]) {
+      insertAuditEntry(db, {
+        action_type: 'claim.refused', actor_type: 'member', actor_member_id: memberId, entity_id: memberId,
+        metadata: { account_id: accountId, record_id: recordId, refusal },
+      });
+    }
+    await askAdminToLink(memberId, 'Two of my claims were refused.');
+
+    const res = await itemPageOf(memberId).set('Cookie', adminCookie());
+    const outcomes = [...res.text.matchAll(/<p class="claim-evidence-outcome">([\s\S]*?)<\/p>/g)]
+      .map((m) => m[1]!.replace(/<span[\s\S]*?<\/span>/g, '').trim());
+    expect(outcomes.sort()).toEqual([
+      'Refused: Held by another member.',
+      'Refused: Ingvild Sorhaug. Held by another member.',
+      'Refused: Second Oldaccount. The member already holds a different account or record.',
+      'Refused: the member&#x27;s evidence no longer made it claimable: Ingvild Sorhaug',
+    ]);
+  });
+
   it('says so plainly when a member has attempted no claim at all', async () => {
     const memberId = seedRequester();
     await request(createApp())

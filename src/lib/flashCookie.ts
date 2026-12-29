@@ -16,7 +16,6 @@ export const FLASH_KIND = {
   // A completed password reset, shown on the login page it redirects to: the
   // reset issues no session, so the person logs in with the new password.
   PASSWORD_RESET: 'password_reset',
-  AVATAR_UPLOADED: 'avatar_uploaded',
   WIZARD_CLUB_CARD_RESOLVED: 'wizard_club_card_resolved',
   WIZARD_CLUB_CAP_HIT: 'wizard_club_cap_hit',
   // A Yes about an old club that cannot be told apart from a listed one, so it

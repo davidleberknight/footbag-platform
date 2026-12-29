@@ -698,6 +698,7 @@ export interface HistoricalPersonSearchRow {
   bap_member: number;
   // The live member who holds the record, all null when none a search may show does.
   linked_member_slug: string | null;
+  linked_display_name: string | null;
   linked_is_hof: number | null;
   linked_is_bap: number | null;
   linked_is_board: number | null;
@@ -720,6 +721,7 @@ export const publicPlayers = {
       hp.hof_member,
       hp.bap_member,
       m.slug AS linked_member_slug,
+      m.display_name AS linked_display_name,
       m.is_hof AS linked_is_hof,
       m.is_bap AS linked_is_bap,
       m.is_board AS linked_is_board,

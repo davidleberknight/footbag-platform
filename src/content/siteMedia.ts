@@ -90,6 +90,17 @@ export const SITE_MEDIA_SLOTS = {
     kind: 'video',
     expectedTags: ['#curated', '#freestyle', '#event_2017_worlds_united_states'],
   },
+  // The net landing's short match-highlights video.
+  net_highlights: {
+    kind: 'video',
+    videoPlatform: 'youtube',
+    videoUrl: youtube('NwSI9WzISiw'),
+    expectedTags: [
+      '#curated', '#net', '#event_2010_worlds_united_states',
+      '#player_florian_goetze', '#player_patrick_schrickel',
+      '#player_gilles_demers', '#player_francois_pelletier',
+    ],
+  },
   // The net competition-format videos.
   net_singles: {
     kind: 'video',

@@ -161,7 +161,6 @@ export const ROUTE_STORIES: Readonly<Record<string, RouteStory>> = {
   'GET /members/:memberKey/download': { stories: ['M_Download_Data'] },
   'GET /members/:memberKey/delete': { stories: ['M_Delete_Account'] },
   'POST /members/:memberKey/delete': { stories: ['M_Delete_Account'] },
-  'POST /members/:memberKey/avatar': { stories: ['M_Edit_Profile'] },
   'POST /members/:memberKey/purchase-tier': { stories: ['M_Purchase_Tier_1', 'M_Purchase_Tier_2'] },
   'POST /members/:memberKey/vouch': { stories: ['M_Vouch_For_Active_Player'] },
   'GET /members/:memberKey/payments': { stories: ['M_View_Payment_History'] },

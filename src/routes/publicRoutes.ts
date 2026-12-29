@@ -278,7 +278,6 @@ publicRouter.post('/members/:memberKey/edit/password',requireMember, memberContr
 publicRouter.get('/members/:memberKey/download',      requireMember, memberController.getDataExportDownload);
 publicRouter.get('/members/:memberKey/delete',        requireMember, memberController.getDeleteAccount);
 publicRouter.post('/members/:memberKey/delete',       requireMember, memberController.postDeleteAccount);
-publicRouter.post('/members/:memberKey/avatar',       requireMember, memberController.postAvatarUpload);
 publicRouter.post('/members/:memberKey/purchase-tier', requireMember, memberController.postPurchaseTier);
 // The Active Player vouch, and the one route under this prefix whose member key
 // is somebody else: the path names the member being vouched for, the signed-in

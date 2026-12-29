@@ -20,7 +20,7 @@ let createApp: Awaited<ReturnType<typeof importApp>>;
 
 const SLUG = 'login_redirect_member';
 // A member-only post whose form lives on a different page.
-const AVATAR_POST = `/members/${SLUG}/avatar`;
+const TIER_POST = `/members/${SLUG}/purchase-tier`;
 const EDIT_PAGE = `/members/${SLUG}/edit`;
 // A signed-in-only post (the onboarding wizard), behind the other gate.
 const WIZARD_POST = '/register/wizard/club_affiliations/none';
@@ -223,7 +223,7 @@ describe('sign-in gate on a form post', () => {
   // of back to the form they were filling in.
   it('returns to the same-origin page the form was on, query included, behind either gate', async () => {
     const cases = [
-      { post: AVATAR_POST, page: `${EDIT_PAGE}?tab=photo` },
+      { post: TIER_POST, page: `${EDIT_PAGE}?tab=photo` },
       { post: WIZARD_POST, page: WIZARD_PAGE },
     ];
     for (const { post, page } of cases) {
@@ -240,7 +240,7 @@ describe('sign-in gate on a form post', () => {
   // Defect caught: with no page to go back to, the gate falls back to the post
   // address itself, so sign-in lands the visitor on a not-found page.
   it('with no Referer, sends to a bare sign-in', async () => {
-    const res = await request(createApp()).post(AVATAR_POST).type('form').send({});
+    const res = await request(createApp()).post(TIER_POST).type('form').send({});
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe('/login');
   });
@@ -282,7 +282,7 @@ describe('sign-in gate on a form post', () => {
     const referers = ['http://127.0.0.1//evil.example/', 'http://127.0.0.1/\\evil.example/', 'not a url at all'];
     for (const referer of referers) {
       const res = await request(createApp())
-        .post(AVATAR_POST)
+        .post(TIER_POST)
         .set('Referer', referer)
         .type('form')
         .send({});

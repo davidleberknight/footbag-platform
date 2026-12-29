@@ -796,9 +796,9 @@ resource "aws_cloudwatch_metric_alarm" "captcha_unavailable" {
 }
 
 # ── SES reputation ────────────────────────────────────────────────────────────
-# Account-level bounce/complaint rates. SES pauses sending around 10% bounce /
-# 0.5% complaint, and reviews an account at 5% and 0.1%; both alarms fire at
-# half the pausing levels.
+# Account-level bounce/complaint rates. SES advises staying below 2% bounce /
+# 0.1% complaint, reviews an account well above that, and can then pause its
+# sending; both alarms fire at the rates that stop bulk mail by default.
 
 resource "aws_cloudwatch_metric_alarm" "ses_bounce_rate" {
   alarm_name          = "${local.prefix}-ses-bounce-rate"

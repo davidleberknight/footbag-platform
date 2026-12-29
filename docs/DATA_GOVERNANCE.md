@@ -71,7 +71,7 @@ A public or member-visible derived stat is justified only when it is genuinely u
 
 ## 6. Search, discoverability, and anti-enumeration
 
-Current-member search is authenticated only, deliberately narrowing (with a minimum length), capped for broad queries, rate-limited, never a browse-all directory, and never public. The `searchable` flag means eligible for that authenticated lookup only. A pending registration has no member authorization, no profile, and no search presence, and is indistinguishable from an unknown account. Historical-person pages are record pages; member search also lists them by name for signed-in members, except the record of a member with search off. No public route allows enumeration of current members.
+Current-member search is authenticated only, deliberately narrowing (with a minimum length), capped for broad queries, rate-limited, never a browse-all directory, and never public. The `searchable` flag means eligible for that authenticated lookup only. A pending registration has no member authorization, no profile, and no search presence, and is indistinguishable from an unknown account. Historical-person pages are record pages; member search also finds them by name for signed-in members, listing a record claimed by a member it can return as that member, and leaving out the record of a member with search off. No public route allows enumeration of current members.
 
 ---
 

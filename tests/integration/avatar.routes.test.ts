@@ -1,10 +1,11 @@
 /**
- * Integration tests for avatar upload routes.
+ * Integration tests for a member's profile photo, which the one Save on Edit
+ * Profile stores with the rest of the profile.
  *
  * Covers:
- *   POST /members/:memberKey/avatar  — file upload (own profile only)
+ *   POST /members/:memberKey/edit with a photo chosen (own profile only)
  *
- * All routes require auth. Each unauthenticated test asserts a 302 redirect to
+ * The route requires auth. The unauthenticated test asserts a 302 redirect to
  * /login with a returnTo param.
  */
 import fs from 'fs';
@@ -25,6 +26,7 @@ process.env.FOOTBAG_CURATED_MEDIA_DIR = TEST_MEDIA_DIR;
 let createApp: typeof import('../../src/app').createApp;
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import type { Response, Test } from 'supertest';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import sharp from 'sharp';
@@ -44,6 +46,11 @@ import { DAMAGED_IMAGE_MESSAGE } from '../../src/lib/imageProcessing';
 // singleton on first import. Defer those module loads to beforeAll so that
 // the FOOTBAG_DB_PATH override above lands first.
 let resetImageProcessingAdapterForTests: () => void;
+// The refusal sentences, read from the services that own them for the same reason.
+let AVATAR_TOO_LARGE_MESSAGE: string;
+let AVATAR_NOT_A_PICTURE_MESSAGE: string;
+let PHOTO_REFUSED_PREFIX: string;
+let CHOOSE_PHOTO_AGAIN: string;
 
 const OWN_ID      = 'avatar-test-own-001';
 const OWN_SLUG    = 'avatar_owner';
@@ -99,6 +106,8 @@ beforeAll(async () => {
   const adapterMod = await import('../../src/adapters/imageProcessingAdapter');
   const imgMod = await import('../../src/lib/imageProcessing');
   resetImageProcessingAdapterForTests = adapterMod.resetImageProcessingAdapterForTests;
+  ({ AVATAR_TOO_LARGE_MESSAGE, AVATAR_NOT_A_PICTURE_MESSAGE } = await import('../../src/services/avatarService'));
+  ({ PHOTO_REFUSED_PREFIX, CHOOSE_PHOTO_AGAIN } = await import('../../src/services/memberService'));
 
   // Inject an image-processing adapter whose fake fetch invokes the real
   // Sharp pipeline inline. The avatar route tests run in-process and have
@@ -142,19 +151,75 @@ afterAll(() => {
   try { fs.rmSync(TEST_MEDIA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
-// ── POST /members/:memberKey/avatar ────────────────────────────────────────────
+// What the form posts beside the picture: the mandatory fields, as it pre-fills them.
+const PROFILE_FIELDS = {
+  city: 'Portland', region: 'OR', country: 'USA', birthDay: '14', birthMonth: '3', birthYear: '1978',
+};
 
-describe('POST /members/:memberKey/avatar -- file upload', () => {
+/**
+ * One Save of Edit Profile with a picture chosen, posted as the browser posts
+ * it: multipart, the picture first because its section comes first, and a field
+ * that repeats sent once for each of its values.
+ */
+function saveWithPicture(
+  app: ReturnType<typeof createApp>,
+  picture: Buffer,
+  filename: string,
+  opts: { cookie?: string; fields?: Record<string, string | string[]> } = {},
+): Test {
+  const post = request(app)
+    .post(`/members/${OWN_SLUG}/edit`)
+    .set('Cookie', opts.cookie ?? ownCookie())
+    .attach('avatar', picture, filename);
+  for (const [name, value] of Object.entries({ ...PROFILE_FIELDS, ...opts.fields })) {
+    for (const one of [value].flat()) post.field(name, one);
+  }
+  return post;
+}
+
+function picture(r: number, g: number, b: number): Promise<Buffer> {
+  return sharp({ create: { width: 256, height: 256, channels: 3, background: { r, g, b } } }).jpeg().toBuffer();
+}
+
+function readOwn<T>(sql: string): T[] {
+  const conn = new BetterSqlite3(dbPath, { readonly: true });
+  try {
+    return conn.prepare(sql).all(OWN_ID) as T[];
+  } finally {
+    conn.close();
+  }
+}
+
+/** Everything a Save can move for the owner, so a refusal can be shown to move none of it. */
+function ownState(): unknown {
+  return {
+    member: readOwn('SELECT * FROM members WHERE id = ?'),
+    links: readOwn('SELECT label, url FROM member_links WHERE member_id = ? ORDER BY sort_order'),
+    avatars: readOwn('SELECT id, s3_key_thumb FROM media_items WHERE uploader_member_id = ? AND is_avatar = 1'),
+    audits: readOwn('SELECT id FROM audit_entries WHERE actor_member_id = ? ORDER BY id'),
+    files: fs.readdirSync(TEST_MEDIA_DIR, { recursive: true, encoding: 'utf8' }).sort(),
+  };
+}
+
+const inputTag = (html: string, name: string, type = ''): string =>
+  html.match(/<input\b[^>]*>/g)?.filter((t) => t.includes(`name="${name}"`) && t.includes(type)).join('') ?? '';
+
+/** The Avatar section of the page, where a refused picture's message belongs. */
+function avatarSection(html: string): string {
+  return html.match(/<fieldset class="form-fieldset">\s*<legend>Avatar<\/legend>[\s\S]*?<\/fieldset>/)?.[0] ?? '';
+}
+
+// ── POST /members/:memberKey/edit with a photo ─────────────────────────────────
+
+describe('POST /members/:memberKey/edit -- file upload', () => {
   it('unauthenticated -> 302 to /login returning to the edit page the upload came from', async () => {
     const app = createApp();
     const validJpeg = await sharp({
       create: { width: 256, height: 256, channels: 3, background: { r: 255, g: 0, b: 0 } },
     }).jpeg().toBuffer();
 
-    // The upload address answers only a post, so sign-in returns to the page
-    // that holds the form rather than to an address that would 404.
     const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
+      .post(`/members/${OWN_SLUG}/edit`)
       .set('Referer', `http://127.0.0.1/members/${OWN_SLUG}/edit`)
       .attach('avatar', validJpeg, 'test.jpg');
     expect(res.status).toBe(302);
@@ -167,12 +232,9 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       create: { width: 256, height: 256, channels: 3, background: { r: 255, g: 0, b: 0 } },
     }).jpeg().toBuffer();
 
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'test.jpg');
+    const res = await saveWithPicture(app, validJpeg, 'test.jpg');
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe(`/members/${OWN_SLUG}/edit`);
+    expect(res.headers.location).toBe(`/members/${OWN_SLUG}`);
   });
 
   it('valid upload writes an media.member_uploaded audit row with mediaType avatar', async () => {
@@ -181,10 +243,7 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       create: { width: 256, height: 256, channels: 3, background: { r: 1, g: 2, b: 3 } },
     }).jpeg().toBuffer();
 
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'audited.jpg');
+    const res = await saveWithPicture(app, validJpeg, 'audited.jpg');
     expect(res.status).toBe(303);
 
     const db = new BetterSqlite3(dbPath, { readonly: true });
@@ -209,27 +268,35 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
     const app = createApp();
     const notAnImage = Buffer.from('not an image');
 
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', notAnImage, 'test.txt');
+    const res = await saveWithPicture(app, notAnImage, 'test.txt');
     expect(res.status).toBe(422);
-    expect(res.text).toContain('Only JPEG and PNG images are accepted');
-    // A refused upload takes the same refusal banner as every refused form, beside the
-    // success banner the same form shows, not the small per-field text.
-    expect(res.text).toContain('<div class="form-error-banner" role="alert">');
+    expect(avatarSection(res.text)).toContain(AVATAR_NOT_A_PICTURE_MESSAGE);
+    // A refused upload takes the same refusal banner as every refused form,
+    // not the small per-field text.
+    expect(avatarSection(res.text)).toContain('<div class="form-error-banner" role="alert">');
   });
 
-  it('no file submitted -> 422 with error', async () => {
+  // Defect caught: a Save with no photo chosen is refused, or takes the
+  // member's present photo away. An untouched file input sends a part with an
+  // empty file name.
+  it('no file chosen -> the profile is saved and the photo on file stays', async () => {
     const app = createApp();
-
+    expect((await saveWithPicture(app, await picture(20, 30, 40), 'kept.jpg')).status).toBe(303);
+    const before = currentAvatarRow();
+    const boundary = 'untouched-file-input';
+    const field = (name: string, value: string): string =>
+      `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
     const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
+      .post(`/members/${OWN_SLUG}/edit`)
       .set('Cookie', ownCookie())
-      .type('form')
-      .send({});
-    expect(res.status).toBe(422);
-    expect(res.text).toContain('Please select an image file to upload');
+      .set('Content-Type', `multipart/form-data; boundary=${boundary}`)
+      .send(`--${boundary}\r\nContent-Disposition: form-data; name="avatar"; filename=""\r\n`
+        + 'Content-Type: application/octet-stream\r\n\r\n\r\n'
+        + Object.entries({ ...PROFILE_FIELDS, bio: 'Saved without a photo' }).map(([n, v]) => field(n, v)).join('')
+        + `--${boundary}--\r\n`);
+    expect(res.status).toBe(303);
+    expect(readOwn('SELECT bio FROM members WHERE id = ?')).toEqual([{ bio: 'Saved without a photo' }]);
+    expect(currentAvatarRow()).toEqual(before);
   });
 
   it('too-small avatar image -> 422 form re-render with a clear inline error (not 503)', async () => {
@@ -238,27 +305,21 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       create: { width: 100, height: 100, channels: 3, background: { r: 255, g: 0, b: 0 } },
     }).jpeg().toBuffer();
 
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', tiny, 'tiny.jpg');
+    const res = await saveWithPicture(app, tiny, 'tiny.jpg');
     expect(res.status).toBe(422);
     expect(res.text).toContain('Image is too small');
   });
 
-  // Defect caught: the page a refused picture leaves the member on is at the
-  // upload's own address, so its Save button sends the profile there, and the
-  // member's changes are lost behind a message about a missing picture.
+  // Defect caught: the page a refused picture leaves the member on sends its
+  // Save somewhere that does not store the profile, and the member's changes
+  // are lost.
   it('after a refused picture, the profile form on that page still saves the profile', async () => {
     const app = createApp();
-    const refused = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', Buffer.from('not an image'), 'test.txt');
+    const refused = await saveWithPicture(app, Buffer.from('not an image'), 'test.txt');
     expect(refused.status).toBe(422);
 
     const form = refused.text.match(/<form[^>]*id="profileEditForm"[^>]*>/)?.[0] ?? '';
-    const action = form.match(/action="([^"]+)"/)?.[1] ?? `/members/${OWN_SLUG}/avatar`;
+    const action = form.match(/action="([^"]+)"/)?.[1] ?? '/no-action-on-the-form';
     const saved = await request(app).post(action).set('Cookie', ownCookie()).type('form').send({
       city: 'Salem', region: 'OR', country: 'USA', birthDay: '14', birthMonth: '3', birthYear: '1978',
       bio: 'Saved after the refusal',
@@ -279,10 +340,7 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
         noise: { type: 'gaussian', mean: 120, sigma: 40 },
       },
     }).jpeg().toBuffer();
-    const res = await request(createApp())
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', whole.subarray(0, Math.floor(whole.length / 2)), 'cut.jpg');
+    const res = await saveWithPicture(createApp(), whole.subarray(0, Math.floor(whole.length / 2)), 'cut.jpg');
     expect(res.status).toBe(422);
     expect(res.text).toContain(DAMAGED_IMAGE_MESSAGE);
   });
@@ -293,10 +351,7 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
     const picture = await sharp({
       create: { width: 256, height: 256, channels: 3, background: { r: 4, g: 5, b: 6 } },
     }).jpeg().toBuffer();
-    const res = await request(createApp())
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', picture, 'stamped.jpg');
+    const res = await saveWithPicture(createApp(), picture, 'stamped.jpg');
     expect(res.status).toBe(303);
     const conn = new BetterSqlite3(dbPath, { readonly: true });
     const makers = conn.prepare(
@@ -315,10 +370,7 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       create: { width: 900, height: 300, channels: 3, background: { r: 0, g: 90, b: 0 } },
     }).jpeg().toBuffer();
 
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', wide, 'three-to-one.jpg');
+    const res = await saveWithPicture(app, wide, 'three-to-one.jpg');
     expect(res.status).toBe(303);
   });
 
@@ -328,10 +380,7 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       create: { width: 1000, height: 200, channels: 3, background: { r: 0, g: 0, b: 255 } },
     }).jpeg().toBuffer();
 
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', wide, 'wide.jpg');
+    const res = await saveWithPicture(app, wide, 'wide.jpg');
     expect(res.status).toBe(422);
     expect(res.text).toContain('too long and thin');
   });
@@ -342,10 +391,7 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       create: { width: 256, height: 256, channels: 3, background: { r: 255, g: 0, b: 0 } },
     }).jpeg().toBuffer();
 
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', otherCookie())
-      .attach('avatar', validJpeg, 'test.jpg');
+    const res = await saveWithPicture(app, validJpeg, 'test.jpg', { cookie: otherCookie() });
     expect(res.status).toBe(404);
   });
 
@@ -357,10 +403,7 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       create: { width: 256, height: 256, channels: 3, background: { r: 255, g: 0, b: 0 } },
     }).jpeg().toBuffer();
 
-    const uploadRes = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'avatar.jpg');
+    const uploadRes = await saveWithPicture(app, validJpeg, 'avatar.jpg');
     expect(uploadRes.status).toBe(303);
 
     // Now fetch the profile and check for the avatar image.
@@ -378,10 +421,7 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       create: { width: 256, height: 256, channels: 3, background: { r: 0, g: 128, b: 0 } },
     }).jpeg().toBuffer();
 
-    const uploadRes = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'v.jpg');
+    const uploadRes = await saveWithPicture(app, validJpeg, 'v.jpg');
     expect(uploadRes.status).toBe(303);
 
     // Profile page: the avatar img src carries a ?v= token equal to the
@@ -419,20 +459,14 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       return m ? m[2] : null;
     };
 
-    await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', redJpeg, 'red.jpg');
+    await saveWithPicture(app, redJpeg, 'red.jpg');
     const firstRes = await request(app)
       .get(`/members/${OWN_SLUG}`)
       .set('Cookie', ownCookie());
     const v1 = extractVersion(firstRes.text);
     expect(v1).toBeTruthy();
 
-    await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', blueJpeg, 'blue.jpg');
+    await saveWithPicture(app, blueJpeg, 'blue.jpg');
     const secondRes = await request(app)
       .get(`/members/${OWN_SLUG}`)
       .set('Cookie', ownCookie());
@@ -459,32 +493,28 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
     expect(res.headers['cache-control']).toBeUndefined();
   });
 
-  it('after upload, edit page shows success flash once and clears it', async () => {
+  it('after upload, the profile shows the success flash once and clears it', async () => {
     const app = createApp();
     const validJpeg = await sharp({
       create: { width: 256, height: 256, channels: 3, background: { r: 10, g: 10, b: 10 } },
     }).jpeg().toBuffer();
 
     // Upload sets the signed flash cookie on the redirect response.
-    const uploadRes = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'flash.jpg');
+    const uploadRes = await saveWithPicture(app, validJpeg, 'flash.jpg');
     expect(uploadRes.status).toBe(303);
     const flashSet = (uploadRes.get('Set-Cookie') ?? []).find((c: string) =>
       c.startsWith('footbag_flash='),
     );
     expect(flashSet).toBeTruthy();
 
-    // Replay the signed flash cookie with the auth cookie on the profile-edit
-    // GET. The filename is embedded in the signed cookie value so the banner
-    // shows continuity between "chose flash.jpg" and "updated: flash.jpg".
+    // Replay the signed flash cookie with the auth cookie on the page the save
+    // redirects to.
     const flashValue = flashSet!.split(';')[0];
     const firstGet = await request(app)
-      .get(`/members/${OWN_SLUG}/edit`)
+      .get(uploadRes.headers.location)
       .set('Cookie', [ownCookie(), flashValue].join('; '));
     expect(firstGet.status).toBe(200);
-    expect(firstGet.text).toContain('Avatar updated: flash.jpg');
+    expect(firstGet.text).toContain('class="form-success-banner"');
 
     // The same request must clear the flash cookie so a reload does not re-show.
     const setCookies = firstGet.get('Set-Cookie') ?? [];
@@ -492,36 +522,25 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
 
     // Without the cookie, the message must not appear.
     const secondGet = await request(app)
-      .get(`/members/${OWN_SLUG}/edit`)
+      .get(uploadRes.headers.location)
       .set('Cookie', ownCookie());
     expect(secondGet.status).toBe(200);
-    expect(secondGet.text).not.toContain('Avatar updated');
+    expect(secondGet.text).not.toContain('class="form-success-banner"');
   });
 
-  it('upload POST sets a signed flash cookie carrying the filename from multipart info', async () => {
+  // Defect caught: the photo is recorded under a garbled, missing or
+  // unboundedly long file name.
+  it('records the filename from multipart info, accents kept and held to 120 characters', async () => {
     const app = createApp();
-    const validJpeg = await sharp({
-      create: { width: 256, height: 256, channels: 3, background: { r: 5, g: 5, b: 5 } },
-    }).jpeg().toBuffer();
+    const recorded = (): string[] => readOwn<{ source_filename: string }>(
+      'SELECT source_filename FROM media_items WHERE uploader_member_id = ? AND is_avatar = 1',
+    ).map((r) => r.source_filename);
 
-    const uploadRes = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'my-photo.jpg');
-    expect(uploadRes.status).toBe(303);
+    expect((await saveWithPicture(app, await picture(5, 5, 5), 'Müller Žižkov.jpg')).status).toBe(303);
+    expect(recorded()).toEqual(['Müller Žižkov.jpg']);
 
-    const setCookies = uploadRes.get('Set-Cookie') ?? [];
-    const flashCookie = setCookies.find((c) => c.startsWith('footbag_flash='));
-    expect(flashCookie).toBeTruthy();
-
-    // Round-trip the signed cookie through the real read path to confirm
-    // the filename survives signing/verification.
-    const flashValue = flashCookie!.split(';')[0];
-    const editRes = await request(app)
-      .get(`/members/${OWN_SLUG}/edit`)
-      .set('Cookie', [ownCookie(), flashValue].join('; '));
-    expect(editRes.status).toBe(200);
-    expect(editRes.text).toContain('Avatar updated: my-photo.jpg');
+    expect((await saveWithPicture(app, await picture(6, 6, 6), `${'n'.repeat(200)}.jpg`)).status).toBe(303);
+    expect(recorded()).toEqual(['n'.repeat(120)]);
   });
 
   // The avatar cap is AVATAR_MAX_BYTES, 5 MB. Busboy truncates a part at the
@@ -531,14 +550,11 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
   it('avatar one byte over the 5 MB cap is refused as too large, not as the wrong file type', async () => {
     const app = createApp();
     const tooBig = Buffer.alloc(5 * 1024 * 1024 + 1, 0);
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', tooBig, 'huge.jpg');
+    const res = await saveWithPicture(app, tooBig, 'huge.jpg');
     expect(res.status).toBe(422);
     expect(res.headers.location).toBeUndefined();
-    expect(res.text).toContain('Maximum size is 5 MB');
-    expect(res.text).not.toContain('Only JPEG and PNG images are accepted.');
+    expect(avatarSection(res.text)).toContain(AVATAR_TOO_LARGE_MESSAGE);
+    expect(res.text).not.toContain(AVATAR_NOT_A_PICTURE_MESSAGE);
   });
 
   it('avatar exactly at the 5 MB cap is not refused as too large', async () => {
@@ -546,24 +562,18 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
     // Zero bytes at the cap: within the size limit, so the refusal it earns is
     // the file-type one, never the size one.
     const atCap = Buffer.alloc(5 * 1024 * 1024, 0);
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', atCap, 'exact.jpg');
+    const res = await saveWithPicture(app, atCap, 'exact.jpg');
     expect(res.status).toBe(422);
-    expect(res.text).toContain('Only JPEG and PNG images are accepted.');
-    expect(res.text).not.toContain('Maximum size is 5 MB');
+    expect(avatarSection(res.text)).toContain(AVATAR_NOT_A_PICTURE_MESSAGE);
+    expect(res.text).not.toContain(AVATAR_TOO_LARGE_MESSAGE);
   });
 
-  it('tampered avatar flash cookie yields no banner', async () => {
+  it('tampered flash cookie after a photo yields no banner', async () => {
     const app = createApp();
     const validJpeg = await sharp({
       create: { width: 256, height: 256, channels: 3, background: { r: 9, g: 9, b: 9 } },
     }).jpeg().toBuffer();
-    const uploadRes = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'tamper.jpg');
+    const uploadRes = await saveWithPicture(app, validJpeg, 'tamper.jpg');
     expect(uploadRes.status).toBe(303);
     const flashSet = (uploadRes.get('Set-Cookie') ?? []).find((c: string) =>
       c.startsWith('footbag_flash='),
@@ -574,21 +584,188 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
     const flashValue = flashSet!.split(';')[0];
     const tampered = `${flashValue.slice(0, -4)}AAAA`;
     const res = await request(app)
-      .get(`/members/${OWN_SLUG}/edit`)
+      .get(uploadRes.headers.location)
       .set('Cookie', [ownCookie(), tampered].join('; '));
     expect(res.status).toBe(200);
-    expect(res.text).not.toContain('Avatar updated');
+    expect(res.text).not.toContain('class="form-success-banner"');
   });
 });
 
-// ── POST /members/:memberKey/avatar via the S3 storage adapter ────────────────
+describe('the one Save on Edit Profile', () => {
+  // Two public literal addresses, so the link check stays offline.
+  const LINK_ONE = 'https://93.184.216.34/';
+  const LINK_TWO = 'https://198.51.100.7/';
+  /** Every kind of field the form sends, repeated ones as the browser sends them. */
+  const TYPED = {
+    bio: 'Typed beside the photo', city: 'Typedville', region: 'US-WA', phone: '555-0123',
+    showGender: ['0', '1'], gender: 'female', searchable: '0', showCompetitiveResults: '0',
+    link_label: ['First Site', 'Second Site', ''], link_url: [LINK_ONE, LINK_TWO, ''],
+  };
+
+  function expectTypedBack(html: string): void {
+    expect(html).toContain(`>${TYPED.bio}</textarea>`);
+    expect(inputTag(html, 'city')).toContain('value="Typedville"');
+    expect(inputTag(html, 'phone')).toContain('value="555-0123"');
+    expect(html).toMatch(/<option value="US-WA"[^>]*selected/);
+    expect(inputTag(html, 'gender', 'value="female"')).toContain('checked');
+    expect(inputTag(html, 'showGender', 'checkbox')).toContain('checked');
+    expect(inputTag(html, 'searchable', 'checkbox')).not.toContain('checked');
+    expect(inputTag(html, 'showCompetitiveResults', 'checkbox')).not.toContain('checked');
+    for (const label of ['First Site', 'Second Site']) expect(inputTag(html, 'link_label')).toContain(`value="${label}"`);
+  }
+
+  // Defect caught: the photo has a form or a button of its own again, so
+  // pressing it reloads the page without what was typed; the form drops the
+  // photo by posting it as plain text; or Enter presses something but Save.
+  it('is the only button of the only form, which carries the photo', async () => {
+    const res = await request(createApp()).get(`/members/${OWN_SLUG}/edit`).set('Cookie', ownCookie());
+    const form = res.text.match(/<form\b[^>]*id="profileEditForm"[\s\S]*?<\/form>/)?.[0] ?? '';
+    expect(form).toContain(`action="/members/${OWN_SLUG}/edit"`);
+    expect(form).toContain('enctype="multipart/form-data"');
+    expect(inputTag(form, 'avatar', 'type="file"')).not.toBe('');
+    expect(inputTag(form, 'avatar')).not.toContain('required');
+    const page = res.text.slice(res.text.indexOf('<main'), res.text.indexOf('</main>'));
+    expect(page.match(/<form\b/g)).toHaveLength(1);
+    const submits = page.match(/<button\b[^>]*type="submit"[^>]*>/g) ?? [];
+    expect(submits).toHaveLength(1);
+    expect(submits[0]).toContain('form="profileEditForm"');
+  });
+
+  // Defect caught: a Save stores the photo and loses the profile, or a field
+  // that repeats (the links, a checkbox with its hidden twin) arrives as its
+  // last value alone once the form is multipart; or a change saved beside a
+  // photo leaves no trace in the audit log, or writes what was typed into it.
+  it('stores the photo and every typed field together', async () => {
+    const app = createApp();
+    expect((await saveWithPicture(app, await picture(1, 1, 1), 'old.jpg')).status).toBe(303);
+    const old = currentAvatarRow();
+    const auditRows = () => readOwn<{ id: string; action_type: string; entity_id: string; metadata_json: string }>(
+      'SELECT id, action_type, entity_id, metadata_json FROM audit_entries WHERE actor_member_id = ?',
+    );
+    const auditedBefore = new Set(auditRows().map((r) => r.id));
+    const res = await saveWithPicture(app, await picture(60, 70, 80), 'together.jpg', { fields: TYPED });
+    expect(res.status).toBe(303);
+    expect(currentAvatarRow().id).not.toBe(old.id);
+    expect(readOwn(
+      `SELECT bio, city, region, phone, gender, show_gender, searchable, show_competitive_results
+         FROM members WHERE id = ?`,
+    )).toEqual([{
+      bio: 'Typed beside the photo', city: 'Typedville', region: 'WA', phone: '555-0123',
+      gender: 'female', show_gender: 1, searchable: 0, show_competitive_results: 0,
+    }]);
+    expect(readOwn('SELECT label, url FROM member_links WHERE member_id = ? ORDER BY sort_order')).toEqual([
+      { label: 'First Site', url: LINK_ONE }, { label: 'Second Site', url: LINK_TWO },
+    ]);
+
+    const added = auditRows().filter((r) => !auditedBefore.has(r.id));
+    expect(added.map((r) => r.action_type).sort()).toEqual(['media.member_uploaded', 'member.profile_updated']);
+    expect(added.find((r) => r.action_type === 'media.member_uploaded')?.entity_id).toBe(currentAvatarRow().id);
+    const profileRow = added.find((r) => r.action_type === 'member.profile_updated');
+    expect(profileRow?.entity_id).toBe(OWN_ID);
+    expect((JSON.parse(profileRow!.metadata_json) as { fields: string[] }).fields).toEqual(expect.arrayContaining([
+      'bio', 'city', 'region', 'phone', 'showCompetitiveResults', 'showGender', 'links',
+    ]));
+    for (const typed of [TYPED.bio, TYPED.city, TYPED.phone, 'First Site', LINK_ONE]) {
+      expect(profileRow!.metadata_json).not.toContain(typed);
+    }
+  });
+
+  // Defect caught: a biography the form cannot carry whole is cut short and
+  // saved as if it were what the member wrote, instead of being refused with
+  // all of it given back. A biography holds 1,000 characters, which is three
+  // bytes each in this script, so the form has to carry 3,000 bytes and more.
+  it('never cuts a long biography: the longest allowed is stored whole, one longer is refused and given back', async () => {
+    const app = createApp();
+    const longest = '字'.repeat(1000);
+    expect((await saveWithPicture(app, await picture(21, 1, 1), 'long.jpg', { fields: { bio: longest } })).status).toBe(303);
+    expect(readOwn('SELECT bio FROM members WHERE id = ?')).toEqual([{ bio: longest }]);
+
+    const before = ownState();
+    const tooLong = `${'x'.repeat(1000)}END`;
+    const res = await saveWithPicture(app, await picture(22, 1, 1), 'long.jpg', { fields: { bio: tooLong } });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain(`>${tooLong}</textarea>`);
+    expect(ownState()).toEqual(before);
+  });
+
+  // Defect caught: a refused photo saves half of the form, throws away what
+  // was typed, or does not say that the profile was not saved. The over-size
+  // photo is read before the fields that follow it.
+  it('refused for its photo, saves nothing and gives every typed field back', async () => {
+    const app = createApp();
+    expect((await saveWithPicture(app, await picture(2, 2, 2), 'before.jpg', { fields: { bio: 'Before' } })).status).toBe(303);
+    const before = ownState();
+    for (const [name, bytes, message] of [
+      ['not a picture', Buffer.from('not an image'), AVATAR_NOT_A_PICTURE_MESSAGE],
+      ['over size', Buffer.alloc(5 * 1024 * 1024 + 1, 0), AVATAR_TOO_LARGE_MESSAGE],
+    ] as const) {
+      const res = await saveWithPicture(app, bytes, 'refused.jpg', { fields: TYPED });
+      expect(res.status, name).toBe(422);
+      expect(avatarSection(res.text), name).toContain(`${PHOTO_REFUSED_PREFIX} ${message}`);
+      expectTypedBack(res.text);
+      expect(ownState(), name).toEqual(before);
+    }
+  });
+
+  // Defect caught: a mistake elsewhere on the form stores the photo anyway, or
+  // the page comes back without saying that the photo has to be chosen again.
+  it('refused for another field, stores no photo and asks for it again', async () => {
+    const app = createApp();
+    expect((await saveWithPicture(app, await picture(3, 3, 3), 'before.jpg', { fields: { bio: 'Before' } })).status).toBe(303);
+    const before = ownState();
+    for (const [name, fields] of [
+      ['a service check', { ...TYPED, whatsapp: 'not a phone number' }],
+      ['a refused link', { ...TYPED, link_url: [LINK_ONE, 'http://127.0.0.1/', ''] }],
+      ['a field sent twice', { ...TYPED, whatsapp: ['1', '2'] }],
+    ] as const) {
+      for (const bytes of [await picture(4, 4, 4), Buffer.alloc(5 * 1024 * 1024 + 1, 0)]) {
+        const res = await saveWithPicture(app, bytes, 'good.jpg', { fields: fields as Record<string, string | string[]> });
+        expect(res.status, name).toBe(422);
+        expect(res.text, name).toContain(CHOOSE_PHOTO_AGAIN);
+        expect(avatarSection(res.text), name).not.toContain('form-error-banner');
+        expectTypedBack(res.text);
+        expect(ownState(), name).toEqual(before);
+      }
+    }
+    const noPhoto = await request(app).post(`/members/${OWN_SLUG}/edit`).set('Cookie', ownCookie())
+      .type('form').send({ ...PROFILE_FIELDS, whatsapp: 'not a phone number' });
+    expect(noPhoto.status).toBe(422);
+    expect(noPhoto.text).not.toContain(CHOOSE_PHOTO_AGAIN);
+  });
+
+  // Defect caught: a member who only chooses a new photo is told the profile
+  // was updated and the photo is dropped, or the log says their profile fields
+  // changed when none did.
+  it('stores a new photo when no field changed, and records only the photo', async () => {
+    const app = createApp();
+    expect((await saveWithPicture(app, await picture(7, 7, 7), 'one.jpg', { fields: { bio: 'Same' } })).status).toBe(303);
+    const old = currentAvatarRow();
+    const audits = (): string[] => readOwn<{ action_type: string }>(
+      'SELECT action_type FROM audit_entries WHERE actor_member_id = ?',
+    ).map((r) => r.action_type).sort();
+    const before = audits();
+    expect((await saveWithPicture(app, await picture(8, 8, 8), 'two.jpg', { fields: { bio: 'Same' } })).status).toBe(303);
+    expect(currentAvatarRow().id).not.toBe(old.id);
+    expect(audits()).toEqual([...before, 'media.member_uploaded'].sort());
+  });
+
+  // Defect caught: a crafted or old page still posts a photo to an address of
+  // its own, outside the one Save.
+  it('leaves no separate address that takes a photo', async () => {
+    const res = await request(createApp()).post(`/members/${OWN_SLUG}/avatar`)
+      .set('Cookie', ownCookie()).attach('avatar', await picture(9, 9, 9), 'a.jpg');
+    expect(res.status).toBe(404);
+  });
+});
+
+// ── The photo stored through the S3 storage adapter ───────────────────────────
 //
 // The same controller code path runs against `createS3MediaStorageAdapter`
 // with an injected fake S3Client. This proves the controller contract
 // (?v= cache-bust, /media-store/{key} URL shape, two PutObjects per upload) is
 // preserved when the storage seam swaps from local fs to S3.
 
-describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
+describe('POST /members/:memberKey/edit with a photo -- s3 adapter parity', () => {
   let s3Puts: PutObjectCommand[];
   let s3Store: Map<string, Buffer>;
   let invalidatedPaths: string[];
@@ -655,12 +832,9 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
       create: { width: 256, height: 256, channels: 3, background: { r: 7, g: 7, b: 7 } },
     }).jpeg().toBuffer();
 
-    const res = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'test.jpg');
+    const res = await saveWithPicture(app, validJpeg, 'test.jpg');
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe(`/members/${OWN_SLUG}/edit`);
+    expect(res.headers.location).toBe(`/members/${OWN_SLUG}`);
 
     // Both objects sit at the keys the stored row names, and those keys carry
     // the row's own media id, so the address is unique to this upload.
@@ -682,10 +856,7 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
       create: { width: 256, height: 256, channels: 3, background: { r: 30, g: 60, b: 90 } },
     }).jpeg().toBuffer();
 
-    const uploadRes = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', validJpeg, 'shape.jpg');
+    const uploadRes = await saveWithPicture(app, validJpeg, 'shape.jpg');
     expect(uploadRes.status).toBe(303);
 
     const profileRes = await request(app)
@@ -709,10 +880,7 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
       return m ? m[2] : null;
     };
 
-    await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', redJpeg, 'red.jpg');
+    await saveWithPicture(app, redJpeg, 'red.jpg');
     const v1 = extractVersion(
       (
         await request(app)
@@ -721,10 +889,7 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
       ).text,
     );
 
-    await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', blueJpeg, 'blue.jpg');
+    await saveWithPicture(app, blueJpeg, 'blue.jpg');
     const v2 = extractVersion(
       (
         await request(app)
@@ -744,19 +909,13 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
       create: { width: 256, height: 256, channels: 3, background: { r, g: 10, b: 10 } },
     }).jpeg().toBuffer();
 
-    const first = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', await jpeg(40), 'first.jpg');
+    const first = await saveWithPicture(app, await jpeg(40), 'first.jpg');
     expect(first.status).toBe(303);
     const old = currentAvatarRow();
     expect(s3Store.has(`test-bucket/${old.s3_key_thumb}`)).toBe(true);
     invalidatedPaths.length = 0;
 
-    const second = await request(app)
-      .post(`/members/${OWN_SLUG}/avatar`)
-      .set('Cookie', ownCookie())
-      .attach('avatar', await jpeg(90), 'second.jpg');
+    const second = await saveWithPicture(app, await jpeg(90), 'second.jpg');
     expect(second.status).toBe(303);
     const now = currentAvatarRow();
 
@@ -776,10 +935,9 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
   });
 });
 
-// Avatar upload was unlimited per session, allowing
-// image-worker resource exhaustion + unbounded S3 write cost. Limit gates
-// the controller before busboy parses the multipart body.
-describe('POST /members/:memberKey/avatar -- rate limit', () => {
+// The photo's own limit bounds image-worker time and storage writes. It runs
+// after the profile's own checks and edit limit.
+describe('POST /members/:memberKey/edit with a photo -- rate limit', () => {
   it('member exceeding avatar-upload rate-limit -> 429 with Retry-After', async () => {
     const rlMod = await import('../../src/services/rateLimitService');
     rlMod.resetRateLimitForTests();
@@ -795,20 +953,42 @@ describe('POST /members/:memberKey/avatar -- rate limit', () => {
         create: { width: 256, height: 256, channels: 3, background: { r: 0, g: 200, b: 0 } },
       }).jpeg().toBuffer();
       for (let i = 0; i < 2; i++) {
-        const ok = await request(app)
-          .post(`/members/${OWN_SLUG}/avatar`)
-          .set('Cookie', ownCookie())
-          .attach('avatar', validJpeg, `r${i}.jpg`);
+        const ok = await saveWithPicture(app, validJpeg, `r${i}.jpg`);
         expect(ok.status).toBe(303);
       }
-      const blocked = await request(app)
-        .post(`/members/${OWN_SLUG}/avatar`)
-        .set('Cookie', ownCookie())
-        .attach('avatar', validJpeg, 'r3.jpg');
+      const before = ownState();
+      const blocked = await saveWithPicture(app, validJpeg, 'r3.jpg', { fields: { bio: 'Typed past the photo limit' } });
       expect(blocked.status).toBe(429);
       expect(blocked.headers['retry-after']).toBeDefined();
+      expect(avatarSection(blocked.text)).toContain(PHOTO_REFUSED_PREFIX);
+      expect(avatarSection(blocked.text)).toMatch(/in \d+ minutes?\b/);
+      expect(blocked.text).toContain('>Typed past the photo limit</textarea>');
+      expect(ownState()).toEqual(before);
     } finally {
       rlMod.resetRateLimitForTests();
     }
+  });
+
+  // Defect caught: one Save with a photo is charged as two edits, or a member
+  // out of edits spends their photo limit as well on a Save that is refused.
+  it('a save with a photo, a link and a field spends one edit, and one past the limit stores nothing', async () => {
+    const tuneDb = new BetterSqlite3(dbPath);
+    insertSystemConfig(tuneDb, { config_key: 'profile_edit_rate_limit_per_hour', value_json: '2' });
+    insertSystemConfig(tuneDb, { config_key: 'avatar_upload_rate_limit_per_hour', value_json: '10' });
+    tuneDb.close();
+    const app = createApp();
+    const save = async (bio: string, link: string): Promise<Response> => saveWithPicture(app, await picture(90, 1, 1), 'p.jpg', {
+      fields: { bio, link_label: 'Site', link_url: link },
+    });
+    expect((await save('Edit one', 'https://192.0.2.5/')).status).toBe(303);
+    expect((await save('Edit two', 'https://203.0.113.9/')).status).toBe(303);
+    const before = ownState();
+    const blocked = await save('Edit three', 'https://203.0.113.9/');
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers['retry-after']).toBeDefined();
+    expect(blocked.text).toContain(CHOOSE_PHOTO_AGAIN);
+    expect(blocked.text).toMatch(/in \d+ minutes?\b/);
+    expect(blocked.text).toContain('>Edit three</textarea>');
+    expect(ownState()).toEqual(before);
   });
 });

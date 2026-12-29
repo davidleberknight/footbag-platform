@@ -146,7 +146,11 @@ later one unless it is blocked on another person, on access or on a date. An err
 doc edit, code, a claim) is corrected in the same pass and shown, never put to the human as a
 question. Scope is fixed when the plan is approved, and work outside it is never offered,
 recommended or asked about. When the approved work is done and nothing in scope waits on the
-human, the final message reports it and its last line is `Session done`. When an in-scope
+human, the final message reports it and its last line is `Session done`. In a session that changed
+files, first have the `auditor` confirm it, before writing any of that message: give it the plan's
+path, the files changed, the check logs and the doc-sync receipt path, and ask what is unfinished,
+unverified or stale (the receipt's hash must equal what `scripts/lib/doc-sync-diff-hash.sh`
+prints). Do what it finds and ask again; write `Session done` only when it finds nothing. When an in-scope
 question remains, the session is not done: the message ends with that question.
 What is still running, what is left and whether the session is done are reported once, at the end
 of the final report, never in each message, apart from the `Still running:` line the Stop hook

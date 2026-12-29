@@ -325,12 +325,11 @@ function per10k(numerator: number, denominator: number): number {
  * Whether a bulk run should stop, judged on the bounce and complaint feedback
  * of the recent window.
  *
- * The thresholds default to figures set against the provider's own: a bounce
- * rate of five per cent, at which it puts an account under review, and a
- * complaint rate of a quarter of one per cent, between its tenth-of-a-per-cent
- * review point and the half of one per cent at which it may pause sending. On a
- * list this small a lower line would let the first complaint stop a run; this
- * one still stops well before a pause. Both are stored in ten-thousandths
+ * The thresholds default to a bounce rate of five per cent and a complaint
+ * rate of a quarter of one per cent. The provider advises staying below two per
+ * cent and a tenth of one per cent, and reviews an account well above those. On
+ * a list this small a line at its advice would let the first complaint stop a
+ * run. Both are stored in ten-thousandths
  * because runtime configuration here is whole numbers, and both carry that unit
  * in their key names so nobody reads 500 as five hundred per cent.
  *

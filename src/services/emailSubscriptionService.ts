@@ -462,6 +462,12 @@ export const emailSubscriptionService = {
     // nothing in the ledger saying so leaves no account of a member's own
     // consent decision.
     transaction(() => {
+      // Read ahead of every write here, so the entry says what the choice
+      // changed: a list a bounce paused is not one the member had left, and the
+      // pause stored below was never their status.
+      const held = mailingListSubscriptions.findStatus.get(slug, memberId) as { status: string } | undefined;
+      const before = held?.status ?? 'none';
+
       if (withdrawsComplaint) {
         complaintWithdrawn = sesFeedback.clearComplainedForMember.run(nowIso, memberId, memberId).changes > 0;
         if (complaintWithdrawn) {
@@ -518,6 +524,7 @@ export const emailSubscriptionService = {
           entityType: 'mailing_list',
           entityId: slug,
           reasonText: 'Member subscribed from their email preferences',
+          metadata: { before, after: 'subscribed' },
         });
       } else if (changed > 0) {
         appendAuditEntry({
@@ -527,6 +534,7 @@ export const emailSubscriptionService = {
           entityType: 'mailing_list',
           entityId: slug,
           reasonText: 'Member withdrew from their email preferences',
+          metadata: { before, after: 'unsubscribed' },
         });
       }
     });

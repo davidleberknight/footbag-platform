@@ -751,6 +751,23 @@ describe('gender public visibility', () => {
     expect(res.text).toContain('Gender: Female');
   });
 
+  // Defect caught: the member's own profile leaves out the gender other members
+  // see there, or shows one they chose to keep hidden.
+  it('shows the member their own gender as other members see it, and only when they chose to show it', async () => {
+    const own = async (): Promise<string> => {
+      const res = await request(createApp()).get(`/members/${OWN_SLUG}`).set('Cookie', ownCookie());
+      expect(res.status).toBe(200);
+      return res.text;
+    };
+    setGenderCols(OWN_ID, 'female', 1);
+    expect(await own()).toContain('Gender: Female');
+    setGenderCols(OWN_ID, 'female', 0);
+    expect(await own()).not.toContain('Gender:');
+    setGenderCols(OWN_ID, 'undisclosed', 1);
+    expect(await own()).not.toContain('Gender:');
+    setGenderCols(OWN_ID, null, 0);
+  });
+
   it('hides gender when the member has not opted in', async () => {
     setGenderCols(OTHER_ID, 'female', 0);
     const app = createApp();

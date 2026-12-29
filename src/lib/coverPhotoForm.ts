@@ -1,6 +1,7 @@
 /**
- * The controller half of an event's or a club's cover photo: reading the
- * form that carries it and wording what became of it.
+ * Reading a form that may carry one photo beside its text fields, and the
+ * controller half of an event's or a club's cover photo: what that form held
+ * and the wording of what became of it. Edit Profile reads its photo here too.
  *
  * The create forms and the Cover Photo forms are multipart, read through the
  * shared multipart reader under the Share Media per-photo size limit. A create
@@ -10,7 +11,7 @@
 import type { Request } from 'express';
 import { logger } from '../config/logger';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
-import { readMultipart } from './multipartForm';
+import { readMultipart, type MultipartFile } from './multipartForm';
 import { photoMaxBytes, photoTooLargeMessage } from '../services/curatorMediaService';
 import type { CoverPhotoChange, CoverPhotoFile } from '../services/entityCoverPhoto';
 
@@ -35,11 +36,60 @@ export interface CoverForm {
   tooLargeMessage: string | null;
 }
 
+export interface PhotoForm {
+  /**
+   * The multipart text fields as a urlencoded post would deliver them; null
+   * when the form was posted urlencoded and the body parser already read it.
+   */
+  body: Record<string, string | string[]> | null;
+  /** The same fields, each once with its last value; null alongside `body`. */
+  fields: Record<string, string> | null;
+  /** The parts sent under the photo's field that arrived whole. */
+  files: MultipartFile[];
+  /** True when a photo was over the size limit and was not kept. */
+  tooLarge: boolean;
+}
+
 /**
- * Read a form that may carry a cover photo. A multipart body is read through
- * the shared reader; any other body is the urlencoded one the body parser
- * already read, and carries no photo. An untouched file input sends a part
- * with no file name, which counts as no photo chosen.
+ * Read a form that may carry one photo. A multipart body is read through the
+ * shared reader, to its end even when the photo is too large, so the fields
+ * that follow the photo are never lost. Any other body is the urlencoded one
+ * the body parser already read, and carries no photo.
+ */
+export function readPhotoForm(
+  req: Request,
+  opts: { field: string; maxBytes: number; maxTextFields: number; maxTextFieldBytes?: number },
+  onDone: (form: PhotoForm) => void,
+  onError: (err: Error) => void,
+): void {
+  if (!req.is('multipart/form-data')) {
+    onDone({ body: null, fields: null, files: [], tooLarge: false });
+    return;
+  }
+  readMultipart(
+    req,
+    {
+      limits: {
+        fileSize: opts.maxBytes,
+        files: 1,
+        fields: opts.maxTextFields,
+        ...(opts.maxTextFieldBytes === undefined ? {} : { fieldSize: opts.maxTextFieldBytes }),
+      },
+      fileFields: [opts.field],
+    },
+    (parsed) => onDone({
+      body: parsed.body,
+      fields: parsed.fields,
+      files: parsed.files[opts.field] ?? [],
+      tooLarge: parsed.limitExceeded,
+    }),
+    onError,
+  );
+}
+
+/**
+ * Read a form that may carry a cover photo. An untouched file input sends a
+ * part with no file name, which counts as no photo chosen.
  */
 export function readCoverForm(
   req: Request,
@@ -47,20 +97,16 @@ export function readCoverForm(
   onDone: (form: CoverForm) => void,
   onError: (err: Error) => void,
 ): void {
-  if (!req.is('multipart/form-data')) {
-    onDone({ fields: null, file: null, tooLargeMessage: null });
-    return;
-  }
   const maxBytes = photoMaxBytes(opts.isAdmin);
-  readMultipart(
+  readPhotoForm(
     req,
-    { limits: { fileSize: maxBytes, files: 1, fields: opts.maxTextFields }, fileFields: [COVER_PHOTO_FIELD] },
-    (parsed) => {
-      const file = (parsed.files[COVER_PHOTO_FIELD] ?? []).find((f) => f.filename.length > 0) ?? null;
+    { field: COVER_PHOTO_FIELD, maxBytes, maxTextFields: opts.maxTextFields },
+    (form) => {
+      const file = form.files.find((f) => f.filename.length > 0) ?? null;
       onDone({
-        fields: parsed.fields,
+        fields: form.fields,
         file: file ? { buffer: file.buffer, filename: file.filename } : null,
-        tooLargeMessage: parsed.limitExceeded ? photoTooLargeMessage(maxBytes) : null,
+        tooLargeMessage: form.tooLarge ? photoTooLargeMessage(maxBytes) : null,
       });
     },
     onError,

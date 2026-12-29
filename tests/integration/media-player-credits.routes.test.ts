@@ -308,7 +308,9 @@ describe('member edit page player search', () => {
     expect(optedOut.status).toBe(200);
     expect(optedOut.text).not.toContain('value="#player_ida_pcquiet"');
     const claimed = await searchPlayers('Pcclaimed');
-    expect(claimed.text).toContain('Ola Pcclaimed');
+    // Listed under the holder's current name, as member search lists them.
+    expect(claimed.text).toContain('Credit as Player: Pc Claimer');
+    expect(claimed.text).not.toContain('Ola Pcclaimed');
     expect(claimed.text).toContain('name="addPlayer"');
   });
 

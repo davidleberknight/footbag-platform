@@ -3,6 +3,7 @@
  *
  * Owns:
  *   - Avatar input validation (JPEG/PNG magic-byte detection, 5 MB cap)
+ *   - The words each of its refusals is told in
  *   - Processing to thumb + display variants via the image-processing adapter
  *   - Atomic avatar swap: prior avatar row deleted and the new one inserted,
  *     tagged `#by_<slug>`, and audited in one transaction
@@ -11,6 +12,9 @@
  *     hand: the storage adapter differs before and after go-live.
  *
  * Does not own:
+ *   - The form the photo arrives on, or any other field of it. MemberService
+ *     runs the one profile save and hands this service the photo together with
+ *     the write of the other changed fields.
  *   - Taking a picture down. That is a moderation act, and
  *     MediaModerationService owns it, whether an administrator reached it from
  *     a report or from the member's record. A second removal path here would
@@ -31,6 +35,8 @@
  *     the DB never changes. If the transaction fails, the just-stored objects
  *     are deleted (best effort, a failed delete logged at error, because
  *     nothing tries it again) and the transaction's error propagates.
+ *   - A caller's own synchronous write (`alongside`) runs inside the same
+ *     transaction, so the photo and that write land together or not at all.
  *   - Replacement reads the prior avatar's stored keys inside the transaction
  *     and, once it commits, deletes those objects through the storage adapter,
  *     which also clears their addresses from the edge cache. Best effort: a
@@ -38,7 +44,8 @@
  *   - Per-member upload throttle (config-tunable, admin-exempt).
  *
  * Persistence:
- *   media_items, media_tags, tags, audit_entries, members.avatar_media_id.
+ *   media_items, media_tags, tags, audit_entries, members.avatar_media_id,
+ *   and whatever the caller's `alongside` write touches.
  *
  * Side effects:
  *   - audit_entries append (media.member_uploaded, mediaType avatar)
@@ -52,6 +59,7 @@
 import { randomUUID } from 'crypto';
 import { media, mediaTags as mediaTagsDb, transaction, ExistingAvatarRow } from '../db/db';
 import { detectImageType, RENDITION_IMAGE_MIME } from '../lib/imageProcessing';
+import { waitInMinutes } from '../lib/waitText';
 import { MediaStorageAdapter, getMediaStorageAdapter } from '../adapters/mediaStorageAdapter';
 import { ImageProcessingAdapter, getImageProcessingAdapter } from '../adapters/imageProcessingAdapter';
 import { RateLimitedError, ValidationError } from './serviceErrors';
@@ -65,7 +73,15 @@ import { logger } from '../config/logger';
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 // Derived from the limit it enforces, so the two cannot disagree.
 export const AVATAR_TOO_LARGE_MESSAGE =
-  `File is too large. Maximum size is ${Math.floor(AVATAR_MAX_BYTES / (1024 * 1024))} MB.`;
+  `This picture was not uploaded, because the file is too large: the maximum is ${Math.floor(AVATAR_MAX_BYTES / (1024 * 1024))} MB. `
+  + 'Make it smaller or choose another picture, then press Save.';
+
+export const AVATAR_NOT_A_PICTURE_MESSAGE =
+  'This picture was not uploaded, because it is not a JPEG or PNG image. Choose a JPEG or PNG picture, then press Save.';
+
+// The name is recorded for the member's reference only, so a very long one is
+// cut rather than refused.
+const SOURCE_FILENAME_MAX_LEN = 120;
 
 // Avatars carry exactly one tag: the uploader marker `#by_<member_slug>`.
 // No `#curated`, no event/club/freeform tags. The marker names the
@@ -110,7 +126,11 @@ export function createAvatarService(deps: AvatarServiceDeps) {
       slug: string,
       fileBuffer: Buffer,
       sourceFilename: string,
-      opts: { actorIsAdmin?: boolean } = {},
+      opts: {
+        actorIsAdmin?: boolean;
+        /** Database writes that must land with the photo; synchronous. */
+        alongside?: () => void;
+      } = {},
     ): Promise<void> {
       // Per-member upload throttle; admins are exempt. The controller is the
       // source of truth for the role flag, matching the gallery inputs.
@@ -119,7 +139,7 @@ export function createAvatarService(deps: AvatarServiceDeps) {
         const rl = rateLimitHit(`avatar-upload:${memberId}`, max, 60);
         if (!rl.allowed) {
           throw new RateLimitedError(
-            `Too many avatar uploads. Try again in ${rl.retryAfterSeconds} seconds.`,
+            `You have changed your photo too many times. Choose it again and press Save in ${waitInMinutes(rl.retryAfterSeconds)}, or press Save now without it.`,
             rl.retryAfterSeconds,
           );
         }
@@ -132,7 +152,7 @@ export function createAvatarService(deps: AvatarServiceDeps) {
       // re-validates as defense-in-depth.
       const imageType = detectImageType(fileBuffer);
       if (!imageType) {
-        throw new ValidationError('Only JPEG and PNG images are accepted.');
+        throw new ValidationError(AVATAR_NOT_A_PICTURE_MESSAGE);
       }
 
       const processed = await rejectImageAsValidation(imageProcessor.processAvatar(fileBuffer));
@@ -170,7 +190,7 @@ export function createAvatarService(deps: AvatarServiceDeps) {
             memberId, now,
             thumbKey, displayKey,
             processed.widthPx, processed.heightPx,
-            sourceFilename, RENDITION_IMAGE_MIME,
+            sourceFilename.slice(0, SOURCE_FILENAME_MAX_LEN), RENDITION_IMAGE_MIME,
           );
 
           // Single tag: `#by_<slug>`. Reuse the existing tag row if one is
@@ -200,6 +220,8 @@ export function createAvatarService(deps: AvatarServiceDeps) {
             entityId: mediaId,
             metadata: { mediaType: 'avatar' },
           });
+
+          opts.alongside?.();
         });
       } catch (err) {
         // The new objects were stored before the transaction opened; nothing

@@ -2126,7 +2126,8 @@ const CLAIM_OUTCOME_LABELS: Record<string, string> = {
 export interface ClaimEvidenceAttempt {
   whenDisplay: string;
   outcomeLabel: string;
-  /** The record the attempt was aimed at, as far as the ledger names it. */
+  /** The record the attempt was aimed at, as far as the ledger names it. Null
+   *  where the outcome already names it. */
   targetLabel: string | null;
   /** The records on screen when the member claimed none of them, joined for
    *  display. Null on every other attempt, and where nothing was shown. */
@@ -2351,10 +2352,14 @@ function getClaimEvidenceForMember(memberId: string): ClaimEvidence {
         .map((s) => nameOf(str(s?.record_id), str(s?.account_id)))
         .filter((name): name is string => name !== null)
       : [];
+    // A refusal's reason is a sentence of its own, so the record it was about
+    // is named before it. After it, the name would read as the holder's.
+    const target = nameOf(recordId, accountId);
+    const refusedLabel = refusal ? `Refused: ${target ? `${target}. ` : ''}${refusal}` : null;
     return {
       whenDisplay: formatDateForDisplay(r.occurred_at),
-      outcomeLabel: refusal ? `Refused: ${refusal}` : CLAIM_OUTCOME_LABELS[r.action_type] ?? r.action_type,
-      targetLabel: nameOf(recordId, accountId),
+      outcomeLabel: refusedLabel ?? CLAIM_OUTCOME_LABELS[r.action_type] ?? r.action_type,
+      targetLabel: refusedLabel ? null : target,
       passedOverLabel: passedOver.length > 0 ? passedOver.join(', ') : null,
       comparisonLabel: comparison
         ? DOB_COMPARISON_LABELS[comparison as DobOutcome] ?? 'The date comparison was not recorded.'

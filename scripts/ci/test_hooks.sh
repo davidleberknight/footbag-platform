@@ -2599,10 +2599,11 @@ git -C "$ds_proj" add -A
 git -C "$ds_proj" -c user.email=fixture@example.com -c user.name=fixture \
   -c commit.gpgsign=false commit -qm fixture
 ds_post() {
-  # $1 = tool name, $2 = tool_input JSON, $3 = session id ("" for none)
-  jq -cn --arg t "$1" --argjson i "$2" --arg s "$3" --arg d "$ds_scratch" \
+  # $1 = tool name, $2 = tool_input JSON, $3 = session id ("" for none); the hook's
+  # output is left in ds_said
+  ds_said="$(jq -cn --arg t "$1" --argjson i "$2" --arg s "$3" --arg d "$ds_scratch" \
     '{tool_name:$t,tool_input:$i,scratchpad_dir:$d} + (if $s == "" then {} else {session_id:$s} end)' \
-    | CLAUDE_PROJECT_DIR="${DS_PROJ:-$ds_proj}" .claude/hooks/track-doc-sync.sh
+    | CLAUDE_PROJECT_DIR="${DS_PROJ:-$ds_proj}" .claude/hooks/track-doc-sync.sh)"
 }
 expect_ds() {
   # $1 = session id, $2 = permission mode, $3 = want (block|defer), $4 = label
@@ -2688,6 +2689,29 @@ DS_PROJ="$ds_bare" expect_ds s5 default defer 'project without the hash helper'
 # An event with no session id is ignored, and a Stop with no session id lets the turn end.
 ds_post Edit "{\"file_path\":\"$ds_proj/src/a.ts\"}" ''
 expect_ds '' default defer 'no session id'
+# The first code edit names the receipt path, once; a markdown edit names nothing. A
+# receipt written to the named path before the report lets the turn end unblocked.
+ds_post Edit "{\"file_path\":\"$ds_proj/docs/GUIDE.md\"}" s7
+if [ -n "$ds_said" ]; then
+  echo "[hooks] FAIL (track-doc-sync.sh): a markdown edit announced the doc sync" >&2
+  fail=1
+fi
+printf 'four\n' > "$ds_proj/lib/app.ts"
+ds_post Edit "{\"file_path\":\"$ds_proj/lib/app.ts\"}" s7
+ds_named="$(jq -r 'select(.hookSpecificOutput.hookEventName == "PostToolUse") | .hookSpecificOutput.additionalContext' <<< "$ds_said" 2>/dev/null \
+  | sed -n 's/.*--receipt \([^`]*\)`.*/\1/p')"
+if [ -z "$ds_named" ]; then
+  echo "[hooks] FAIL (track-doc-sync.sh): the first code edit did not name the receipt path" >&2
+  fail=1
+else
+  jq -cn --arg h "$(cd "$ds_proj" && bash scripts/lib/doc-sync-diff-hash.sh)" '{hash:$h}' > "$ds_named"
+fi
+ds_post Edit "{\"file_path\":\"$ds_proj/lib/app.ts\"}" s7
+if [ -n "$ds_said" ]; then
+  echo "[hooks] FAIL (track-doc-sync.sh): a second code edit announced the doc sync again" >&2
+  fail=1
+fi
+expect_ds s7 default defer 'receipt written to the path the first edit named'
 rm -rf "$ds_scratch" "$ds_proj" "$ds_bare"
 
 # guard-background-work.sh (Stop) refuses "Session done" while this session's own
@@ -2814,6 +2838,51 @@ expect_cl "$(cl_event $'Question 1 of 2: the index.\nShould it be reused?\nYour 
 expect_cl "$(cl_event $'Fixed it.\nNot done:\n- The full gate (waits on Dave).')" quiet 'ordinary Not done item'
 expect_cl "$(cl_event $'Fixed it.\nNot done:\n- Still running: the agent whose result bears on the question.')" quiet 'Still running line naming a question'
 expect_cl "$(jq -cn '{session_id:"s1",stop_hook_active:true,last_assistant_message:"Question 1 of 4: the index.\nNot done:\n- x (waits on you)."}')" quiet 'count on a continuation is not blocked again'
+
+H=require-skill.sh
+# A harness edit, a test edit or a page visit is refused until its skill has loaded.
+sk_dir="$(mktemp -d)"
+sk_proj=/proj
+# expect_skill EVENT AGENT-ID TOOL SKILL-OR-PATH deny|defer [skill the refusal names]
+expect_skill() {
+  local out got
+  out="$(jq -cn --arg e "$1" --arg a "$2" --arg t "$3" --arg v "$4" --arg d "$sk_dir" \
+    '{session_id:"s1",scratchpad_dir:$d,hook_event_name:$e,tool_name:$t,
+      tool_input:(if $t == "Skill" then {skill:$v} else {file_path:$v} end)}
+      + (if $a == "" then {} else {agent_id:$a} end)' \
+    | CLAUDE_PROJECT_DIR="$sk_proj" ".claude/hooks/$H")" \
+    || { echo "[hooks] FAIL ($H): errored on: $*" >&2; fail=1; }
+  got="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision')"
+  if [ "${got:-defer}" != "$5" ] || [[ "$out" != *"${6:-}"* ]]; then
+    echo "[hooks] FAIL ($H): want $5 ${6:-}, got ${got:-defer}: $*" >&2; fail=1
+  fi
+}
+expect_skill PreToolUse '' Write /proj/tests/unit/a.test.ts deny write-tests
+expect_skill PreToolUse '' Edit /proj/.claude/rules/asking.md deny update-claude-harness
+expect_skill PreToolUse '' Edit /proj/CLAUDE.md deny update-claude-harness
+expect_skill PreToolUse '' Edit /proj/legacy_data/CLAUDE.md deny update-claude-harness
+expect_skill PreToolUse '' Edit /proj/.claude/worktrees/w1/tests/unit/a.test.ts deny write-tests
+expect_skill PreToolUse '' mcp__playwright__browser_navigate '' deny page-check
+sk_proj='C:\proj'
+expect_skill PreToolUse '' Edit 'C:\proj\tests\unit\a.test.ts' deny write-tests
+sk_proj=/proj
+expect_skill PreToolUse '' Edit /proj/src/services/memberService.ts defer
+expect_skill PreToolUse '' Edit /proj/tests/probes/a.test.ts defer
+expect_skill PreToolUse '' Edit /proj/footbag_private_repo/CLAUDE.md defer
+expect_skill PreToolUse '' Edit /home/x/tests/a.md defer
+# A subagent follows its own task, and its load opens nothing for the main conversation.
+expect_skill PreToolUse a1 Write /proj/tests/unit/a.test.ts defer
+expect_skill PostToolUse a1 Skill write-tests defer
+# Nor does a load that was only attempted.
+expect_skill PreToolUse '' Skill write-tests defer
+expect_skill PreToolUse '' Write /proj/tests/unit/a.test.ts deny write-tests
+expect_skill PostToolUse '' Skill write-tests defer
+expect_skill PreToolUse '' Write /proj/tests/unit/a.test.ts defer
+expect_skill PreToolUse '' Edit /proj/CLAUDE.md deny update-claude-harness
+rm -rf "$sk_dir"
+# With nowhere to keep a mark, it never refuses.
+sk_dir=/dev/null/none
+expect_skill PreToolUse '' Edit /proj/CLAUDE.md defer
 
 if [ "$fail" -ne 0 ]; then
   echo "[hooks] FAIL: one or more hook fixtures failed." >&2

@@ -108,15 +108,19 @@ describe('the signed-in member', () => {
 
 describe('an upload', () => {
   const boundary = 'log-context-boundary';
-  const post = (body: string, type = `multipart/form-data; boundary=${boundary}`) =>
+  const post = (body: string, type = `multipart/form-data; boundary=${boundary}`, page = 'edit') =>
     request(createApp())
-      .post(`/members/${MEMBER_SLUG}/avatar`)
+      .post(`/members/${MEMBER_SLUG}/${page}`)
       .set('Cookie', cookie())
       .set('X-Request-Id', 'b2'.repeat(16))
       .set('Content-Type', type)
       .send(body);
-  const filePart = (bytes: string): string =>
-    `--${boundary}\r\nContent-Disposition: form-data; name="avatar"; filename="a.jpg"\r\nContent-Type: image/jpeg\r\n\r\n${bytes}\r\n--${boundary}--\r\n`;
+  // The fields a save of the profile needs before it looks at the picture.
+  const PROFILE_PARTS = Object.entries({
+    city: 'Portland', region: 'OR', country: 'USA', birthDay: '14', birthMonth: '3', birthYear: '1978',
+  }).map(([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`).join('');
+  const filePart = (bytes: string, fields = PROFILE_PARTS): string =>
+    `${fields}--${boundary}\r\nContent-Disposition: form-data; name="avatar"; filename="a.jpg"\r\nContent-Type: image/jpeg\r\n\r\n${bytes}\r\n--${boundary}--\r\n`;
 
   it('keeps the request id and the member on a line written after the body is read', async () => {
     // Defect caught: an upload's failure logged with no request and no member,
@@ -140,28 +144,29 @@ describe('an upload', () => {
   });
 
   it.each([
-    ['before anything was saved', ''],
-    ['after the picture was refused', 'not a picture'],
-  ])('is answered when its form cannot be shown again %s', async (_when, bytes) => {
+    ['before the picture was looked at', ''],
+    ['after the picture was refused', PROFILE_PARTS],
+  ])('is answered when its form cannot be shown again %s', async (_when, fields) => {
     // Defect caught: a database too busy to show the form again leaves the
     // member's browser waiting, and the error stops the web server.
     expectLoggedError('unhandled error');
     const { memberService } = await import('../../src/services/memberService');
     const spy = vi.spyOn(memberService, 'getProfileEditPage').mockImplementation(() => { throw new Error('boom'); });
-    const res = await post(filePart(bytes));
+    const res = await post(filePart('not a picture', fields));
     spy.mockRestore();
     expect(res.status).toBe(500);
     expect(at('error')).toHaveLength(1);
   });
 
   it.each([
-    ['a body cut off part way', `--${boundary}\r\nContent-Disposition: form-data; name="avatar"; filename="a.jpg"\r\n\r\nxx`, undefined],
-    ['a content type with no boundary', 'xx', 'multipart/form-data'],
-    ['a content type the parser does not read', 'xx', 'application/octet-stream'],
-  ])('answers %s as the client mistake it is, raising no alarm', async (_what, body, type) => {
+    ['a body cut off part way', `--${boundary}\r\nContent-Disposition: form-data; name="avatar"; filename="a.jpg"\r\n\r\nxx`, undefined, 'edit'],
+    ['a content type with no boundary', 'xx', 'multipart/form-data', 'edit'],
+    // Edit Profile also takes a plain form, so this one goes to a form that only uploads.
+    ['a content type the parser does not read', 'xx', 'application/octet-stream', 'media/upload'],
+  ])('answers %s as the client mistake it is, raising no alarm', async (_what, body, type, page) => {
     // Defect caught: anybody on the internet paging the operator with a
     // broken upload, and being told the site is down.
-    const res = await post(body, type);
+    const res = await post(body, type, page);
     expect(res.status).toBe(400);
     expect(at('error')).toEqual([]);
   });

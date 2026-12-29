@@ -6,7 +6,7 @@
 import { Readable } from 'node:stream';
 import type { Request } from 'express';
 import { describe, expect, it } from 'vitest';
-import { readMultipart } from '../../src/lib/multipartForm';
+import { readMultipart, type ParsedMultipart } from '../../src/lib/multipartForm';
 
 const part = (headers: string, body: string): string => `--X\r\n${headers}\r\n\r\n${body}\r\n`;
 
@@ -66,6 +66,26 @@ describe('a file whose name has accented letters', () => {
       );
     });
     expect(files.photo.map((f) => f.filename)).toEqual(['Müller Žižkov.jpg']);
+  });
+});
+
+describe('a field that repeats', () => {
+  // Defect caught: a form with several inputs of one name keeps only the last,
+  // so a member's three links are saved as one.
+  it('arrives whole in the body, one value as text and several as a list, on either side of an oversized file', async () => {
+    const field = (name: string, value: string): string => part(`Content-Disposition: form-data; name="${name}"`, value);
+    const parsed = await new Promise<ParsedMultipart>((resolve, reject) => {
+      readMultipart(
+        requestOf(field('link', 'a') + field('constructor', 'x')
+          + part('Content-Disposition: form-data; name="photo"; filename="a.jpg"', 'x'.repeat(100))
+          + `${field('link', '') + field('link', 'c') + field('city', 'Oslo')}--X--\r\n`),
+        { limits: { fileSize: 10, files: 1, fields: 9 }, fileFields: ['photo'] },
+        resolve,
+        reject,
+      );
+    });
+    expect(parsed.limitExceeded).toBe(true);
+    expect(Object.entries(parsed.body)).toEqual([['link', ['a', '', 'c']], ['constructor', 'x'], ['city', 'Oslo']]);
   });
 });
 
