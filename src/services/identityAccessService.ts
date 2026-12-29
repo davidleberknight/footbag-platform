@@ -2115,8 +2115,8 @@ const CLAIM_OUTCOME_LABELS: Record<string, string> = {
   'claim.legacy_account':            'Linked an old footbag.org account',
   'claim.historical_person':         'Linked a competition record',
   'claim.refused':                   'Refused: the member\'s evidence no longer made it claimable',
-  'wizard.legacy_claim.never_had_account':  'Finished the claim step without linking',
-  'wizard.legacy_claim.cannot_find_record': 'Finished the claim step without linking',
+  'wizard.legacy_claim.never_had_account':  'Said they never had an old account',
+  'wizard.legacy_claim.cannot_find_record': 'Said they had an old account but cannot find it',
   'legacy.anchor_declared':          'Added a former surname or an old email address',
   'claim.dispute_opened':            'Conflict dispute',
   'claim.revert_applied':            'A claim was reverted',
@@ -2128,6 +2128,9 @@ export interface ClaimEvidenceAttempt {
   outcomeLabel: string;
   /** The record the attempt was aimed at, as far as the ledger names it. */
   targetLabel: string | null;
+  /** The records on screen when the member claimed none of them, joined for
+   *  display. Null on every other attempt, and where nothing was shown. */
+  passedOverLabel: string | null;
   comparisonLabel: string;
   /** Null on a refused attempt, which records no strength because nothing linked. */
   evidenceLabel: string | null;
@@ -2189,7 +2192,6 @@ const ADMIN_STATUS_LABELS: Record<string, string> = {
   deceased:               'The record is flagged deceased.',
   held_by_other:          'Held by another member.',
   no_account_name:        'The old account carries no real name.',
-  declined:               'The member said this is not them.',
   incompatible_with_held: 'The member already holds a different account or record.',
   choice_already_held:    'The member already holds a different account or record.',
   // Reached only through a hidden status whose refusal reason has no label of
@@ -2331,16 +2333,29 @@ function getClaimEvidenceForMember(memberId: string): ClaimEvidence {
     // uses for the same rule, so a record another member held never reads as
     // evidence that went stale.
     const refusal = r.action_type === 'claim.refused' ? ADMIN_STATUS_LABELS[str(meta.refusal) ?? ''] : undefined;
-    const recordName = recordId
-      ? (legacyClaim.findHistoricalPersonById.get(recordId) as HistoricalPersonClaimRow | undefined)?.person_name ?? null
-      : null;
-    const accountName = accountId
-      ? (legacyMembers.findByLegacyMemberId.get(accountId) as LegacyMemberRow | undefined)?.real_name ?? null
-      : null;
+    const nameOf = (record: string | null, oldAccount: string | null): string | null => {
+      const recordName = record
+        ? (legacyClaim.findHistoricalPersonById.get(record) as HistoricalPersonClaimRow | undefined)?.person_name ?? null
+        : null;
+      const accountName = oldAccount
+        ? (legacyMembers.findByLegacyMemberId.get(oldAccount) as LegacyMemberRow | undefined)?.real_name ?? null
+        : null;
+      return recordName ?? accountName ?? record ?? oldAccount;
+    };
+    // Other rows also list what was on screen, but there it is context for the
+    // record they name, not an answer about the rest.
+    const claimedNothing = r.action_type === 'wizard.legacy_claim.never_had_account'
+      || r.action_type === 'wizard.legacy_claim.cannot_find_record';
+    const passedOver = claimedNothing && Array.isArray(meta.shown)
+      ? (meta.shown as Array<Record<string, unknown> | null>)
+        .map((s) => nameOf(str(s?.record_id), str(s?.account_id)))
+        .filter((name): name is string => name !== null)
+      : [];
     return {
       whenDisplay: formatDateForDisplay(r.occurred_at),
       outcomeLabel: refusal ? `Refused: ${refusal}` : CLAIM_OUTCOME_LABELS[r.action_type] ?? r.action_type,
-      targetLabel: recordName ?? accountName ?? recordId ?? accountId,
+      targetLabel: nameOf(recordId, accountId),
+      passedOverLabel: passedOver.length > 0 ? passedOver.join(', ') : null,
       comparisonLabel: comparison
         ? DOB_COMPARISON_LABELS[comparison as DobOutcome] ?? 'The date comparison was not recorded.'
         : 'The date comparison was not recorded.',

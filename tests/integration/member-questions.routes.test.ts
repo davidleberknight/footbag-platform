@@ -18,6 +18,8 @@ import {
   createTestSessionJwt,
 } from '../fixtures/factories';
 import { rowPin, theOnlyRow } from '../fixtures/rowPinning';
+import { Browser, theForm } from '../fixtures/formBrowser';
+import { isoDaysFromNow } from '../fixtures/clock';
 import { expectCsrfReject } from '../fixtures/expectCsrfReject';
 
 const { dbPath } = setTestEnv('3164');
@@ -247,6 +249,17 @@ describe('an administrator asks the member a question', () => {
     expect(whole).not.toContain('fourteenth');
     expect(whole).not.toContain('1978');
     expect(whole).not.toContain('http');
+  });
+
+  // Defect caught: the nudge goes to somebody other than the member asked, or
+  // carries the private subject or question into a mailbox.
+  it('sends the nudge to the member\'s own login address, with neither the subject nor the question', async () => {
+    await ask(seedItem(), { subject: 'Zebra matter', body: 'Quokka question?' });
+    const conn = readDb();
+    const mail = theOnlyRow<Record<string, unknown>>(conn, rowPin('outbox_emails', '1 = 1'));
+    conn.close();
+    expect(mail).toMatchObject({ recipient_email: 'qmember@example.com', recipient_member_id: MEMBER_ID });
+    expect(JSON.stringify(mail)).not.toMatch(/Zebra|Quokka/);
   });
 
   it('keeps the question text out of the audit ledger', async () => {
@@ -1320,6 +1333,25 @@ describe('the administrator sees the answer on the item they asked from', () => 
     expect(answered.text).not.toContain('Waiting on the member since');
   });
 
+  // Defect caught: a question that only wants reading cannot be settled, so the
+  // member is chased on every page for good, or the administrator never learns
+  // that it was read.
+  it('records an acknowledgement, shows it to the administrator, and ends the member\'s banner', async () => {
+    const itemId = seedItem();
+    await ask(itemId, { expectedAnswerKind: 'acknowledge' });
+    const messageId = messageRow()!.id as string;
+    const member = new Browser(createApp()).signedInAs({ id: MEMBER_ID });
+    const bannerShown = async () => /flash-action"[^>]*>[^<]*<a href="\/members\/q_member"/.test((await member.visit('/clubs')).html);
+    expect(await bannerShown()).toBe(true);
+    expect(await adminItemPage(itemId)).not.toContain('Read it');
+
+    const page = await member.visit(`/members/${MEMBER_SLUG}/questions`);
+    await member.submit(theForm(page, `/members/${MEMBER_SLUG}/questions/${messageId}/answer`));
+    expect(messageRow()).toMatchObject({ id: messageId, status: 'answered', outcome: 'acknowledged' });
+    expect(await adminItemPage(itemId)).toContain('Read it');
+    expect(await bannerShown()).toBe(false);
+  });
+
   it('offers the ask control on any matter naming a signed-up member', async () => {
     const itemId = seedItem('admin_loss_recruitment');
     const res = await request(createApp())
@@ -1514,5 +1546,59 @@ describe('erasure clears the words and keeps the rows', () => {
     expect(page).not.toContain('my private words');
     expect(page.slice(page.indexOf('queue-member-question')).split('</section>')[0])
       .not.toMatch(/<strong>\s*<\/strong>|<p[^>]*>\s*<\/p>|null/);
+  });
+
+  // Defect caught: what an administrator asked a member who has since died, and
+  // what the member answered, is kept after their contact details are cleared;
+  // or the same run clears a living member's words.
+  it('the cleanup job clears a deceased member\'s question and answer after the grace period, and no living member\'s', async () => {
+    const conn = db();
+    const dying = { id: 'q-dying-001', slug: 'q_dying' };
+    insertMember(conn, { ...dying, display_name: 'Q Dying', login_email: 'qdying@example.com' });
+    conn.close();
+    const app = createApp();
+    const askAndAnswer = async (who: { id: string; slug: string }, words: string) => {
+      await ask(seedItemFor(who.id), {
+        expectedAnswerKind: 'acknowledge', subject: `${words} subject`, body: `${words} question`,
+      });
+      const browser = new Browser(app).signedInAs(who);
+      const page = await browser.visit(`/members/${who.slug}/questions`);
+      await browser.submit(theForm(page, `/members/${who.slug}/questions/${wordsOf(who.id).id}/answer`), {
+        note: `${words} note`,
+      });
+    };
+    const wordsOf = (memberId: string) => {
+      const read = readDb();
+      try {
+        return theOnlyRow<Record<string, unknown>>(read, rowPin('member_messages', 'recipient_member_id = ?', [memberId]));
+      } finally {
+        read.close();
+      }
+    };
+    await askAndAnswer(dying, 'dying');
+    await askAndAnswer({ id: OTHER_ID, slug: OTHER_SLUG }, 'living');
+    const answered = wordsOf(dying.id);
+    expect(answered).toMatchObject({
+      subject: 'dying subject', body_text: 'dying question', note_text: 'dying note', status: 'answered',
+    });
+    const living = wordsOf(OTHER_ID);
+    expect(living).toMatchObject({ subject: 'living subject', body_text: 'living question', note_text: 'living note' });
+
+    const admin = new Browser(app).signedInAs({ id: ADMIN_ID }, 'admin');
+    const asked = await admin.submit(theForm(await admin.visit(`/admin/members/${dying.id}`), `/admin/members/${dying.id}/deceased`));
+    await admin.submit(theForm(asked, `/admin/members/${dying.id}/deceased/confirm`));
+
+    const { runRegistryJobNow } = await import('../../src/testkit/runRegistryJob');
+    const cleanUp = async (daysOn: number) => expect(
+      await runRegistryJobNow('SYS_Cleanup_Soft_Deleted_Records', { now: new Date(isoDaysFromNow(daysOn)) }),
+    ).toMatchObject({ status: 'ran' });
+    // Thirty days is the default grace period, kept in case of a wrong marking.
+    await cleanUp(29);
+    expect(wordsOf(dying.id)).toEqual(answered);
+    await cleanUp(31);
+    expect(wordsOf(dying.id)).toMatchObject({
+      id: answered.id, status: 'answered', subject: null, body_text: null, note_text: null,
+    });
+    expect(wordsOf(OTHER_ID)).toEqual(living);
   });
 });

@@ -1246,7 +1246,10 @@ export function applyHonorGrant(
         honor,
         induction_year: inductionYear,
         from: current.tier_status,
+        // A sitting director stays at Tier 3; the honor moves the tier under it.
+        to: current.tier_status === 'tier3' ? 'tier3' : 'tier2',
         from_underlying: current.underlying_tier_status,
+        ...(current.tier_status === 'tier3' ? { to_underlying: 'tier2' } : {}),
       },
     });
     enqueueHonorCongrats(memberId, honor, current.tier_status === 'tier3', auditId);
@@ -1719,6 +1722,7 @@ function setGovernanceTier3InTx(args: {
     metadata: {
       ...args.metadata,
       from: current.tier_status,
+      to: 'tier3',
       new_underlying: newUnderlying,
     },
   });
@@ -1846,6 +1850,7 @@ function removeGovernanceTier3InTx(
   // An administrator who entered Tier 3 from Tier 1 reverts to Tier 1 above;
   // the role's floor then brings them back to Tier 2.
   const adminKeptAtTier2 = keepAdminAtTier2InTx(memberId);
+  const heldTier = adminKeptAtTier2 ? 'tier2' : revertTo;
 
   const auditId = audit({
     actionType: 'tier.governance_removed',
@@ -1854,11 +1859,13 @@ function removeGovernanceTier3InTx(
     memberId,
     reasonText: reason,
     metadata: {
+      from: 'tier3',
+      to: heldTier,
       revert_to: revertTo,
       ...(adminKeptAtTier2 ? { admin_tier2_invariant_to: 'tier2' } : {}),
     },
   });
-  return { heldTier: adminKeptAtTier2 ? 'tier2' : revertTo, auditId };
+  return { heldTier, auditId };
 }
 
 /**

@@ -159,6 +159,9 @@
               <p class="claim-evidence-outcome">
                 {{this.outcomeLabel}}{{#if this.targetLabel}}: {{this.targetLabel}}{{/if}}{{#if this.dataOriginLabel}} <span class="badge">{{this.dataOriginLabel}}</span>{{/if}}
               </p>
+              {{#if this.passedOverLabel}}
+                <p class="fs-sm">Shown but not claimed: {{this.passedOverLabel}}</p>
+              {{/if}}
               <p class="card-meta">{{this.whenDisplay}}</p>
               <p class="fs-sm{{#if this.isContradicted}} claim-evidence-contradicted{{/if}}">{{this.comparisonLabel}}</p>
               {{#if this.recordBirthDate}}

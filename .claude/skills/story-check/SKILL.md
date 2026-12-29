@@ -35,8 +35,8 @@ story had, so it never becomes a session of its own.
 Code is hunted once, and a fix never makes it due again. Before
 starting a stage, say its size: the lines to read, the agents, and what the
 same stage cost last time. At the session's end, run the script's `--cost`,
-which counts the whole session, give that figure to the last step recorded
-and to no other, and report in a few lines what the session cost, what it
+which counts the whole session, give both its figures to the last step
+recorded and to no other, the tokens read again as `opus.again=<n>`, and report in a few lines what the session cost, what it
 found and the next saving to try.
 
 **Small sessions, and agents for the work.** One heavy stage a
@@ -46,7 +46,9 @@ never a second stage. Each starts fresh from `C/next.md` and the "Starting a
 session" paragraph, and ends by updating `C/next.md`, then by the "Ending a session" paragraph, both of `footbag_private_repo/issue_review.md`. The main session
 assigns, judges and talks to the maintainer, from an agent's report and the
 lines it cites, never by reading the whole file it wrote. Agents read code, drive pages, write fixes and run tests, and return a short
-result; those that touch the same file work in turn. If the session is
+result; those that touch the same file work in turn. A later round goes to a
+fresh agent, given the files and the gaps, once the first has passed 200,000
+tokens of context. If the session is
 compacted, finish the item in hand and hand over.
 
 **Every bug is fixed, in the cheapest place.** The hunt session
@@ -79,8 +81,10 @@ page-style tests on their own ports (`page-check`'s `OWN_SITE.md`).
 
 `L` is `footbag_private_repo/BUG_HUNT_LEDGER.json` and `C` is the topic's
 folder in `footbag_private_repo/user-story-testing/`, named for the topic in a
-few words. `C/next.md` holds what is settled and the next step: read it
-first, rewrite it last. Rulings go to `C/rulings.json` as
+few words. `C/next.md` holds what is settled, the next step, and what that
+step needs to begin: open findings, code by line range, the closest tests and
+fixture, and the personas. Read it first, look up only what it lacks, by line
+range, and rewrite it last. Rulings go to `C/rulings.json` as
 `{ "rulings": [{ "id", "title", "ruling" }] }`. What each member state may do
 and receive is in `member-states.md` beside the topic folders.
 

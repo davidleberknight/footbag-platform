@@ -387,7 +387,7 @@ describe('what a deletion leaves behind', () => {
     expect(row(own)).toMatchObject({ is_board: 0 });
     expect(tierOf(own)).toBe('tier2');
     expect(auditsOf(own, 'tier.governance_removed')).toEqual([
-      expect.objectContaining({ actor_type: 'member', actor_member_id: own, metadata: { revert_to: 'tier2' } }),
+      expect.objectContaining({ actor_type: 'member', actor_member_id: own, metadata: { from: 'tier3', to: 'tier2', revert_to: 'tier2' } }),
     ]);
 
     const expelled = createTier3WithUnderlying(db, {

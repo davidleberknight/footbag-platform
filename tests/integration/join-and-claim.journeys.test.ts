@@ -135,6 +135,15 @@ async function claimAccount(p: Joiner, page: Page, accountId: string): Promise<P
   return after;
 }
 
+/** Answer the claim step by saying there never was an old account. */
+async function neverHadAnAccount(p: Joiner, page: Page): Promise<Page> {
+  const after = await p.browser.submit(
+    theForm(page, `${CLAIM_STEP}/continue-without-linking`), { no_link_answer: 'never_had_one' },
+  );
+  expect([after.status, after.path]).toEqual([200, CLUB_STEP]);
+  return after;
+}
+
 async function answerClub(p: Joiner, page: Page, card: string, activity: 'active' | 'not_active'): Promise<Page> {
   return p.browser.submit(theForm(page, `${CLUB_STEP}/submit`, { candidateId: card }), {
     userDecision: 'confirm', activitySignal: activity,
@@ -237,6 +246,13 @@ const admin = () => new Browser(app).signedInAs(ADMIN, 'admin');
 /** The profiles another member's search for a name lists. */
 async function searchFor(name: string): Promise<Page> {
   const page = await viewer().visit(`/members/${VIEWER.slug}?q=${encodeURIComponent(name)}`);
+  expect(page.status).toBe(200);
+  return page;
+}
+
+/** An administrator's lookup of competition records by name. */
+async function recordsFound(keeper: Browser, name: string): Promise<Page> {
+  const page = await keeper.visit(`/admin/historical-records?q=${encodeURIComponent(name)}`);
   expect(page.status).toBe(200);
   return page;
 }
@@ -650,5 +666,75 @@ describe('joining and claiming an old record', () => {
     expect([own.status, own.path]).toEqual([200, profile]);
     expect(own.html, 'told once').not.toContain(notices[0]);
     expect(adminRequestOn(own), 'somewhere to take it').toContain(profile);
+  });
+
+  // Defect caught: a player whose competition record was imported under a
+  // misspelled surname is still not offered it once an administrator has put
+  // the name right, or the correction itself hands the record to a namesake.
+  it('offers a record to its owner once an administrator has corrected its name', async () => {
+    const recordId = insertHistoricalPerson(db, {
+      person_id: 'jc-record-7001', person_name: 'Tuulikki Salmnen', country: 'Finland',
+    });
+    const claimPage = `/history/${recordId}/claim`;
+    const early = await join({ given: 'Tuulikki', family: 'Salminen', typedEmail: 'tuulikki-early@new.example.com' });
+    const earlyCards = await giveDetails(early, { city: 'Oulu', born: ['3', '4', '1991'] });
+    expect(linksTo(earlyCards, claimPage), 'nothing of theirs matches the misspelling').toBe(false);
+    await finishWithoutAClub(early, await neverHadAnAccount(early, earlyCards));
+
+    const correction = `/admin/historical-records/${recordId}/correction`;
+    const keeper = admin();
+    expect(linksTo(await recordsFound(keeper, 'Salmnen'), correction)).toBe(true);
+    const preview = await keeper.submit(theForm(await keeper.visit(correction), correction), { name: 'Tuulikki Salminen' });
+    const nameOnFile = () => (db.prepare('SELECT person_name AS n FROM historical_persons WHERE person_id = ?')
+      .get(recordId) as { n: string }).n;
+    expect(nameOnFile()).toBe('Tuulikki Salmnen');
+    expect((await keeper.submit(theForm(preview, `${correction}/confirm`))).status).toBe(200);
+    expect(nameOnFile()).toBe('Tuulikki Salminen');
+    expect(recordHolders(recordId), 'a correction links nobody').toEqual([]);
+
+    const owner = await join({ given: 'Tuulikki', family: 'Salminen', typedEmail: 'tuulikki@new.example.com' });
+    const cards = await giveDetails(owner, { city: 'Turku', born: ['21', '6', '1975'] });
+    expect(linksTo(cards, claimPage)).toBe(true);
+    expect(cards.html).not.toContain('Salmnen');
+    const confirm = await owner.browser.visit(claimPage);
+    expect(confirm.html).toContain('Tuulikki Salminen');
+    const clubStep = await owner.browser.submit(theForm(confirm, `${claimPage}/confirm`));
+    expect([clubStep.status, clubStep.path]).toEqual([200, CLUB_STEP]);
+    expect(recordHolders(recordId)).toEqual([]);
+    await finishWithoutAClub(owner, clubStep);
+
+    expect(recordHolders(recordId)).toEqual([owner.id]);
+    expect(claimsIn(expectBecameMember(owner, ['1975-06-21', 'salminen'])).map((r) => r.action_type))
+      .toEqual(['claim.historical_person']);
+  });
+
+  // Defect caught: someone who shares a name with a player who has died is
+  // offered that player's record as their own.
+  it('stops offering a record once an administrator has marked it deceased', async () => {
+    const recordId = insertHistoricalPerson(db, {
+      person_id: 'jc-record-8001', person_name: 'Urho Vainikkala', country: 'Finland',
+    });
+    const claimPage = `/history/${recordId}/claim`;
+    const namesake = await join({ given: 'Urho', family: 'Vainikkala', typedEmail: 'urho@new.example.com' });
+    const cards = await giveDetails(namesake, { city: 'Espoo', born: ['8', '11', '1988'] });
+    expect(linksTo(cards, claimPage), 'offered while it is unmarked').toBe(true);
+
+    const marking = `/admin/historical-records/${recordId}/deceased`;
+    const keeper = admin();
+    const confirm = await keeper.submit(theForm(await recordsFound(keeper, 'Vainikkala'), marking));
+    expect(confirm.html).toContain('Urho Vainikkala');
+    const isMarked = () => (db.prepare('SELECT is_deceased AS d FROM historical_persons WHERE person_id = ?')
+      .get(recordId) as { d: number }).d;
+    expect(isMarked(), 'nothing is written before the confirmation').toBe(0);
+    expect((await keeper.submit(theForm(confirm, `${marking}/confirm`))).status).toBe(200);
+    expect(isMarked()).toBe(1);
+
+    const now = await namesake.browser.visit(CLAIM_STEP);
+    expect([now.status, now.path]).toEqual([200, CLAIM_STEP]);
+    expect(linksTo(now, claimPage)).toBe(false);
+    expect(formsOn((await namesake.browser.visit(claimPage)).html).map((f) => f.action))
+      .not.toContain(`${claimPage}/confirm`);
+    await finishWithoutAClub(namesake, await neverHadAnAccount(namesake, now));
+    expect(recordHolders(recordId)).toEqual([]);
   });
 });
