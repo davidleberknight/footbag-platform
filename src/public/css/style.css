@@ -476,6 +476,9 @@ code {
   max-width: var(--wrapper-max);
   margin: 0 auto;
   padding: 0 var(--space-xl);
+  /* A long hashtag or web address in running text breaks rather than pushing a
+     phone-width page sideways; a word that fits its line is never broken. */
+  overflow-wrap: break-word;
 }
 
 /* A section owns the gap above it and nothing below, so two sections never
@@ -752,7 +755,7 @@ section { margin-top: var(--space-2xl); }
   border-radius: var(--radius-pill);
 }
 .badge-member {
-  background: var(--primary);
+  background: var(--primary-ink);
   color: var(--white);
   font-size: 0.9rem;
   padding: var(--space-xs) var(--space-sm);
@@ -1158,6 +1161,10 @@ section { margin-top: var(--space-2xl); }
   margin: var(--space-sm) 0 0;
   color: var(--text-muted);
 }
+/* An address shown as its own link text has no spaces to break at. */
+.media-layout-rail .external-link {
+  overflow-wrap: anywhere;
+}
 .gallery-item-tags {
   padding: 0;
   margin-top: var(--space-md);
@@ -1305,6 +1312,8 @@ section { margin-top: var(--space-2xl); }
   border-radius: var(--radius-sm);
   padding: var(--space-xs) var(--space-sm);
   font-size: 0.9rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 /* The two hashtag fields and the submit read as one control, so they share a
@@ -1355,8 +1364,12 @@ section { margin-top: var(--space-2xl); }
   flex-wrap: wrap;
   gap: var(--space-sm);
 }
+/* A hashtag can be longer than a phone is wide (an event's full name as one
+   word), so it breaks inside its chip rather than widening the page. */
 .tag-chip {
   display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   background: var(--white);
   color: var(--gray-900);
   border: 1px solid var(--gray-400);
@@ -1367,6 +1380,9 @@ section { margin-top: var(--space-2xl); }
   text-decoration: none;
   transition: border-color 0.15s, background 0.15s;
 }
+/* A table scrolls in its own box, so its columns stay wide enough to show a
+   hashtag whole instead of breaking it mid-word. */
+.data-table .tag-chip { overflow-wrap: break-word; }
 .tag-chip:hover { background: var(--hover-tint); border-color: var(--primary); }
 /* The filter a chip row is showing now: marked by its border and weight, so
    the reader can see which view they are in without reading the summary line. */
@@ -1393,14 +1409,9 @@ section { margin-top: var(--space-2xl); }
   white-space: nowrap;
 }
 
-/* A suggested hashtag can be longer than a phone is wide (an event's full
-   name as one word), so it breaks inside its chip rather than widening the
-   page. */
 button.tag-suggestion {
   cursor: pointer;
   font-family: inherit;
-  max-width: 100%;
-  overflow-wrap: anywhere;
 }
 
 /* Editable tag filter: two chip inputs (include / exclude) that defer to one
@@ -1527,9 +1538,11 @@ button.tag-suggestion {
   border-radius: var(--radius-sm);
   padding: var(--space-xs) var(--space-sm);
   font-size: 0.9rem;
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .tag-chip-input-chip-remove {
+  flex-shrink: 0;
   border: none;
   background: none;
   cursor: pointer;
@@ -2774,7 +2787,10 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
   cursor: pointer;
 }
 
+/* A fieldset is never narrower than its longest word unless told to be, so a
+   long hashtag in one would widen a phone-width page. */
 .form-fieldset {
+  min-width: 0;
   border: none;
   padding: 0;
   margin: 0 0 var(--space-xl);

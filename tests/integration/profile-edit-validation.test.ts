@@ -437,13 +437,14 @@ describe('bio validation', () => {
   // (U+200D), a Cyrillic homoglyph (U+0430), and an HTML/script payload.
   // Defect caught: the bio is stored with its script tags, so every surface
   // that renders it leans on escaping alone, or the cleaning eats the words
-  // around the tags; or the profile renders a bio live. Formatting characters
-  // and homoglyphs are not markup, so they are kept as typed.
+  // around the tags; or the profile renders a bio live, or shows text reversed.
+  // The reversing characters are removed; joiners and look-alike letters, which
+  // emoji and other languages need, are kept as typed.
   it('stores the bio without its tags, keeps the text, and renders it inert', async () => {
     const bio = 'pa\u202Eyback\u200D \u0430dmin <script>alert(1)</script>';
     const res = await postEdit({ bio });
     expect(res.status).toBe(303);
-    expect(readMember().bio).toBe('pa\u202Eyback\u200D \u0430dmin alert(1)');
+    expect(readMember().bio).toBe('payback\u200D \u0430dmin alert(1)');
 
     const view = await request(createApp())
       .get(`/members/${MEMBER_SLUG}`)
@@ -451,7 +452,7 @@ describe('bio validation', () => {
     expect(view.status).toBe(200);
     expect(view.text).not.toContain('<script>alert(1)</script>');
     expect(view.text).toContain('\u0430dmin alert(1)');
-    expect(view.text).toContain('\u202E');
+    expect(view.text).not.toContain('\u202E');
   });
 });
 

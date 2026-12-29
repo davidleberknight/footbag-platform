@@ -143,4 +143,63 @@ describe('share-media.js per-photo captions', () => {
     const names = Array.from(document.querySelectorAll('[data-share-captions] textarea')).map((t) => t.getAttribute('name'));
     expect(names).toEqual(chosen.map((_, i) => `caption_for:${i}`));
   });
+
+  // Defect caught: after a refused share the member chooses the photos again
+  // and every caption box comes up empty, or a caption lands on another photo.
+  it('puts each caption a refused form brought back into the box at its place', () => {
+    const data = { ...DATA, photoCaptions: { 0: 'kept first', 2: '' } };
+    document.body.innerHTML = `
+      <form data-share-form>
+        <input type="file" name="photoFiles" multiple data-share-files>
+        <div data-share-shared-caption><textarea name="caption">for every photo</textarea></div>
+        <div data-share-captions></div>
+      </form>
+      <script type="application/json" id="share-media-data">${JSON.stringify(data)}</script>`;
+    // eslint-disable-next-line no-new-func
+    new Function(FOLD_SRC)();
+    // eslint-disable-next-line no-new-func
+    new Function(SHARE_SRC)();
+    const input = document.querySelector('[data-share-files]') as HTMLInputElement;
+    const chosen = ['a.jpg', 'b.jpg', 'c.jpg'].map((n) => new File([n], n, { type: 'image/jpeg' }));
+    Object.defineProperty(input, 'files', { value: chosen, configurable: true });
+    input.dispatchEvent(new Event('change'));
+    const boxes = Array.from(document.querySelectorAll<HTMLTextAreaElement>('[data-share-captions] textarea'));
+    // The first was kept, the second has none so takes the shared one, and the
+    // third was cleared by the member and stays clear.
+    expect(boxes.map((b) => b.value)).toEqual(['kept first', 'for every photo', '']);
+  });
+});
+
+describe('share-media.js photo limits', () => {
+  // Defect caught: a member whose photos are refused in the browser is told
+  // something other than what the server would say, is not told which photo,
+  // or is still refused after choosing photos within the limits.
+  it('refuses each broken limit in the server\'s words, naming the photo too large', () => {
+    const data = {
+      ...DATA, maxFiles: 2, fileBytes: 10, totalBytes: 15,
+      refusals: { tooMany: 'server: too many', fileTooLarge: '{file} server: too large', totalTooLarge: 'server: total' },
+    };
+    document.body.innerHTML = `
+      <form data-share-form>
+        <input type="file" name="photoFiles" multiple data-share-files>
+        <div data-share-captions></div>
+      </form>
+      <script type="application/json" id="share-media-data">${JSON.stringify(data)}</script>`;
+    // eslint-disable-next-line no-new-func
+    new Function(FOLD_SRC)();
+    // eslint-disable-next-line no-new-func
+    new Function(SHARE_SRC)();
+    const input = document.querySelector('[data-share-files]') as HTMLInputElement;
+    const refusalFor = (...photos: Array<[string, number]>): string => {
+      const files = photos.map(([name, size]) => new File(['x'.repeat(size)], name, { type: 'image/jpeg' }));
+      Object.defineProperty(input, 'files', { value: files, configurable: true });
+      input.dispatchEvent(new Event('change'));
+      return input.validationMessage;
+    };
+    expect(refusalFor(['a.jpg', 1], ['b.jpg', 1], ['c.jpg', 1])).toBe('server: too many');
+    // A file name is shown as it is, whatever characters it holds.
+    expect(refusalFor(['a.jpg', 1], ["kick $& $' {file}.jpg", 11])).toBe("kick $& $' {file}.jpg server: too large");
+    expect(refusalFor(['a.jpg', 8], ['b.jpg', 8])).toBe('server: total');
+    expect(refusalFor(['a.jpg', 10], ['b.jpg', 5])).toBe('');
+  });
 });

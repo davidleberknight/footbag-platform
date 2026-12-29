@@ -4,7 +4,8 @@
  * Board's award) and an event's first results each leave one News item about
  * the event, written in the same act, with no author, naming the event. A
  * repeat of the act, or a later results upload, keeps the one item. A
- * sanctioned draft has nothing to announce yet. Deleting an event deletes its
+ * sanctioned draft has nothing to announce yet, and neither does a free event
+ * whose last day has passed, until its results go up. Deleting an event deletes its
  * items, and cancelling it takes them off every public news surface.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -174,6 +175,38 @@ describe('creating an event', () => {
     expect(feed.status).toBe(200);
     expect(feed.text).toContain(`href="${withDb((db) => newsItemPath(db, items[0].id))}"`);
     expect((await get(withDb((db) => newsItemPath(db, items[0].id)))).status).toBe(200);
+  });
+
+  // Defect caught: a visitor reads that a finished event is upcoming and open
+  // for registration, or an event on its last day is never announced, or the
+  // finished event's results go up unannounced.
+  it('announces an event ending today, and a finished one only when its results go up', async () => {
+    const dated = (title: string, startDaysAgo: number, endDaysAgo: number) => ({
+      ...createForm(title, 'Astoria'),
+      start_date: isoDaysFromNow(-startDaysAgo).slice(0, 10), end_date: isoDaysFromNow(-endDaysAgo).slice(0, 10),
+    });
+    expect((await post(organizer, '/events/create/free', dated('Last Day Jam', 1, 0))).status).toBe(303);
+    expect(itemsFor(eventIdByTitle('Last Day Jam')).map((i) => i.news_type)).toEqual(['event_published']);
+
+    expect((await post(organizer, '/events/create/free', dated('Already Over Jam', 3, 1))).status).toBe(303);
+    const eventId = eventIdByTitle('Already Over Jam');
+    expect(itemsFor(eventId)).toHaveLength(0);
+    // Its organizer is still emailed that it was created.
+    expect(withDb((db) => db.prepare('SELECT COUNT(*) c FROM outbox_emails WHERE idempotency_key = ?')
+      .get(`event-created:${eventId}:${organizer}`))).toEqual({ c: 1 });
+
+    const base = withDb((db) => {
+      const division = insertDiscipline(db, eventId, {
+        name: 'Open Singles', discipline_category: 'net', game_id: 'game_footbag_net', team_type: 'singles',
+        gender_eligibility: 'open', division_class: 'open', sort_order: 1,
+      });
+      insertRegistrationDisciplineSelection(db, insertRegistration(db, eventId, player, { status: 'confirmed' }), division, {});
+      return `/events/${(db.prepare('SELECT t.tag_normalized FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?')
+        .get(eventId) as { tag_normalized: string }).tag_normalized.slice(1)}`;
+    });
+    const res = await commitResults(organizer, { id: eventId, base }, `${RESULTS_HEADER}Open Singles,,1,Member en-ben,,\n`);
+    expect(res.status).toBe(303);
+    expect(itemsFor(eventId).map((i) => i.news_type)).toEqual(['event_results']);
   });
 
   // Defect caught: a sanctioned draft, which nobody can register for yet, is

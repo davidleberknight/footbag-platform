@@ -17,6 +17,11 @@
  * editor. There the contract is stronger than "no overflow" — the table has to
  * scroll inside its own container, because a clipped table leaves the cancel
  * and row-action controls present in the DOM and unreachable on a phone.
+ *
+ * A fourth spec puts the longest kind of hashtag on the media item page, in the
+ * Browse results line, and in the Share Media hashtag field and gallery
+ * preview, which no page the rendered-style check measures shows. In a gallery
+ * table, which scrolls in its own box, an ordinary hashtag stays on one line.
  */
 import { test, expect } from '@playwright/test';
 import { seedTier1Member } from '../fixtures/personas';
@@ -24,7 +29,7 @@ import {
   insertPersonaNamedGallery,
   insertRecurringDonationSubscription,
 } from '../../src/testkit/personaRowBuilders';
-import { insertFreestyleRecord } from '../fixtures/factories';
+import { insertFreestyleRecord, insertMediaItem } from '../fixtures/factories';
 import { authenticateContext } from './helpers/wizard-auth';
 import { openLiveDb } from './helpers/liveDb';
 import {
@@ -175,4 +180,72 @@ test('member payment history and gallery editor render at phone width with their
 
   await context.close();
   expect(overflows.join('\n'), `horizontal document overflow at phone width:\n${overflows.join('\n')}`).toBe('');
+});
+
+test('a hashtag longer than a phone is wide stays inside the media item page and Share Media', async ({ browser, baseURL }) => {
+  // An event's full name as one hashtag has no space to break at. It must break
+  // inside its chip, or the whole page scrolls sideways and the chip's remove
+  // button leaves the screen. The longest hashtag held is 83 characters.
+  const longTag = '#the_annual_western_states_footbag_championships_and_family_picnic_at_golden_gate_pa';
+  expect(longTag.length).toBeGreaterThanOrEqual(83);
+  const db = openLiveDb();
+  const slug = `e2e_long_tag_${Date.now()}`;
+  const persona = seedTier1Member(db, { slug });
+  const mediaId = insertMediaItem(db, { uploader_member_id: persona.memberId, tags: [longTag] });
+  insertPersonaNamedGallery(db, {
+    galleryId: `gal_${slug}`,
+    ownerMemberId: persona.memberId,
+    ownerSlug: slug,
+    name: 'Hashtag Gallery',
+  });
+  db.close();
+
+  const context = await browser.newContext({ viewport: PHONE, baseURL: baseURL! });
+  await authenticateContext(context, baseURL!, persona);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  const measure = async (where: string) => {
+    const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    if (scrollWidth > PHONE.width + 1) problems.push(`${where}: scrollWidth ${scrollWidth} > ${PHONE.width}`);
+  };
+
+  await page.goto(`/media/item/${mediaId}`);
+  await expect(page.locator('.gallery-tile-tag').filter({ hasText: longTag })).toBeVisible();
+  await measure('media item page');
+
+  await page.goto(`/media/browse?tag=${encodeURIComponent(longTag)}`);
+  await expect(page.locator('.wrapper p').filter({ hasText: longTag }).first()).toBeVisible();
+  await measure('media found by the hashtag');
+
+  await page.goto(`/members/${slug}/media/upload`);
+  const field = page.locator('.tag-chip-input-field').first();
+  await field.fill(longTag);
+  await field.press('Enter');
+  const chip = page.locator('.tag-chip-input-chip').filter({ hasText: longTag });
+  await expect(chip).toBeVisible();
+  await measure('Share Media');
+  const remove = await chip.getByRole('button').boundingBox();
+  if (!remove || remove.x < 0 || remove.x + remove.width > PHONE.width) {
+    problems.push('Share Media: the button that removes the hashtag lies outside the screen');
+  }
+  // Naming a gallery repeats the hashtag in the preview, as running text.
+  await page.locator('[data-share-gallery-name]').fill('Long Hashtag Gallery');
+  await expect(page.locator('[data-share-preview]')).toContainText(longTag);
+  await measure('Share Media with the gallery preview');
+
+  // The gallery table scrolls in its own box, so its hashtags are read whole
+  // rather than squeezed into a narrow column and broken mid-word.
+  await page.goto(`/members/${slug}/galleries`);
+  const tableChip = page.locator('.data-table .tag-chip').filter({ hasText: `#by_${slug}` }).first();
+  await expect(tableChip).toBeVisible();
+  await measure('My Galleries');
+  const lines = await tableChip.evaluate((el) => {
+    const text = document.createRange();
+    text.selectNodeContents(el);
+    return new Set([...text.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top))).size;
+  });
+  if (lines !== 1) problems.push(`My Galleries: an ordinary hashtag is broken over ${lines} lines`);
+
+  await context.close();
+  expect(problems.join('\n'), `long hashtag at phone width:\n${problems.join('\n')}`).toBe('');
 });

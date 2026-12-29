@@ -352,6 +352,40 @@ describe('GET /media/item/:mediaId — single-item fallback', () => {
   });
 });
 
+describe('GET /media/item/:mediaId — the external URL saved on an item', () => {
+  // Defect caught: a member saves a link on their photo or video, the form
+  // accepts it, and no visitor ever sees it; or one never checked is published.
+  it('links a photo and a video to their checked address, and shows no unchecked one', async () => {
+    const checked = 'https://example.com/article?a=1&b=2';
+    const unchecked = 'https://unchecked.example.com/page';
+    const db = openDb();
+    insertPhoto(db, { id: 'media_item_url_photo', uploader: REGULAR_ID });
+    insertPhoto(db, { id: 'media_item_url_unchecked', uploader: REGULAR_ID });
+    insertVideoMediaItem(db, {
+      id: 'media_item_url_video', uploader_member_id: REGULAR_ID, caption: 'url-video', uploaded_at: TS,
+      video_platform: 'youtube', video_id: 'aqz-KE-bpKQ',
+      video_url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+      thumbnail_url: 'https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg',
+    });
+    const setUrl = db.prepare('UPDATE media_items SET external_url = ?, external_url_validated_at = ? WHERE id = ?');
+    setUrl.run(checked, TS, 'media_item_url_photo');
+    setUrl.run(checked, TS, 'media_item_url_video');
+    setUrl.run(unchecked, null, 'media_item_url_unchecked');
+    db.close();
+
+    for (const id of ['media_item_url_photo', 'media_item_url_video']) {
+      const res = await request(createApp()).get(`/media/item/${id}`);
+      expect(res.status, id).toBe(200);
+      const anchor = res.text.match(/<a [^>]*href="https:\/\/example\.com\/article[^>]*>/)?.[0] ?? '';
+      expect(anchor, id).toContain('a&#x3D;1&amp;b&#x3D;2"');
+      expect(anchor, id).toContain('rel="nofollow noopener noreferrer"');
+    }
+    const hidden = await request(createApp()).get('/media/item/media_item_url_unchecked');
+    expect(hidden.status).toBe(200);
+    expect(hidden.text).not.toContain('unchecked.example.com');
+  });
+});
+
 describe('GET /media/browse — tiles link to the standalone viewer', () => {
   it('links each grid tile to /media/item carrying the browse query, not a raw file', async () => {
     const res = await request(createApp()).get('/media/browse?tag=wrapset');

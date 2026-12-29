@@ -6926,12 +6926,15 @@ export const media = {
   // gallery queries (active, non-avatar) and returns
   // the CuratorGalleryRow shape so the media service reuses its tile shaping.
   // Any visible item resolves regardless of uploader, so a deep link or a
-  // browse tile past the gallery render cap still opens its own page.
+  // browse tile past the gallery render cap still opens its own page. The
+  // external URL comes back only once its validation is recorded.
   get getPublicMediaItemById() { return db.prepare(`
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
-           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds
+           mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds,
+           CASE WHEN mi.external_url_validated_at IS NOT NULL
+             THEN mi.external_url END AS external_url
     FROM media_items mi
     WHERE mi.id = ?
       AND mi.moderation_status = 'active'

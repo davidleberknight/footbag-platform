@@ -1223,14 +1223,14 @@ describe('adminOverride', () => {
     expect(tierGrants(id)).toHaveLength(0);
   });
 
-  it('preserves unicode mischief verbatim in reason_text', () => {
+  it('drops text-reversing characters from reason_text and keeps the joiner', () => {
     const id = freshMember();
     const sneaky = 'a‮‍b‬ right-to-left override + zero-width joiner';
 
     mts.adminOverride(ADMIN_ID, id, 'tier1', sneaky);
 
     const latest = tierGrants(id).at(-1)!;
-    expect(latest.reason_text).toBe(sneaky);
+    expect(latest.reason_text).toBe('a\u200Db right-to-left override + zero-width joiner');
   });
 
   it('enqueues a status-change email to the member with the new tier and reason', () => {

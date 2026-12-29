@@ -285,6 +285,7 @@ import {
 } from '../lib/kickTimesForm';
 import { CLOCK_TIME_MESSAGE, isClockTime, isTimeZone, kickTimesPhrase } from '../lib/placeTime';
 import { sanitizeUserText, INVALID_TEXT_ENCODING_MESSAGE } from '../lib/textSanitizer';
+import { waitInMinutes } from '../lib/waitText';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import {
   loginReturningTo, onboardingMembershipPrompt, onboardingWizardHref, visitorMembershipPrompt,
@@ -3323,7 +3324,7 @@ export class ClubService {
     const rl = rateLimitHit(`club-report:${actorMemberId}`, max, 60);
     if (!rl.allowed) {
       throw new RateLimitedError(
-        `Too many reports. Try again in ${rl.retryAfterSeconds} seconds.`,
+        `Too many reports. Try again in ${waitInMinutes(rl.retryAfterSeconds)}.`,
         rl.retryAfterSeconds,
       );
     }

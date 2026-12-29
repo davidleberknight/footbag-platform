@@ -56,7 +56,8 @@
  *     from any tag-query surface (browse, profile, teaching). The `?tag=` /
  *     `?exclude=` / `?sort=` context rebuilds the ordered set so prev/next walk
  *     it; with no resolvable context (or an item no longer in the set) it
- *     renders a single item with no pager and a `?back=` return link.
+ *     renders a single item with no pager and a `?back=` return link. Both
+ *     item-detail pages link the item's external URL once it is validated.
  *   - Item-detail prev/next wrap modulo the ordered set (next past the end
  *     returns to the first item, previous before the start to the last); a
  *     one-item set hides the pager. Every list surface (named gallery, browse,
@@ -843,6 +844,8 @@ export interface MediaItemContent {
   // historical person, in tag order. The hashtag itself stays among `tags`.
   players: TagChip[];
   tags: TagChip[];
+  // The off-site address saved with the item, null until it is validated.
+  externalUrl: string | null;
   showPager: boolean;
   position: { current: number; total: number } | null;
   prevHref: string | null;
@@ -1322,7 +1325,7 @@ function buildItemContextQueryString(
 }
 
 interface ResolvedItemSet {
-  row: CuratorGalleryRow;              // the requested item
+  row: PublicItemRow;                  // the requested item
   position: number;                    // its 1-based place in the ordered set
   total: number;                       // the set size; 1 hides the pager
   prevId: string;                      // wraps from the first item to the last
@@ -1338,8 +1341,11 @@ interface ResolvedItemSet {
   collectionTitle: string | null;
 }
 
-function loadPublicItem(mediaId: string): CuratorGalleryRow {
-  const row = media.getPublicMediaItemById.get(mediaId) as CuratorGalleryRow | undefined;
+/** One item with the external URL its item page links to, null until checked. */
+type PublicItemRow = CuratorGalleryRow & { external_url: string | null };
+
+function loadPublicItem(mediaId: string): PublicItemRow {
+  const row = media.getPublicMediaItemById.get(mediaId) as PublicItemRow | undefined;
   if (!row) {
     throw new NotFoundError(`media item ${mediaId} not found`);
   }
@@ -1592,6 +1598,7 @@ function buildItemPage(
       curatedHref,
       players: resolvePlayerCredits(itemTagRows.map((r) => r.tag_display), viewer),
       tags,
+      externalUrl: set.row.external_url,
       showPager,
       position: showPager ? { current: set.position, total: set.total } : null,
       prevHref: showPager ? set.encodeItemHref(set.prevId) : null,

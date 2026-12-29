@@ -111,6 +111,7 @@ import { hasTier1Benefits } from './tierPredicates';
 import { appendAuditEntry } from './auditService';
 import { runSqliteRead } from './sqliteRetry';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText, type TextShape } from '../lib/textSanitizer';
+import { waitInMinutes } from '../lib/waitText';
 import { emailService } from './emailService';
 import { workQueueService } from './workQueueService';
 import { formatDateDisplay } from './dateFormat';
@@ -645,7 +646,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       const rl = rateLimitHit(`media-flag:${input.actorMemberId}`, max, 60);
       if (!rl.allowed) {
         throw new RateLimitedError(
-          `Too many reports. Try again in ${rl.retryAfterSeconds} seconds.`,
+          `Too many reports. Try again in ${waitInMinutes(rl.retryAfterSeconds)}.`,
           rl.retryAfterSeconds,
         );
       }

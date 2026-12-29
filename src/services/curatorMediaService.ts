@@ -189,7 +189,8 @@
  *     (`signCuratorVideoUpload`), and the external URL rides the media job to
  *     the row. Gallery edit forms take no files, and no other create path
  *     exists. Auto-applied tags are exactly `#by_<slug>` (member) and
- *     `#curated` (FH-owned).
+ *     `#curated` (FH-owned). Both forms come back from a refusal, or to confirm
+ *     a gallery, with every typed field, each photo's own caption included.
  *   - Upload limits: the size per photo, photos per submit and total per submit
  *     are admin settings read per request (`photoMaxBytes`,
  *     `photoMaxFilesPerSubmit`, `photoMaxSubmitBytes`), each clamped to a code
@@ -321,6 +322,10 @@ import { buildTierBenefitNotice } from './tierBenefitNotice';
 import type { GalleryItem, ShareNotices } from './mediaService';
 import type { ShareOutcome } from '../lib/flashCookie';
 import { waitInMinutes } from '../lib/waitText';
+import {
+  notAPictureMessage, photosTooLargeMessage, photoTooLargeMessage, posterNotAPictureMessage,
+  posterTooLargeMessage, shareRefusalTexts, tooManyPhotosMessage,
+} from '../lib/photoRefusalText';
 import { memberService } from './memberService';
 import { PICKER_LIMIT, buildRecordPicker, playerSearchOutcome, type MemberPickerView, type PickIntent } from './memberPicker';
 import { foldTypedHashtags, hasUnconvertibleLetters, slugifyForTag, typedTag, typedTagForDisplay } from './slugify';
@@ -343,9 +348,7 @@ export const CAPTION_MAX_LEN = 500;
 function megabytes(bytes: number): number {
   return Math.floor(bytes / (1024 * 1024));
 }
-export function photoTooLargeMessage(maxBytes: number): string {
-  return `Photo is too large. Maximum size is ${megabytes(maxBytes)} MB.`;
-}
+export { photoTooLargeMessage };
 
 // A photo refused because its uploader already holds one under that file
 // name, the uniqueness the media table keeps per uploader. One sentence for a
@@ -411,7 +414,7 @@ export function shareBodyRefusal(declaredBytes: number, opts: { allowsVideoFile:
   }
   return opts.allowsVideoFile
     ? VIDEO_TOO_LARGE_MESSAGE
-    : `Those photos come to more than ${megabytes(photoMaxSubmitBytes())} MB together. Share them in smaller groups.`;
+    : photosTooLargeMessage(photoMaxSubmitBytes());
 }
 
 /** The limits a Share Media form names and the browser checks before sending. */
@@ -428,9 +431,19 @@ export function shareUploadLimits(actorIsAdmin: boolean): ShareUploadLimits {
     totalMb: megabytes(photoMaxSubmitBytes()),
   };
 }
+
+/** The limits as the Share Media script checks them, with the refusal for each. */
+function shareLimitData(limits: ShareUploadLimits) {
+  const inBytes = {
+    maxFiles: limits.maxFiles,
+    fileBytes: limits.fileMb * 1024 * 1024,
+    totalBytes: limits.totalMb * 1024 * 1024,
+  };
+  return { ...inBytes, refusals: shareRefusalTexts(inBytes) };
+}
+
 export const VIDEO_TOO_LARGE_MESSAGE = `Video is too large. Maximum size is ${VIDEO_MAX_MB} MB.`;
-export const POSTER_TOO_LARGE_MESSAGE =
-  `Poster is too large. Maximum size is ${megabytes(POSTER_MAX_BYTES)} MB.`;
+export const POSTER_TOO_LARGE_MESSAGE = posterTooLargeMessage(POSTER_MAX_BYTES);
 
 // The file types the async curator video upload accepts, each with the
 // extension its stored source object takes.
@@ -828,7 +841,7 @@ function throttlePerActor(
   const rl = rateLimitHit(`${bucket}:${actorId}`, max, 60);
   if (!rl.allowed) {
     throw new RateLimitedError(
-      `${label} Try again in ${rl.retryAfterSeconds} seconds.`,
+      `${label} Try again in ${waitInMinutes(rl.retryAfterSeconds)}.`,
       rl.retryAfterSeconds,
     );
   }
@@ -1909,7 +1922,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       }
       const detectedImage = detectImageType(input.photoBuffer);
       if (!detectedImage) {
-        throw new ValidationError('Only JPEG and PNG photos are accepted.');
+        throw new ValidationError(notAPictureMessage());
       }
 
       const systemMemberId = resolveSystemMemberIdOrThrow();
@@ -2031,7 +2044,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       }
       const detectedPoster = detectImageType(input.posterBuffer);
       if (!detectedPoster) {
-        throw new ValidationError('Poster must be a JPEG or PNG image.');
+        throw new ValidationError(posterNotAPictureMessage());
       }
 
       const systemMemberId = resolveSystemMemberIdOrThrow();
@@ -2200,7 +2213,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         throw new ValidationError(POSTER_TOO_LARGE_MESSAGE);
       }
       if (!detectImageType(posterBuffer)) {
-        throw new UploadedFileRefusedError('Poster must be a JPEG or PNG image.');
+        throw new UploadedFileRefusedError(posterNotAPictureMessage());
       }
 
       const systemMemberId = resolveSystemMemberIdOrThrow();
@@ -2328,7 +2341,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         return { status: 'invalid', error: 'Only MP4, WebM, and MOV videos are accepted.' };
       }
       if (!ALLOWED_POSTER_CONTENT_TYPES.has(posterContentType)) {
-        return { status: 'invalid', error: 'Poster must be a JPEG or PNG image.' };
+        return { status: 'invalid', error: posterNotAPictureMessage() };
       }
       if (!Number.isInteger(videoSizeBytes) || videoSizeBytes <= 0) {
         return { status: 'invalid', error: 'videoSizeBytes must be a positive integer.' };
@@ -3889,7 +3902,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         throw new ValidationError(photoTooLargeMessage(maxPhotoBytes));
       }
       if (!detectImageType(input.photoBuffer)) {
-        throw new ValidationError('Only JPEG and PNG photos are accepted.');
+        throw new ValidationError(notAPictureMessage());
       }
 
       const processed = await rejectImageAsValidation(imageProcessor.processPhoto(input.photoBuffer));
@@ -4959,11 +4972,9 @@ export interface SharedPhotoFile {
  */
 function sharePhotoLimitRefusal(photos: SharedPhotoFile[]): string | null {
   const limits = shareUploadLimits(true);
-  if (photos.length > limits.maxFiles) return `Choose at most ${limits.maxFiles} photos at a time.`;
+  if (photos.length > limits.maxFiles) return tooManyPhotosMessage(limits.maxFiles);
   const totalBytes = photos.reduce((n, p) => n + p.buffer.length, 0);
-  if (totalBytes > photoMaxSubmitBytes()) {
-    return `Those photos come to more than ${limits.totalMb} MB together. Share them in smaller groups.`;
-  }
+  if (totalBytes > photoMaxSubmitBytes()) return photosTooLargeMessage(photoMaxSubmitBytes());
   return null;
 }
 
@@ -6508,6 +6519,10 @@ export interface MemberMediaUploadFormValues {
   gallerySlug?: string;
   gallerySort?: string;
   galleryExcludeTags?: string;
+  /** Each photo's own caption, by its place in the selection from 0. The Share
+   *  script puts them back when photos are chosen again; the browser never
+   *  keeps the photos themselves. */
+  photoCaptions?: Record<string, string>;
 }
 
 const SHARE_FORM_FIELDS = [
@@ -6520,6 +6535,13 @@ const SHARE_FORM_FIELDS = [
 export function shareFormValues(fields: Record<string, string>): MemberMediaUploadFormValues {
   const values: MemberMediaUploadFormValues = {};
   for (const name of SHARE_FORM_FIELDS) values[name] = fields[name] ?? '';
+  const captions: Record<string, string> = {};
+  const maxFiles = photoMaxFilesPerSubmit();
+  for (let place = 0; place < maxFiles; place += 1) {
+    const caption = fields[`caption_for:${place}`];
+    if (caption !== undefined) captions[place] = caption;
+  }
+  values.photoCaptions = captions;
   return values;
 }
 
@@ -6756,9 +6778,8 @@ export function getMemberMediaUploadPage(
         takenIds: owned.map((g) => g.id),
         takenRefused: false,
         personalGalleryId: buildMemberGalleryId(memberSlug, PERSONAL_GALLERY_NAME, 0),
-        maxFiles: limits.maxFiles,
-        fileBytes: limits.fileMb * 1024 * 1024,
-        totalBytes: limits.totalMb * 1024 * 1024,
+        photoCaptions: formValues.photoCaptions ?? {},
+        ...shareLimitData(limits),
       }),
     },
   };
@@ -6896,9 +6917,8 @@ export function getCuratorSharePage(
         takenIds: galleries.map((g) => g.id),
         takenRefused: true,
         personalGalleryId: null,
-        maxFiles: limits.maxFiles,
-        fileBytes: limits.fileMb * 1024 * 1024,
-        totalBytes: limits.totalMb * 1024 * 1024,
+        photoCaptions: formValues.photoCaptions ?? {},
+        ...shareLimitData(limits),
       }),
     },
   };

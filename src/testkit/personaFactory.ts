@@ -1306,26 +1306,30 @@ export function seedPersona(
     });
     insertEventOrganizer(db, eventId, memberId);
     // The real flow announces a public event in the news feed: a free event
-    // when it is created, a sanctioned one when its sanction is approved.
-    // Seeding the row directly skips that flow, so the item is written here.
+    // when it is created, unless its last day has passed, and a sanctioned one
+    // when its sanction is approved. Seeding the row directly skips that flow,
+    // so the item is written here.
     const sanctionedBy = ev.sanctionedWithFees
       ? `${SEEDED_PERSONA_MEMBER_ID_PREFIX}${ev.sanctionedWithFees.byPersona}` : null;
-    const newsText = eventItemText(sanctionedBy ? 'sanctioned' : 'opened', {
-      title: ev.title, start_date: startDate, end_date: isoDateDaysFromNow(ev.startInDays + ev.days - 1),
-      city: ev.city, region: ev.region, country: ev.country,
-    });
-    // Published two hours back, so the seeded posts of other kinds interleave
-    // with the event items on the home page band.
-    insertNewsItem(db, {
-      id: `${personaEventNewsId(spec.slug)}${suffix}`,
-      published_at: seededPublishedAt(2),
-      news_type: 'event_published',
-      entity_type: 'event',
-      entity_id: eventId,
-      title: newsText.title,
-      body: newsText.body,
-      created_by: sanctionedBy ?? memberId,
-    });
+    const endDate = isoDateDaysFromNow(ev.startInDays + ev.days - 1);
+    if (sanctionedBy || endDate >= isoDateDaysFromNow(0)) {
+      const newsText = eventItemText(sanctionedBy ? 'sanctioned' : 'opened', {
+        title: ev.title, start_date: startDate, end_date: endDate,
+        city: ev.city, region: ev.region, country: ev.country,
+      });
+      // Published two hours back, so the seeded posts of other kinds interleave
+      // with the event items on the home page band.
+      insertNewsItem(db, {
+        id: `${personaEventNewsId(spec.slug)}${suffix}`,
+        published_at: seededPublishedAt(2),
+        news_type: 'event_published',
+        entity_type: 'event',
+        entity_id: eventId,
+        title: newsText.title,
+        body: newsText.body,
+        created_by: sanctionedBy ?? memberId,
+      });
+    }
     // The competitions a tournament of this kind runs; the open singles and
     // the mixed doubles let another persona register and try the partner and
     // gender rules.

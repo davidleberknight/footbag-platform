@@ -18,6 +18,8 @@ import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { flashCookieOf } from '../fixtures/flashCookie';
+import { isoDaysFromNow } from '../fixtures/clock';
+import { CREATED_EVENT_MESSAGES } from '../../src/lib/createdEventMessage';
 import {
   createMemberAtTier,
   completeOnboarding,
@@ -109,6 +111,13 @@ function counts(eventTag: string, memberId: string) {
       mails: (db.prepare(`SELECT COUNT(*) c FROM outbox_emails WHERE template_key = 'event_created_confirmation' AND recipient_member_id = ? AND idempotency_key = ?`).get(memberId, `event-created:${eventId}:${memberId}`) as { c: number }).c,
     };
   });
+}
+
+// The success banner on the page a create lands on, as its organizer reads it.
+async function bannerAfter(res: Awaited<ReturnType<typeof create>>, memberId: string): Promise<string> {
+  const landed = await request(createApp()).get(res.headers.location)
+    .set('Cookie', [cookieFor(memberId), flashCookieOf(res)].filter(Boolean).join('; '));
+  return /form-success-banner[^>]*>([^<]*)</.exec(landed.text)?.[1] ?? '';
 }
 
 let tier0: string;
@@ -284,9 +293,40 @@ describe('a free event', () => {
     expect(event.payment_enabled).toBe(0);
     expect(event.sanction_status).toBe('none');
   });
+
+  // Defect caught: an organizer recording an event that has already been held
+  // is told it is open for registration and listed as upcoming, when it is
+  // neither.
+  it('says an event whose last day has passed is over, the same on a repeated submit', async () => {
+    const past = isoDaysFromNow(-9).slice(0, 10);
+    const lastDay = isoDaysFromNow(-7).slice(0, 10);
+    const tag = `#event_${past.slice(0, 4)}_long_gone_jam`;
+    const body = form({ title: 'Long Gone Jam', slug: 'long_gone_jam', start_date: past, end_date: lastDay });
+    const first = await create(tier1, body);
+    expect(first.status).toBe(303);
+    expect(eventByTag(tag)).toBeDefined();
+    expect(await bannerAfter(first, tier1)).toContain(CREATED_EVENT_MESSAGES.over);
+    expect((await request(createApp()).get('/events')).text).not.toContain('Long Gone Jam');
+
+    const second = await create(tier1, body);
+    expect(await bannerAfter(second, tier1)).toBe(await bannerAfter(first, tier1));
+
+    const ahead = await create(tier1, form({ title: 'Still Ahead Jam', slug: 'still_ahead_jam' }));
+    expect(await bannerAfter(ahead, tier1)).toContain(CREATED_EVENT_MESSAGES.open);
+  });
 });
 
 describe('a sanctioned event', () => {
+  // Defect caught: an organizer who presses Create twice is told their private
+  // draft is public and open for registration.
+  it('answers a repeated submit with the draft message the first one gave', async () => {
+    const body = form({ title: 'Draft Twice Classic', slug: 'draft_twice_classic', competitor_fee: '20' });
+    const first = await bannerAfter(await create(tier2, body, 'sanctioned'), tier2);
+    const second = await bannerAfter(await create(tier2, body, 'sanctioned'), tier2);
+    expect(first).toContain(CREATED_EVENT_MESSAGES.draft);
+    expect(second).toBe(first);
+  });
+
   // Defect caught: an event waiting on its sanction is published, mailed as
   // open, or loses the fees its sanction request is about.
   it('stays a private draft carrying its fees, and mails nobody', async () => {

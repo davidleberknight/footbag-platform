@@ -85,6 +85,10 @@
           </ul>
         {{/if}}
 
+        {{#if content.externalUrl}}
+          <p>{{{externalLink content.externalUrl}}}</p>
+        {{/if}}
+
         <p class="gallery-tile-date"><time datetime="{{content.item.uploadedAtIso}}">{{content.item.uploadedAtDisplay}}</time></p>
 
         {{#if content.ownerEditHref}}

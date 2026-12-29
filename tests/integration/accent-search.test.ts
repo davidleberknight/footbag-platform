@@ -7,7 +7,10 @@
  * rules, its cap and its minimum length however the letters are typed.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import request from 'supertest';
+import { REPO_ROOT, scanSource } from '../fixtures/sourceTree';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   createTestSessionJwt, insertAuditEntry, insertClub, insertDiscipline, insertEvent, insertFreestyleRecord,
@@ -137,6 +140,12 @@ beforeAll(async () => {
   memberSearch = (q) => names(memberService.searchMembers(q, { actorMemberId: SEARCHER, ip: '10.0.0.1' }).results, 'displayName');
   searches = {
     'member search': memberSearch,
+    'historical records in the member search': (q) =>
+      names(memberService.searchMembers(q, { actorMemberId: SEARCHER, ip: '10.0.0.1' }).results.filter((r) => r.isHistorical), 'displayName'),
+    'member search on an administrator\'s event form': (q) => names(memberService.searchMembers(
+      q, { actorMemberId: ADMIN, ip: '10.0.0.2' },
+      { limit: 5, includeHistorical: false, fullLocation: true, includeUnlisted: true },
+    ).results, 'displayName'),
     'event hashtag suggestions': (q) => names(hashtagDiscoveryService.suggestTags(q).filter((s) => s.kind === 'event'), 'name'),
     'club hashtag suggestions': (q) => names(hashtagDiscoveryService.suggestTags(q).filter((s) => s.kind === 'club'), 'name'),
     'administrator member lookup': (q) => names(adminMemberService.getMemberLookupPage(q).content.results, 'displayName'),
@@ -175,12 +184,56 @@ function failing(check: (search: Search) => boolean): string[] {
   }).map(([name]) => name);
 }
 
+/**
+ * Every place in the source that compares a name with what someone typed using
+ * name_match or nameMatchRank, and the searches or filters above that ask it the
+ * questions below. A new one is added here together with its row above.
+ */
+const NAME_COMPARISONS: Record<string, string[]> = {
+  'account.findMemberIdsForAdminSearch': ['administrator member lookup', 'administrator member picker', 'payments', 'audit log'],
+  'account.searchMembers': ['member search'],
+  'account.searchMembersForAdministrator': ['member search on an administrator\'s event form'],
+  'clubs.findClubIdsForAdminSearch': ['administrator club lookup', 'listed clubs to combine'],
+  'deceasedMarking.searchHistoricalPersons': ['historical records in the member lookup', 'historical record picker'],
+  'eventResultCorrection.searchEvents': ['event results finder'],
+  'eventWrites.searchForAdmin': ['administrator event lookup'],
+  'legacyClubCandidates.searchOpenRecords': ['old club records to combine'],
+  'legacyMembers.searchAllForAdmin': ['old accounts in the member lookup'],
+  'legacyMembers.searchUnclaimedForAdmin': ['old account picker'],
+  'publicPlayers.searchByName': ['historical records in the member search'],
+  'tagStats.matchStandardTagsByWord': ['event hashtag suggestions', 'club hashtag suggestions'],
+  'src/services/freestyleRecordCurationService.ts': ['freestyle record holders'],
+  'src/services/officialRosterService.ts': ['official roster'],
+};
+
+/** The statements in the source that use name_match and the services that use
+ *  nameMatchRank. A comparison written any other way is not found here. */
+function comparisonsInSource(): string[] {
+  const found = new Set(scanSource('nameMatchRank(', { roots: ['src'], exts: ['.ts'], exclude: ['src/lib/nameSearch.ts'] })
+    .filter((file) => file !== 'src/db/db.ts'));
+  let group = '';
+  let statement = '';
+  for (const line of readFileSync(path.join(REPO_ROOT, 'src/db/db.ts'), 'utf8').split('\n')) {
+    group = /^export const (\w+) = \{/.exec(line)?.[1] ?? group;
+    statement = /^\s+get (\w+)\(\)/.exec(line)?.[1] ?? statement;
+    if (/\bname_match\(/.test(line) && !line.trimStart().startsWith('//')) found.add(`${group}.${statement}`);
+  }
+  return [...found].sort();
+}
+
 /** The two spellings in the order listed; a search lists people and records under both. */
 function spellingsListed(rows: string[]): string[] {
   return rows.map((r) => (/^(Zürich|Zurich)\b/.exec(r)?.[1] ?? r).normalize('NFC'));
 }
 
 describe('every search by name', () => {
+  // Defect caught: a new search by name is added and nobody asks it about accents.
+  it('is one of the searches asked here', () => {
+    expect(comparisonsInSource()).toEqual(Object.keys(NAME_COMPARISONS).sort());
+    const asked = [...Object.keys(searches), ...Object.keys(memberFilters)].sort();
+    expect([...new Set(Object.values(NAME_COMPARISONS).flat())].sort()).toEqual(asked);
+  });
+
   // Defect caught: one of the site's searches still says nobody matches when the accent
   // is left out, typed as a separate character, or spelled the German way.
   it('finds both spellings, however the name is typed', () => {

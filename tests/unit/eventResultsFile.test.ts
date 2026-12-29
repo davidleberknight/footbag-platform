@@ -272,6 +272,14 @@ describe('readResultsFile', () => {
     expect(out.committable).toBe(false);
   });
 
+  it('refuses a formula hidden behind an invisible character or a tag', () => {
+    // The hidden character is removed before the name is kept, so the formula would be stored bare.
+    for (const hidden of ['\u202E', '\u0001', '<b>']) {
+      const out = read(`Open Singles Footbag Net,,1,${hidden}=SUM(A1),,\n`);
+      expect(out.fileErrors, JSON.stringify(hidden)).toHaveLength(1);
+    }
+  });
+
   it('reads a file under the blank template\'s header the same as one under the division and category header', () => {
     // An organizer who fills in the downloaded blank file would otherwise be
     // refused for missing columns, or have the sport of an unlisted contest ignored.

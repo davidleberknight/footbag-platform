@@ -369,6 +369,7 @@ import { workQueueService } from './workQueueService';
 import { clearAll as rateLimitClearAll, hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
 import { readIntConfig } from './configReader';
 import { hourPhrase } from '../lib/hourPhrase';
+import { waitInMinutes } from '../lib/waitText';
 import { config } from '../config/env';
 import type { PageViewModel } from '../types/page';
 import { getCaptchaAdapter } from '../adapters/captchaAdapter';
@@ -380,7 +381,7 @@ import { getCaptchaAdapter } from '../adapters/captchaAdapter';
 import { applyDevStagingBootstrapAdmin } from '../dev-bootstrap/runtime';
 import { ConflictError, ForbiddenError, isServiceError, NotFoundError, RateLimitedError, ServiceUnavailableError, ValidationError } from './serviceErrors';
 import { createSessionJwt } from './jwtService';
-import { cleanUserText, optionalReason } from '../lib/textSanitizer';
+import { cleanUserText, hasReversingCharacter, optionalReason } from '../lib/textSanitizer';
 import { isUniqueConstraintError } from './sqliteRetry';
 import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct, isMember, type AuditAppendInput } from './auditService';
 
@@ -941,17 +942,21 @@ function normalizeMemberNames(
 ): MemberNames {
   // Cleaned first, so markup and stray control characters are gone before the
   // name rules read the value; the rules themselves still refuse what cleaning
-  // leaves, such as an invisible formatting character or a reserved word.
-  const cleanName = (raw: string, fieldName: string): string =>
-    cleanUserText(raw, 'single_line', fieldName).normalize('NFC');
-  const trimmedGivenNames = normalizeNameCase(cleanName(givenNames, 'givenNames'));
-  const trimmedFamilyName = normalizeNameCase(cleanName(familyName, 'familyName'));
+  // leaves, such as an invisible formatting character or a reserved word. A
+  // text-reversing character is one cleaning removes, so it is refused here on
+  // the name as typed: a name is never recorded differently from what was typed.
+  const cleanName = (raw: string, fieldName: string, label: string): string => {
+    if (hasReversingCharacter(raw)) throw new ValidationError(invisibleNameMessage(label));
+    return cleanUserText(raw, 'single_line', fieldName).normalize('NFC');
+  };
+  const trimmedGivenNames = normalizeNameCase(cleanName(givenNames, 'givenNames', 'Given name'));
+  const trimmedFamilyName = normalizeNameCase(cleanName(familyName, 'familyName', 'Family name'));
   const realName = assembleFullName(trimmedGivenNames, trimmedFamilyName);
   return {
     givenNames:  trimmedGivenNames,
     familyName:  trimmedFamilyName,
     realName,
-    displayName: normalizeNameCase(cleanName(displayName, 'displayName')) || realName,
+    displayName: normalizeNameCase(cleanName(displayName, 'displayName', 'Display name')) || realName,
     // Both name rules key on the recorded family name rather than the last word
     // of the full name. A member whose only name is a given name is held to that
     // name, so neither rule becomes unsatisfiable for them.
@@ -1044,6 +1049,10 @@ function isSingleAllowedScript(scripts: Set<string>): boolean {
   return japanese || korean;
 }
 
+function invisibleNameMessage(label: string): string {
+  return `${label} must not contain invisible or control characters.`;
+}
+
 /**
  * Reject the homograph / spoofing vectors an attacker uses to mimic another
  * member's name, and the role claims that mimic the platform itself. Runs on
@@ -1061,7 +1070,7 @@ function assertSafeNameCharacters(name: string, label: string, opts: NameRuleOpt
     throw new ValidationError(`${label} must not include a word reserved for official IFPA and site roles.`);
   }
   if (/\p{C}/u.test(name)) {
-    throw new ValidationError(`${label} must not contain invisible or control characters.`);
+    throw new ValidationError(invisibleNameMessage(label));
   }
   if (!isSingleAllowedScript(resolvedNameScripts(name))) {
     throw new ValidationError(`${label} must not mix letters from different scripts.`);
@@ -4266,7 +4275,7 @@ export function enforceWorkQueueResolveLimit(adminMemberId: string): void {
   const rl = rateLimitHit(`work-queue-resolve:${adminMemberId}`, max, 60);
   if (!rl.allowed) {
     throw new RateLimitedError(
-      `Too many work-queue operations. Try again in ${rl.retryAfterSeconds} seconds.`,
+      `Too many work-queue operations. Try again in ${waitInMinutes(rl.retryAfterSeconds)}.`,
       rl.retryAfterSeconds,
     );
   }

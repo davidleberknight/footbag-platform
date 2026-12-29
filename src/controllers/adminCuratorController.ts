@@ -32,7 +32,7 @@ import {
   changedTypedTags,
   typedClipBound,
 } from '../services/curatorMediaService';
-import { NotFoundError, ValidationError } from '../services/serviceErrors';
+import { NotFoundError, RateLimitedError, ValidationError } from '../services/serviceErrors';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
 import { getDefaultMediaModerationService } from '../services/mediaModerationService';
@@ -729,7 +729,8 @@ export const adminCuratorController = {
    * directly to S3 (bypassing nginx and CloudFront for the body) and finally
    * POSTs /finalize with the jobId. The service checks the claimed files,
    * creates the media_jobs row in 'pending_upload' state and signs the URLs;
-   * a refusal answers 400 with its reason.
+   * a refusal answers 400 with its reason, or 429 once the curator's hourly
+   * limit is spent.
    */
   async postSignUpload(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
@@ -763,6 +764,13 @@ export const adminCuratorController = {
       const { jobId, videoUrl, posterUrl, expiresAtIso } = result;
       res.json({ jobId, videoUrl, posterUrl, expiresAtIso });
     } catch (err) {
+      // The upload script reads every answer as JSON, so the shared plain-text
+      // refusal would reach the curator as a bare status code.
+      if (err instanceof RateLimitedError) {
+        if (err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
+        res.status(429).json({ error: err.message });
+        return;
+      }
       next(err);
     }
   },

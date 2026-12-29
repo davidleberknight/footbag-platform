@@ -2192,7 +2192,7 @@ Failure response shape:
 Prohibited input patterns:
 
 - HTML tags in text fields: stripped during sanitization per the Text Sanitization Pipeline section.
-- Control characters except newlines and tabs in multi-line fields: stripped during sanitization per the Text Sanitization Pipeline section.
+- Control characters except newlines and tabs in multi-line fields, and bidirectional formatting characters: stripped during sanitization per the Text Sanitization Pipeline section.
 - Excessively long inputs: the form-body parser's size ceiling refuses an oversized request before any field is read, and each field's maximum then refuses an over-length value, so no oversized input reaches a service.
 
 Rationale:
@@ -2232,8 +2232,8 @@ Sanitization steps (in order):
 
 1. UTF-8 validation: reject input with invalid UTF-8 byte sequences.
 2. Unicode normalization: apply NFC (Canonical Composition) to prevent homograph attacks and to keep equality comparisons stable.
-3. HTML stripping: remove all HTML tags and entities (no `<tag>` patterns retained). The body of a plain-text email to a mailing list or an event's participants skips this step: it is sent as text and escaped on every page, so what looks like a tag is the writer's own words. The error message and steps of a website problem report skip it too, because the form asks for the exact text and every page escapes them.
-4. Control character filtering: remove characters U+0000 to U+001F and U+007F to U+009F, except newlines (`\n`) and tabs (`\t`) where the field is multi-line.
+3. Control and direction character filtering: remove characters U+0000 to U+001F and U+007F to U+009F, except newlines (`\n`, a carriage return counting as one) and tabs (`\t`), which step 6 collapses to a space in a single-line field, and the bidirectional formatting characters U+202A to U+202E and U+2066 to U+2069, which can make text read differently from what was typed. This runs before HTML stripping, so a hidden character cannot shield a tag. A member's own name holding a bidirectional formatting character is refused instead (§3.16).
+4. HTML stripping: remove all HTML tags and entities (no `<tag>` patterns retained). The body of a plain-text email to a mailing list or an event's participants skips this step: it is sent as text and escaped on every page, so what looks like a tag is the writer's own words. The error message and steps of a website problem report skip it too, because the form asks for the exact text and every page escapes them.
 5. Length enforcement: truncate or reject based on the field-specific maximum from the route's validation contract (§3.14).
 6. Whitespace normalization: in a single-line field, collapse every whitespace run to one space; in a multi-line field, collapse runs of spaces and tabs within a line, trim line ends, and keep at most one blank line between paragraphs.
 
@@ -5230,7 +5230,7 @@ Rationale:
 
 - Member flagging leverages community self-regulation.
 
-- Transparent moderation maintains trust (all actions logged with reason).
+- Transparent moderation maintains trust (all actions logged, with any reason given).
 
 - AI moderation complexity and cost unjustified.
 

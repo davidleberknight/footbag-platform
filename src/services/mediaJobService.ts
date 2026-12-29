@@ -54,6 +54,7 @@ import { mediaJobs, type MediaJobRow } from '../db/db';
 import { ConflictError, NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
 import { hit as rateLimitHit } from './rateLimitService';
 import { readIntConfig } from './configReader';
+import { waitInMinutes } from '../lib/waitText';
 import type { JobEvent, JobEventState } from './jobEventBus';
 
 const ADMIN_ACTOR = 'admin';
@@ -167,7 +168,7 @@ export function createMediaJobService(): MediaJobService {
       const rl = rateLimitHit(`curator-write:${input.adminMemberId}`, max, 60);
       if (!rl.allowed) {
         throw new RateLimitedError(
-          `Too many curator operations. Try again in ${rl.retryAfterSeconds} seconds.`,
+          `Too many curator operations. Try again in ${waitInMinutes(rl.retryAfterSeconds)}.`,
           rl.retryAfterSeconds,
         );
       }

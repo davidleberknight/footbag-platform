@@ -398,6 +398,35 @@ describe('preview, then commit', () => {
     expect(JSON.parse(audit.metadata_json).accepted_without_registration).toBe(1);
   });
 
+  // Defect caught: a name, score or competition from the file is published with
+  // text that reads backwards or a tag in it, or a registered player whose name
+  // was pasted with a control or text-reversing character is not recognised.
+  it('publishes the text of a file without its tags and hidden characters', async () => {
+    const ev = seedEvent();
+    const benReg = register(ev, ben);
+    const csv = `${HEADER}<b>Shred</b> 45\u202E,x-square,1,Ben\u0001 Ito\u202E,,<i>9</i>8\u2066.5\n`
+      + 'Shred 45,x-square,2,Zoë \u202EWalkup<br>,,\n';
+    const preview = await upload(olive, ev, csv);
+    expect(preview.status).toBe(200);
+    const box = preview.text.match(/<input type="checkbox" name="(accept:\d+)" value="([^"]+)"/);
+    expect(box, 'the preview offers no checkbox to accept the unregistered name').not.toBeNull();
+    const res = await commitStep(olive, ev, csv, 'commit', {
+      [box![1]]: box![2].replace(/&#x7C;|&#124;/g, '|'), 'contested:0': 'shred 45',
+    });
+    expect(res.status).toBe(303);
+    const published = withDb((db) => db.prepare(
+      `SELECT d.name AS competition, e.placement, p.display_name, p.member_id, e.score_text
+         FROM event_result_entries e
+         JOIN event_result_entry_participants p ON p.result_entry_id = e.id
+         JOIN event_disciplines d ON d.id = e.discipline_id
+        WHERE e.event_id = ? ORDER BY e.placement`).all(ev.id));
+    expect(published).toEqual([
+      { competition: 'Shred 45', placement: 1, display_name: 'Ben Ito', member_id: ben, score_text: '98.5' },
+      { competition: 'Shred 45', placement: 2, display_name: 'Zoë Walkup', member_id: null, score_text: null },
+    ]);
+    expect(one<{ attended_at: string | null }>('SELECT attended_at FROM registrations WHERE id = ?', benReg).attended_at).not.toBeNull();
+  });
+
   // Defect caught: a second upload adds a second set of placings to a division
   // that already has them, or a division that ran unadvertised is lost.
   it('takes a later upload only for divisions with no results, and adds a confirmed unadvertised division', async () => {

@@ -34,6 +34,7 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import sharp from 'sharp';
 import { PHOTO_TOO_TALL_MESSAGE, PHOTO_TOO_WIDE_MESSAGE } from '../../src/lib/imageProcessing';
+import { notAPictureMessage } from '../../src/lib/photoRefusalText';
 
 import {
   insertMember,
@@ -551,7 +552,35 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
       .field('mediaType', 'photo')
       .attach('photoFiles', notAnImage, 'fake.txt');
     expect(res.status).toBe(422);
-    expect(res.text).toContain('Only JPEG and PNG');
+    expect(res.text).toContain(notAPictureMessage());
+  });
+
+  // Defect caught: a refused share, or the round that confirms a new gallery,
+  // loses the caption typed for each photo, so the member types them all again.
+  it('returns each photo\'s typed caption with a refused form and with the gallery confirm round', async () => {
+    const typed = { 0: 'first </script> caption', 1: 'second caption' };
+    const send = (extra: Record<string, string>) => {
+      const req = request(createApp())
+        .post(`/members/${OWNER_SLUG}/media/upload`)
+        .set('Cookie', ownerCookie())
+        .field('mediaType', 'photo')
+        .field('caption_for:0', typed[0])
+        .field('caption_for:1', typed[1])
+        .field('caption_for:99', 'past the photo limit')
+        .field('caption_for:x', 'not a place');
+      for (const [name, value] of Object.entries(extra)) req.field(name, value);
+      return req
+        .attach('photoFiles', Buffer.from('not a picture'), 'one.jpg')
+        .attach('photoFiles', Buffer.from('nor this'), 'two.jpg');
+    };
+    const refused = await send({});
+    expect(refused.status).toBe(422);
+    const confirm = await send({ galleryName: 'Caption Keeper', tags: '#caption_keeper' });
+    expect(confirm.status).toBe(200);
+    for (const [round, res] of [['refused', refused], ['confirm', confirm]] as const) {
+      const island = /id="share-media-data">([^]*?)<\/script>/.exec(res.text)?.[1] ?? '{}';
+      expect(JSON.parse(island).photoCaptions, round).toEqual(typed);
+    }
   });
 
   // A photo outside 1.91:1 landscape to 3:4 portrait would store a display copy
@@ -1014,6 +1043,23 @@ describe('POST /members/:memberKey/media/upload (Share Media: several photos, a 
       .attach('photoFiles', await makeJpeg(), 'count-a.jpg')
       .attach('photoFiles', await makeJpeg({ r: 9, g: 9, b: 9 }), 'count-b.jpg');
     expect(ok.status).toBe(303);
+  });
+
+  // Defect caught: the browser refuses photos with figures other than the ones
+  // the administrator set, or with no words at all.
+  it('gives the browser the refusal for each configured limit', async () => {
+    setConfig('photo_upload_max_files_per_submit', '3', '2026-02-01T00:00:01.500Z');
+    try {
+      const res = await request(createApp()).get(`/members/${OWNER_SLUG}/media/upload`).set('Cookie', ownerCookie());
+      const island = JSON.parse(/id="share-media-data">([^]*?)<\/script>/.exec(res.text)?.[1] ?? '{}');
+      expect(island.maxFiles).toBe(3);
+      expect(island.refusals.tooMany).toContain('more than 3');
+      expect(island.refusals.fileTooLarge).toMatch(/^\{file\} /);
+      expect(island.refusals.fileTooLarge).toContain(`${island.fileBytes / (1024 * 1024)} MB`);
+      expect(island.refusals.totalTooLarge).toContain(`${island.totalBytes / (1024 * 1024)} MB`);
+    } finally {
+      setConfig('photo_upload_max_files_per_submit', '4', '2026-02-01T00:00:01.600Z');
+    }
   });
 
   // Defect caught: an administrator's submit skips the photos-per-submit

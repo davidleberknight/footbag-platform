@@ -124,8 +124,8 @@
       <legend>External links (optional)</legend>
       <small class="form-hint">
         Per-gallery off-platform links (e.g. an external album, sponsor page,
-        or event website). URLs are validated for scheme, SSRF safety, Safe
-        Browsing reputation, and reachability. Leave blank to omit.
+        or event website). Each address is checked before it is saved. Leave
+        blank to omit.
       </small>
       {{#each externalLinkSlots}}
         <div class="gallery-external-link-row{{#if quarantineReason}} gallery-external-link-row-quarantined{{/if}}">

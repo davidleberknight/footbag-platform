@@ -16,6 +16,7 @@ import {
 import { statusForPage } from '../lib/searchRefusal';
 import { parseFormBody, formText, formOptionalText, formCheckbox, formList } from '../lib/parseFormBody';
 import { contactConsentFields, contactConsentFrom } from '../lib/contactConsentForm';
+import { CREATED_EVENT_MESSAGES } from '../lib/createdEventMessage';
 import { FLASH_KIND, readFlash, clearFlash } from '../lib/flashCookie';
 import { redirectWithOutcome, type ActionEnding } from '../lib/actionOutcome';
 import { outcomeNotice, type OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -353,9 +354,7 @@ async function createEventFrom(req: Request, res: Response, form: CoverForm, kin
         form, (file) => eventService.uploadCoverPhoto(uploader, eventKey, file), "the event's manage page",
       );
       flashTo(req, res, manageHref(eventKey), result.branch === 'created' ? 'advance' : 'own_repeat',
-        `${result.branch === 'created' && !result.isOpen
-          ? 'Event created as a draft. It is not public until its sanction is approved.'
-          : 'Event created. It is open for registration and listed under Upcoming Events.'}`
+        CREATED_EVENT_MESSAGES[result.state]
           + ` Its hashtag is #${eventKey}: photos and videos carrying it appear in the event's gallery.`
           + coverNote);
       return;

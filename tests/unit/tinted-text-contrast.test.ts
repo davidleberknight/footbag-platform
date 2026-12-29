@@ -47,6 +47,7 @@ function ruleValue(selector: string, property: string): Rgba {
 const PAIRINGS = [
   { what: 'a linked move on a set-page move chip', text: '.moves-tag a', panel: '.moves-tag' },
   { what: 'an unresolved notation token on the trick notation panel', text: '.notation-unresolved', panel: '.notation-display .notation-display-tokens' },
+  { what: 'the Member badge in member search', text: '.badge-member', panel: '.badge-member' },
 ];
 
 // The class suffix each notation role is drawn with on the trick notation

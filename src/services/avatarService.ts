@@ -60,6 +60,7 @@ import { randomUUID } from 'crypto';
 import { media, mediaTags as mediaTagsDb, transaction, ExistingAvatarRow } from '../db/db';
 import { detectImageType, RENDITION_IMAGE_MIME } from '../lib/imageProcessing';
 import { waitInMinutes } from '../lib/waitText';
+import { notAPictureMessage, photoTooLargeMessage } from '../lib/photoRefusalText';
 import { MediaStorageAdapter, getMediaStorageAdapter } from '../adapters/mediaStorageAdapter';
 import { ImageProcessingAdapter, getImageProcessingAdapter } from '../adapters/imageProcessingAdapter';
 import { RateLimitedError, ValidationError } from './serviceErrors';
@@ -71,13 +72,8 @@ import { appendAuditEntry } from './auditService';
 import { logger } from '../config/logger';
 
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
-// Derived from the limit it enforces, so the two cannot disagree.
-export const AVATAR_TOO_LARGE_MESSAGE =
-  `This picture was not uploaded, because the file is too large: the maximum is ${Math.floor(AVATAR_MAX_BYTES / (1024 * 1024))} MB. `
-  + 'Make it smaller or choose another picture, then press Save.';
-
-export const AVATAR_NOT_A_PICTURE_MESSAGE =
-  'This picture was not uploaded, because it is not a JPEG or PNG image. Choose a JPEG or PNG picture, then press Save.';
+export const AVATAR_TOO_LARGE_MESSAGE = photoTooLargeMessage(AVATAR_MAX_BYTES, 'press Save');
+export const AVATAR_NOT_A_PICTURE_MESSAGE = notAPictureMessage('press Save');
 
 // The name is recorded for the member's reference only, so a very long one is
 // cut rather than refused.

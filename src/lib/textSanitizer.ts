@@ -5,15 +5,24 @@
  * before it is validated and stored; reading it back never re-cleans it, and
  * template escaping stays the second layer for anything that slips past. The
  * steps run in a fixed order: refuse broken encoding, compose Unicode (NFC) so
- * look-alike spellings compare equal, drop HTML tags and entities, drop control
- * characters, then tidy whitespace. Field length limits are the caller's,
- * checked on the cleaned value, because a limit counts what is stored.
+ * look-alike spellings compare equal, drop control characters and the
+ * characters that reverse how text reads, drop HTML tags and entities, then
+ * tidy whitespace. The hidden characters go before the HTML step, because one
+ * inside a tag stops the tag being recognised. Text is composed again after
+ * each removal, which can bring a letter and its accent together. Field length
+ * limits are the caller's, checked on the cleaned value, because a limit counts
+ * what is stored.
+ *
+ * Zero-width joiners and direction marks are kept, because emoji and some
+ * scripts are written with them. A field that must refuse a hidden character
+ * rather than lose it, such as a member's name, checks the text as typed with
+ * `hasReversingCharacter` before cleaning.
  *
  * Three shapes:
  * - single_line: names, titles, labels, short reasons. Any whitespace run,
  *   including a stray newline or tab, becomes one space.
  * - multi_line: bios, descriptions, messages, notes. Line breaks survive and
- *   tabs pass the control-character step, but every run of spaces or tabs
+ *   tabs pass the hidden-character step, but every run of spaces or tabs
  *   within a line, a single tab included, becomes one space; line ends are trimmed,
  *   and at most one blank line is kept between paragraphs, so a paragraph
  *   break the writer meant is kept while a stack of empty lines is not.
@@ -54,33 +63,39 @@ const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 const HTML_TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>|<[!?][^<>]*>/g;
 const HTML_ENTITY = /&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});/g;
 
-// C0 controls, DEL and C1 controls. The multi-line form spares tab and newline.
-const CONTROL_ALL = /[\u0000-\u001F\u007F-\u009F]/g;
-const CONTROL_EXCEPT_TAB_NEWLINE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
+// C0 controls, DEL and C1 controls, sparing tab and line breaks, which are
+// whitespace: the last step keeps them or turns them into a space.
+const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+// The bidirectional embeddings, overrides and isolates, which make text display
+// in an order it was not typed in.
+const REVERSING = /[\u202A-\u202E\u2066-\u2069]/;
+const REVERSING_ALL = /[\u202A-\u202E\u2066-\u2069]/g;
+
+/** Whether text as typed holds a character that reverses how it reads. */
+export function hasReversingCharacter(raw: string): boolean {
+  return REVERSING.test(raw);
+}
 
 function stripHtml(text: string): string {
-  // Repeat until stable: removing one tag can join the halves of another
-  // ("<scr<b>ipt>"), and a single pass would leave that joined tag behind.
+  // Repeat until stable: removing one tag or entity can join the halves of
+  // another ("<scr<b>ipt>"), and a single pass would leave the joined one behind.
   let current = text;
   for (;;) {
-    const next = current.replace(HTML_COMMENT, '').replace(HTML_TAG, '');
-    if (next === current) break;
+    const next = current.replace(HTML_COMMENT, '').replace(HTML_TAG, '').replace(HTML_ENTITY, '');
+    if (next === current) return current;
     current = next;
   }
-  return current.replace(HTML_ENTITY, '');
 }
 
 function tidySingleLine(text: string): string {
   return text
-    .replace(/[\t\n\r]/g, ' ')
-    .replace(CONTROL_ALL, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 function tidyMultiLine(text: string): string {
   return text
-    .replace(CONTROL_EXCEPT_TAB_NEWLINE, '')
     .replace(/[^\S\n]+/g, ' ')
     .replace(/ \n/g, '\n')
     .replace(/\n /g, '\n')
@@ -90,7 +105,6 @@ function tidyMultiLine(text: string): string {
 
 function tidyMarkdown(text: string): string {
   return text
-    .replace(CONTROL_EXCEPT_TAB_NEWLINE, '')
     .split('\n')
     .map((line) => {
       const indent = /^[ \t]*/.exec(line)?.[0] ?? '';
@@ -111,8 +125,9 @@ export function sanitizeUserText(raw: string, shape: TextShape): SanitizeResult 
   if (shape !== 'single_line') {
     text = text.replace(/\r\n?/g, '\n');
   }
+  text = text.replace(CONTROL, '').replace(REVERSING_ALL, '').normalize('NFC');
   if (shape !== 'notation' && shape !== 'markdown') {
-    text = stripHtml(text);
+    text = stripHtml(text).normalize('NFC');
   }
   text = shape === 'single_line' ? tidySingleLine(text)
     : shape === 'markdown' ? tidyMarkdown(text)

@@ -211,7 +211,7 @@ describe('validateExternalUrl', () => {
       for (const url of [
         'https://user:secret@example.com/', 'https://user@example.com/', 'https://:secret@example.com/',
         'https://footbag.org@evil.example/', 'https://footbag.org%2F@evil.example/',
-        'https://user:secret@www.facebook.com/someone',
+        'https://user:secret!@www.facebook.com/someone',
       ]) {
         for (const allowFacebook of [true, false]) {
           const result = await validateExternalUrl(url, { ...makeStubs(), allowFacebook });

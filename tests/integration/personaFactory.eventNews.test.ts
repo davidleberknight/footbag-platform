@@ -1,7 +1,8 @@
 /**
  * A persona's seeded event is announced in the news feed, as the real flow
  * announces a public event: a free event by its organizer when it is created,
- * a sanctioned one by the approving administrator. A visitor to a dev or
+ * a sanctioned one by the approving administrator. A free event seeded as
+ * already over has no item, as when it is created that way. A visitor to a dev or
  * staging stack seeded with personas sees those items on the news page and
  * the home page band, each leading to its event.
  */
@@ -22,14 +23,14 @@ const COMPETITIONS: PersonaEventSpec['competitions'] = [
   { name: 'Open Singles Footbag Net', category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'open', skill: 'open' },
 ];
 
-function organizer(slug: string, title: string, sanctioned: boolean): PersonaSpec {
+function organizer(slug: string, title: string, sanctioned: boolean, startInDays = 40): PersonaSpec {
   return {
     slug, displayName: `Organizer ${slug}`, tier: 'tier1',
     testingUsage: 'Seeded event news check.', coverageNotes: ['organizer'],
     organizesEvent: {
       title, city: 'Boulder', region: 'CO', country: 'United States',
       description: 'A weekend of footbag.',
-      startInDays: 40, days: 2, deadlineDaysBefore: 5,
+      startInDays, days: 2, deadlineDaysBefore: 5,
       competitions: COMPETITIONS,
       ...(sanctioned
         ? { sanctionedWithFees: { byPersona: 'evnews_admin', competitorCents: 2000, spectatorCents: 500 } }
@@ -46,6 +47,8 @@ beforeAll(async () => {
   insertMember(db, { id: ADMIN_ID, slug: 'evnews_admin', is_admin: 1 });
   seedPersona(db, organizer('evnews_free', 'Free Kick Open', false));
   seedPersona(db, organizer('evnews_sanc', 'Sanctioned Net Classic', true));
+  seedPersona(db, organizer('evnews_over', 'Finished Free Jam', false, -10));
+  seedPersona(db, organizer('evnews_oversanc', 'Finished Sanctioned Classic', true, -10));
   createApp = await importApp();
 });
 
@@ -62,7 +65,10 @@ describe('a seeded persona event in the news feed', () => {
     `).all() as Array<Record<string, unknown>>;
     // A missing row is a seeded stack whose news page stays empty; a wrong
     // creator credits the announcement to someone who did not publish it.
-    expect(rows).toHaveLength(2);
+    // A row for the finished free event tells a visitor it is still upcoming.
+    expect(rows.map((r) => r.id).sort()).toEqual(
+      ['evnews_free', 'evnews_oversanc', 'evnews_sanc'].map((slug) => personaEventNewsId(slug)).sort(),
+    );
     const free = rows.find((r) => r.id === personaEventNewsId('evnews_free'));
     const sanc = rows.find((r) => r.id === personaEventNewsId('evnews_sanc'));
     expect(free).toMatchObject({

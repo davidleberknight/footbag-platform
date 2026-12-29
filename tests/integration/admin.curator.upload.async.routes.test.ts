@@ -28,6 +28,7 @@ process.env.SSE_HEARTBEAT_SECONDS = '5';
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { expectLoggedError } from '../setup-env';
 import request from '../fixtures/supertestWithOrigin';
+import { posterTooLargeMessage } from '../../src/lib/photoRefusalText';
 import BetterSqlite3 from 'better-sqlite3';
 import { insertMember, createTestSessionJwt, insertMediaItem } from '../fixtures/factories';
 
@@ -569,7 +570,7 @@ describe('POST /admin/curator/upload/sign', () => {
       .set('Cookie', adminACookie())
       .send(validBody({ posterSizeBytes: 50 * 1024 * 1024 }));
     expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/Poster is too large/);
+    expect(res.body.error).toBe(posterTooLargeMessage(25 * 1024 * 1024));
   });
 
   // Defect caught: a video under a file name the system member already holds

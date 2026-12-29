@@ -135,7 +135,7 @@ Each technology is used the way its own current guidance says: the AWS Well-Arch
 
 **Community Trust Over Control:**
 
-Members can upload media content (photos and links to videos), lead clubs, and launch events, with administrator approval required only to set up sanctioned, paid event pages. Rather than creating moderator hierarchies, the system trusts members to flag problematic content. Admins provide oversight, not gatekeeping (by reviewing member-flagged content for possible deletion). All administrative actions are logged, with reason provided, in a way that is tamper proof.
+Members can upload media content (photos and links to videos), lead clubs, and launch events, with administrator approval required only to set up sanctioned, paid event pages. Rather than creating moderator hierarchies, the system trusts members to flag problematic content. Admins provide oversight, not gatekeeping (by reviewing member-flagged content for possible deletion). All administrative actions are logged, with any reason given, in a way that is tamper proof.
 
 ---
 
@@ -198,7 +198,7 @@ Members upload photos and share links to videos into named galleries, and then u
 
 **Ownership and change propagation**
 
-- A single media item can appear in a member's personal collection and multiple event/club galleries simultaneously (no duplication). Members can delete media anytime, and tag edits immediately move content into/out of galleries (with short CDN caching delays for visibility).
+- A single media item can appear in a member's personal collection and multiple event/club galleries simultaneously (no duplication). Members can delete media anytime, and tag edits immediately move content into/out of galleries (with short caching delays for visibility).
 
 **Data Storage**
 
@@ -647,7 +647,7 @@ Benefits Gained: Zero antivirus maintenance, Standardized image quality, Simple 
 
 **Rate Limiting:** Upload operations enforce rate limits to prevent abuse. This protects against spam, denial of service attempts, and ensures fair resource usage across the community.
 
-**Text Sanitization:** All user text inputs (captions, bios, names, descriptions, comments) undergo sanitization and validation to prevent injection attacks: HTML tags are stripped (a pasted Markdown body, such as a news item's, instead shows any raw HTML as text), Unicode is normalized to reduce homograph risks, control characters are removed, and length limits are enforced. Output encoding via the Handlebars template engine ensures user content is always rendered as data, never executed as code. CSV uploads (such as event results) are validated to detect and reject formula indicators. Together, input sanitization, safe templating, and CSV validation provide a defense in depth approach that prevents script and injection attacks while maintaining usability for legitimate international content and avoiding dependence on external libraries.
+**Text Sanitization:** All user text inputs (captions, bios, names, descriptions, comments) undergo sanitization and validation to prevent injection attacks: HTML tags are stripped (a pasted Markdown body, such as a news item's, instead shows any raw HTML as text), Unicode is normalized to reduce homograph risks, control characters and invisible characters that reverse how text reads are removed (a member's own name holding one of the latter is refused instead), and length limits are enforced. Output encoding via the Handlebars template engine ensures user content is always rendered as data, never executed as code. CSV uploads (such as event results) are validated to detect and reject formula indicators. Together, input sanitization, safe templating, and CSV validation provide a defense in depth approach that prevents script and injection attacks while maintaining usability for legitimate international content and avoiding dependence on external libraries.
 
 **Data Access Pattern:** All data access occurs through single database module (db.ts) exporting prepared SQL statements. Services call statements directly: queries.memberByEmail.get(email), queries.createMember.run(data). Parameter binding prevents SQL injection.
 

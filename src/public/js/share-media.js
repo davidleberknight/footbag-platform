@@ -3,9 +3,11 @@
  * with it:
  *   - each chosen photo gets its own caption box (`caption_for:<place>`, its
  *     place in the selection from 0), replacing the one caption that otherwise
- *     serves them all;
+ *     serves them all. A form that came back refused or to confirm a gallery
+ *     has lost its photos, so choosing them again puts each caption typed
+ *     before back in the box at its place;
  *   - a selection over the configured count, size per photo or total is
- *     refused in the browser with the same numbers the server holds to;
+ *     refused in the browser with the numbers and the words the server sent;
  *   - a gallery named in the form shows the address and hashtags it will be
  *     saved with as the name and hashtags are typed, folded by the site's one
  *     rule (fold-token.js), and the shown preview is recorded in the hidden
@@ -25,7 +27,6 @@
     return;
   }
 
-  var MB = 1024 * 1024;
   var filesInput = form.querySelector('[data-share-files]');
   var sharedCaption = form.querySelector('[data-share-shared-caption]');
   var captionsBox = form.querySelector('[data-share-captions]');
@@ -43,17 +44,14 @@
   }
 
   function limitRefusal(files) {
-    if (files.length > data.maxFiles) return 'Choose at most ' + data.maxFiles + ' photos at a time.';
+    if (files.length > data.maxFiles) return data.refusals.tooMany;
     var total = 0;
     for (var i = 0; i < files.length; i++) {
-      if (files[i].size > data.fileBytes) {
-        return files[i].name + ' is larger than ' + Math.floor(data.fileBytes / MB) + ' MB.';
-      }
+      // Split, not replace(), which would read a `$` in the file name as a pattern.
+      if (files[i].size > data.fileBytes) return data.refusals.fileTooLarge.split('{file}').join(files[i].name);
       total += files[i].size;
     }
-    if (total > data.totalBytes) {
-      return 'Those photos come to more than ' + Math.floor(data.totalBytes / MB) + ' MB together. Share them in smaller groups.';
-    }
+    if (total > data.totalBytes) return data.refusals.totalTooLarge;
     return '';
   }
 
@@ -88,7 +86,9 @@
       box.name = 'caption_for:' + i;
       box.maxLength = 500;
       box.rows = 2;
-      if (sharedText && sharedText.value) box.value = sharedText.value;
+      var typed = data.photoCaptions && data.photoCaptions[i];
+      if (typeof typed === 'string') box.value = typed;
+      else if (sharedText && sharedText.value) box.value = sharedText.value;
       field.appendChild(label);
       field.appendChild(box);
       captionsBox.appendChild(field);

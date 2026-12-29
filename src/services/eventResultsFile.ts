@@ -7,11 +7,12 @@
  *
  * The file is CSV with one header row and one row per placed entry:
  * competition, sport (only for a competition the event does not carry),
- * place, player, partner (doubles) and score (optional, kept as written).
+ * place, player, partner (doubles) and score (optional, never interpreted).
  * A header may also say division for competition and category for sport.
  * A file that is not UTF-8 is refused rather than decoded by guess, because a
  * spreadsheet's plain CSV encoding differs by country and a wrong guess would
- * publish wrong names.
+ * publish wrong names. Every cell goes through the shared text cleaner before
+ * it is checked or matched, because its text is published.
  *
  * The same text is read twice, at preview and at commit, with the organizer's
  * decisions from the preview (which repeated places are ties, which unknown
@@ -36,6 +37,7 @@
  * who share a name are taken like any other unmatched names.
  */
 import { parseCsv, startsLikeFormula } from '../lib/csv';
+import { sanitizeUserText } from '../lib/textSanitizer';
 import { CURRENT_SPORTS, SPORT_LABELS } from './sportCategories';
 
 export const RESULTS_FILE_MAX_BYTES = 256 * 1024;
@@ -199,7 +201,19 @@ export function readResultsFile(
   if (!parsed.ok) {
     return emptyPreview([`The file is not readable as CSV: a quotation mark on line ${parsed.line} is out of place.`]);
   }
-  const [header, ...body] = parsed.rows;
+  // Cleaned before any check reads a cell, so a control or text-reversing character
+  // cannot shield a formula or keep a registered player's name from matching.
+  const rows: string[][] = [];
+  for (const raw of parsed.rows) {
+    const cells: string[] = [];
+    for (const cell of raw) {
+      const cleaned = sanitizeUserText(cell, 'single_line');
+      if (cleaned.status === 'invalid_encoding') return emptyPreview([RESULTS_FILE_DAMAGED_TEXT]);
+      cells.push(cleaned.text);
+    }
+    rows.push(cells);
+  }
+  const [header, ...body] = rows;
   if (!header) return emptyPreview(['The file is empty.']);
   const columns = header.map((h) => {
     const folded = foldName(h);
@@ -213,8 +227,8 @@ export function readResultsFile(
   if (body.length > RESULTS_FILE_MAX_ROWS) {
     return emptyPreview([`The file has more than ${RESULTS_FILE_MAX_ROWS} result rows.`]);
   }
-  for (let i = 0; i < parsed.rows.length; i += 1) {
-    if (parsed.rows[i].some((cell) => startsLikeFormula(cell.trim()))) {
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rows[i].some((cell) => startsLikeFormula(cell))) {
       return emptyPreview([
         `Row ${i + 1} has a cell starting with =, +, - or @, which a spreadsheet would run as a formula. Remove it and upload again.`,
       ]);
@@ -223,7 +237,7 @@ export function readResultsFile(
 
   const col = (row: string[], name: string): string => {
     const at = columns.indexOf(name);
-    return at === -1 ? '' : (row[at] ?? '').trim();
+    return at === -1 ? '' : (row[at] ?? '');
   };
   const byFold = new Map(divisions.map((d) => [foldName(d.name), d]));
   const byCandidate = new Map<string, ResultsCandidate[]>();

@@ -182,6 +182,20 @@ describe('POST /admin/curator/upload', () => {
     expect(landed.text).toMatch(/class="form-error-banner"[^]*image\.jpg/);
   });
 
+  // Defect caught: a refused curator share loses the caption typed for each
+  // photo, though the member form keeps them.
+  it('returns each photo\'s typed caption with a refused form', async () => {
+    const res = await request(createApp()).post('/admin/curator/upload').set('Cookie', adminCookie())
+      .field('mediaType', 'photo')
+      .field('caption_for:0', 'curator first')
+      .field('caption_for:1', 'curator second')
+      .attach('photoFiles', Buffer.from('not a picture'), 'c-one.jpg')
+      .attach('photoFiles', Buffer.from('nor this'), 'c-two.jpg');
+    expect(res.status).toBe(422);
+    const island = /id="share-media-data">([^]*?)<\/script>/.exec(res.text)?.[1] ?? '{}';
+    expect(JSON.parse(island).photoCaptions).toEqual({ 0: 'curator first', 1: 'curator second' });
+  });
+
   // Defect caught: the curator skips the photos-per-submit setting, so one
   // curator submit can hold more than the web container is sized for.
   it('holds the curator to the photos-per-submit setting, writing nothing', async () => {

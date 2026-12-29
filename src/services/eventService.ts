@@ -56,6 +56,7 @@
  *     act never lands without it. A later upload keeps the first item.
  *   - Creating a free event takes Tier 1 benefits and opens it at once
  *     (`draft -> reg_open` in the creating transaction, emailing its organizers).
+ *     Past days are accepted, and the creator is told such an event is over.
  *     Choosing the sanctioned path, and with it any registration fee, takes Tier 2
  *     or Tier 3; such an event stays `draft` until its sanction request is approved.
  *     Free or sanctioned is fixed at creation; editing never changes it, and fees
@@ -270,7 +271,8 @@
  *     between the steps, and the commit reads it again with the organizer's
  *     decisions (declared ties, unadvertised divisions confirmed as contested,
  *     unmatched competitors accepted by name only, doubles pairs accepted though
- *     their registrations do not name each other).
+ *     their registrations do not name each other). Every cell goes through the
+ *     shared text cleaner before it is checked.
  *     A malformed file, a cell a spreadsheet would run as a formula, an
  *     undeclared repeated place, a division that already has results, and a name
  *     that matches more than one confirmed registration of the event are
@@ -373,9 +375,10 @@
  *     dismissed when the event is canceled; `results_exception_request`, routine
  *     in the same area, resolved on its decision
  *   - news emission through NewsService, inside the act's transaction: an
- *     `event_published` item when a free event is created and when a sanction
- *     is granted (approval or the Board's award), an `event_results` item on
- *     the first results upload; deleting an event deletes its items
+ *     `event_published` item when a free event is created, unless its last day
+ *     has already passed, and when a sanction is granted (approval or the
+ *     Board's award), an `event_results` item on the first results upload;
+ *     deleting an event deletes its items
  *
  * Service shape: singleton object. It reaches the payment provider only through
  * PaymentService, the outbox only through EmailService and the
@@ -466,6 +469,7 @@ import {
   type RegistrationEntryView,
   type RegistrationType,
 } from './eventRegistrationSettlement';
+import type { CreatedEventState } from '../lib/createdEventMessage';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import {
   onboardingMembershipPrompt, visitorMembershipPrompt, type MembershipPromptView,
@@ -1086,8 +1090,9 @@ export interface CreateEventContent {
 }
 
 export type CreateEventResult =
-  | { branch: 'created'; eventKey: string; isOpen: boolean }
-  | { branch: 'own_repeat'; eventKey: string }
+  | { branch: 'created'; eventKey: string; state: CreatedEventState }
+  /** `state` is the event's as it stands, so a repeat reads as the first submit did. */
+  | { branch: 'own_repeat'; eventKey: string; state: CreatedEventState }
   | { branch: 'tag_conflict'; tagNormalized: string; suggestion: string | null }
   /** The typed slug folds to a different token; nothing is created. */
   | { branch: 'slug_folded'; slug: string };
@@ -3178,6 +3183,12 @@ function todayAt(event: { time_zone: string | null }): string {
   return dateInZone(new Date(), event.time_zone);
 }
 
+/** What a creator is told their event is: a private draft, open, or already over. */
+function createdEventState(event: { status: string; end_date: string; time_zone: string | null }): CreatedEventState {
+  if (event.status === 'draft') return 'draft';
+  return event.end_date < todayAt(event) ? 'over' : 'open';
+}
+
 /**
  * What an event owes once it has ended. Every event that has ended owes its
  * results until the shared results test (resultsObligationMet) says they are
@@ -4582,7 +4593,7 @@ export class EventService {
         && own.end_time === details.endTime
         && own.time_zone === details.timeZone
       ) {
-        return { branch: 'own_repeat', eventKey };
+        return { branch: 'own_repeat', eventKey, state: createdEventState(own) };
       }
       return { branch: 'tag_conflict', tagNormalized, suggestion: collisionSuggestion(year, slug, details.city) };
     }
@@ -4597,6 +4608,7 @@ export class EventService {
     const tagId = `tag_${newId()}`;
     const eventId = `evt_${newId()}`;
     const status = isSanctioned ? 'draft' : 'reg_open';
+    const state = createdEventState({ status, end_date: details.endDate, time_zone: details.timeZone });
     try {
       transaction(() => {
         mediaTags.insertStandardTag.run(
@@ -4638,6 +4650,10 @@ export class EventService {
             memberId: actorMemberId,
             idempotencyKey: `event-created:${eventId}:${actorMemberId}`,
           });
+        }
+        // An event already over is not opening for registration, so the feed
+        // first hears of it when its results are published.
+        if (state === 'open') {
           newsService.emitAutomaticItem({
             newsType: 'event_published',
             entityType: 'event',
@@ -4659,7 +4675,7 @@ export class EventService {
       }
       throw err;
     }
-    return { branch: 'created', eventKey, isOpen: !isSanctioned };
+    return { branch: 'created', eventKey, state };
   }
 
   /**

@@ -30,6 +30,7 @@ let createApp: typeof import('../../src/app').createApp;
 
 const ADMIN_A = 'member-sign-rl-admin-a';
 const ADMIN_B = 'member-sign-rl-admin-b';
+const ADMIN_C = 'member-sign-rl-admin-c';
 
 function cookieFor(memberId: string): string {
   return `__Host-footbag_session=${createTestSessionJwt({ memberId, role: 'admin' })}`;
@@ -51,6 +52,7 @@ beforeAll(async () => {
   const db = createTestDb(dbPath);
   insertMember(db, { id: ADMIN_A, slug: 'sign_rl_admin_a', display_name: 'A', login_email: 'signrl-a@example.com', is_admin: 1 });
   insertMember(db, { id: ADMIN_B, slug: 'sign_rl_admin_b', display_name: 'B', login_email: 'signrl-b@example.com', is_admin: 1 });
+  insertMember(db, { id: ADMIN_C, slug: 'sign_rl_admin_c', display_name: 'C', login_email: 'signrl-c@example.com', is_admin: 1 });
   // Two grants per actor, so the boundary is reachable in a test without
   // issuing the production allowance.
   insertSystemConfig(db, { config_key: 'curator_write_rate_limit_per_hour', value_json: '2' });
@@ -78,6 +80,22 @@ describe('POST /admin/curator/upload/sign throttling', () => {
     expect(third.status).toBe(429);
     expect(Number(third.headers['retry-after'])).toBeGreaterThan(0);
     expect(third.text).toMatch(/Too many curator operations/i);
+  });
+
+  // Defect caught: a curator is told only "HTTP 429", because the answer is not
+  // the JSON the upload script reads, or is told the wait in seconds.
+  it('tells the wait in whole minutes that cover the interval in Retry-After', async () => {
+    const app = createApp();
+    const cookie = cookieFor(ADMIN_C);
+    for (const name of ['c-one.mp4', 'c-two.mp4']) {
+      await request(app).post('/admin/curator/upload/sign').set('Cookie', cookie).send(signBody(name));
+    }
+    const refused = await request(app).post('/admin/curator/upload/sign').set('Cookie', cookie).send(signBody('c-three.mp4'));
+    expect(refused.status).toBe(429);
+    const told = Number(/ in (\d+) minutes?\./.exec(refused.body.error)?.[1]);
+    const wait = Number(refused.headers['retry-after']);
+    expect(told * 60).toBeGreaterThanOrEqual(wait);
+    expect((told - 1) * 60).toBeLessThan(wait);
   });
 
   it('issues no upload grant and mints no job row for the refused request', async () => {

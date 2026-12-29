@@ -39,6 +39,7 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import sharp from 'sharp';
 import { PHOTO_TOO_TALL_MESSAGE, PHOTO_TOO_WIDE_MESSAGE } from '../../src/lib/imageProcessing';
+import { notAPictureMessage } from '../../src/lib/photoRefusalText';
 
 import { insertMember, createTestSessionJwt } from '../fixtures/factories';
 
@@ -334,7 +335,7 @@ describe('POST /admin/curator/upload — photo', () => {
       .field('newCategory', 'photos')
       .attach('photoFiles', tooBig, 'huge.jpg');
     expect(res.status).toBe(422);
-    expect(res.text).toContain('Maximum size is 25 MB');
+    expect(res.text).toContain('the maximum is 25 MB');
   });
 
   it('non-image file -> 422 with error message', async () => {
@@ -346,7 +347,7 @@ describe('POST /admin/curator/upload — photo', () => {
       .field('newCategory', 'photos')
       .attach('photoFiles', Buffer.from('not an image'), 'fake.jpg');
     expect(res.status).toBe(422);
-    expect(res.text).toContain('JPEG and PNG');
+    expect(res.text).toContain(notAPictureMessage());
   });
 
   // The curated photo path is held to the same shape as a member's photo, so a

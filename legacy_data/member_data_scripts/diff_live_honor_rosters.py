@@ -50,13 +50,13 @@ _spec.loader.exec_module(_elh)
 norm = _elh.norm
 
 # Footbag Hall of Fame member directory: each inductee is an anchor to their
-# own page. Two markup quirks the regex absorbs: the host may be present
-# (absolute) or absent (relative), and some names render the first letter as a
-# drop-cap OUTSIDE the anchor (e.g. `J<a href="/our-members/on-lind">on Lind</a>`),
-# so an optional leading capital immediately before the anchor is captured and
-# prepended.
+# own page. Markup quirks the regex absorbs: the host may be present (absolute)
+# or absent (relative); another attribute may come before the href; and letters
+# of a name can sit OUTSIDE the anchor, a first letter before it
+# (`J<a href="/our-members/on-lind">on Lind</a>`) or last letters after it
+# (`Kendall K</a>IC`), so letters touching either end are captured and joined on.
 _HOF_RE = re.compile(
-    r'>([A-Z]?)<a href="(?:https?://www\.footbaghalloffame\.net)?/our-members/[a-z0-9-]+"[^>]*>(.*?)</a>',
+    r'>([A-Z]?)<a (?:[^>]*? )?href="(?:https?://www\.footbaghalloffame\.net)?/our-members/[a-z0-9-]+"[^>]*>(.*?)</a>([^\W\d_]*)',
     re.S,
 )
 # Big Add Posse roster: each honoree is <h3 class="member-name">Name</h3>.
@@ -71,7 +71,7 @@ def _clean(raw: str) -> str:
 
 def parse_hof(page_html: str) -> list[str]:
     """Display names from the Footbag Hall of Fame member directory HTML."""
-    return [n for n in (_clean(cap + inner) for cap, inner in _HOF_RE.findall(page_html)) if n]
+    return [n for n in (_clean(cap + inner + tail) for cap, inner, tail in _HOF_RE.findall(page_html)) if n]
 
 
 def parse_bap(page_html: str) -> list[str]:

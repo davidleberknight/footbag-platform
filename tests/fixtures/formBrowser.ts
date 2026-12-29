@@ -164,6 +164,21 @@ export class Browser {
   }
 }
 
+/** The form with this id and every control the page ties to it, those drawn
+ *  outside its tags included. Like a browser, it sends nothing for a control
+ *  the page has disabled. */
+export function formById(page: Page, id: string): Form {
+  const whole = new RegExp(`<form\\b[^>]*\\bid="${id}"[^>]*>[\\s\\S]*?</form>`).exec(page.html)?.[0];
+  expect(whole, `${page.path} (${page.status}) has a form ${id}`).toBeDefined();
+  const outside = [...page.html.replace(whole!, '')
+    .matchAll(/<(?:input|button)\b[^>]*>|<(select|textarea)\b[^>]*>[\s\S]*?<\/\1>/g)].map((m) => m[0])
+    .filter((c) => attrs(/^<\w+\b([^>]*)>/.exec(c)![1]).form === id);
+  const enabled = (html: string) => html
+    .replace(/<(select|textarea)\b[^>]*\sdisabled[^>]*>[\s\S]*?<\/\1>|<(?:input|button)\b[^>]*\sdisabled[^>]*>/g, '');
+  const [form] = formsOn(enabled(whole!.replace('</form>', `${outside.join('')}</form>`)));
+  return { ...form, from: page.referer };
+}
+
 /** The one form on a page that posts to `action` and holds these values. */
 export function theForm(page: Page, action: string, holding: Record<string, string> = {}): Form {
   const found = formsOn(page.html).filter((f) => f.action === action

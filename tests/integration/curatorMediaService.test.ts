@@ -26,6 +26,7 @@ import type { ImageProcessingAdapter } from '../../src/adapters/imageProcessingA
 import type { VideoTranscodingAdapter } from '../../src/adapters/videoTranscodingAdapter';
 import type { TranscodedVideo } from '../../src/lib/videoProcessing';
 import { formatGallerySidecarJson } from '../../src/lib/curatorGallerySidecar';
+import { notAPictureMessage, posterNotAPictureMessage } from '../../src/lib/photoRefusalText';
 import { urlRefMediaId } from '../../src/lib/curatorUrlSidecar';
 import { youTubeIdFor } from '../fixtures/factories';
 import { UploadedFileRefusedError, ValidationError } from '../../src/services/serviceErrors';
@@ -311,7 +312,7 @@ describe('curatorMediaService.uploadPhoto', () => {
     const svc = svcModule.createCuratorMediaService({ storage, imageProcessor: makeStubImageProcessor() });
     await expect(svc.uploadPhoto({
       adminMemberId: ADMIN_ID, photoBuffer: Buffer.from('plaintext'), sourceFilename: nextSourceFilename('jpg'), caption: null, tags: [],
-    })).rejects.toThrow(/Only JPEG and PNG/);
+    })).rejects.toThrow(notAPictureMessage());
     expect(storage.puts).toHaveLength(0);
   });
 
@@ -322,7 +323,7 @@ describe('curatorMediaService.uploadPhoto', () => {
     oversized[0] = 0xff; oversized[1] = 0xd8; oversized[2] = 0xff;
     await expect(svc.uploadPhoto({
       adminMemberId: ADMIN_ID, photoBuffer: oversized, sourceFilename: nextSourceFilename('jpg'), caption: null, tags: [],
-    })).rejects.toThrow(/Photo is too large/);
+    })).rejects.toThrow(/the maximum is 25 MB/);
   });
 
   it('reuses existing tag row when the same tag is uploaded twice', async () => {
@@ -446,7 +447,7 @@ describe('curatorMediaService.uploadVideo', () => {
     await expect(svc.uploadVideo({
       adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: Buffer.from('not-an-image'), sourceFilename: nextSourceFilename('mp4'),
       caption: null, tags: [],
-    })).rejects.toThrow(/Poster must be a JPEG or PNG/);
+    })).rejects.toThrow(posterNotAPictureMessage());
   });
 
   it('rejects a video above the configured maximum', async () => {
@@ -2994,7 +2995,7 @@ describe('curatorMediaService.finalizeTranscodeForJob', () => {
       source_video_key: 'pending/job-badposter/source.mp4',
       source_poster_key: 'pending/job-badposter/source-poster.jpg',
     });
-    await expect(svc.finalizeTranscodeForJob(job)).rejects.toThrow(/Poster must be a JPEG or PNG/);
+    await expect(svc.finalizeTranscodeForJob(job)).rejects.toThrow(posterNotAPictureMessage());
   });
 });
 

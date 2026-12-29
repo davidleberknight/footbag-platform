@@ -1244,8 +1244,9 @@ def ensure_fh_named_galleries(
 
 
 # site_videos/ holds the YouTube videos a page features in a fixed spot (the
-# net format videos, the freestyle landing's featured strip); the site-media
-# registry finds each one by its watch URL.
+# net format videos, the freestyle landing's featured strip), which the
+# site-media registry finds by watch URL, and linked videos that no page
+# features, found only by browsing their hashtags.
 URL_REF_SIDECAR_SUBDIRS = ("freestyle_tricks", "freestyle_tutorials", "individual_shred", "site_videos")
 
 
@@ -1265,7 +1266,8 @@ def seed_freestyle_tricks_sidecars(
                                directory split is a semantic distinction
                                between trick-reference and tutorial media.
       - individual_shred/  — individual shred videos.
-      - site_videos/       — videos a page features in a fixed spot.
+      - site_videos/       — videos a page features in a fixed spot, and
+                             linked videos found only by browsing.
 
     Every one of them is added to FILE_PAIRED_SUBDIR_BLOCKLIST so the generic
     file-paired walker does not silently skip these URL-only sidecars

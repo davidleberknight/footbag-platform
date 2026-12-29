@@ -164,6 +164,34 @@ describe('the name correction cleans each name before the rules read it', () => 
     expect(readNames(memberId).family_name).toBe('Ivers');
   });
 
+  // Defect caught: the shared cleaning drops a text-reversing character from a
+  // name before the name rules look for it, so a name typed with one is saved
+  // quietly altered instead of being refused.
+  it('refuses a text-reversing character in any part of a name, never dropping it silently', async () => {
+    const memberId = seedMember('Nora Norden');
+    for (const code of [0x202a, 0x202e, 0x2066, 0x2069]) {
+      const ch = String.fromCodePoint(code);
+      for (const body of [
+        { given_names: `No${ch}ra`, family_name: 'Nilsen', display_name: '' },
+        { given_names: 'Nora', family_name: `Nil${ch}sen`, display_name: '' },
+        { given_names: 'Nora', family_name: 'Nilsen', display_name: `Nora${ch} Nilsen` },
+      ]) {
+        const name = `U+${code.toString(16)} in ${JSON.stringify(body)}`;
+        const res = await correctName(memberId, body);
+        expect(res.status, name).toBe(422);
+        expect(readNames(memberId), name).toEqual({
+          given_names: 'Nora', family_name: 'Norden', display_name: 'Nora Norden',
+        });
+      }
+    }
+    expect(auditReasons(memberId, 'member.name_corrected')).toEqual([]);
+
+    // The same correction without the character is accepted.
+    const accepted = await correctName(memberId, { given_names: 'Nora', family_name: 'Nilsen', display_name: '' });
+    expect(accepted.status).toBe(303);
+    expect(readNames(memberId).family_name).toBe('Nilsen');
+  });
+
   // Defect caught: the correction's reason reaches the append-only ledger with
   // markup in it, where it can never be corrected.
   it('records the reason cleaned', async () => {

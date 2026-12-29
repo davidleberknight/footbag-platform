@@ -45,6 +45,27 @@ def test_parse_hof_ignores_non_member_links():
     assert "Not a member link" not in drr.parse_hof(HOF_HTML)
 
 
+# A sample of the live member directory, captured 2026-12-29.
+HOF_CAPTURED = (
+    '<p class="" style="white-space:pre-wrap;" data-rte-preserve-empty="true">'
+    '<a href="/our-members/evanne-lamarche">Evanne Lamarche</a></p>'
+    '<p class="" style="white-space:pre-wrap;" data-rte-preserve-empty="true">'
+    '<a target="" href="/our-members/florian-gotze">Florian Gotze</a></p>'
+    '<p class="" style="white-space:pre-wrap;" data-rte-preserve-empty="true">'
+    '<a href="/our-members/kendall-kic">Kendall K</a>IC</p>'
+)
+
+
+def test_parse_hof_reads_a_link_with_attributes_before_the_href():
+    # Otherwise a listed member is reported as removed from the live roster.
+    assert "Florian Gotze" in drr.parse_hof(HOF_CAPTURED)
+
+
+def test_parse_hof_joins_letters_left_outside_the_end_of_the_link():
+    # Otherwise the member is reported twice, as a stranger and as removed.
+    assert drr.parse_hof(HOF_CAPTURED)[-1] == "Kendall KIC"
+
+
 # ── parse_bap ──
 BAP_HTML = """
 <h2 class="year-title">1992</h2>

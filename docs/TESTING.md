@@ -228,8 +228,8 @@ Some rules hold across every surface that touches a member state or a field, and
 | Rule | Governing passage | Sweep |
 |---|---|---|
 | No mail reaches a deceased, soft-deleted or purged member | `docs/DESIGN_DECISIONS.md` "Outbox Pattern for Emails"; `A_Mark_Member_Deceased` | `tests/integration/member-state.mail.sweep.test.ts` |
-| Contact fields are hidden by default and shown only to signed-in members on the member's opt-in | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | sentinel-PII sweep (to build) |
-| Birth date is owner and admin only | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | sentinel-PII sweep (to build) |
+| Contact fields are hidden by default and shown only to signed-in members on the member's opt-in | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | `tests/integration/route-wiring.crawl.test.ts` for every page; `tests/integration/member-private-details.journeys.test.ts` for the listings and pickers |
+| Birth date is owner and admin only | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | `tests/integration/route-wiring.crawl.test.ts` for every page; `tests/integration/member-private-details.journeys.test.ts` for the listings and pickers |
 | No member sees another member's payment records | `docs/DATA_GOVERNANCE.md` "Member-data visibility taxonomy" | `tests/integration/route-wiring.crawl.test.ts` |
 | Membership tier and Active Player badges are shown to signed-in members and never to a visitor | `M_View_Tier_Status` | `tests/integration/membership-badges.sweep.test.ts` |
 | A historical person is never contactable and confers no member capability | `docs/DESIGN_DECISIONS.md` "Member, Legacy Member, and Historical Person Entity Types"; `docs/DATA_GOVERNANCE.md` "Legacy archive and imported historical identities" | sweep to build |
@@ -1246,7 +1246,7 @@ A per-story charter names only the cases specific to that story; the cross-cutti
 
 **M_Search_Members** (dims 1, 2, 6, 14). Authenticated search; results exclude unverified, deceased, opted-out, and PII-purged members. No existence oracle and no contact-field leak in results. Adversarial query input.
 
-**M_Upload_Photo**, **M_Submit_Video**, and member media edit and delete (dims 1, 2, 3, 5, 13, 16). Owner-only (cross-owner 404), with the Tier-1-benefits gate on write (a Tier-0 member without Active Player is denied). Upload validation: MIME, size, and polyglot rejection, with image and video processing through their adapters. Captions are escaped. Audit on upload, edit, and delete.
+**M_Upload_Photo**, **M_Submit_Video**, and member media edit and delete (dims 1, 2, 3, 5, 13, 16). Owner-only (cross-owner 404), with the Tier-1-benefits gate on share and edit (a Tier-0 member without Active Player is denied); deleting your own media takes no tier. Upload validation: MIME, size, and polyglot rejection, with image and video processing through their adapters. Captions are escaped. Audit on upload, edit, and delete.
 
 **M_Complete_Onboarding_Wizard** (dims 1, 2, 9, 13). Authenticated; a state machine across the personal-details, legacy-claim, and club-affiliation tasks, each completed only by a recorded explicit answer, where membership is the authorization level the three answers grant, so a prospective member is routed to their next outstanding task from every member capability until all three complete. Before the last answer no claim, club, signal or note record exists and no club counts them; the last answer writes them all in one transaction. Out-of-order and illegal-step submissions are rejected.
 

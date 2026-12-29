@@ -21,19 +21,6 @@
     {{/if}}
   </section>
 
-  {{! ── Match highlights: a short click-to-play video of real play ── }}
-  {{#if content.highlights}}
-  <section class="content-section" id="highlights">
-    <h2>{{content.highlights.heading}}</h2>
-    <figure class="demo-video">
-      <div class="video-embed">
-        {{> video-facade media=content.highlights.media}}
-      </div>
-      <figcaption>{{content.highlights.caption}}</figcaption>
-    </figure>
-  </section>
-  {{/if}}
-
   {{! ── Competition Formats ───────────────────────────────────────── }}
   <section class="content-section">
     <h2>Competition Formats</h2>

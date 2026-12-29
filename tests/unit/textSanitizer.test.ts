@@ -100,6 +100,46 @@ describe('sanitizeUserText: control characters and whitespace', () => {
     expect(clean('a\u0000b\u0085c', 'multi_line')).toBe('abc');
   });
 
+  // Defect: text that displays backwards is stored, so a reader sees words the
+  // writer never typed in that order.
+  it('removes the characters that reverse how text reads, in every shape', () => {
+    const reversing = ['\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u2067', '\u2068', '\u2069'];
+    for (const shape of ['single_line', 'multi_line', 'notation', 'markdown'] as TextShape[]) {
+      for (const ch of reversing) {
+        const name = `${shape} U+${ch.codePointAt(0)!.toString(16)}`;
+        expect(clean(`pay${ch}back`, shape), name).toBe('payback');
+      }
+    }
+  });
+
+  // Defect: an emoji family falls apart, or Persian and mixed-direction text
+  // is mangled, because the cleaner also drops the joiners they are built with.
+  it('keeps joiners and direction marks, which emoji and some scripts need', () => {
+    const text = 'a\u200Cb\u200Dc\u200Ed\u200Fe';
+    for (const shape of ['single_line', 'multi_line', 'notation', 'markdown'] as TextShape[]) {
+      expect(clean(text, shape), shape).toBe(text);
+    }
+  });
+
+  // Defect: a hidden character splits a tag or an entity so the HTML step does
+  // not recognise it, and dropping that character afterwards stores the tag.
+  it('removes a tag or entity that a hidden character was splitting', () => {
+    for (const ch of ['\u0001', '\u0000', '\u007F', '\u0085', '\u202E', '\u2066']) {
+      const name = `U+${ch.codePointAt(0)!.toString(16)}`;
+      for (const shape of ['single_line', 'multi_line'] as TextShape[]) {
+        expect(clean(`a <scr${ch}ipt>x</scr${ch}ipt> &l${ch}t;b`, shape), `${shape} ${name}`).toBe('a x b');
+      }
+    }
+  });
+
+  // Defect: words run together because a tab or line break in a one-line field
+  // is deleted with the other control characters instead of becoming a space.
+  it('turns a lone tab or line break in a single-line field into a space', () => {
+    for (const gap of ['\t', '\n', '\r', '\r\n']) {
+      expect(clean(`Big${gap}Add`), JSON.stringify(gap)).toBe('Big Add');
+    }
+  });
+
   it('turns any whitespace run in a single-line field into one space', () => {
     expect(clean('  Big\t\tAdd \n Posse  ')).toBe('Big Add Posse');
   });
@@ -128,6 +168,28 @@ describe('sanitizeUserText: control characters and whitespace', () => {
     for (const shape of shapes) {
       const once = clean(input, shape);
       expect(clean(once, shape), shape).toBe(once);
+    }
+  });
+
+  // Defect: saving a page again without touching it changes the stored text,
+  // because the first cleaning left behind something the second one removes.
+  it('is stable when text with hidden characters is cleaned twice', () => {
+    const inputs = [
+      'a <scr\u0001ipt>x</scr\u0001ipt> &l\u0001t; b',
+      '\u202E <b\u2066> x \u0085\u202C\n\n\u0001\n\n\u2069 y ',
+      'one\u0001\r\n\u202E\r\n \u0085\r\ntwo\t\u0000',
+      '\u202E  - item\n\u0001\tcode',
+      'e\u0001\u0301 and e\u202E\u0301',
+      '\r\u0001\n',
+      'a\r\u0001\nb',
+      'e<b>\u0301',
+      '<scr&amp;ipt> &l&amp;t;',
+    ];
+    for (const shape of ['single_line', 'multi_line', 'notation', 'markdown'] as TextShape[]) {
+      for (const input of inputs) {
+        const once = clean(input, shape);
+        expect(clean(once, shape), `${shape} ${JSON.stringify(input)}`).toBe(once);
+      }
     }
   });
 });

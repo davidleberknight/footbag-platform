@@ -9,7 +9,9 @@
  * club affiliation, a paid tier, a confirmed event registration), each under a
  * name that appears nowhere else. Then every page that takes no key, plus the
  * club and event pages they belong to, is fetched by a visitor and by a
- * signed-in Tier 2 member, and none may name an excluded member.
+ * signed-in Tier 2 member, and none may name an excluded member. An old account
+ * nobody has claimed is held to the same rule, and member search is asked for
+ * every one of these people by name.
  *
  * The live member is the positive control: the club roster and the official
  * roster must name them, or every exclusion could pass by listing nobody.
@@ -24,6 +26,7 @@ import { loadRouteTable } from '../fixtures/routeTable';
 import {
   insertMember,
   insertEvent,
+  insertLegacyMember,
   insertTag,
   insertClub,
   insertMemberClubAffiliation,
@@ -44,7 +47,9 @@ const EXCLUDED: MemberState[] = ['deceased', 'softDeleted', 'purged', 'pending']
 const VIEWER = 'listing-viewer';
 const EVENT_KEY = 'event_2026_listing_sweep';
 
-const nameOf = (state: MemberState) => `Zqxlisting${state.toLowerCase()}`;
+const SHARED_NAME = 'Zqxlisting';
+const nameOf = (state: MemberState) => `${SHARED_NAME}${state.toLowerCase()}`;
+const OLD_ACCOUNT_NAME = `${SHARED_NAME}oldaccount`;
 
 let matrix: MemberStateMatrix;
 let clubKey = '';
@@ -64,9 +69,11 @@ beforeAll(async () => {
     'SELECT t.tag_normalized AS tag FROM clubs c JOIN tags t ON t.id = c.hashtag_tag_id WHERE c.id = ?',
   ).get(clubId) as { tag: string }).tag.slice(1);
 
-  const rename = db.prepare('UPDATE members SET display_name = ?, real_name = ? WHERE id = ?');
+  // An imported account nobody has claimed is not a member in any state.
+  insertLegacyMember(db, { legacy_member_id: 'listing-old', real_name: OLD_ACCOUNT_NAME, display_name: OLD_ACCOUNT_NAME });
+  const rename = db.prepare('UPDATE members SET display_name = ?, display_name_normalized = ?, real_name = ? WHERE id = ?');
   for (const state of MEMBER_STATES) {
-    rename.run(nameOf(state), nameOf(state), matrix[state]);
+    rename.run(nameOf(state), nameOf(state).toLowerCase(), nameOf(state), matrix[state]);
     insertMemberClubAffiliation(db, matrix[state], clubId);
     insertMemberTierGrant(db, { member_id: matrix[state], new_tier_status: 'tier1', reason_code: 'purchase' });
   }
@@ -103,6 +110,17 @@ describe('member-state listing sweep', () => {
     expect(roster.text, 'official roster lists the live member').toContain(nameOf('live'));
   });
 
+  // Defect caught: someone looks a name up in member search and is shown a person
+  // who has died, left, been erased or not finished signing up, or an old account
+  // nobody has claimed, as if they were a member they could write to.
+  it('finds the live member in member search, and no excluded member or unclaimed old account of the same name', async () => {
+    const found = await fetchAs(`/members/listing_viewer?q=${SHARED_NAME}`, 'member');
+    expect(found.status).toBe(200);
+    expect(found.text).toContain(nameOf('live'));
+    const named = [...EXCLUDED.map(nameOf), OLD_ACCOUNT_NAME].filter((name) => found.text.includes(name));
+    expect(named).toEqual([]);
+  });
+
   for (const viewer of ['anonymous', 'member'] as const) {
     // Defect caught: a listing statement forgets one member state, so a
     // deceased, deleted, erased or never-verified account is listed as a
@@ -115,6 +133,7 @@ describe('member-state listing sweep', () => {
         for (const state of EXCLUDED) {
           if (text.includes(nameOf(state))) leaks.push(`${url} names the ${state} member`);
         }
+        if (text.includes(OLD_ACCOUNT_NAME)) leaks.push(`${url} names the unclaimed old account`);
       }
       expect(leaks).toEqual([]);
     });
