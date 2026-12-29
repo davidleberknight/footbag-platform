@@ -160,6 +160,7 @@ export const TEMPLATE_VARIANTS = {
   club_leaderless_contact:         v('confidential', ['memberName', 'clubName']),
   club_quiet_contact:              v('confidential', ['memberName', 'clubName']),
   event_created_confirmation:      v('internal',     ['eventTitle', 'eventDates']),
+  event_created_confirmation_over: v('internal',     ['eventTitle', 'eventDates']),
   event_organizer_added:           v('internal',     ['actorName', 'eventTitle', 'eventDates']),
   event_sanction_requested:        v('internal',     ['eventTitle', 'eventDates']),
   event_sanctioned:                v('internal',     ['eventTitle', 'guidelinesUrl', 'decisionNoteLine']),
@@ -554,9 +555,10 @@ const SHAPERS = {
     variant: 'club_quiet_contact',
     merge: { memberName: p.memberName, clubName: p.clubName },
   }),
-  // Sent to every organizer of a free event once it opens for registration.
-  event_created_confirmation: (p: { eventTitle: string; eventDates: string }): ShapedEmail => ({
-    variant: 'event_created_confirmation',
+  // Sent to every organizer of a free event once it is created: open and listed as
+  // upcoming, or, when its last day has already passed, neither.
+  event_created_confirmation: (p: { eventTitle: string; eventDates: string; isOver: boolean }): ShapedEmail => ({
+    variant: p.isOver ? 'event_created_confirmation_over' : 'event_created_confirmation',
     merge: { eventTitle: p.eventTitle, eventDates: p.eventDates },
   }),
   // Sent to a member another organizer has added to an event's organizers.

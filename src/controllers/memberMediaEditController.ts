@@ -12,11 +12,11 @@
  *     scoped to the requesting member's id; a non-owned id returns
  *     null / NotFoundError, also rendered as 404.
  *
- * Tier gating: both GET pages and both POSTs are gated by
- * `requireTier1Benefits()`. Losing the benefits costs the member nothing they
- * own: the item itself, its caption and its tags stay readable on the item's
- * own page, and only the form that would refuse the save goes away. The
- * service's `assertTier1Benefits` re-enforces on save.
+ * Tier gating: the edit form and its POST are gated by
+ * `requireTier1Benefits()`, and the service's `assertTier1Benefits` re-enforces
+ * on save. Losing the benefits costs the member nothing they own: the item, its
+ * caption and its tags stay readable on the item's own page, and the owner can
+ * still delete it, so the delete pages carry no tier gate.
  *
  * Route ordering note: `/members/:memberKey/media/:mediaId/edit` is
  * registered after `/members/:memberKey/media/upload`, so the literal
@@ -229,7 +229,7 @@ export const memberMediaEditController = {
   /** POST /members/:memberKey/media/:mediaId/delete — permanent delete of
    * an owned item with cascading tag removal. Mirrors the gallery-delete
    * flow: ownership 404s, success flashes and returns to the galleries
-   * list. */
+   * list, and a rate-limited delete shows the confirm page again. */
   async postDelete(req: Request, res: Response, next: NextFunction): Promise<void> {
     if (!isOwnMemberRoute(req)) {
       renderNotFound(res);
@@ -253,10 +253,14 @@ export const memberMediaEditController = {
       }
       if (err instanceof RateLimitedError) {
         if (err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
-        renderForm(res, memberKey, mediaId, { caption: '', tags: '', externalUrl: '' }, {
-          status: 429,
-          errorMessage: err.message,
-        });
+        const page = buildSvc().getMemberMediaDeleteConfirmPage(
+          memberKey, mediaId, req.user!.userId, req.user!.slug, err.message,
+        );
+        if (!page) {
+          renderNotFound(res);
+          return;
+        }
+        res.status(429).render('members/media/delete-confirm', page);
         return;
       }
       next(err);

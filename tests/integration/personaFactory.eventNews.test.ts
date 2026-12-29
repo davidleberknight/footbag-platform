@@ -83,6 +83,20 @@ describe('a seeded persona event in the news feed', () => {
     expect(String(sanc?.title)).toContain('Sanctioned Net Classic');
   });
 
+  // Defect caught: a seeded free event, once canceled, tells its organizer it
+  // was a sanctioned one whose sanction was never requested, because the seed
+  // left out when it opened, which creating or sanctioning an event records.
+  it('records when each event opened, no later than its news', () => {
+    const rows = db.prepare(`
+      SELECT e.id, e.reg_opened_at, n.published_at FROM events e LEFT JOIN news_items n ON n.entity_id = e.id
+    `).all() as Array<{ id: string; reg_opened_at: string | null; published_at: string | null }>;
+    expect(rows).toHaveLength(4);
+    for (const row of rows) {
+      expect(row.reg_opened_at, row.id).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      if (row.published_at) expect(row.reg_opened_at! <= row.published_at, row.id).toBe(true);
+    }
+  });
+
   it('lists both items on the news page and the home band, each item page leading to its event', async () => {
     const app = createApp();
     const news = await request(app).get('/news');

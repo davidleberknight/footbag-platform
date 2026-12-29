@@ -29,7 +29,8 @@ import { formatGallerySidecarJson } from '../../src/lib/curatorGallerySidecar';
 import { notAPictureMessage, posterNotAPictureMessage } from '../../src/lib/photoRefusalText';
 import { urlRefMediaId } from '../../src/lib/curatorUrlSidecar';
 import { youTubeIdFor } from '../fixtures/factories';
-import { UploadedFileRefusedError, ValidationError } from '../../src/services/serviceErrors';
+import { PhotoStorageUnavailableError, UploadedFileRefusedError, ValidationError } from '../../src/services/serviceErrors';
+import { STORAGE_FAILURE_LOG } from '../fixtures/failingMediaStorage';
 import { expectLoggedError } from '../setup-env';
 
 const { dbPath } = setTestEnv('3091');
@@ -346,6 +347,7 @@ describe('curatorMediaService.uploadPhoto', () => {
   it('storage failure on second put leaves no DB rows (atomicity)', async () => {
     const storage = makeStubStorage();
     storage.failOnNthPut = 1; // fail on the second put (display variant)
+    expectLoggedError(STORAGE_FAILURE_LOG);
     const svc = svcModule.createCuratorMediaService({ storage, imageProcessor: makeStubImageProcessor() });
     const jpeg = await makeJpegBuffer();
     const uniqueCaption = `ATOMICITY_DOOMED_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -353,7 +355,11 @@ describe('curatorMediaService.uploadPhoto', () => {
 
     await expect(svc.uploadPhoto({
       adminMemberId: ADMIN_ID, photoBuffer: jpeg, sourceFilename: nextSourceFilename('jpg'), caption: uniqueCaption, tags: [uniqueTag],
-    })).rejects.toThrow(/stub storage failure/);
+    })).rejects.toBeInstanceOf(PhotoStorageUnavailableError);
+    // The first of the photo's two files was stored, and nothing would ever
+    // lead back to it.
+    expect(storage.puts).toHaveLength(1);
+    expect(storage.deletes).toEqual(storage.puts.map((p) => p.key));
 
     const db = openDb();
     const mediaRow = db.prepare(`SELECT id FROM media_items WHERE caption = ?`).get(uniqueCaption);
@@ -419,6 +425,27 @@ describe('curatorMediaService.uploadVideo', () => {
     expect(audit.actor_type).toBe('admin');
     expect(audit.actor_member_id).toBe(ADMIN_ID);
     expect(audit.action_type).toBe('media.curated_uploaded');
+    db.close();
+  });
+
+  // Defect caught: a video whose last file storage refuses leaves the video and
+  // its large poster stored for good, with no item pointing at them.
+  it('storage failure on the third put removes the two files stored before it and writes no row', async () => {
+    const storage = makeStubStorage();
+    storage.failOnNthPut = 2; // the video and the large poster are in, the small poster is refused
+    expectLoggedError(STORAGE_FAILURE_LOG);
+    const svc = svcModule.createCuratorMediaService({
+      storage, imageProcessor: makeStubImageProcessor(), videoTranscoder: fakeTranscoder(),
+    });
+    const sourceFilename = nextSourceFilename('mp4');
+    await expect(svc.uploadVideo({
+      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: await makeJpegBuffer(), sourceFilename,
+      caption: null, tags: ['#demo_freestyle'],
+    })).rejects.toBeInstanceOf(PhotoStorageUnavailableError);
+    expect(storage.puts).toHaveLength(2);
+    expect(storage.deletes).toEqual(storage.puts.map((p) => p.key));
+    const db = openDb();
+    expect(db.prepare('SELECT id FROM media_items WHERE source_filename = ?').get(sourceFilename)).toBeUndefined();
     db.close();
   });
 
@@ -505,7 +532,7 @@ describe('curatorMediaService.uploadVideo', () => {
 
     const poster = await makeJpegBuffer();
     const firstP = svcFirst.uploadVideo({
-      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: nextSourceFilename('mp4'), caption: null, tags: [],
+      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: nextSourceFilename('mp4'), caption: null, tags: ['#demo_freestyle'],
     });
     await firstStartedP;
 
@@ -514,7 +541,7 @@ describe('curatorMediaService.uploadVideo', () => {
     // broken bound; either way the order below decides, with no delay involved.
     svcModule.setTranscodeWaitObserverForTests(() => secondReady());
     const secondP = svcSecond.uploadVideo({
-      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: nextSourceFilename('mp4'), caption: null, tags: [],
+      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: nextSourceFilename('mp4'), caption: null, tags: ['#demo_freestyle'],
     });
 
     try {
@@ -539,12 +566,12 @@ describe('curatorMediaService.uploadVideo', () => {
     const poster = await makeJpegBuffer();
     const name = nextSourceFilename('mp4');
     const first = await svc.uploadVideo({
-      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: name, caption: null, tags: [],
+      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: name, caption: null, tags: ['#demo_freestyle'],
     });
     const putsAfterFirst = storage.puts.length;
 
     const second = svc.uploadVideo({
-      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: name, caption: null, tags: [],
+      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: name, caption: null, tags: ['#demo_freestyle'],
     });
     await expect(second).rejects.toBeInstanceOf(ValidationError);
     await expect(second).rejects.toThrow(name);
@@ -567,6 +594,20 @@ describe('curatorMediaService #curated rejection', () => {
     await expect(svc.uploadPhoto({
       adminMemberId: ADMIN_ID, photoBuffer: jpeg, sourceFilename: nextSourceFilename('jpg'), caption: null, tags: ['#curated'],
     })).rejects.toThrow(/#curated.*auto-applied/);
+  });
+
+  // Defect caught: a video naming nothing it shows is stored by any caller that
+  // did not ask for a hashtag itself.
+  it('uploadVideo refuses a video with no hashtag on the hashtags field, storing nothing', async () => {
+    const storage = makeStubStorage();
+    const svc = svcModule.createCuratorMediaService({
+      storage, imageProcessor: makeStubImageProcessor(), videoTranscoder: fakeTranscoder(),
+    });
+    await expect(svc.uploadVideo({
+      adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: await makeJpegBuffer(), sourceFilename: nextSourceFilename('mp4'),
+      caption: null, tags: [],
+    })).rejects.toMatchObject({ fieldErrors: { tags: svcModule.CURATED_VIDEO_HASHTAG_MESSAGE } });
+    expect(storage.puts).toHaveLength(0);
   });
 
   it('uploadVideo rejects #curated in caller-supplied tags', async () => {
@@ -1097,7 +1138,7 @@ describe('curatorMediaService.getMediaItem', () => {
     const poster = await makeJpegBuffer();
     const r = await svc.uploadVideo({
       adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: poster, sourceFilename: nextSourceFilename('mp4'),
-      caption: null, tags: [],
+      caption: null, tags: ['#demo_freestyle'],
     });
     const item = await svc.getMediaItem(r.mediaId);
     expect(item).not.toBeNull();
@@ -1126,7 +1167,7 @@ describe('curatorMediaService.getMediaItem', () => {
     });
     const r = await svc.uploadVideo({
       adminMemberId: ADMIN_ID, videoBuffer: makeFakeMp4(), posterBuffer: await makeJpegBuffer(), sourceFilename: nextSourceFilename('mp4'),
-      caption: null, tags: [],
+      caption: null, tags: ['#demo_freestyle'],
     });
     const item = await svc.getMediaItem(r.mediaId);
     expect(item).not.toBeNull();
@@ -1466,7 +1507,7 @@ describe('curatorMediaService.uploadUrlReference', () => {
       startSeconds: null,
       endSeconds: null,
       tags: ['#freestyle', '#trick', '#legover'],
-    })).rejects.toThrow(/oEmbed status 404/);
+    })).rejects.toThrow(svcModule.VIDEO_NOT_AVAILABLE_MESSAGE);
 
     const dirContents = readdirSync(join(curatedRoot, 'freestyle_tricks'));
     expect(dirContents.some((f) => f.startsWith('legover_'))).toBe(false);
@@ -2713,12 +2754,12 @@ describe('the member gallery list page contract', () => {
     const page = svcModule.getMemberGalleryListErrorPage(svc, {
       memberKey: 'gal_page_error',
       memberId,
+      memberSlug: 'gal_page_error',
       errorMessage: 'Too many galleries created. Try again later.',
     });
 
     expect(page.content.errorMessage).toBe('Too many galleries created. Try again later.');
-    // Only a member holding the benefits can have attempted the write, so the
-    // controls stay whatever the gate would say now.
+    // This member holds the benefits, so the page keeps its share control.
     expect(page.content.uploadMediaHref).toBe('/members/gal_page_error/media/upload');
     expect(page.content.benefitNotice).toBeNull();
     expect(page.content.teaching).toBeNull();

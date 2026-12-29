@@ -139,7 +139,9 @@
  *     query. The item viewer's own-item and reporting controls read the
  *     viewer's identity only for a member viewer; a registrant still onboarding
  *     is shaped exactly as a signed-out visitor. The owner holding Tier 1
- *     benefits is offered Edit This Item (`ownerEditHref`).
+ *     benefits is offered Edit This Item (`ownerEditHref`), whose form leads
+ *     on to the delete; an owner without them, whom that form refuses, is
+ *     offered Delete This Item (`ownerDeleteHref`) in its place.
  *   - Share reports: the item pages and the named-gallery page take the share
  *     outcome the controller consumed from the flash, and show it once
  *     (`notices`): on an item page only to its owner and only when the report
@@ -856,6 +858,9 @@ export interface MediaItemContent {
   // The owner's Edit This Item link: the uploader viewing their own item while
   // holding the Tier 1 benefits the edit form needs; null for anyone else.
   ownerEditHref: string | null;
+  // The Delete This Item link, for the uploader the edit form would refuse;
+  // null for anyone else, and for an owner who reaches it from that form.
+  ownerDeleteHref: string | null;
   // What the share or save that landed here did, shown once above the item.
   notices: ShareNotices | null;
 }
@@ -1573,9 +1578,12 @@ function buildItemPage(
   // The uploader tag is the item's ownership record on this surface, so the
   // viewer's own slug settles it without another query.
   const isOwnItem = uploaderSlug != null && viewerSlug != null && uploaderSlug === viewerSlug;
-  const ownerEditHref = isOwnItem && viewerMemberId && hasTier1Benefits(viewerMemberId)
-    ? `/members/${viewerSlug}/media/${encodeURIComponent(mediaId)}/edit`
+  const ownerItemHref = isOwnItem && viewerMemberId
+    ? `/members/${viewerSlug}/media/${encodeURIComponent(mediaId)}`
     : null;
+  const mayEdit = viewerMemberId !== null && hasTier1Benefits(viewerMemberId);
+  const ownerEditHref = ownerItemHref && mayEdit ? `${ownerItemHref}/edit` : null;
+  const ownerDeleteHref = ownerItemHref && !mayEdit ? `${ownerItemHref}/delete` : null;
   // A report is shown only beside the item it is about, to its owner.
   const notices = outcome && isOwnItem && viewerMemberId && outcome.mediaId === mediaId
     ? itemShareNotices(outcome, viewerMemberId, itemTagRows.map((r) => ({ display: r.tag_display, normalized: r.tag_normalized })))
@@ -1605,6 +1613,7 @@ function buildItemPage(
       nextHref: showPager ? set.encodeItemHref(set.nextId) : null,
       flag: buildMediaFlagBlock({ mediaId, viewerMemberId, isOwnItem }),
       ownerEditHref,
+      ownerDeleteHref,
       notices,
     },
   };

@@ -48,6 +48,7 @@
       // repeat (a rejected file, a job that is not the caller's) from one that
       // failed on something transient behind the server.
       err.status = res.status;
+      err.fieldErrors = (data && data.fieldErrors) || {};
       throw err;
     }
     return data;
@@ -116,6 +117,15 @@
     var statusEl = $('[data-async-status]', form);
     var progressEl = $('[data-async-progress]', form);
     var submitBtn = $('button[type="submit"]', form);
+    var tagsErrorEl = $('[data-async-tags-error]', form);
+
+    // A refusal about the hashtags is shown under their field, not beside the
+    // button; an empty text clears it.
+    function showTagsError(text) {
+      if (!tagsErrorEl) return;
+      tagsErrorEl.textContent = text;
+      tagsErrorEl.hidden = !text;
+    }
 
     // Scoped to the video panel throughout: the photo panel carries an input of
     // the same name, so an unscoped lookup finds whichever the markup happens to
@@ -175,6 +185,7 @@
       }
 
       submitBtn && (submitBtn.disabled = true);
+      showTagsError('');
       setStatus(statusEl, 'Requesting upload URLs…', 'info');
       if (progressEl) progressEl.value = 0;
 
@@ -232,7 +243,15 @@
         }
         window.location.assign(fin.statusUrl);
       } catch (err) {
-        setStatus(statusEl, 'Upload failed: ' + (err && err.message ? err.message : String(err)), 'error');
+        var tagsError = err && err.fieldErrors && err.fieldErrors.tags;
+        if (tagsError && tagsErrorEl) {
+          setStatus(statusEl, '', 'info');
+          showTagsError(tagsError);
+          // The alert can be far above the button that was pressed.
+          tagsErrorEl.scrollIntoView({ block: 'center' });
+        } else {
+          setStatus(statusEl, 'Upload failed: ' + (err && err.message ? err.message : String(err)), 'error');
+        }
         submitBtn && (submitBtn.disabled = false);
       }
     });

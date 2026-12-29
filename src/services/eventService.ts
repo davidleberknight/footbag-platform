@@ -49,18 +49,30 @@
  *   - Public detail visibility limited to `reg_open`, `closed`, `completed`. Other
  *     statuses resolve through standard not-found behavior.
  *   - HD guard: an event is hard-deleted only if it never took a registration, has no
- *     result rows and sent no participant email, and is not pending_approval or completed.
+ *     result rows, sent no participant email and has no after-event summary written,
+ *     whatever became of it, and is not pending_approval or completed.
  *   - Each way an event goes public (a free event's creation, a sanction
  *     grant) and its first results publication emits one news item in the
  *     same transaction, so the item never outlives a rolled-back act and the
- *     act never lands without it. A later upload keeps the first item.
+ *     act never lands without it. A later upload keeps the first item. The
+ *     cancellation of a sanctioned event that was publicly visible, by an
+ *     organizer or an administrator, emits one the same way, dated the moment
+ *     of cancellation and judged on the event as read just before the change;
+ *     a free event's, or one canceled before it was public, emits none. A
+ *     change of the event's title, dates or place, by an organizer or an
+ *     administrator, rewords the items it already has in the same transaction,
+ *     each only where an administrator has not written it anew.
  *   - Creating a free event takes Tier 1 benefits and opens it at once
  *     (`draft -> reg_open` in the creating transaction, emailing its organizers).
- *     Past days are accepted, and the creator is told such an event is over.
+ *     Past days are accepted, and the creator is told that such an event is over, or
+ *     that one already under way takes no online registration. A creation form sent
+ *     again is a repeat only when every field it asks matches and the event is not
+ *     canceled; it is answered as the first submit was, whatever happened since.
  *     Choosing the sanctioned path, and with it any registration fee, takes Tier 2
  *     or Tier 3; such an event stays `draft` until its sanction request is approved.
- *     Free or sanctioned is fixed at creation; editing never changes it, and fees
- *     change only while the event is still a draft. Creation asks which first,
+ *     Free or sanctioned is fixed at creation; editing or canceling never changes it, and fees
+ *     change only while the event is still a draft: a form asking for another
+ *     fee after that is refused, saving nothing. Creation asks which first,
  *     then shows that kind's own form: the free form takes only the basics, and
  *     a free event never carries the Worlds tick, a registration deadline,
  *     t-shirt sizes or spectator registration until set on the manage page.
@@ -74,7 +86,10 @@
  *     returns the event to draft and may be revised and resubmitted.
  *   - Sanction decision: one administrator approves (sanctioned, `reg_open`,
  *     payment enabled where a fee is set) or rejects with a reason. An
- *     administrator who organizes the event cannot decide it. A Board-awarded
+ *     administrator who organizes the event cannot decide it. The reason given
+ *     either way stays on the queue item. A decision is taken
+ *     only from the request's own open queue item: one closed since, by a
+ *     cancellation or an earlier decision, changes nothing. A Board-awarded
  *     World Championships is sanctioned by an administrator recording the
  *     Board's decision on the draft, with no request.
  *   - A sanction or results exception decision reports whether at least one
@@ -113,8 +128,9 @@
  *     The event page and the registration emails show each time with its zone and UTC.
  *   - "Today" for an event is the date in its own time zone, or the UTC date when it
  *     has none: it decides when registration and withdrawal close, when results and
- *     attendance can be recorded, when an organizer may say the event was not held, and
- *     when a public event moves from the upcoming events to the past ones. Reminders and the results deadline count days in UTC.
+ *     attendance can be recorded, when an organizer may say the event was not held, when
+ *     its after-event obligations begin and fall overdue, and when a public event moves
+ *     from the upcoming events to the past ones.
  *   - A public event is a past event once its results are complete or its last day has
  *     ended, unless its organizer said it was not held; `completed` alone means its
  *     results are complete. The year pages list past events, each with a link to its
@@ -191,8 +207,8 @@
  *     alone is. The audit row says who made the change, which entries changed
  *     and whom they named.
  *   - What is deleted stays readable in the audit log: a removed division with
- *     the entries it took, and a deleted event with its divisions and
- *     organizers. A sanction request sent again records each changed answer.
+ *     the entries it took and the id of the results exception request that went
+ *     with it, and a deleted event with its divisions and organizers. A sanction request sent again records each changed answer.
  *   - Withdrawal: the member cancels their own registration up to the same cutoff,
  *     and never once the event is completed; the canceled row keeps its entries,
  *     and every current organizer is emailed. A registration waiting at checkout
@@ -206,7 +222,8 @@
  *     on any event, found by id. Both take a reason, which goes into the audit row
  *     and the notice. Canceling an event keeps its confirmed registrations as the
  *     record of who entered, ends the open checkouts, cancels the pending ones,
- *     closes its open sanction item, and emails every registrant and organizer.
+ *     closes its open sanction and results exception items, and emails every
+ *     registrant and organizer.
  *     The registrants are the ones standing when the cancellation commits, not
  *     when it was asked for; a registration still opening its checkout then is
  *     refused.
@@ -316,9 +333,13 @@
  *     not organize the event grants or declines it, a decline with a reason;
  *     the decision, the item's resolution, the audit row and every organizer's
  *     email land together. A granted division counts as having results in the
- *     shared results test.
+ *     shared results test. A waiting request ends with its division or its
+ *     event: removing the division, or deleting or canceling the event, closes
+ *     the queue item in the same transaction, and a closed item takes no
+ *     decision.
  *   - Cover photo: the organizer creating the event, and later any current
- *     organizer from the manage page, may upload a cover photo. It goes through
+ *     organizer from the manage page, may upload a cover photo; removing it
+ *     takes no Tier 1 benefits. An upload goes through
  *     the Share Media photo path and its Tier 1 benefits gate, owned by the
  *     uploader and tagged with the event's hashtag, so it is also in the
  *     event's gallery. The event is created in its own transaction first and the
@@ -338,7 +359,8 @@
  *   event_result_entries, event_result_entry_participants, tags, registrations,
  *   registration_discipline_selections, email_archives, audit_entries, outbox_emails,
  *   work_queue_items, active_player_grants (through ActivePlayerService),
- *   member_announcements (read: whether an after-event summary was sent),
+ *   member_announcements (read: whether an after-event summary was sent, and
+ *   whether one was ever written, which keeps the event),
  *   media_items and media_tags (read for the cover; a cover upload writes them
  *   through CuratorMediaService), news_items (through NewsService),
  *   event_results_exceptions.
@@ -373,12 +395,15 @@
  *   - work_queue_items insert (`sanction_request`, routine: read on the queue and
  *     rolled up in the administrators' digest), resolved on its decision and
  *     dismissed when the event is canceled; `results_exception_request`, routine
- *     in the same area, resolved on its decision
+ *     in the same area, resolved on its decision or when its event is canceled
+ *     or deleted, and dismissed when its division is removed
  *   - news emission through NewsService, inside the act's transaction: an
  *     `event_published` item when a free event is created, unless its last day
  *     has already passed, and when a sanction is granted (approval or the
- *     Board's award), an `event_results` item on the first results upload;
- *     deleting an event deletes its items
+ *     Board's award), an `event_results` item on the first results upload, and
+ *     an `event_canceled` item when a publicly visible sanctioned event is
+ *     canceled; a change of its facts rewords its items and deleting an event
+ *     deletes them
  *
  * Service shape: singleton object. It reaches the payment provider only through
  * PaymentService, the outbox only through EmailService and the
@@ -386,7 +411,7 @@
  * entityCoverPhoto, never an adapter of its own.
  */
 import { createHash, randomUUID } from 'crypto';
-import { resultsDeadline, resultsObligationMet, type EventResultsState } from './eventResultsObligation';
+import { addDaysIso, resultsDeadline, resultsObligationMet, type EventResultsState } from './eventResultsObligation';
 import {
   PublicArchiveYearRow,
   PublicPastEventRow,
@@ -437,9 +462,12 @@ import {
 import type { DatedItemView } from '../types/datedItem';
 import { CURRENT_SPORTS, sportLabel, sportOptions } from './sportCategories';
 import { medalClass } from './playerShaping';
-import { COUNTRY_CHOICE_MESSAGE } from './memberLocationRules';
+import {
+  CITY_TOO_LONG_MESSAGE, COUNTRY_CHOICE_MESSAGE, PLACE_NAME_MAX, REGION_TOO_LONG_MESSAGE,
+} from './memberLocationRules';
 import { actNoticeQueued, emailService } from './emailService';
 import { eventItemText, newsService } from './newsService';
+import { PUBLIC_EVENT_DETAIL_VISIBLE_STATUSES } from './eventVisibility';
 import {
   CONTACT_CONSENT_REFUSAL, NO_CONTACT_CONSENT, agreeToContactInTx, contactConsentView, contactEmailShown,
   contactHiddenRefusal, locationPickers, memberService, whatsappDigits,
@@ -482,7 +510,7 @@ import { PageViewModel, type TierBenefitNotice } from '../types/page';
 import { buildTierBenefitNotice } from './tierBenefitNotice';
 import { loadSitePhotoUrl } from './siteMediaService';
 import {
-  coverPhotoImage, eventCoverPhotos, isCoverCandidate, refusedCoverChange, uploadCoverPhoto as uploadEntityCoverPhoto,
+  COVER_PHOTO_TIER_NOTE, coverPhotoImage, eventCoverPhotos, isCoverCandidate, refusedCoverChange, uploadCoverPhoto as uploadEntityCoverPhoto,
   type CoverPhotoChange, type CoverPhotoFile, type CoverPhotoImage, type CoverPhotoSection, type CoverPhotoUploader,
 } from './entityCoverPhoto';
 
@@ -1091,7 +1119,7 @@ export interface CreateEventContent {
 
 export type CreateEventResult =
   | { branch: 'created'; eventKey: string; state: CreatedEventState }
-  /** `state` is the event's as it stands, so a repeat reads as the first submit did. */
+  /** `state` is what the first submit reported, whatever has become of the event since. */
   | { branch: 'own_repeat'; eventKey: string; state: CreatedEventState }
   | { branch: 'tag_conflict'; tagNormalized: string; suggestion: string | null }
   /** The typed slug folds to a different token; nothing is created. */
@@ -1152,6 +1180,8 @@ export interface ManageEventContent {
     editHref: string; removeAction: string;
   }>;
   gameGroups: Array<{ label: string; options: SelectOption[] }>;
+  /** The game chosen is one the list does not carry. */
+  isCustomGame: boolean;
   chooseGameAction: string;
   customGameName: string;
   disciplineOptions: SelectOption[];
@@ -1272,7 +1302,7 @@ export type SanctionDecisionResult =
   /** This administrator's own decision, submitted again: what the first submit left. */
   | { status: 'own_repeat'; memberNotified: boolean }
   /** Another decision already settled it. */
-  | { status: 'already_held' };
+  | { status: 'item_closed' };
 
 /** The full request as the reviewing administrator reads it on the queue item. */
 /** An organizer's request to excuse a division, as the deciding administrator reads it. */
@@ -1287,7 +1317,7 @@ export type ResultsExceptionDecisionResult =
   /** This administrator's own decision, submitted again: what the first submit left. */
   | { status: 'own_repeat'; memberNotified: boolean }
   /** Another decision already settled it. */
-  | { status: 'already_held' };
+  | { status: 'item_closed' };
 
 /** The form asking IFPA to excuse a division with no results. */
 export interface ResultsExceptionContent {
@@ -1316,10 +1346,16 @@ export interface SanctionReviewEvidence {
 }
 
 export interface SanctionAwardContent {
-  events: Array<{ eventId: string; title: string; dates: string; location: string; action: string }>;
+  events: Array<{
+    eventId: string; title: string; dates: string; location: string; action: string;
+    /** Why the award just sent from this card was refused, and what was typed. */
+    errorMessage: string | null;
+    citation: string;
+  }>;
   hasEvents: boolean;
   emptyMessage: string;
   notice: OutcomeNoticeView | null;
+  /** A refusal for an event no longer in the list. */
   errorMessage: string | null;
 }
 
@@ -1831,8 +1867,12 @@ function centsToInput(cents: number | null): string {
   return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
 }
 
-/** A free event never has a sanction; it opened when it was created. */
-function isFreeEvent(event: { status: string; sanction_status: string }): boolean {
+/**
+ * A free event never has a sanction; it opened when it was created. So a
+ * canceled event with no sanction that never opened was a sanctioned one's draft.
+ */
+function isFreeEvent(event: { status: string; sanction_status: string; reg_opened_at: string | null }): boolean {
+  if (event.status === 'canceled' && event.reg_opened_at === null) return false;
   return event.sanction_status === 'none' && event.status !== 'draft' && event.status !== 'pending_approval';
 }
 
@@ -1912,12 +1952,26 @@ function cleanText(raw: string, shape: 'single_line' | 'multi_line', field: stri
   return result.text;
 }
 
+const FEE_MAX = 999999.99;
+const FEES_FIXED_MESSAGE = 'Nothing was saved, because fees are fixed once the sanction request is submitted. '
+  + 'The form now shows the fixed fee: save again to keep your other changes. '
+  + 'To have a fee corrected, use Contact IFPA Admin on your profile.';
+
+// Whether a fee posted while fees are fixed asks for another than the stored
+// one. The same amount written another way (20 and 20.00) is no change.
+function asksForAnotherFee(raw: string, storedCents: number | null): boolean {
+  const refusals: Record<string, string> = {};
+  return readFee(raw, 'fee', refusals) !== storedCents || refusals.fee !== undefined;
+}
+
 // A fee is typed in the event's currency, whole or with cents; blank is none.
 function readFee(raw: string, field: string, fieldErrors: Record<string, string>): number | null {
   const typed = raw.trim();
   if (typed === '') return null;
   if (!/^\d{1,6}(\.\d{1,2})?$/.test(typed)) {
-    fieldErrors[field] = 'Enter an amount such as 25 or 25.50, or leave it blank.';
+    fieldErrors[field] = /^\d+(\.\d{1,2})?$/.test(typed) && Number(typed) > FEE_MAX
+      ? `Enter an amount of ${FEE_MAX} or less, or leave it blank.`
+      : 'Enter an amount such as 25 or 25.50, or leave it blank.';
     return null;
   }
   const cents = Math.round(Number(typed) * 100);
@@ -1931,12 +1985,13 @@ function readFee(raw: string, field: string, fieldErrors: Record<string, string>
 /**
  * Clean and check the shared event fields, recording each refusal by field.
  * An administrator's correction passes the stored row: an imported event can
- * hold a blank city, a country the list lacks or a year in place of each day,
- * and leaving that as it is must not block the correction of another field.
+ * hold a blank city, a city or state longer than the form takes, a country the
+ * list lacks or a year in place of each day, and leaving that as it is must not
+ * block the correction of another field.
  */
 function readEventDetails(
   values: EventFormValues, isSanctioned: boolean, fieldErrors: Record<string, string>,
-  stored: { city: string; country: string; start_date: string; end_date: string } | null = null,
+  stored: { city: string; region: string | null; country: string; start_date: string; end_date: string } | null = null,
 ): EventDetails {
   const title = cleanText(values.title, 'single_line', 'title', fieldErrors);
   const description = cleanText(values.description, 'multi_line', 'description', fieldErrors);
@@ -1954,6 +2009,8 @@ function readEventDetails(
     fieldErrors.description = `Description must be ${EVENT_DESCRIPTION_MAX} characters or fewer.`;
   }
   if (!fieldErrors.city && !city && stored?.city !== '') fieldErrors.city = 'City is required.';
+  if (city.length > PLACE_NAME_MAX && city !== stored?.city) fieldErrors.city = CITY_TOO_LONG_MESSAGE;
+  if (region.length > PLACE_NAME_MAX && region !== stored?.region) fieldErrors.region = REGION_TOO_LONG_MESSAGE;
   if (!submittedCountry) fieldErrors.country = 'Country is required.';
   else if (!country) fieldErrors.country = COUNTRY_CHOICE_MESSAGE;
 
@@ -2035,6 +2092,24 @@ function resolveDivisionGame(source: { gameId: string | null; customName: string
   return { gameId: null, customName, discipline, gameName: customName, game: null };
 }
 
+/** The game a new competition's form names, on the list or typed with its sport. */
+function gameSourceOf(input: DivisionInput): { gameId: string | null; customName: string | null; customDiscipline: string | null } {
+  return input.gameId
+    ? { gameId: input.gameId, customName: null, customDiscipline: null }
+    : { gameId: null, customName: input.customName, customDiscipline: input.customDiscipline };
+}
+
+/** Whether a new competition's form names a game its parts can be chosen for. */
+function namesAGame(input: DivisionInput): boolean {
+  try {
+    resolveDivisionGame(gameSourceOf(input));
+    return true;
+  } catch (err) {
+    if (err instanceof ValidationError) return false;
+    throw err;
+  }
+}
+
 function admits(game: GameRow | null, flag: PartFlag): boolean {
   return game === null || game[flag] === 1;
 }
@@ -2073,6 +2148,8 @@ function divisionPartsStep(
   source: { gameId: string | null; customName: string | null; customDiscipline: string | null },
   existing: DivisionRow | null,
   correcting = false,
+  /** The choices of a refused submit, drawn in place of the stored ones. */
+  typed: DivisionInput | null = null,
 ): DivisionPartsStep | null {
   const game = source.gameId ? games.find((g) => g.id === source.gameId) ?? null : null;
   if (source.gameId && !game) return null;
@@ -2082,10 +2159,13 @@ function divisionPartsStep(
     list: readonly T[], current: string | null,
   ): ChoiceView[] => {
     const allowed = list.filter((p) => admits(game, p.flag));
+    // A refused choice the game does not offer has no button to check, so the
+    // form falls back on the first, as a new one does.
+    const start = typed && !allowed.some((p) => p.value === current) ? null : current;
     return allowed.map((p, i) => ({
       value: p.value,
       label: p.label,
-      checked: current ? p.value === current : i === 0,
+      checked: start ? p.value === start : i === 0,
     }));
   };
   return {
@@ -2098,10 +2178,10 @@ function divisionPartsStep(
     customDiscipline: game ? '' : (source.customDiscipline ?? ''),
     teamTypes: correcting && existing?.team_type === HISTORICAL_TEAM.value
       ? [{ value: HISTORICAL_TEAM.value, label: HISTORICAL_TEAM.label, checked: true }, ...choose(TEAM_TYPES, existing.team_type)]
-      : choose(TEAM_TYPES, existing?.team_type ?? null),
-    genders: choose(GENDERS, existing?.gender_eligibility ?? null),
-    classes: choose(CLASSES, existing?.division_class ?? null),
-    offersPrizeMoney: existing?.offers_prize_money === 1,
+      : choose(TEAM_TYPES, typed?.teamType ?? existing?.team_type ?? null),
+    genders: choose(GENDERS, typed?.gender ?? existing?.gender_eligibility ?? null),
+    classes: choose(CLASSES, typed?.divisionClass ?? existing?.division_class ?? null),
+    offersPrizeMoney: typed ? typed.offersPrizeMoney : existing?.offers_prize_money === 1,
     submitLabel: existing ? 'Save Competition' : 'Add Competition',
   };
 }
@@ -3174,19 +3254,53 @@ function entryChangePhrase(
 
 const SANCTION_BADGE_TEXT = 'Sanctioning requirements not met';
 
-function todayUtc(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 /** Today's date where an event is, or the UTC date when it names no time zone. */
 function todayAt(event: { time_zone: string | null }): string {
   return dateInZone(new Date(), event.time_zone);
 }
 
-/** What a creator is told their event is: a private draft, open, or already over. */
-function createdEventState(event: { status: string; end_date: string; time_zone: string | null }): CreatedEventState {
+/**
+ * What a creator is told their event is at the moment they created it: a
+ * private draft, open, already under way, or already over. A first day that is
+ * that day still counts as open, since registration closes after it.
+ */
+function createdEventState(
+  event: { status: string; start_date: string; end_date: string; time_zone: string | null }, at: Date,
+): CreatedEventState {
   if (event.status === 'draft') return 'draft';
-  return event.end_date < todayAt(event) ? 'over' : 'open';
+  const today = dateInZone(at, event.time_zone);
+  if (event.end_date < today) return 'over';
+  return event.start_date < today ? 'under_way' : 'open';
+}
+
+/**
+ * Whether a create form asks for exactly the event its creator already made.
+ * The free form leaves out the deadline, the t-shirt question, spectator
+ * registration and fees, so those are compared only on the sanctioned form:
+ * the creator may since have set them on the manage page of a free event.
+ */
+function isSameCreation(
+  event: EventRow, wasSanctioned: boolean, details: EventDetails, isSanctioned: boolean,
+): boolean {
+  return event.status !== 'canceled'
+    && wasSanctioned === isSanctioned
+    && event.title === details.title
+    && event.description === details.description
+    && event.start_date === details.startDate
+    && event.end_date === details.endDate
+    && event.start_time === details.startTime
+    && event.end_time === details.endTime
+    && event.time_zone === details.timeZone
+    && event.city === details.city
+    && event.region === details.region
+    && event.country === details.country
+    && (!isSanctioned || (
+      event.registration_deadline === details.registrationDeadline
+      && (event.is_tshirt_size_collected === 1) === details.tshirtSizeCollected
+      && (event.is_attendee_registration_open === 1) === details.attendeeRegistrationOpen
+      && event.competitor_fee_cents === details.competitorFeeCents
+      && event.attendee_fee_cents === details.attendeeFeeCents
+    ));
 }
 
 /**
@@ -4582,18 +4696,19 @@ export class EventService {
       // The creator's own first submit made this event: report it rather than a
       // collision. Any field that differs makes it a different event.
       const own = eventWrites.findByStandardTag.get(tagNormalized) as EventRow | undefined;
-      if (
-        own
-        && eventOrganizers.isCurrentOrganizer.get(own.id, actorMemberId)
-        && findOwnLatestAudit(actorMemberId, 'event.created', 'event', own.id)
-        && own.title === details.title
-        && own.start_date === details.startDate
-        && own.end_date === details.endDate
-        && own.start_time === details.startTime
-        && own.end_time === details.endTime
-        && own.time_zone === details.timeZone
-      ) {
-        return { branch: 'own_repeat', eventKey, state: createdEventState(own) };
+      const creation = own && eventOrganizers.isCurrentOrganizer.get(own.id, actorMemberId)
+        ? findOwnLatestAudit(actorMemberId, 'event.created', 'event', own.id)
+        : null;
+      if (own && creation) {
+        // What the first submit made, read from its own record: the event may
+        // have opened, started or ended since.
+        const first = JSON.parse(creation.metadata_json) as { status: string; sanctioned_path: boolean };
+        if (isSameCreation(own, first.sanctioned_path, details, isSanctioned)) {
+          const state = createdEventState({
+            status: first.status, start_date: details.startDate, end_date: details.endDate, time_zone: details.timeZone,
+          }, new Date(creation.occurred_at));
+          return { branch: 'own_repeat', eventKey, state };
+        }
       }
       return { branch: 'tag_conflict', tagNormalized, suggestion: collisionSuggestion(year, slug, details.city) };
     }
@@ -4604,11 +4719,14 @@ export class EventService {
       return { branch: 'slug_folded', slug };
     }
 
-    const now = new Date().toISOString();
+    const createdAt = new Date();
+    const now = createdAt.toISOString();
     const tagId = `tag_${newId()}`;
     const eventId = `evt_${newId()}`;
     const status = isSanctioned ? 'draft' : 'reg_open';
-    const state = createdEventState({ status, end_date: details.endDate, time_zone: details.timeZone });
+    const state = createdEventState({
+      status, start_date: details.startDate, end_date: details.endDate, time_zone: details.timeZone,
+    }, createdAt);
     try {
       transaction(() => {
         mediaTags.insertStandardTag.run(
@@ -4642,18 +4760,22 @@ export class EventService {
           metadata: { tag_normalized: tagNormalized, status, sanctioned_path: isSanctioned },
         });
         // A free event is open the moment it exists, so its organizers are told
-        // now; a sanctioned one is announced when its sanction is approved.
+        // now, one already over that it is not listed as upcoming; a sanctioned
+        // one is announced when its sanction is approved.
         if (!isSanctioned) {
           emailService.sendToMember({
             template: 'event_created_confirmation',
-            params: { eventTitle: details.title, eventDates: eventDatesPhrase(details.startDate, details.endDate) },
+            params: {
+              eventTitle: details.title, eventDates: eventDatesPhrase(details.startDate, details.endDate),
+              isOver: state === 'over',
+            },
             memberId: actorMemberId,
             idempotencyKey: `event-created:${eventId}:${actorMemberId}`,
           });
         }
         // An event already over is not opening for registration, so the feed
         // first hears of it when its results are published.
-        if (state === 'open') {
+        if (state === 'open' || state === 'under_way') {
           newsService.emitAutomaticItem({
             newsType: 'event_published',
             entityType: 'event',
@@ -4691,6 +4813,8 @@ export class EventService {
     opts: {
       notice?: OutcomeNoticeView | null;
       detailsForm?: { values: EventFormValues; fieldErrors: Record<string, string>; message: string };
+      /** A refused competition form, drawn again with what was chosen on it. */
+      divisionForm?: DivisionInput;
       /** A control of the organizer picker, drawing the page again with nothing saved. */
       organizerPicker?: PickerRequest;
     } = {},
@@ -4707,20 +4831,44 @@ export class EventService {
     const isPublic = event.status === 'reg_open' || event.status === 'closed' || event.status === 'completed';
     const canChange = !isTerminal(event);
 
-    const editing = query.editDivision
-      ? divisions.find((d) => d.id === query.editDivision) ?? null
+    // A refused competition comes back on the step that was refused: an existing
+    // one on its own form, a new one on its parts, or on the choice of game when
+    // that is what was refused. One no longer there to change gets no form.
+    const typed = opts.divisionForm ?? null;
+    const editingId = typed ? typed.divisionId : query.editDivision;
+    const editing = editingId
+      ? divisions.find((d) => d.id === editingId && (!typed || d.confirmed_count === 0)) ?? null
       : null;
+    const choice = !typed
+      ? { game: query.game, customName: query.customName, customDiscipline: query.customDiscipline }
+      : typed.divisionId ? {}
+        : { game: typed.gameId || 'custom', customName: typed.customName, customDiscipline: typed.customDiscipline };
+    const isCustomGame = choice.game === 'custom';
     const partsStep = editing
-      ? divisionPartsStep(base, games, { gameId: editing.game_id, customName: editing.custom_game_name, customDiscipline: editing.discipline_category }, editing)
-      : query.game
+      ? divisionPartsStep(base, games, { gameId: editing.game_id, customName: editing.custom_game_name, customDiscipline: editing.discipline_category }, editing, false, typed)
+      : choice.game && (!typed || namesAGame(typed))
         ? divisionPartsStep(base, games, {
-          gameId: query.game === 'custom' ? null : query.game,
-          customName: query.game === 'custom' ? (query.customName ?? '').trim() : null,
-          customDiscipline: query.game === 'custom' ? (query.customDiscipline ?? '') : null,
-        }, null)
+          gameId: isCustomGame ? null : choice.game,
+          customName: isCustomGame ? (choice.customName ?? '').trim() : null,
+          customDiscipline: isCustomGame ? (choice.customDiscipline ?? '') : null,
+        }, null, false, typed)
         : null;
 
-    const values = opts.detailsForm?.values ?? eventRowToForm(event);
+    const stored = eventRowToForm(event);
+    const showFees = !isFreeEvent(event);
+    const canEditFees = showFees && isDraft;
+    // Fixed fees show as stored, whatever a refused form carried, so the form
+    // as it comes back can be saved.
+    const values = {
+      ...(opts.detailsForm?.values ?? stored),
+      ...(showFees && !canEditFees ? { competitorFee: stored.competitorFee, spectatorFee: stored.spectatorFee } : {}),
+    };
+    const nowIso = new Date().toISOString();
+    const listingState = {
+      ...event,
+      not_held: readResultsState(event.id).notHeld ? 1 : 0,
+      has_enterable_division: this.hasEnterableDivision(event.id) ? 1 : 0,
+    };
     const organizerPicker = canChange && organizers.length < ORGANIZER_CAP
       ? buildMemberPicker({
         formId: ADD_ORGANIZER_FORM_ID,
@@ -4752,7 +4900,9 @@ export class EventService {
       content: {
         notice: opts.notice ?? null,
         eventTitle: event.title,
-        statusLabel: EVENT_STATUS_LABELS[event.status] ?? event.status,
+        // The badge the public page shows, so an organizer never reads that
+        // registration is open while the page turns members away.
+        statusLabel: eventStatusBadge(listingState, nowIso).text,
         typeLabel: isFreeEvent(event) ? 'Free event' : 'Sanctioned event',
         hashtag: event.tag_normalized,
         publicHref: isPublic ? base : null,
@@ -4765,8 +4915,8 @@ export class EventService {
         values,
         countryOptions: locationPickers(values.country, '').countryOptions,
         timeZoneOptions: timeZoneOptions(values.timeZone),
-        showFees: !isFreeEvent(event),
-        canEditFees: !isFreeEvent(event) && isDraft,
+        showFees,
+        canEditFees,
         divisions: divisions.map((d) => ({
           id: d.id,
           name: d.name,
@@ -4775,10 +4925,11 @@ export class EventService {
           editHref: `${base}/manage?editDivision=${encodeURIComponent(d.id)}#division-form`,
           removeAction: `${base}/divisions/${encodeURIComponent(d.id)}/remove`,
         })),
-        gameGroups: gameOptionGroups(games, query.game ?? null),
+        gameGroups: gameOptionGroups(games, choice.game ?? null),
+        isCustomGame,
         chooseGameAction: `${base}/manage`,
-        customGameName: query.game === 'custom' ? query.customName ?? '' : '',
-        disciplineOptions: DISCIPLINE_OPTIONS.map((o) => ({ ...o, selected: o.value === query.customDiscipline })),
+        customGameName: isCustomGame ? choice.customName ?? '' : '',
+        disciplineOptions: DISCIPLINE_OPTIONS.map((o) => ({ ...o, selected: o.value === choice.customDiscipline })),
         partsStep,
         organizers: organizers.map((o) => ({
           name: o.display_name,
@@ -4797,10 +4948,12 @@ export class EventService {
         stepDownAction: isSole || !canChange ? null : `${base}/step-down`,
         onlineRegistration: event.status === 'reg_open'
           ? event.registration_status === 'open'
-            ? { statusLabel: 'Open', action: `${base}/registration-status`, setTo: 'closed', buttonLabel: 'Stop Taking Registrations' }
+            ? { statusLabel: isRegistrationOffered(listingState, nowIso) ? 'Open' : 'Closed', action: `${base}/registration-status`, setTo: 'closed', buttonLabel: 'Stop Taking Registrations' }
             : { statusLabel: 'Stopped', action: `${base}/registration-status`, setTo: 'open', buttonLabel: 'Resume Registrations' }
           : null,
-        sanction: isFreeEvent(event)
+        // A canceled event asks for nothing more, so only a sanction it was
+        // granted still says anything true about it.
+        sanction: isFreeEvent(event) || (event.status === 'canceled' && event.sanction_status !== 'approved')
           ? null
           : (() => {
             const canRequest = this.sanctionClosedText(event) === null;
@@ -4863,15 +5016,18 @@ export class EventService {
     };
   }
 
-  // The manage page's Cover Photo section. The controls follow the Share Media
-  // gate, Tier 1 benefits, and a canceled event takes no changes.
+  // The manage page's Cover Photo section. The upload follows the Share Media
+  // gate, Tier 1 benefits; any organizer may remove the cover. A canceled event
+  // takes no changes.
   private coverPhotoSection(event: EventRow, base: string, viewerMemberId: string): CoverPhotoSection {
     const cover = eventCoverPhotos([event.id]).get(event.id) ?? null;
-    const mayChange = event.status !== 'canceled' && hasTier1Benefits(viewerMemberId);
+    const mayChange = event.status !== 'canceled';
+    const mayUpload = mayChange && hasTier1Benefits(viewerMemberId);
     return {
       thumbUrl: cover?.thumbUrl ?? null,
       thumbAlt: cover ? coverPhotoImage(cover, event.title).alt : '',
-      uploadAction: mayChange ? `${base}/cover-photo` : null,
+      uploadAction: mayUpload ? `${base}/cover-photo` : null,
+      tierNote: mayChange && !mayUpload ? COVER_PHOTO_TIER_NOTE : null,
       removeAction: mayChange && cover ? `${base}/cover-photo/remove` : null,
     };
   }
@@ -4925,14 +5081,12 @@ export class EventService {
   }
 
   /**
-   * Clear the event's cover pointer. The photo itself is not deleted; it stays
-   * in the gallery. Removing a cover already gone repeats cleanly.
+   * Clear the event's cover pointer. Any current organizer may, whatever their
+   * tier. The photo itself is not deleted; it stays in the gallery. Removing a
+   * cover already gone repeats cleanly.
    */
   removeCoverPhoto(actorMemberId: string, eventKey: string): CoverPhotoChange {
     const event = this.requireOrganizedEvent(eventKey, actorMemberId);
-    if (!hasTier1Benefits(actorMemberId)) {
-      throw new ForbiddenError('Tier 1 benefits required to manage member-owned media.');
-    }
     if (event.status === 'canceled') {
       return { branch: 'refused', message: 'This event is canceled, so it can no longer be changed.', httpStatus: 422 };
     }
@@ -4956,7 +5110,11 @@ export class EventService {
     });
   }
 
-  /** Save the details form. A submission that changes nothing writes nothing. */
+  /**
+   * Save the details form. A submission that changes nothing writes nothing. One
+   * asking for another fee once fees are fixed, as a form opened before the
+   * request went in can, is refused whole rather than saved without it.
+   */
   updateEventDetails(actorMemberId: string, eventKey: string, values: EventFormValues): { branch: 'updated' | 'unchanged' } {
     const event = this.requireOrganizedEvent(eventKey, actorMemberId);
     assertManageable(event);
@@ -4969,6 +5127,12 @@ export class EventService {
       isSanctioned,
       fieldErrors,
     );
+    if (isSanctioned && !feesEditable && (
+      asksForAnotherFee(values.competitorFee, event.competitor_fee_cents)
+      || asksForAnotherFee(values.spectatorFee, event.attendee_fee_cents)
+    )) {
+      throw new ValidationError(FEES_FIXED_MESSAGE, { fieldErrors });
+    }
     if (Object.keys(fieldErrors).length > 0) {
       throw new ValidationError('Please fix the errors below.', { fieldErrors });
     }
@@ -5012,8 +5176,24 @@ export class EventService {
         entityId: event.id,
         metadata: { changes },
       });
+      this.rewordNewsInTx(event, details, actorMemberId, now);
     });
     return { branch: 'updated' };
+  }
+
+  // The event's own news items name it, its dates and its place, so a change of
+  // any of those reaches them in the same transaction.
+  private rewordNewsInTx(event: EventRow, details: EventDetails, actorId: string, nowIso: string): void {
+    newsService.rewordEventItems({
+      eventId: event.id,
+      before: event,
+      after: {
+        title: details.title, start_date: details.startDate, end_date: details.endDate,
+        city: details.city, region: details.region, country: details.country,
+      },
+      actorId,
+      nowIso,
+    });
   }
 
   /** Add a division, or change an existing one's parts. */
@@ -5024,13 +5204,13 @@ export class EventService {
     const existing = input.divisionId ? divisions.find((d) => d.id === input.divisionId) : undefined;
     if (input.divisionId && !existing) throw new ValidationError('That competition is no longer on this event.');
     if (existing && existing.confirmed_count > 0) {
-      throw new ValidationError(`${existing.name} has a confirmed registration, so it can no longer be changed here.`);
+      throw new ValidationError(`${existing.name} has a confirmed registration, so it can no longer be changed here. To change it, use Contact IFPA Admin on your profile.`);
     }
 
     // An existing division keeps its game; only its parts change.
     const gameSource = existing
       ? { gameId: existing.game_id, customName: existing.custom_game_name, customDiscipline: existing.discipline_category }
-      : { gameId: input.gameId || null, customName: input.gameId ? null : input.customName, customDiscipline: input.gameId ? null : input.customDiscipline };
+      : gameSourceOf(input);
     const resolved = resolveDivisionGame(gameSource);
     const parts = validateDivisionParts(resolved, input);
     const name = divisionName(parts.divisionClass, parts.gender, parts.teamType, resolved.gameName);
@@ -5107,13 +5287,14 @@ export class EventService {
       return { branch: own ? 'own_repeat' : 'already_held' };
     }
     if (division.confirmed_count > 0) {
-      throw new ValidationError(`${division.name} has a confirmed registration, so it can no longer be removed here.`);
+      throw new ValidationError(`${division.name} has a confirmed registration, so it can no longer be removed here. To remove it, use Contact IFPA Admin on your profile.`);
     }
     if (!confirmed) return { branch: 'needs_confirmation', eventTitle: event.title, divisionName: division.name };
     transaction(() => {
       const entries = (eventRegistrations.listSelectionsForDivision.all(division.id) as Array<{
         registration_id: string; member_id: string; status: string;
       }>).filter((e) => e.status !== 'confirmed');
+      const exceptionId = this.closeResultsExceptionItemInTx(division.id, event.id, actorMemberId, new Date().toISOString());
       eventRegistrations.deleteUnconfirmedSelectionsForDivision.run(division.id);
       eventWrites.deleteDivision.run(division.id, event.id);
       appendAuditEntry({
@@ -5124,6 +5305,8 @@ export class EventService {
         entityId: event.id,
         metadata: {
           division_id: division.id, name: division.name,
+          // The id alone: the organizer's reason is theirs and never logged.
+          results_exception_id: exceptionId,
           changes: auditChangesBetween(division, null, DIVISION_COLUMNS).forAudit(),
           entries: entries.map((e) => ({ registration_id: e.registration_id, member_id: e.member_id, status: e.status })),
         },
@@ -5436,6 +5619,13 @@ export class EventService {
     return row?.requested_by_member_id ?? null;
   }
 
+  /** Why the exception was declined, or null: granted, still waiting, or gone. */
+  resultsExceptionDeclineReason(exceptionId: string | null): string | null {
+    if (!exceptionId) return null;
+    const row = eventResultsExceptions.findById.get(exceptionId) as EventResultsExceptionRow | undefined;
+    return row?.decline_reason ?? null;
+  }
+
   private loadResultsException(exceptionId: string): { exception: EventResultsExceptionRow; event: EventRow; divisionName: string } | null {
     const exception = eventResultsExceptions.findById.get(exceptionId) as EventResultsExceptionRow | undefined;
     if (!exception) return null;
@@ -5444,6 +5634,19 @@ export class EventService {
       .find((d) => d.id === exception.discipline_id);
     if (!event || !division) return null;
     return { exception, event, divisionName: division.name };
+  }
+
+  // A competition about to be removed takes its waiting request with it, so the
+  // request's queue item closes first; no administrator could decide it after.
+  // Returns the waiting or granted request that goes with it, or null.
+  private closeResultsExceptionItemInTx(divisionId: string, eventId: string, actorMemberId: string, now: string): string | null {
+    const live = eventResultsExceptions.findLiveForDivision.get(divisionId) as EventResultsExceptionRow | undefined;
+    if (live?.status !== 'requested') return live?.id ?? null;
+    const item = workQueue.findOpenByEntityAndReason.get(
+      RESULTS_EXCEPTION_TASK_TYPE, 'event', eventId, live.id,
+    ) as { id: string } | undefined;
+    if (item) workQueue.closeReview.run(now, actorMemberId, 'The competition was removed.', now, actorMemberId, item.id);
+    return live.id;
   }
 
   // The decision both actions share: the request is decided, the queue item
@@ -5458,13 +5661,18 @@ export class EventService {
       | undefined;
     if (!item || item.task_type !== RESULTS_EXCEPTION_TASK_TYPE) throw new NotFoundError('That queue item is no longer open.');
     const found = item.reason_text ? this.loadResultsException(item.reason_text) : null;
-    if (!found) throw new NotFoundError('That queue item is no longer open.');
+    if (!found) {
+      // An item closed with its competition or its event no longer names a
+      // request; an administrator deciding from an old page is told so.
+      if (item.status !== 'open') return { status: 'item_closed' };
+      throw new NotFoundError('That queue item is no longer open.');
+    }
     const { exception, event, divisionName: division } = found;
     const actionType = status === 'granted' ? 'event.results_exception_granted' : 'event.results_exception_declined';
     if (exception.status !== 'requested') {
       const own = exception.status === status && exception.decided_by_member_id === adminMemberId
         && (exception.decline_reason ?? null) === declineReason;
-      if (!own) return { status: 'already_held' };
+      if (!own) return { status: 'item_closed' };
       // The decision is found by its request, since the event may have others.
       // A decided request is never decided again, so the act is passed as its
       // own reversing action.
@@ -5674,6 +5882,9 @@ export class EventService {
     const { item, event } = this.loadSanctionReview(input.queueItemId);
     const settled = this.settledSanctionDecision(event, input.adminMemberId, 'event.sanction_approved', note);
     if (settled) return settled;
+    // The item closed without this decision: the event was canceled, or its
+    // request was sent back and sent again under an item of its own.
+    if (item.status !== 'open') return { status: 'item_closed' };
 
     enforceWorkQueueResolveLimit(input.adminMemberId);
     if (eventOrganizers.isCurrentOrganizer.get(event.id, input.adminMemberId)) {
@@ -5704,6 +5915,8 @@ export class EventService {
     const { item, event } = this.loadSanctionReview(input.queueItemId);
     const settled = this.settledSanctionDecision(event, input.adminMemberId, 'event.sanction_rejected', reason);
     if (settled) return settled;
+    // As for an approval: an item no longer open takes no decision.
+    if (item.status !== 'open') return { status: 'item_closed' };
 
     enforceWorkQueueResolveLimit(input.adminMemberId);
     if (eventOrganizers.isCurrentOrganizer.get(event.id, input.adminMemberId)) {
@@ -5719,7 +5932,7 @@ export class EventService {
       ).changes !== 1) {
         throw new Error(`event ${event.id} left pending between its read and its rejection`);
       }
-      workQueue.resolve.run(now, input.adminMemberId, 'rejected', null, now, input.adminMemberId, item.id);
+      workQueue.resolve.run(now, input.adminMemberId, 'rejected', reason, now, input.adminMemberId, item.id);
       const auditId = appendAuditEntry({
         actionType: 'event.sanction_rejected',
         actorType: 'admin',
@@ -5751,10 +5964,16 @@ export class EventService {
    * on: a World Championships the IFPA Board granted is sanctioned by that grant
    * and makes no request.
    */
-  getSanctionAwardPage(opts: { notice?: OutcomeNoticeView | null; errorMessage?: string } = {}): PageViewModel<SanctionAwardContent> {
+  getSanctionAwardPage(opts: {
+    notice?: OutcomeNoticeView | null;
+    /** A refused award: its message and typed citation go back on that event's own card. */
+    refused?: { eventId: string; citation: string; message: string };
+  } = {}): PageViewModel<SanctionAwardContent> {
     const rows = eventWrites.listSanctionAwardCandidates.all() as Array<{
       id: string; title: string; start_date: string; end_date: string; city: string; country: string;
     }>;
+    const { refused } = opts;
+    const refusedIsListed = refused !== undefined && rows.some((r) => r.id === refused.eventId);
     return {
       seo: { title: 'Record a Board-Awarded Sanction', noindex: true },
       page: {
@@ -5767,7 +5986,7 @@ export class EventService {
           how: 'Find the event among the drafts below and cite the Board decision that awarded it.',
           headsUp: [
             'The event opens for registration at once and its organizers are emailed.',
-            'The Board decision you cite is kept on the record.',
+            'The Board decision you cite is kept on the record and sent to the organizers.',
           ],
         },
       },
@@ -5778,11 +5997,13 @@ export class EventService {
           dates: eventDatesPhrase(r.start_date, r.end_date),
           location: `${r.city}, ${r.country}`,
           action: `/admin/events/${encodeURIComponent(r.id)}/sanction-award`,
+          errorMessage: refused?.eventId === r.id ? refused.message : null,
+          citation: refused?.eventId === r.id ? refused.citation : '',
         })),
         hasEvents: rows.length > 0,
         emptyMessage: 'No event is waiting as a draft.',
         notice: opts.notice ?? null,
-        errorMessage: opts.errorMessage ?? null,
+        errorMessage: refused && !refusedIsListed ? refused.message : null,
       },
     };
   }
@@ -5797,6 +6018,9 @@ export class EventService {
       return own && event.sanction_decision_reason === reason
         ? { ending: 'own_repeat', text: 'Sanction recorded.' }
         : { ending: 'already_held', text: SANCTION_ALREADY_GRANTED };
+    }
+    if (event.status === 'canceled') {
+      throw new ValidationError('This event was canceled, so its sanction cannot be recorded.');
     }
     if (event.status !== 'draft') {
       throw new ValidationError('This event has a sanction request waiting. Decide it in the work queue.');
@@ -5827,9 +6051,20 @@ export class EventService {
     const submitterName = organizers.find((o) => o.member_id === submitter)?.display_name ?? 'No longer an organizer';
     const money = (cents: number | null, currency: string): string =>
       cents === null ? 'None' : `${centsToInput(cents)} ${currency}`;
+    const times = eventTimePhrases(event);
+    // The event form's own answers go under the form's own labels.
     const facts: Array<{ label: string; value: string }> = [
       { label: 'Dates', value: eventDatesPhrase(event.start_date, event.end_date) },
+      { label: 'Start time', value: times.starts ?? 'Not stated' },
+      { label: 'End time', value: times.ends ?? 'Not stated' },
       { label: 'Location', value: [event.city, event.region, event.country].filter((p) => p).join(', ') },
+      { label: 'Description', value: event.description || 'None given' },
+      {
+        label: 'Registration deadline',
+        value: event.registration_deadline ? formatDateDisplay(event.registration_deadline, { style: 'long' }) : 'Not stated',
+      },
+      { label: 'Ask registrants for a t-shirt size', value: event.is_tshirt_size_collected === 1 ? 'Yes' : 'No' },
+      { label: 'Let spectators register too', value: event.is_attendee_registration_open === 1 ? 'Yes' : 'No' },
       { label: 'Requested by', value: submitterName },
       { label: `Requester holds ${TIER_NAMES.tier2} or ${TIER_NAMES.tier3}`, value: submitter && isTier2Plus(submitter) ? 'Yes' : 'No' },
       { label: 'Competitor fee', value: money(event.competitor_fee_cents, event.currency) },
@@ -5908,7 +6143,7 @@ export class EventService {
       throw new Error(`event ${event.id} changed between its read and its sanction`);
     }
     if (queueItemId) {
-      workQueue.resolve.run(now, adminMemberId, 'approved', null, now, adminMemberId, queueItemId);
+      workQueue.resolve.run(now, adminMemberId, 'approved', reason, now, adminMemberId, queueItemId);
     }
     const auditId = appendAuditEntry({
       actionType,
@@ -5966,7 +6201,7 @@ export class EventService {
     if (event.sanction_status === 'pending') return null;
     const own = findStandingOwnAct(adminMemberId, actionType, 'event.sanction_requested', 'event', event.id);
     const sameText = (event.sanction_decision_reason ?? '') === text;
-    if (!own || !sameText) return { status: 'already_held' };
+    if (!own || !sameText) return { status: 'item_closed' };
     const template = actionType === 'event.sanction_approved' ? 'event_sanctioned' : 'event_sanction_rejected';
     return { status: 'own_repeat', memberNotified: actNoticeQueued(template, own.id) };
   }
@@ -6080,8 +6315,8 @@ export class EventService {
 
   /**
    * Delete an event that never took a registration, carries no results, granted
-   * no attendance and sent no participant email, in any status but awaiting
-   * sanction approval or completed. Anything else is canceled instead, so its
+   * no attendance, sent no participant email and has no after-event summary
+   * written, in any status but awaiting sanction approval or completed. Anything else is canceled instead, so its
    * record and its registrants' history survive. Nobody is emailed: an event
    * that never took a registration has no registrant to tell.
    */
@@ -6100,18 +6335,24 @@ export class EventService {
     if (blocked) throw new ValidationError(blocked);
     if (!confirmed) return { branch: 'needs_confirmation', eventTitle: event.title };
     const reason = requireReason(rawReason);
-    let deleted = false;
     transaction(() => {
-      // Read again inside the transaction: a registration that landed since
-      // the check above keeps the event.
-      if (this.deletionBlockedText(event)) return;
+      // Read again inside the transaction: a registration or a summary that
+      // landed since the check above keeps the event, and says so.
+      const blockedNow = this.deletionBlockedText(event);
+      if (blockedNow) throw new ValidationError(blockedNow);
+      const now = new Date().toISOString();
+      workQueue.resolveOpenByEntity.run(
+        now, memberId, null, 'The event was deleted.', now, memberId,
+        RESULTS_EXCEPTION_TASK_TYPE, 'event', event.id,
+      );
       const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
       const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string }>;
       eventWrites.deleteDivisionsForEvent.run(event.id);
       eventWrites.deleteOrganizersForEvent.run(event.id);
       newsService.deleteItemsForEntity('event', event.id);
-      deleted = eventWrites.deleteEvent.run(event.id).changes === 1;
-      if (!deleted) throw new Error(`event ${event.id} changed between its read and its deletion`);
+      if (eventWrites.deleteEvent.run(event.id).changes !== 1) {
+        throw new Error(`event ${event.id} changed between its read and its deletion`);
+      }
       appendAuditEntry({
         actionType: 'event.deleted',
         actorType: 'member',
@@ -6129,7 +6370,6 @@ export class EventService {
         },
       });
     });
-    if (!deleted) throw new ValidationError(DELETE_HAS_REGISTRATIONS);
     return { branch: 'deleted' };
   }
 
@@ -6138,11 +6378,12 @@ export class EventService {
       return 'This event is waiting for its sanction decision, so it cannot be deleted now. You can cancel it instead.';
     }
     if (event.status === 'completed') return 'A completed event is kept as a permanent record and cannot be deleted.';
-    const b = eventWrites.deletionBlockers.get(event.id, event.id, event.id, event.id, event.id) as {
-      registrations: number; results: number; attendance_grants: number; participant_emails: number;
+    const b = eventWrites.deletionBlockers.get(event.id, event.id, event.id, event.id, event.id, event.id) as {
+      registrations: number; results: number; attendance_grants: number; participant_emails: number; summaries: number;
     };
     if (b.registrations > 0) return DELETE_HAS_REGISTRATIONS;
     if (b.results > 0 || b.attendance_grants > 0) return 'This event has results, so it is kept as a permanent record and cannot be deleted.';
+    if (b.summaries > 0) return 'This event has an after-event summary, so it is kept as a permanent record and cannot be deleted.';
     if (b.participant_emails > 0) return 'This event has emailed its participants, so it is kept and cannot be deleted. You can cancel it instead.';
     return null;
   }
@@ -6191,8 +6432,11 @@ export class EventService {
     let canceled = false;
     let notified = 0;
     transaction(() => {
+      // Read before the change: whether the news says so turns on what the
+      // public could see until now, and a canceled event no longer tells.
+      const before = eventWrites.findById.get(event.id) as EventRow | undefined;
       canceled = eventWrites.cancelEvent.run(now, reason, actor.memberId, now, actor.memberId, event.id).changes === 1;
-      if (!canceled) return;
+      if (!canceled || !before) return;
       // Read again: while the provider was asked, members may have registered,
       // paid or withdrawn, and this is the list the cancellation acts on.
       const registrants = eventRegistrations.listStandingForEvent.all(event.id) as StandingRegistrationRow[];
@@ -6213,6 +6457,10 @@ export class EventService {
       }
       const item = workQueue.findOpenByEntity.get(SANCTION_TASK_TYPE, 'event', event.id) as { id: string } | undefined;
       if (item) workQueue.closeReview.run(now, actor.memberId, 'The event was canceled.', now, actor.memberId, item.id);
+      workQueue.resolveOpenByEntity.run(
+        now, actor.memberId, null, 'The event was canceled.', now, actor.memberId,
+        RESULTS_EXCEPTION_TASK_TYPE, 'event', event.id,
+      );
 
       // Every registrant and every organizer, once each.
       const recipients = new Map<string, { name: string; paid: boolean }>();
@@ -6234,6 +6482,18 @@ export class EventService {
           work_queue_item_id: item?.id ?? null,
         },
       });
+      const wasPublic = (PUBLIC_EVENT_DETAIL_VISIBLE_STATUSES as readonly string[]).includes(before.status);
+      if (wasPublic && !isFreeEvent(before)) {
+        newsService.emitAutomaticItem({
+          newsType: 'event_canceled',
+          entityType: 'event',
+          entityId: event.id,
+          ...eventItemText('canceled', before),
+          publishedAt: now,
+          actorId: actor.memberId,
+          nowIso: now,
+        });
+      }
       for (const [memberId, r] of recipients) {
         const sent = emailService.sendActNotice({
           template: 'event_canceled',
@@ -7479,9 +7739,11 @@ export class EventService {
   // Tier 0 member's Active Player standing in the same transaction.
 
   /** What an event owes after it ends, read now. */
-  getEventObligations(event: { id: string; end_date: string; sanction_status: string }): EventObligations {
+  getEventObligations(
+    event: { id: string; end_date: string; sanction_status: string; time_zone: string | null },
+  ): EventObligations {
     const summarySent = (eventResults.hasSummarySent.get(event.id) as { sent: number }).sent === 1;
-    return eventObligations(event, readResultsState(event.id), summarySent, todayUtc());
+    return eventObligations(event, readResultsState(event.id), summarySent, todayAt(event));
   }
 
   /** The results upload page, with the preview when the organizer has asked for one. */
@@ -7934,6 +8196,7 @@ export class EventService {
         reasonText: reason,
         metadata: { changes: changes.forAudit() },
       });
+      this.rewordNewsInTx(event, details, adminMemberId, now);
       this.notifyOrganizersOfCorrectionInTx(event, `its ${changes.phrase()}`, reason, auditId);
     });
     return changes.result(false);
@@ -8053,6 +8316,7 @@ export class EventService {
     }
     transaction(() => {
       const { entries, reason } = readEntries();
+      const exceptionId = this.closeResultsExceptionItemInTx(division.id, event.id, adminMemberId, new Date().toISOString());
       eventRegistrations.deleteSelectionsForDivision.run(division.id);
       eventWrites.deleteDivision.run(division.id, event.id);
       const auditId = appendAuditEntry({
@@ -8065,6 +8329,7 @@ export class EventService {
         metadata: {
           division_id: division.id,
           removed: true,
+          results_exception_id: exceptionId,
           changes: { ...changes.forAudit(), ...auditChangesBetween(division, null, DIVISION_COLUMNS).forAudit() },
           entries: entries.map((e) => ({ registration_id: e.registration_id, member_id: e.member_id, status: e.status })),
         },
@@ -8204,8 +8469,10 @@ export const eventActionSource: MemberActionSource = {
   sourceKey: 'event',
 
   itemsFor(ctx: MemberActionContext): MemberActionItem[] {
-    const today = todayUtc();
-    const rows = eventResults.listEndedForOrganizer.all(ctx.memberId, today) as Array<{
+    // A day wide of UTC, since it is already tomorrow at some events; each is
+    // then judged by the date where it is.
+    const dayAfterLatestEnd = addDaysIso(todayAt({ time_zone: null }), 1);
+    const rows = eventResults.listEndedForOrganizer.all(ctx.memberId, dayAfterLatestEnd) as Array<{
       id: string; title: string; end_date: string; time_zone: string | null;
       sanction_status: string; status: string; tag_normalized: string;
       has_results: number; missing_divisions: number; excused_divisions: number; not_held: number; summary_sent: number;
@@ -8218,7 +8485,7 @@ export const eventActionSource: MemberActionSource = {
         excusedDivisionCount: row.excused_divisions,
         notHeld: row.not_held === 1,
       };
-      const o = eventObligations(row, results, row.summary_sent === 1, today);
+      const o = eventObligations(row, results, row.summary_sent === 1, todayAt(row));
       if (!o.resultsOwed && !o.summaryOwed) continue;
       const base = eventBasePath(row);
       const by = formatDateDisplay(o.deadline, { style: 'long' });

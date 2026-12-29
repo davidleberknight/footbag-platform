@@ -38,8 +38,19 @@ export class UrlSidecarValidationError extends Error {
   }
 }
 
-// Mirrors the seeder's `_seed_one_sidecar` validation rules so a sidecar
-// written here is loadable by the seeder without any further fixups.
+export const VIMEO_THUMBNAIL_MESSAGE =
+  'A Vimeo video needs a thumbnail address that starts with https://i.vimeocdn.com/.';
+
+// The refusal for a Vimeo thumbnail address, or null when it can be shown. A
+// Vimeo thumbnail cannot be worked out from the video id, so the address is
+// required, and the pages' image policy loads Vimeo pictures from this one host
+// over https, so any other address would save and then show a broken picture.
+export function vimeoThumbnailRefusal(thumbnailUrl: string | null | undefined): string | null {
+  return thumbnailUrl?.startsWith('https://i.vimeocdn.com/') ? null : VIMEO_THUMBNAIL_MESSAGE;
+}
+
+// At least as strict as the seeder's `_seed_one_sidecar` validation rules, so a
+// sidecar written here is loadable by the seeder without any further fixups.
 export function validateUrlSidecarData(data: UrlSidecarData): void {
   if (!data.videoUrl || typeof data.videoUrl !== 'string') {
     throw new UrlSidecarValidationError('videoUrl is required.');
@@ -65,11 +76,8 @@ export function validateUrlSidecarData(data: UrlSidecarData): void {
       );
     }
   } else {
-    if (!data.thumbnailUrl || !data.thumbnailUrl.startsWith('https://')) {
-      throw new UrlSidecarValidationError(
-        'vimeo sidecars must include thumbnailUrl as an https:// URL (Vimeo thumbnails are not derivable).',
-      );
-    }
+    const refusal = vimeoThumbnailRefusal(data.thumbnailUrl);
+    if (refusal) throw new UrlSidecarValidationError(refusal);
   }
 
   if (!Array.isArray(data.tags) || data.tags.length === 0) {

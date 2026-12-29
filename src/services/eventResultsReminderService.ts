@@ -10,7 +10,9 @@
  *     through the deadline itself, and once more from the day after it;
  *   - an unsanctioned event's organizers are asked once, in the same window
  *     before day 20, and never after it.
- * A draft, an event awaiting sanction and a canceled event are never reminded.
+ * Days are counted by the date where the event is, or the UTC date when it
+ * names no time zone. A draft, an event awaiting sanction and a canceled event
+ * are never reminded.
  *
  * Does not own: the results and the "Event Not Held" statement (the event
  * service), the deadline and the completeness test (eventResultsObligation),
@@ -51,6 +53,7 @@ import {
   RESULTS_DEADLINE_DAYS, addDaysIso, resultsDeadline, resultsObligationMet,
 } from './eventResultsObligation';
 import { formatDateRange } from '../lib/handlebarsHelpers';
+import { dateInZone } from '../lib/placeTime';
 import { config } from '../config/env';
 import { logger } from '../config/logger';
 
@@ -150,7 +153,6 @@ function remind(c: EventResultsReminderCandidateRow, kind: ResultsReminderKind, 
 export function runDailyPass(opts: RunOpts = {}): RunDailyPassResult {
   const now = opts.now ?? new Date();
   const nowIso = now.toISOString();
-  const today = nowIso.slice(0, 10);
   const days = readIntConfig('event_results_reminder_days', DEFAULT_REMINDER_DAYS);
 
   const result: RunDailyPassResult = {
@@ -162,13 +164,22 @@ export function runDailyPass(opts: RunOpts = {}): RunDailyPassResult {
     failed:                0,
   };
 
-  // The latest last day whose window has opened today; with no valid window,
-  // only a sanctioned event past its deadline can be due.
-  const latestEnd = addDaysIso(today, -(RESULTS_DEADLINE_DAYS - (windowIsValid(days) ? days : -1)));
-  const earliestUnsanctionedEnd = addDaysIso(today, -RESULTS_DEADLINE_DAYS);
-  const candidates = eventResultsReminders.listCandidates.all(
-    latestEnd, earliestUnsanctionedEnd, latestEnd,
-  ) as EventResultsReminderCandidateRow[];
+  // The latest last day whose window has opened on a date, and the earliest an
+  // unsanctioned event can have to be asked on it. With no valid window, only a
+  // sanctioned event past its deadline can be due.
+  const latestEnd = (today: string): string =>
+    addDaysIso(today, -(RESULTS_DEADLINE_DAYS - (windowIsValid(days) ? days : -1)));
+  const earliestUnsanctionedEnd = (today: string): string => addDaysIso(today, -RESULTS_DEADLINE_DAYS);
+  // Read a day wide of UTC at each end, since it may be yesterday or tomorrow
+  // where an event is, then keep those whose own date is in the window.
+  const utcToday = dateInZone(now, null);
+  const latest = addDaysIso(latestEnd(utcToday), 1);
+  const candidates = (eventResultsReminders.listCandidates.all(
+    latest, addDaysIso(earliestUnsanctionedEnd(utcToday), -1), latest,
+  ) as EventResultsReminderCandidateRow[])
+    .map((c) => ({ ...c, today: dateInZone(now, c.time_zone) }))
+    .filter((c) => c.end_date <= latestEnd(c.today)
+      && (c.sanction_status === 'approved' || c.end_date >= earliestUnsanctionedEnd(c.today)));
   result.events_scanned = new Set(candidates.map((c) => c.event_id)).size;
 
   for (const c of candidates) {
@@ -181,7 +192,7 @@ export function runDailyPass(opts: RunOpts = {}): RunDailyPassResult {
         notHeld: c.not_held === 1,
       });
       if (done) continue;
-      const kind = resultsReminderDue(c.end_date, today, days, isSanctioned);
+      const kind = resultsReminderDue(c.end_date, c.today, days, isSanctioned);
       if (!kind) continue;
       if (c.is_deceased === 1) {
         result.skipped_deceased += 1;

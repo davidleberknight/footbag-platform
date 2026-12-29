@@ -32,6 +32,8 @@ import {
   insertPayment,
   insertEmailArchive,
   insertWorkQueueItem,
+  insertMember,
+  insertMemberAnnouncement,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4981');
@@ -267,6 +269,73 @@ describe('canceling an event', () => {
     expect(one<{ status: string }>('SELECT status FROM work_queue_items WHERE id = ?', 'wq-om-1').status).toBe('dismissed');
   });
 
+  // Defect caught: an administrator holding the request's page grants or rejects
+  // the sanction of an event its organizers canceled meanwhile, opening it again
+  // or emailing its organizers a decision on an event that is over.
+  it('takes no sanction decision on an event canceled while it waited', async () => {
+    const [requester, admin] = withDb((db) => {
+      createMemberAtTier(db, { id: 'om-requester', slug: 'om_requester', tier: 'tier2', memberOverrides: { login_email: 'om-requester@example.com' } });
+      completeOnboarding(db, 'om-requester');
+      insertMember(db, { id: 'om-admin', slug: 'om_admin', login_email: 'om-admin@example.com', is_admin: 1 });
+      return ['om-requester', 'om-admin'];
+    });
+    const asAdmin = `__Host-footbag_session=${createTestSessionJwt({ memberId: admin, role: 'admin' })}`;
+    const state = (id: string) => ({
+      event: one('SELECT status, sanction_status, sanction_decided_by_member_id, reg_opened_at FROM events WHERE id = ?', id),
+      items: withDb((db) => db.prepare('SELECT id, status, decision_label, resolved_by_member_id FROM work_queue_items WHERE entity_id = ? ORDER BY id').all(id)),
+      audits: count('SELECT COUNT(*) c FROM audit_entries WHERE entity_id = ?', id),
+      mail: count("SELECT COUNT(*) c FROM outbox_emails WHERE template_key LIKE 'event_sanction%'"),
+    });
+    // Every category offers both divisions a sanction asks for, so the
+    // cancellation is the one thing left to stop an approval.
+    const waiting = (itemId: string): SeededEvent => {
+      const ev = seedEvent({ status: 'draft', organizers: [requester] });
+      withDb((db) => {
+        for (const category of ['net', 'freestyle'] as const) {
+          insertDiscipline(db, ev.id, { name: `Women's ${category}`, discipline_category: category, team_type: 'singles', gender_eligibility: 'women', division_class: 'open' });
+          insertDiscipline(db, ev.id, { name: `Intermediate ${category}`, discipline_category: category, team_type: 'singles', gender_eligibility: 'open', division_class: 'intermediate' });
+        }
+        db.prepare("UPDATE events SET status = 'pending_approval', sanction_status = 'pending', sanction_requested_by_member_id = ? WHERE id = ?").run(requester, ev.id);
+        insertWorkQueueItem(db, { id: itemId, task_type: 'sanction_request', entity_type: 'event', entity_id: ev.id });
+      });
+      return ev;
+    };
+    const decide = (itemId: string, action: string, body: Record<string, string>) => request(createApp())
+      .post(`/admin/work-queue/${itemId}/sanction/${action}`).set('Cookie', asAdmin).type('form').send(body);
+
+    for (const [action, body] of [['approve', { note: '' }], ['reject', { reason: 'Seen on an old page' }]] as Array<[string, Record<string, string>]>) {
+      const ev = waiting(`wq-om-canceled-${action}`);
+      expect((await post(requester, `${ev.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' })).status).toBe(303);
+      const before = state(ev.id);
+      expect(before.event, action).toMatchObject({ status: 'canceled' });
+      // The item closed with the cancellation, so its closed page answers.
+      expect((await decide(`wq-om-canceled-${action}`, action, body)).status, action).toBe(404);
+      expect(state(ev.id), action).toEqual(before);
+    }
+
+    // The positive control: the same request is approved when nobody canceled it.
+    const live = waiting('wq-om-live');
+    expect((await decide('wq-om-live', 'approve', { note: '' })).status).toBe(303);
+    expect(state(live.id).event).toMatchObject({ status: 'reg_open', sanction_status: 'approved' });
+  });
+
+  // Defect caught: a sanctioned-path event canceled while still a draft turns
+  // into a free event, as though its organizers had chosen the other kind.
+  it('keeps the kind of event it was created as once canceled', async () => {
+    const kindOf = async (ev: SeededEvent): Promise<string> =>
+      (/class="badge">(Free|Sanctioned) event</.exec((await get(olive, `${ev.base}/manage`)).text)?.[1] ?? '').toLowerCase();
+    const draft = seedEvent({ status: 'draft' });
+    const free = seedEvent({ status: 'reg_open' });
+    withDb((db) => db.prepare('UPDATE events SET reg_opened_at = created_at WHERE id = ?').run(free.id));
+    expect(await kindOf(draft)).toBe('sanctioned');
+    expect(await kindOf(free)).toBe('free');
+    for (const ev of [draft, free]) {
+      expect((await post(olive, `${ev.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' })).status).toBe(303);
+    }
+    expect(await kindOf(draft)).toBe('sanctioned');
+    expect(await kindOf(free)).toBe('free');
+  });
+
   // Defect caught: a completed event, which is a permanent record, is canceled
   // by an organizer; or a member who does not organize it can cancel it.
   it('refuses a completed event, and is not-found for a member who does not organize it', async () => {
@@ -368,6 +437,25 @@ describe('deleting an event', () => {
     const ev = seedEvent({ status: 'pending_approval' });
     await post(olive, `${ev.base}/delete`, { confirmed: '1', reason: 'Duplicate' });
     expect(count('SELECT COUNT(*) c FROM events WHERE id = ?', ev.id)).toBe(1);
+  });
+
+  // Defect caught: an event with an after-event summary offers its deletion and
+  // the confirmation ends on an error page, or the summary loses its event.
+  it('keeps an event with an after-event summary, whatever became of the summary', async () => {
+    for (const status of ['pending', 'approved', 'returned'] as const) {
+      const ev = seedEvent({ status: 'closed' });
+      expect((await get(olive, `${ev.base}/manage`)).text, status).toContain(`action="${ev.base}/delete"`);
+      withDb((db) => insertMemberAnnouncement(db, {
+        member_id: olive, status, summary_event_id: ev.id, ...(status === 'pending' ? {} : { decided_by_member_id: max }),
+        ...(status === 'returned' ? { admin_comment: 'Name the winners.' } : {}),
+      }));
+      expect((await get(olive, `${ev.base}/manage`)).text, status).not.toContain(`action="${ev.base}/delete"`);
+      const res = await post(olive, `${ev.base}/delete`, { confirmed: '1', reason: 'Duplicate' });
+      expect(res.status, status).toBeLessThan(500);
+      expect(auditCount(ev.id, 'event.deleted'), status).toBe(0);
+      expect(count('SELECT COUNT(*) c FROM member_announcements WHERE summary_event_id = ?', ev.id), status).toBe(1);
+      expect(count('SELECT COUNT(*) c FROM events WHERE id = ?', ev.id), status).toBe(1);
+    }
   });
 
   // Defect caught: a duplicate that never took a registration cannot be

@@ -7,9 +7,10 @@
  * mismatched ownership (valid mediaId but uploaded by someone else)
  * both render 404 (anti-enumeration; matches the rest of /members/).
  *
- * Tier gating: the GET form and the POST are both gated by
+ * Tier gating: the edit form and its POST are both gated by
  * requireTier1Benefits, so an owner the save would refuse is never handed the
- * form. The item itself stays readable on its own page.
+ * form. The item itself stays readable on its own page, and deleting it stays
+ * open to its owner whatever their tier.
  *
  * Route ordering: /media/upload must match before /media/:mediaId/edit;
  * the route also guards :mediaId === 'upload' defensively.
@@ -32,6 +33,7 @@ import {
   insertMemberTierGrant,
   createTestSessionJwt,
   insertMediaItem,
+  insertVideoMediaItem,
   insertTag,
   attachMediaTag,
   insertSystemConfig,
@@ -681,19 +683,112 @@ describe('member per-item media delete route', () => {
     expect(rowExists(mediaId)).toBe(true);
   });
 
-  it('POST by a tier-0 owner -> 403 (delete controls require Tier 1 benefits), row intact', async () => {
+  // Defect caught: a member whose Tier 1 benefits ended cannot take down their
+  // own photo or video link, or gets the rest of the edit form back with it.
+  it('an owner without Tier 1 benefits deletes their own photo and video link, and still cannot edit', async () => {
     const db = new BetterSqlite3(dbPath);
     db.pragma('foreign_keys = ON');
-    const mediaId = insertMediaItem(db, { uploader_member_id: TIER0_ID, source_filename: 'tier0-del.jpg', caption: null });
+    const photoId = insertMediaItem(db, { uploader_member_id: TIER0_ID, source_filename: 'tier0-del.jpg', caption: 'kept words' });
+    const videoId = insertVideoMediaItem(db, {
+      uploader_member_id: TIER0_ID, video_platform: 'youtube', video_id: 'tier0delvid',
+      video_url: 'https://www.youtube.com/watch?v=tier0delvid',
+    });
     db.close();
+    const as = cookieFor(TIER0_ID);
+    const base = `/members/${TIER0_SLUG}/media`;
 
-    const res = await request(createApp())
-      .post(`/members/${TIER0_SLUG}/media/${mediaId}/delete`)
-      .set('Cookie', cookieFor(TIER0_ID))
-      .type('form')
-      .send({});
-    expect(res.status).toBe(403);
-    expect(rowExists(mediaId)).toBe(true);
+    expect((await request(createApp()).get(`${base}/${photoId}/edit`).set('Cookie', as)).status).toBe(403);
+    expect((await request(createApp()).post(`${base}/${photoId}/edit`).set('Cookie', as)
+      .type('form').send({ caption: 'changed', tags: '', externalUrl: '' })).status).toBe(403);
+    expect(findMediaCaption(photoId)).toBe('kept words');
+
+    for (const id of [photoId, videoId]) {
+      const res = await request(createApp()).post(`${base}/${id}/delete`).set('Cookie', as).type('form').send({});
+      expect(res.status).toBe(303);
+      expect(res.headers.location).toBe(`/members/${TIER0_SLUG}/galleries`);
+      expect(rowExists(id)).toBe(false);
+    }
+    // The page the delete lands on opens for them.
+    expect((await request(createApp()).get(`/members/${TIER0_SLUG}/galleries`).set('Cookie', as)).status).toBe(200);
+  });
+
+  it("an owner without Tier 1 benefits gets 404 for another member's item, which stays", async () => {
+    const otherMediaId = insertOtherMedia('other-kept-from-tier0.jpg');
+    for (const slug of [TIER0_SLUG, OTHER_SLUG]) {
+      const path = `/members/${slug}/media/${otherMediaId}/delete`;
+      const page = await request(createApp()).get(path).set('Cookie', cookieFor(TIER0_ID));
+      expect(page.status, path).toBe(404);
+      const post = await request(createApp()).post(path).set('Cookie', cookieFor(TIER0_ID)).type('form').send({});
+      expect(post.status, path).toBe(404);
+    }
+    expect(rowExists(otherMediaId)).toBe(true);
+  });
+
+  // Defect caught: a delete refused for coming too fast shows an empty edit
+  // form, which offers a member without benefits a save that will refuse them.
+  it('a delete refused by the hourly limit shows the confirm page again, with the reason', async () => {
+    const rlMod = await import('../../src/services/rateLimitService');
+    rlMod.resetRateLimitForTests();
+    const db = new BetterSqlite3(dbPath);
+    db.pragma('foreign_keys = ON');
+    insertSystemConfig(db, {
+      config_key: 'media_edit_rate_limit_per_hour', value_json: '1',
+    });
+    const first = insertMediaItem(db, { uploader_member_id: TIER0_ID, source_filename: 'tier0-rl-1.jpg', caption: null });
+    const second = insertMediaItem(db, { uploader_member_id: TIER0_ID, source_filename: 'tier0-rl-2.jpg', caption: 'Named on the page' });
+    db.close();
+    const del = (id: string) => request(createApp()).post(`/members/${TIER0_SLUG}/media/${id}/delete`)
+      .set('Cookie', cookieFor(TIER0_ID)).type('form').send({});
+    try {
+      expect((await del(first)).status).toBe(303);
+      const refused = await del(second);
+      expect(refused.status).toBe(429);
+      expect(Number(refused.headers['retry-after'])).toBeGreaterThan(0);
+      expect(refused.text).toContain('class="form-error-banner"');
+      expect(refused.text).toContain('Named on the page');
+      expect(refused.text).toContain(`action="/members/${TIER0_SLUG}/media/${second}/delete"`);
+      expect(refused.text).not.toContain('name="caption"');
+      expect(rowExists(second)).toBe(true);
+    } finally {
+      rlMod.resetRateLimitForTests();
+      const reset = new BetterSqlite3(dbPath);
+      insertSystemConfig(reset, {
+        config_key: 'media_edit_rate_limit_per_hour', value_json: '60',
+      });
+      reset.close();
+    }
+  });
+
+  // Defect caught: an owner who can no longer edit has no way to reach the
+  // delete, or is offered an edit form that refuses them.
+  it("the item page offers its owner Delete This Item without benefits and Edit This Item with them", async () => {
+    const db = new BetterSqlite3(dbPath);
+    db.pragma('foreign_keys = ON');
+    const ownedBy = (memberId: string, slug: string) => {
+      const tag = db.prepare('SELECT id FROM tags WHERE tag_normalized = ?').get(`#by_${slug}`) as { id: string } | undefined;
+      const mediaId = insertMediaItem(db, { uploader_member_id: memberId, source_filename: `item-page-${slug}.jpg` });
+      attachMediaTag(db, mediaId, tag?.id ?? insertTag(db, { tag_normalized: `#by_${slug}`, tag_display: `#by_${slug}` }));
+      return mediaId;
+    };
+    const freeItem = ownedBy(TIER0_ID, TIER0_SLUG);
+    const paidItem = ownedBy(OWNER_ID, OWNER_SLUG);
+    db.close();
+    const page = async (id: string, as: string) =>
+      (await request(createApp()).get(`/media/item/${id}`).set('Cookie', cookieFor(as))).text;
+    const deleteLink = (slug: string, id: string) => `href="/members/${slug}/media/${id}/delete"`;
+    const editLink = (slug: string, id: string) => `href="/members/${slug}/media/${id}/edit"`;
+
+    const free = await page(freeItem, TIER0_ID);
+    expect(free).toContain(deleteLink(TIER0_SLUG, freeItem));
+    expect(free).not.toContain(editLink(TIER0_SLUG, freeItem));
+    const paid = await page(paidItem, OWNER_ID);
+    expect(paid).toContain(editLink(OWNER_SLUG, paidItem));
+    expect(paid).not.toContain(deleteLink(OWNER_SLUG, paidItem));
+    // Somebody else's item offers neither.
+    const others = await page(freeItem, OTHER_ID);
+    expect(others).toContain('gallery-item-detail');
+    expect(others).not.toContain(`/media/${freeItem}/delete"`);
+    expect(others).not.toContain(`/media/${freeItem}/edit"`);
   });
 
   it('POST against an avatar row -> 404, row intact (avatar lifecycle belongs to avatar upload)', async () => {
@@ -785,7 +880,7 @@ describe('member per-item media delete confirm page', () => {
     }
   });
 
-  it('refuses a tier-0 owner (403) and sends an unauthenticated visitor to log in', async () => {
+  it('opens for an owner without Tier 1 benefits, with Cancel back to the item, and sends an unauthenticated visitor to log in', async () => {
     const db = new BetterSqlite3(dbPath);
     db.pragma('foreign_keys = ON');
     const tier0MediaId = insertMediaItem(db, { uploader_member_id: TIER0_ID, source_filename: 'tier0-confirm.jpg', caption: null });
@@ -793,7 +888,11 @@ describe('member per-item media delete confirm page', () => {
     const tier0 = await request(createApp())
       .get(`/members/${TIER0_SLUG}/media/${tier0MediaId}/delete`)
       .set('Cookie', cookieFor(TIER0_ID));
-    expect(tier0.status).toBe(403);
+    expect(tier0.status).toBe(200);
+    expect(tier0.text).toContain(`action="/members/${TIER0_SLUG}/media/${tier0MediaId}/delete"`);
+    // The edit form would refuse them, so Cancel returns to the item itself.
+    expect(tier0.text).toContain(`href="/media/item/${tier0MediaId}"`);
+    expect(tier0.text).not.toContain(`/media/${tier0MediaId}/edit"`);
 
     const mediaId = insertOwnerMedia('owner-confirm-anon.jpg');
     const anon = await request(createApp()).get(`/members/${OWNER_SLUG}/media/${mediaId}/delete`);

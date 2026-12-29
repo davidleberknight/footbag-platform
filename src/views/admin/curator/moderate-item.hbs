@@ -29,4 +29,54 @@
       <p class="text-muted">This item has no caption.</p>
     {{/if}}
   </section>
+
+  {{#if content.offersHashtagsAndLink}}
+  <section>
+    <div class="section-heading">
+      <h2>Hashtags</h2>
+    </div>
+    {{#if content.hashtagOptions.length}}
+      <form method="POST" action="{{content.formAction}}" class="form-block">
+        <input type="hidden" name="remove" value="hashtag" />
+        <div class="form-field">
+          <label for="hashtag_to_remove">Hashtag to remove</label>
+          <select id="hashtag_to_remove" name="hashtag" required>
+            <option value=""></option>
+            {{#each content.hashtagOptions}}<option value="{{value}}"{{#if selected}} selected{{/if}}>{{label}}</option>{{/each}}
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="hashtag_reason">Reason (required)</label>
+          <input type="text" id="hashtag_reason" name="reason" value="{{content.hashtagReason}}" maxlength="500" required />
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">Remove the Hashtag</button>
+        </div>
+      </form>
+    {{else}}
+      <p class="text-muted">This item has no hashtags you can remove.</p>
+    {{/if}}
+  </section>
+
+  <section>
+    <div class="section-heading">
+      <h2>Link</h2>
+    </div>
+    {{#if content.externalUrl}}
+      <p>{{content.externalUrl}}</p>
+      <form method="POST" action="{{content.formAction}}" class="form-block">
+        <input type="hidden" name="remove" value="link" />
+        <div class="form-field">
+          <label for="link_reason">Reason (required)</label>
+          <input type="text" id="link_reason" name="reason" value="{{content.linkReason}}" maxlength="500" required />
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">Remove the Link</button>
+        </div>
+      </form>
+    {{else}}
+      <p class="text-muted">This item has no link.</p>
+    {{/if}}
+  </section>
+  {{/if}}
 </div>

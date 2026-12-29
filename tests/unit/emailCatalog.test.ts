@@ -203,7 +203,8 @@ const CATALOG: CatalogEntry[] = [
     { params: { leaderName: 'L', joinerName: 'J', clubName: 'C' }, variant: 'club_volunteer_leadership' },
   ] },
   { template: 'event_created_confirmation', services: ['eventService'], samples: [
-    { params: { eventTitle: 'E', eventDates: 'D' }, variant: 'event_created_confirmation' },
+    { params: { eventTitle: 'E', eventDates: 'D', isOver: false }, variant: 'event_created_confirmation' },
+    { params: { eventTitle: 'E', eventDates: 'D', isOver: true }, variant: 'event_created_confirmation_over' },
   ] },
   { template: 'event_organizer_added', services: ['eventService'], samples: [
     { params: { actorName: 'A', eventTitle: 'E', eventDates: 'D' }, variant: 'event_organizer_added' },

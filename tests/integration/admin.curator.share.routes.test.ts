@@ -243,6 +243,31 @@ describe('POST /admin/curator/upload', () => {
     });
   });
 
+  // Defect caught: a video platform that is down shows the curator an error page
+  // and loses what they typed, or tells them to drop a link that still works.
+  it('keeps the filled-in form when the platform does not answer, writing nothing', async () => {
+    const { verifyExternalVideoUrl } = await import('../../src/lib/videoUrlVerifier');
+    const url = 'https://vimeo.com/333444555';
+    svcMod.setVideoUrlVerifierForTests((link, platform) => verifyExternalVideoUrl(link, platform, {
+      fetchImpl: async () => { throw new Error('connection refused'); },
+    }));
+    try {
+      const res = await request(createApp()).post('/admin/curator/upload').set('Cookie', adminCookie())
+        .field('mediaType', 'url_reference').field('videoUrl', url)
+        .field('videoCaption', 'Typed before the outage').field('tags', '#platform_down');
+      expect(res.status).toBe(422);
+      expect(res.text).toContain(svcMod.VIDEO_SITE_UNREACHABLE_MESSAGE.replaceAll("'", '&#x27;'));
+      expect(res.text).not.toContain('oEmbed');
+      expect(res.text).toMatch(/id="share-video-url"[^>]*value="https:\/\/vimeo\.com\/333444555"/);
+      expect(res.text).toContain('Typed before the outage');
+    } finally {
+      svcMod.setVideoUrlVerifierForTests(async () => ({ ok: true, status: 200, body: { title: 'share' } }));
+    }
+    const d = db();
+    expect(d.prepare('SELECT id FROM media_items WHERE video_url = ?').get(url)).toBeUndefined();
+    d.close();
+  });
+
   // Defect caught: a clip start that is not a whole number of seconds reaches
   // the database, or is silently dropped.
   it('refuses a clip start that is not a whole number of seconds, writing nothing', async () => {

@@ -16,8 +16,10 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
+import { Window } from 'happy-dom';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
+import { isoDaysFromNow } from '../fixtures/clock';
 import { flashCookieOf } from '../fixtures/flashCookie';
 import { spendMemberSearchAllowance, retryAfterIsAWait } from '../fixtures/memberSearchLimit';
 import {
@@ -298,6 +300,124 @@ describe('divisions', () => {
     })]);
   });
 
+  // What a browser posts for the competition form as the page drew it: a ticked
+  // box after its hidden 0 replaces it, and a radio posts only when chosen.
+  function competitionForm(html: string, action: string): Record<string, string> {
+    const at = html.indexOf(`<form method="POST" action="${action}"`);
+    expect(at, 'the page draws the competition form').toBeGreaterThan(-1);
+    const posted: Record<string, string> = {};
+    for (const [tag] of html.slice(at, html.indexOf('</form>', at)).matchAll(/<input[^>]*>/g)) {
+      const name = /name="([^"]+)"/.exec(tag)?.[1];
+      if (name && (!/type="(?:radio|checkbox)"/.test(tag) || tag.includes(' checked'))) posted[name] = /value="([^"]*)"/.exec(tag)?.[1] ?? '';
+    }
+    return posted;
+  }
+
+  // Defect caught: a refused competition empties the form, so the organizer
+  // chooses the game and every part again; or the correction, sent from the page
+  // as drawn, adds a second competition or loses the prize-money tick.
+  it('gives a refused competition back with its choices, new or existing, and takes the correction', async () => {
+    const event = seedEvent('Refused Choices Open', [olive]);
+    const action = `/events/${event.key}/divisions`;
+    const wrong = {
+      game_id: 'game_footbag_net', custom_name: '', custom_discipline: '', team_type: 'singles', gender: 'mixed',
+      division_class: 'intermediate', offers_prize_money: '1',
+    };
+    const added = await post(olive, action, wrong);
+    expect(added.status).toBe(422);
+    expect(added.text).toContain('form-error-banner');
+    expect(competitionForm(added.text, action)).toEqual(wrong);
+    expect(divisions(event.id)).toEqual([]);
+
+    expect((await post(olive, action, { ...competitionForm(added.text, action), team_type: 'doubles' })).status).toBe(303);
+    const [division] = divisions(event.id);
+    expect(division).toMatchObject({ team_type: 'doubles', gender_eligibility: 'mixed', division_class: 'intermediate', offers_prize_money: 1 });
+
+    const change = { ...wrong, division_id: String(division.id), division_class: 'masters', offers_prize_money: '0' };
+    const saved = await post(olive, action, change);
+    expect(saved.status).toBe(422);
+    expect(competitionForm(saved.text, action)).toEqual(change);
+    expect(divisions(event.id)).toEqual([division]);
+    expect((await post(olive, action, { ...competitionForm(saved.text, action), team_type: 'doubles' })).status).toBe(303);
+    expect(divisions(event.id)).toEqual([expect.objectContaining({
+      id: division.id, team_type: 'doubles', division_class: 'masters', offers_prize_money: 0,
+    })]);
+  });
+
+  // Defect caught: a form whose field arrived twice is refused with everything
+  // else in it lost.
+  it('keeps the readable choices of a form it could not read', async () => {
+    const event = seedEvent('Unreadable Choices Open', [olive]);
+    const action = `/events/${event.key}/divisions`;
+    const res = await request(createApp()).post(action).set('Cookie', cookieFor(olive)).type('form').send(
+      'game_id=game_footbag_net&custom_name=&custom_discipline=&team_type=doubles&gender=women&gender=open'
+      + '&division_class=masters&offers_prize_money=0&offers_prize_money=1',
+    );
+    expect(res.status).toBe(422);
+    expect(res.text).toContain('form-error-banner');
+    const redrawn = competitionForm(res.text, action);
+    expect(redrawn).toMatchObject({ game_id: 'game_footbag_net', team_type: 'doubles', division_class: 'masters', offers_prize_money: '1' });
+    expect((await post(olive, action, redrawn)).status).toBe(303);
+    expect(divisions(event.id)).toHaveLength(1);
+  });
+
+  // Defect caught: an unlisted game refused for its sport or its name loses the
+  // name the organizer typed, or comes back on a form that would add another
+  // game than the one named.
+  it('gives an unlisted game back with its name and sport when either is refused', async () => {
+    const event = seedEvent('Refused Game Open', [olive]);
+    const base = `/events/${event.key}`;
+    const parts = { game_id: '', team_type: 'singles', gender: 'open', division_class: 'open', offers_prize_money: '0' };
+    const chosen = (html: string) => {
+      const at = html.indexOf(`<form method="GET" action="${base}/manage#division-form"`);
+      expect(at, 'the page draws the choose-a-game form').toBeGreaterThan(-1);
+      const markup = html.slice(at, html.indexOf('</form>', at));
+      const select = (name: string): string | undefined =>
+        /value="([^"]*)"\s+selected/.exec(new RegExp(`<select[^>]*name="${name}"[^>]*>[\\s\\S]*?</select>`).exec(markup)?.[0] ?? '')?.[1];
+      return { game: select('game'), name: /name="custom_name" value="([^"]*)"/.exec(markup)?.[1], sport: select('custom_discipline') };
+    };
+    const noSport = await post(olive, `${base}/divisions`, { ...parts, custom_name: 'Kick Polo', custom_discipline: 'polo' });
+    expect(noSport.status).toBe(422);
+    expect(noSport.text).toContain('form-error-banner');
+    expect(chosen(noSport.text)).toMatchObject({ game: 'custom', name: 'Kick Polo' });
+
+    const long = 'K'.repeat(61);
+    const tooLong = await post(olive, `${base}/divisions`, { ...parts, custom_name: long, custom_discipline: 'golf' });
+    expect(tooLong.status).toBe(422);
+    expect(chosen(tooLong.text)).toEqual({ game: 'custom', name: long, sport: 'golf' });
+    expect(divisions(event.id)).toEqual([]);
+
+    // The corrected first step leads on to the parts of the game named.
+    const next = await get(olive, `${base}/manage?game=custom&custom_name=Kick+Polo&custom_discipline=golf`);
+    expect((await post(olive, `${base}/divisions`, competitionForm(next.text, `${base}/divisions`))).status).toBe(303);
+    expect(divisions(event.id)).toEqual([expect.objectContaining({ custom_game_name: 'Kick Polo', discipline_category: 'golf' })]);
+  });
+
+  // Defect caught: a change to a competition removed or entered meanwhile, or on
+  // an event canceled meanwhile, comes back as a form that would add a new one.
+  it('offers no form for a competition that can no longer be changed', async () => {
+    const event = seedEvent('Changed Meanwhile Open', [olive]);
+    const action = `/events/${event.key}/divisions`;
+    const locked = withDb((db) => {
+      const id = insertDiscipline(db, event.id, { name: 'Open Singles Footbag Net', discipline_category: 'net', game_id: 'game_footbag_net', gender_eligibility: 'open', division_class: 'open' });
+      insertRegistrationDisciplineSelection(db, insertRegistration(db, event.id, outsider, { status: 'confirmed' }), id);
+      return id;
+    });
+    const before = divisions(event.id);
+    const change = { game_id: 'game_footbag_net', custom_name: '', custom_discipline: '', team_type: 'doubles', gender: 'open', division_class: 'open', offers_prize_money: '0' };
+    const refusedWithNoForm = async (divisionId: string, label: string): Promise<void> => {
+      const res = await post(olive, action, { ...change, division_id: divisionId });
+      expect(res.status, label).toBe(422);
+      expect(res.text, label).toContain('form-error-banner');
+      expect(res.text, label).not.toContain(`<form method="POST" action="${action}"`);
+    };
+    await refusedWithNoForm('edis-removed-meanwhile', 'removed');
+    await refusedWithNoForm(locked, 'entered');
+    withDb((db) => db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(event.id));
+    await refusedWithNoForm(locked, 'event canceled');
+    expect(divisions(event.id)).toEqual(before);
+  });
+
   // Defect caught: changing a division leaves its old name, or removing one
   // skips the confirm step a page without JavaScript relies on.
   it('changes a division in place and removes one only after confirming', async () => {
@@ -547,5 +667,220 @@ describe('organizers on the public event page', () => {
     const description = /<meta name="description" content="([^"]*)"/.exec(res.text)?.[1] ?? '';
     expect(description).toContain('Searchable Open');
     expect(description).toContain('Testville');
+  });
+});
+
+/** What a browser posts for one form as the page drew it. */
+function renderedForm(html: string, action: string): Record<string, string> {
+  const window = new Window();
+  window.document.write(html);
+  const posted: Record<string, string> = {};
+  const form = `form[action="${action}"]`;
+  for (const el of Array.from(window.document.querySelectorAll(`${form} input, ${form} textarea, ${form} select`))) {
+    const name = el.getAttribute('name');
+    if (!name) continue;
+    if (/^(checkbox|radio)$/.test(el.getAttribute('type') ?? '') && !el.hasAttribute('checked')) continue;
+    if (el.tagName === 'SELECT') posted[name] = el.querySelector('option[selected]')?.getAttribute('value') ?? '';
+    else posted[name] = el.tagName === 'TEXTAREA' ? (el.textContent ?? '') : (el.getAttribute('value') ?? '');
+  }
+  expect(Object.keys(posted).length, 'the page draws the form').toBeGreaterThan(0);
+  return posted;
+}
+
+/** The text of every badge in a stretch of page. */
+const badges = (html: string): string[] => [...html.matchAll(/class="badge">([^<]*)</g)].map((m) => m[1].trim());
+
+describe('the status an organizer reads for their own event', () => {
+  const day = (offset: number): string => isoDaysFromNow(offset).slice(0, 10);
+  type Facts = Parameters<typeof insertEvent>[1];
+  function seedWithCompetition(member: string, facts: Facts): string {
+    const event = withDb((db) => {
+      const id = insertEvent(db, facts);
+      insertEventOrganizer(db, id, member);
+      insertDiscipline(db, id, { name: 'Open Singles Net' });
+      return db.prepare('SELECT t.tag_normalized FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?').pluck().get(id) as string;
+    });
+    return event.slice(1);
+  }
+
+  // Defect caught: an organizer reads that registration is open while the event
+  // page turns every member away, because the deadline passed, the event has
+  // ended, or it was paused; or a draft and a request under review lose the
+  // names an organizer knows them by.
+  it('says on the manage page and the profile what the public page says, keeping a draft and a pending request named as they are', async () => {
+    const member = makeMember('eo-status');
+    const cases: Array<{ facts: Facts; public: string | null; manage: string; profile: string; online: string | null }> = [
+      { facts: { title: 'Status Taking' }, public: 'Registration open', manage: 'Registration open', profile: 'Registration open', online: 'Open' },
+      {
+        facts: { title: 'Status Deadline Gone', registration_deadline: day(-1) },
+        public: 'Registration closed', manage: 'Registration closed', profile: 'Registration closed', online: 'Closed',
+      },
+      {
+        facts: { title: 'Status Paused', registration_status: 'closed' },
+        public: 'Registration closed', manage: 'Registration closed', profile: 'Registration closed', online: 'Stopped',
+      },
+      {
+        facts: { title: 'Status Ended', start_date: day(-9), end_date: day(-8) },
+        public: 'Results pending', manage: 'Results pending', profile: 'Results pending', online: 'Closed',
+      },
+      { facts: { title: 'Status Draft', status: 'draft' }, public: null, manage: 'Draft', profile: 'Draft', online: null },
+      {
+        facts: { title: 'Status Waiting', status: 'pending_approval', sanction_status: 'pending' },
+        public: null, manage: 'Pending approval', profile: 'Sanction pending', online: null,
+      },
+    ];
+    const keys = cases.map((c) => seedWithCompetition(member, c.facts));
+    const profile = await get(member, '/members/eo_status');
+    for (const [i, c] of cases.entries()) {
+      const title = String(c.facts?.title);
+      const manage = await get(member, `/events/${keys[i]}/manage`);
+      const head = manage.text.slice(manage.text.indexOf('event-meta-row'), manage.text.indexOf('class="hashtag"'));
+      expect(badges(head), title).toContain(c.manage);
+      const online = /Online registration: <span class="badge">([^<]*)</.exec(manage.text)?.[1] ?? null;
+      expect(online, title).toBe(c.online);
+      const row = profile.text.split('<li class="my-clubs-item">').find((part) => part.includes(`>${title}</a>`)) ?? '';
+      expect(badges(row), title).toEqual([c.profile]);
+      if (c.public) expect((await request(createApp()).get(`/events/${keys[i]}`)).text, title).toContain(c.public);
+    }
+  });
+});
+
+describe('a fee that is already fixed', () => {
+  // Defect caught: an organizer who opened the form while the event was a draft
+  // saves a new fee after the sanction request went in, and is told it was
+  // saved when it was not; or the refusal loses the rest of what they typed, or
+  // comes back in a state that is refused again.
+  it('refuses a changed fee, keeps the rest, and saves the form it gives back', async () => {
+    const event = seedEvent('Stale Fee Open', [olive], { status: 'draft', competitor_fee_cents: 2000 });
+    const action = `/events/${event.key}/edit`;
+    const opened = renderedForm((await get(olive, `/events/${event.key}/manage`)).text, action);
+    expect(opened.competitor_fee).toBe('20');
+    withDb((db) => db.prepare("UPDATE events SET status = 'pending_approval', sanction_status = 'pending' WHERE id = ?").run(event.id));
+
+    const refused = await post(olive, action, { ...opened, title: 'Stale Fee Classic', competitor_fee: '35', spectator_fee: '5' });
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('form-error-banner');
+    const row = () => withDb((db) => db.prepare('SELECT title, competitor_fee_cents c, attendee_fee_cents a FROM events WHERE id = ?').get(event.id));
+    expect(row()).toEqual({ title: 'Stale Fee Open', c: 2000, a: null });
+    const again = renderedForm(refused.text, action);
+    expect(again).toMatchObject({ title: 'Stale Fee Classic', competitor_fee: '20', spectator_fee: '' });
+
+    expect((await post(olive, action, again)).status).toBe(303);
+    expect(row()).toEqual({ title: 'Stale Fee Classic', c: 2000, a: null });
+  });
+
+  // Defect caught: the same fee written another way is taken for a change, so
+  // an organizer who changed nothing about it cannot save.
+  it('takes the fixed fee written with its cents, and a fee posted to a free event as before', async () => {
+    const fixed = seedEvent('Same Fee Open', [olive], { status: 'reg_open', sanction_status: 'approved', competitor_fee_cents: 2000 });
+    expect((await post(olive, `/events/${fixed.key}/edit`, editForm({ title: 'Same Fee Classic', competitor_fee: '20.00' }))).status).toBe(303);
+    expect(withDb((db) => db.prepare('SELECT title FROM events WHERE id = ?').pluck().get(fixed.id))).toBe('Same Fee Classic');
+    const free = seedEvent('Free Posted Fee Open', [olive]);
+    expect((await post(olive, `/events/${free.key}/edit`, editForm({ title: 'Free Posted Fee Classic', competitor_fee: '30' }))).status).toBe(303);
+  });
+
+  // Defect caught: an organizer typing a fee past the most the form takes is
+  // told to type an amount such as 25, and never what the most is.
+  it('names the most a fee can be only when the amount is over it', async () => {
+    const event = seedEvent('Large Fee Open', [olive], { status: 'draft' });
+    const feeError = async (fee: string): Promise<string> => {
+      const res = await post(olive, `/events/${event.key}/edit`, editForm({ competitor_fee: fee }));
+      expect(res.status, fee).toBe(422);
+      return /class="form-field-error"[^>]*>([^<]*)</.exec(res.text)?.[1] ?? '';
+    };
+    expect(await feeError('1000000')).toContain('999999.99');
+    expect(await feeError('1000000.50')).toContain('999999.99');
+    expect(await feeError('twenty')).not.toContain('999999.99');
+    expect((await post(olive, `/events/${event.key}/edit`, editForm({ competitor_fee: '999999.99' }))).status).toBe(303);
+    expect(withDb((db) => db.prepare('SELECT competitor_fee_cents FROM events WHERE id = ?').pluck().get(event.id))).toBe(99999999);
+  });
+});
+
+describe('where a place name stops', () => {
+  // Defect caught: a city or state of any length is stored and breaks every
+  // page, news item and email that names the event's place.
+  it('refuses a city or a state of 101 characters by field and takes 100', async () => {
+    const event = seedEvent('Long Place Open', [olive]);
+    const action = `/events/${event.key}/edit`;
+    for (const field of ['city', 'region']) {
+      const refused = await post(olive, action, editForm({ [field]: 'x'.repeat(101) }));
+      expect(refused.status, field).toBe(422);
+      expect(refused.text, field).toContain(`value="${'x'.repeat(101)}"`);
+      expect(refused.text.match(/form-field-error/g), field).toHaveLength(1);
+    }
+    expect(withDb((db) => db.prepare('SELECT city, region FROM events WHERE id = ?').get(event.id))).toEqual({ city: 'Testville', region: null });
+    expect((await post(olive, action, editForm({ city: 'x'.repeat(100), region: 'y'.repeat(100) }))).status).toBe(303);
+    expect((await get(olive, `/events/${event.key}/manage`)).text.match(/id="(?:city|region)"[^>]*maxlength="100"/g)).toHaveLength(2);
+  });
+});
+
+describe('what an organizer is told when only an administrator can act', () => {
+  // The label the member's own profile gives the way to an administrator.
+  async function adminContactLabel(): Promise<string> {
+    const label = /<a href="[^"]*\/contact-admin">([^<]*)</.exec((await get(olive, '/members/eo_olive')).text)?.[1] ?? '';
+    expect(label).not.toBe('');
+    return label;
+  }
+
+  // Defect caught: an organizer is told a competition or a fee cannot be
+  // changed here and never who can change it, or is sent to a control their
+  // profile does not have.
+  it('names the profile\'s own way to an administrator for a locked competition and a fixed fee', async () => {
+    const contact = await adminContactLabel();
+    const event = seedEvent('Who Can Open', [olive], { sanction_status: 'approved', competitor_fee_cents: 2000 });
+    const division = withDb((db) => {
+      const id = insertDiscipline(db, event.id, { name: 'Open Singles Net' });
+      insertRegistrationDisciplineSelection(db, insertRegistration(db, event.id, outsider, { status: 'confirmed' }), id);
+      return id;
+    });
+    const manage = await get(olive, `/events/${event.key}/manage`);
+    const locked = /<span class="text-muted">([^<]*)<\/span>\s*<\/td>/.exec(manage.text)?.[1] ?? '';
+    expect(locked).toContain(contact);
+    const fees = manage.text.slice(manage.text.indexOf('id="spectator_fee"'));
+    expect(/<small class="form-hint">([^<]*)</.exec(fees)?.[1] ?? '').toContain(contact);
+
+    const changed = await post(olive, `/events/${event.key}/divisions`, {
+      division_id: division, game_id: '', custom_name: '', custom_discipline: '', team_type: 'singles', gender: 'women', division_class: 'open', offers_prize_money: '0',
+    });
+    expect(changed.status).toBe(422);
+    expect(/form-error-banner"[^>]*>([^<]*)</.exec(changed.text)?.[1] ?? '').toContain(contact);
+    const removed = await post(olive, `/events/${event.key}/divisions/${division}/remove`, { confirmed: '1' });
+    expect(/form-error-banner"[^>]*>([^<]*)</.exec((await landedOn(olive, removed)).text)?.[1] ?? '').toContain(contact);
+    expect(divisions(event.id)).toHaveLength(1);
+  });
+
+  // Defect caught: the email to a new organizer sends them to a section of
+  // their profile that does not exist under that name.
+  it('names a section the profile has in the email to an added organizer', async () => {
+    const newcomer = makeMember('eo-newcomer');
+    const event = seedEvent('Named Section Open', [olive]);
+    expect((await post(olive, `/events/${event.key}/organizers`, { member_id: newcomer })).status).toBe(303);
+    const body = withDb((db) => db.prepare(
+      "SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'event_organizer_added'",
+    ).pluck().get(newcomer)) as string;
+    const profile = await get(newcomer, '/members/eo_newcomer');
+    const heading = /id="organized-events">\s*<h2[^>]*>([^<]*)</.exec(profile.text)?.[1] ?? '';
+    expect(heading).not.toBe('');
+    expect(body).toContain(`the ${heading} section of your profile`);
+  });
+});
+
+describe('the Sanction section of a canceled event', () => {
+  // Defect caught: a canceled event still says its sanction is not yet
+  // requested or is waiting; or one that was sanctioned loses the record of it.
+  it('stays only where the event was sanctioned', async () => {
+    const section = async (key: string) => (await get(olive, `/events/${key}/manage`)).text.includes('<h2>Sanction</h2>');
+    const shown = seedEvent('Canceled Sanctioned Open', [olive], { status: 'canceled', sanction_status: 'approved' });
+    expect(await section(shown.key)).toBe(true);
+    const seeded = (sanction: SanctionStatus) => {
+      const event = seedEvent(`Canceled ${sanction} Open`, [olive], { status: 'draft', sanction_status: sanction });
+      return event;
+    };
+    for (const sanction of ['none', 'pending', 'rejected'] as const) {
+      const event = seeded(sanction);
+      expect(await section(event.key), `${sanction} before`).toBe(true);
+      expect((await post(olive, `/events/${event.key}/cancel`, { confirmed: '1', reason: 'Venue flooded' })).status).toBe(303);
+      expect(await section(event.key), sanction).toBe(false);
+    }
   });
 });

@@ -6,7 +6,9 @@
  *     of the system member account
  *   - Member-self media lifecycle: photo upload, video URL submission,
  *     per-item edit, and permanent delete behind a confirm page (owner-scoped
- *     row loads; auto-applied `#by_<slug>` uploader marker)
+ *     row loads; auto-applied `#by_<slug>` uploader marker). Sharing and
+ *     editing need Tier 1 benefits; deleting one's own item or gallery needs
+ *     only ownership
  *   - Magic-byte and format validation
  *   - ffmpeg curator transcode pipeline
  *   - Storage key construction matching the curator-seed layout
@@ -43,6 +45,15 @@
  *     or Instagram, on that platform's own hosts, and nothing else. TikTok and
  *     Instagram items are link-only, stored at the post's canonical address with
  *     no thumbnail.
+ *   - A link whose platform could not be reached to check it is refused like any
+ *     other, before anything is written, with a sentence that blames the outage
+ *     rather than the video (`videoLinkRefusal`).
+ *   - Every curated video, a link or a file, carries at least one hashtag naming
+ *     what it shows, asked for before anything is written, stored or queued, and
+ *     an edit cannot remove the last one. A photo may have none.
+ *   - A Vimeo item's thumbnail must be an address the pages can load
+ *     (`vimeoThumbnailRefusal`), checked on edit before any write whether or not
+ *     a save file is written.
  *   - `media_items.mime_type` records the served content type of the stored object
  *     (`video/<transcode outputFormat>` for curator video, the JPEG rendition type
  *     for photos); URL-reference rows leave it NULL.
@@ -90,7 +101,9 @@
  *     code maximum and is not rate-limited.
  *   - All DB writes for one upload (`media_items` + `media_tags` + `audit_entries`)
  *     land in one transaction; storage `put` calls happen BEFORE the transaction
- *     opens; if any put fails, the transaction never runs.
+ *     opens; if any put fails, the transaction never runs, the objects already
+ *     stored are removed, and PhotoStorageUnavailableError is raised. The
+ *     worker-side finalize cleans up and reports its own failure instead.
  *   - Async interactive admin video upload uses the `media_jobs` flow via
  *     MediaJobService: `beginCuratorVideoUpload` checks the claimed files,
  *     mints the job and its storage keys and signs the two PUTs;
@@ -115,9 +128,12 @@
  *   - The member's `is_default` Personal Gallery, materialized on first upload,
  *     keeps its fixed name and its lone uploader-tag criterion and cannot be
  *     deleted; only its description, sort order and external links are editable.
- *     No other member-owned gallery may take that name or the row id derived from
- *     it, on create or on rename, because the upload path re-derives that id and
- *     probes by that name. Enforced on every actor, admin included.
+ *     No other member-owned gallery may take that name, or one that slugifies
+ *     alike, on create or on rename, because the upload path finds it by name.
+ *     Enforced on every actor, admin included. Its address takes the next free
+ *     `_2`, `_3` form when another member's gallery already holds the usual one.
+ *   - A rename to a name the owner uses for another gallery is refused on the
+ *     name field, before a rate-limit slot is taken.
  *   - An FH-owned gallery's create, edit and delete write or remove its JSON
  *     sidecar at `/curated/galleries/<slug>.json` through the curated authoring
  *     adapter before the transaction, which writes it only on a developer machine
@@ -219,7 +235,8 @@
  *
  * Persistence:
  *   media_items, media_tags, tags, audit_entries, members, member_galleries,
- *   member_gallery_tags, member_gallery_exclude_tags; reads freestyle_trick_aliases
+ *   member_gallery_tags, member_gallery_exclude_tags, work_queue_items (the open
+ *   report on a deleted item, closed with it); reads freestyle_trick_aliases
  *   and freestyle_tricks to store a trick alias tag under its trick. Filesystem:
  *   `/curated/{category}/*.meta.json` (URL-reference sidecars), file-paired
  *   `<slug>.{jpg,png,mp4,webm,mov}` + sibling `<slug>.meta.json` + optional
@@ -234,6 +251,8 @@
  *     of their own keeps no values), including
  *     `media.member_gallery_moderated` when an administrator acts on a gallery
  *     another member owns
+ *   - work-queue close of an item's open report when the item is deleted,
+ *     emailing nobody, because no decision was made on the report
  *   - outbox enqueue of the gallery owner's notice on that moderation, inside
  *     the same transaction so a rolled-back change cannot announce itself
  *
@@ -268,6 +287,31 @@ import { isVideoLinkPlatform, parseVideoLink } from '../lib/videoPlatforms';
 // The refusal for a video link the shared platform check rejects, on every
 // Share Media path, members' and curators' alike.
 const VIDEO_LINK_REFUSAL = 'Paste a YouTube, Vimeo, TikTok or Instagram link.';
+
+/** The refusal when the video's platform never answered whether the link works. */
+export const VIDEO_SITE_UNREACHABLE_MESSAGE = 'We could not reach the video\'s site to check this link, so the video was not shared. Try again in a few minutes.';
+
+/** The refusal when the video's platform answers that the link does not play. */
+export const VIDEO_NOT_AVAILABLE_MESSAGE = 'This video is not available on its own site, so nothing was saved. Check that the video is public, then paste its link again.';
+
+/** The refusal of a curated video, a link or a file, that names nothing it shows. */
+export const CURATED_VIDEO_HASHTAG_MESSAGE = 'Add at least one hashtag naming what the video shows, such as its sport, trick, event or player, then share it again.';
+
+/** The same refusal on the edit form, which saves rather than shares. */
+export const CURATED_VIDEO_HASHTAG_EDIT_MESSAGE = 'Add at least one hashtag naming what the video shows, such as its sport, trick, event or player, then save again.';
+
+// The sentence for a link the platform check did not pass. A platform that
+// could not be asked says nothing about the video, so it gets a sentence of its
+// own.
+function videoLinkRefusal(verify: VideoVerifyResult, platform: VideoPlatform): string {
+  if (!verify.unreachable) return VIDEO_NOT_AVAILABLE_MESSAGE;
+  logger.warn('video platform could not be reached to check a link', { platform, cause: verify.cause });
+  return VIDEO_SITE_UNREACHABLE_MESSAGE;
+}
+
+/** The refusal of a gallery name its owner already uses for another gallery. */
+export const GALLERY_NAME_TAKEN_MESSAGE = 'You already have a gallery with that name. Choose another name.';
+
 import {
   validateUrlSidecarData,
   deriveUrlSidecarFilename,
@@ -277,6 +321,7 @@ import {
   readUrlSidecarFile,
   deleteUrlSidecarFile,
   resolveSidecarForRow,
+  vimeoThumbnailRefusal,
   UrlSidecarValidationError,
   type UrlSidecarData,
   type WriteUrlSidecarResult,
@@ -300,6 +345,8 @@ import { isSeededTestPersonaMemberId } from '../lib/personaGuards';
 import {
   ConflictError, ForbiddenError, NotFoundError, RateLimitedError, UploadedFileRefusedError, ValidationError,
 } from './serviceErrors';
+import { closeReportsOfDeletedMediaInTx } from './deletedMediaReports';
+import { storeUploadedFiles } from './uploadStorage';
 import { hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
 import { readIntConfig } from './configReader';
 import { getMediaJobService, isAbandonedUpload, type MediaJobState } from './mediaJobService';
@@ -1068,6 +1115,13 @@ function checkedMediaTags(tags: string[]): string[] {
   });
 }
 
+// A video link's tags as its sidecar file holds them: lowercase, one of each,
+// sorted. The file takes only lowercase; the database keeps the capitals typed,
+// which is what the site shows.
+function sidecarTags(tags: string[]): string[] {
+  return [...new Set(tags.map((tag) => tag.toLowerCase()))].sort();
+}
+
 // Service-boundary URL validation per DD §3.17. Returns the normalized
 // URL on accept, null on absent input, throws ValidationError on invalid.
 // Callers persist the returned value to media_items.external_url and
@@ -1292,10 +1346,9 @@ function storedItemMatches(
 // Default per-member gallery materialized on first upload. It is not a gallery
 // the member composed, so it is neither theirs to rename nor theirs to delete,
 // and assertPersonalGalleryIsIntact enforces both. Two things depend on that.
-// Its row id is derived from this exact name, and the find-by-name probe in
-// ensureDefaultPersonalGalleryTx recomputes the same id, so a renamed row would
-// still hold the id the next upload tries to claim and that upload would fail
-// on the primary key. And its single criteria tag is the member's
+// The next upload finds it by this exact name and nothing else, so a renamed
+// one would be missed and a second made beside it. And its single criteria tag
+// is the member's
 // uploader-attribution tag (#by_<slug>), which is what makes it the one listing
 // holding everything they have uploaded: criteria are combined with AND, so any
 // added criteria or exclude tag would quietly narrow it below that guarantee.
@@ -1305,16 +1358,16 @@ const PERSONAL_GALLERY_NAME = 'Personal Gallery';
 const PERSONAL_GALLERY_DESCRIPTION = 'Everything I have uploaded.';
 
 // Refuses any edit that would change what the Personal Gallery is: its name,
-// which carries its row id, and its criteria and exclude sets, which carry its
+// which is how an upload finds it, and its criteria and exclude sets, which carry its
 // promise to hold everything the member has uploaded. Description, sort order
 // and external links are ordinary preferences and stay editable. The submitted
 // criteria set is compared before the uploader tag is prepended, so an
 // unchanged form submission (which sends an empty criteria box, the uploader
 // tag being filtered out of the form's display string) passes.
 //
-// Applies to every actor, not only the owner: the id collision a rename sets up
-// breaks the member's next upload whoever performed the rename, and no admin
-// surface offers these operations on a member-owned gallery.
+// Applies to every actor, not only the owner: a rename loses the gallery to the
+// member's next upload whoever performed it, and no admin surface offers these
+// operations on a member-owned gallery.
 function assertPersonalGalleryIsIntact(
   isDefault: boolean,
   submitted: { name: string; criteriaTags: string[]; excludeTags: string[] },
@@ -1342,14 +1395,11 @@ function assertPersonalGalleryIsIntact(
 // Refuses a member-owned gallery that would claim the Personal Gallery's
 // identity, which is the other half of the same rule: the guard above keeps the
 // Personal Gallery from being renamed away from its name, and this one keeps any
-// other gallery from taking that name over. Both failures are the same failure.
-// A gallery standing on that name is adopted by the find-by-name probe, so the
-// member's uploads land in a gallery they composed, which can carry narrower
-// criteria and is not protected. A gallery standing on the derived id without
-// the name is worse: the probe misses it, the materializing insert collides on
-// the primary key, and that path has no retry and no catch, so the member's next
-// upload fails and keeps failing. Comparing derived ids catches both, and every
-// spelling that slugifies alike with them.
+// other gallery from taking that name over. A gallery standing on that name is
+// adopted by the find-by-name probe, so the member's uploads land in a gallery
+// they composed, which can carry narrower criteria and is not protected.
+// Comparing derived ids rather than names also refuses every spelling that
+// slugifies alike, which a reader could not tell from the real one.
 function assertDoesNotClaimPersonalGallery(ownerSlug: string, name: string): void {
   const personalGalleryId = buildMemberGalleryId(ownerSlug, PERSONAL_GALLERY_NAME, 0);
   if (buildMemberGalleryId(ownerSlug, name, 0) !== personalGalleryId) return;
@@ -1375,10 +1425,15 @@ function ensureDefaultPersonalGalleryTx(
   if (existing) {
     return existing.id;
   }
-  // Default-personal-gallery has a fixed name per member, so the base id is
-  // unique by construction (UNIQUE(owner_member_id, name) ensures we hit this
-  // branch at most once per member). No collision retry needed here.
-  const galleryId = buildMemberGalleryId(slug, PERSONAL_GALLERY_NAME, 0);
+  // The address is built from the member's slug, and a gallery keeps its address
+  // when its owner's slug changes, so somebody who held this slug before may
+  // still hold the usual address. The next free one is taken then.
+  let attempt = 0;
+  let galleryId = buildMemberGalleryId(slug, PERSONAL_GALLERY_NAME, attempt);
+  while (media.getNamedGalleryById.get(galleryId)) {
+    attempt += 1;
+    galleryId = buildMemberGalleryId(slug, PERSONAL_GALLERY_NAME, attempt);
+  }
   media.insertMemberGallery.run(
     galleryId, now, memberId, now, memberId,
     memberId, PERSONAL_GALLERY_NAME, PERSONAL_GALLERY_DESCRIPTION, 'upload_desc',
@@ -1783,8 +1838,8 @@ interface CountRow {
   n: number;
 }
 
-// Defense-in-depth tier gate applied at every member-write
-// service entry point. Mirrors the requireTier1Benefits route middleware
+// Defense-in-depth tier gate applied at every service entry point where a
+// member adds or changes media; deleting one's own needs no benefits. Mirrors the requireTier1Benefits route middleware
 // so a programmatic call, an admin curator-route call, or any future
 // caller that bypasses the route layer still cannot mutate member-owned
 // media without Tier 1+ benefits. Admins satisfy hasTier1Benefits
@@ -1934,8 +1989,10 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       const thumbKey = `${systemMemberId}/detached/${mediaId}-thumb.jpg`;
       const displayKey = `${systemMemberId}/detached/${mediaId}-display.jpg`;
 
-      await storage.put(thumbKey, processed.thumb);
-      await storage.put(displayKey, processed.display);
+      await storeUploadedFiles(storage, [
+        { key: thumbKey, data: processed.thumb },
+        { key: displayKey, data: processed.display },
+      ]);
 
       // /curated/ source-of-truth write per DD §1.13 (the pre-go-live
       // phase; at go-live /curated/ is retired and the persistent DB is
@@ -2046,6 +2103,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       if (!detectedPoster) {
         throw new ValidationError(posterNotAPictureMessage());
       }
+      if (input.tags.length === 0) {
+        throw new ValidationError(CURATED_VIDEO_HASHTAG_MESSAGE, { fieldErrors: { tags: CURATED_VIDEO_HASHTAG_MESSAGE } });
+      }
 
       const systemMemberId = resolveSystemMemberIdOrThrow();
 
@@ -2073,9 +2133,11 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       // stored format is a real column (not inferred from the key extension)
       // and follows the transcoder's actual output format.
       const videoMime = `video/${transcoded.outputFormat}`;
-      await storage.put(videoKey, transcoded.bytes, videoMime);
-      await storage.put(posterDisplayKey, processed.display);
-      await storage.put(posterThumbKey, processed.thumb);
+      await storeUploadedFiles(storage, [
+        { key: videoKey, data: transcoded.bytes, contentType: videoMime },
+        { key: posterDisplayKey, data: processed.display },
+        { key: posterThumbKey, data: processed.thumb },
+      ]);
 
       // /curated/ source-of-truth write per DD §1.13 (pre-go-live; at
       // go-live /curated/ is retired and the persistent DB is the source
@@ -2329,7 +2391,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
     beforeSigning?: () => Promise<string | null>,
     ): Promise<
       | { status: 'signed'; jobId: string; videoUrl: string; posterUrl: string; expiresAtIso: string }
-      | { status: 'invalid'; error: string }
+      | { status: 'invalid'; error: string; fieldErrors?: Record<string, string> }
     > {
       const videoFilename = input.videoFilename.trim();
       const videoContentType = input.videoContentType.trim();
@@ -2351,6 +2413,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         return { status: 'invalid', error: 'posterSizeBytes must be a positive integer.' };
       }
       if (posterSizeBytes > POSTER_MAX_BYTES) return { status: 'invalid', error: POSTER_TOO_LARGE_MESSAGE };
+      if (parseTagList(input.tags).length === 0) {
+        return { status: 'invalid', error: CURATED_VIDEO_HASHTAG_MESSAGE, fieldErrors: { tags: CURATED_VIDEO_HASHTAG_MESSAGE } };
+      }
       // The caption waits in the job row until the transcode finishes, and the
       // job status page reads it from there, so it is cleaned before it is
       // stored rather than only when the media row is written.
@@ -2481,6 +2546,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       assertCuratorActorMayWriteCurated(input.adminMemberId);
       input = { ...input, title: validateCaption(input.title) };
       input = { ...input, tags: checkedMediaTags(input.tags) };
+      if (input.tags.length === 0) {
+        throw new ValidationError(CURATED_VIDEO_HASHTAG_MESSAGE, { fieldErrors: { tags: CURATED_VIDEO_HASHTAG_MESSAGE } });
+      }
       const normalizedExternalUrl = await normalizeExternalUrlOrThrow(input.externalUrl);
       assertKnownSourceId(input.sourceId);
       assertClipRange(input.startSeconds, input.endSeconds);
@@ -2528,9 +2596,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       // returns non-200 for the same and is the only reliable signal.
       const verify = await videoUrlVerifier(input.videoUrl, input.videoPlatform);
       if (!verify.ok) {
-        throw new ValidationError(
-          `Video is not available at the platform (oEmbed status ${verify.status}). Drop or rehost the URL.`,
-        );
+        throw new ValidationError(videoLinkRefusal(verify, input.videoPlatform));
       }
 
       // Vimeo: thumbnail not derivable from video id, so we pull it
@@ -2558,10 +2624,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         startSeconds: input.startSeconds,
         endSeconds: input.endSeconds,
         ...(normalizedExternalUrl !== null && { externalUrl: normalizedExternalUrl }),
-        // Tags are written verbatim (sorted, deduplicated) so a future
-        // edit operates on the same set the user submitted. The seeder
-        // prepends `#curated` at DB-load time, not at sidecar-write time.
-        tags: Array.from(new Set(input.tags)).sort(),
+        // The seeder prepends `#curated` at DB-load time, not at
+        // sidecar-write time.
+        tags: sidecarTags(input.tags),
       };
       try {
         validateUrlSidecarData(sidecarData);
@@ -2682,12 +2747,21 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       if (!row) {
         throw new NotFoundError(`Curator media not found: ${input.mediaId}`);
       }
+      if (row.media_type === 'video' && input.tags?.length === 0) {
+        throw new ValidationError(CURATED_VIDEO_HASHTAG_EDIT_MESSAGE, { fieldErrors: { tags: CURATED_VIDEO_HASHTAG_EDIT_MESSAGE } });
+      }
       // The pair the row would end up with, an untouched bound read from the row,
       // judged before any file is written.
       assertClipRange(
         input.startSeconds !== undefined ? input.startSeconds : (row.start_seconds ?? null),
         input.endSeconds !== undefined ? input.endSeconds : (row.end_seconds ?? null),
       );
+      // Held here as well as by the save-file check, because most environments
+      // write no save file and the row would otherwise take any address.
+      if (row.video_platform === 'vimeo' && input.thumbnailUrl !== undefined) {
+        const refusal = vimeoThumbnailRefusal(input.thumbnailUrl);
+        if (refusal) throw new ValidationError(refusal, { fieldErrors: { thumbnailUrl: refusal } });
+      }
 
       const now = new Date().toISOString();
       const isUrlReference = isVideoLinkPlatform(row.video_platform);
@@ -2753,7 +2827,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           // each run. Filter defensively in case a caller passes it through
           // (validateTags already rejects, but keep the branch explicit).
           const filtered = input.tags.filter((t) => t.toLowerCase() !== '#curated');
-          updated.tags = Array.from(new Set(filtered)).sort();
+          updated.tags = sidecarTags(filtered);
         }
         // URL-ref-only fields. `undefined` leaves the existing value alone;
         // `null` clears the field (seeder + validateUrlSidecarData treat
@@ -2897,6 +2971,11 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       const deletedTagIds =(tagStats.listTagIdsByMediaId.all(input.mediaId) as { tag_id: string }[]).map(r => r.tag_id);
 
       transaction(() => {
+        closeReportsOfDeletedMediaInTx(
+          input.mediaId,
+          { actorId: input.adminMemberId, administratorId: input.adminMemberId },
+          new Date().toISOString(),
+        );
         mediaTagsDb.deleteMediaTagsByMediaId.run(input.mediaId);
         media.deleteMediaItem.run(input.mediaId);
         appendAuditEntry({
@@ -3376,6 +3455,16 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         return;
       }
 
+      // Asked before the throttle, so a refused name costs the owner nothing.
+      const holder = media.findMemberGalleryByOwnerAndName.get(
+        existing.owner_member_id, validated.name,
+      ) as { id: string } | undefined;
+      if (holder && holder.id !== galleryId) {
+        throw new ValidationError(
+          GALLERY_NAME_TAKEN_MESSAGE, { fieldErrors: { name: GALLERY_NAME_TAKEN_MESSAGE } },
+        );
+      }
+
       throttleGalleryWrite(actorMemberId, actorIsAdmin);
       validated.externalLinks = (await validateGalleryUpdates(updates)).externalLinks;
 
@@ -3701,10 +3790,10 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
     // FH-owned galleries, removes the JSON sidecar before the delete and puts it
     // back if the delete fails; a sidecar already gone does not stop the delete.
     // A sidecar that cannot be removed refuses the delete. Throws ValidationError on
-    // unauthorized actor; NotFoundError on unknown gallery.
+    // unauthorized actor; NotFoundError on unknown gallery. Ownership is the
+    // only condition on a member: taking down one's own takes no benefits.
     async deleteGallery(input: CuratorGalleryDeleteInput): Promise<'deleted' | 'own_repeat'> {
       const { actorMemberId, actorIsAdmin, galleryId } = input;
-      assertTier1Benefits(actorMemberId);
 
       const existing = media.getNamedGalleryById.get(galleryId) as
         | {
@@ -3913,8 +4002,10 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       const thumbKey = `${input.memberId}/detached/${mediaId}-thumb.jpg`;
       const displayKey = `${input.memberId}/detached/${mediaId}-display.jpg`;
 
-      await storage.put(thumbKey, processed.thumb);
-      await storage.put(displayKey, processed.display);
+      await storeUploadedFiles(storage, [
+        { key: thumbKey, data: processed.thumb },
+        { key: displayKey, data: processed.display },
+      ]);
 
       const now = new Date().toISOString();
 
@@ -4000,12 +4091,15 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
     // is permanent, so the page names what goes before the member commits.
     // Null for an item the member does not own and for an avatar, which the
     // delete itself refuses, so the confirm page never offers a delete that
-    // would then 404.
+    // would then 404. A delete refused for coming too fast draws the page again
+    // with that reason. Cancel returns to where the delete was offered: the
+    // edit form, or the item's own page for an owner the form would refuse.
     getMemberMediaDeleteConfirmPage(
       memberKey: string,
       mediaId: string,
       ownerMemberId: string,
       ownerSlug: string,
+      errorMessage: string | null = null,
     ): PageViewModel<MemberMediaDeleteConfirmContent> | null {
       const row = runSqliteRead('getMemberMediaItemById', () =>
         media.getMemberMediaItemById.get(mediaId, ownerMemberId),
@@ -4028,7 +4122,10 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
             { label: 'Tags', value: tags.length > 0 ? tags.join(' ') : 'No tags' },
           ],
           deleteHref: `${itemHref}/delete`,
-          cancelHref: `${itemHref}/edit`,
+          cancelHref: hasTier1Benefits(ownerMemberId)
+            ? `${itemHref}/edit`
+            : `/media/item/${encodeURIComponent(mediaId)}`,
+          errorMessage,
         },
       };
     },
@@ -4127,12 +4224,13 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
     // non-owner gets NotFoundError. Avatar rows are refused: the avatar
     // lifecycle (replace-on-upload) belongs to AvatarService, and deleting
     // the row out from under it would silently clear the member's avatar.
+    // Ownership is the only condition: a member whose benefits ended can still
+    // take their own things down.
     async deleteMemberMedia(input: {
       memberId: string;
       actorIsAdmin: boolean;
       mediaId: string;
     }): Promise<{ mediaId: string; repeat?: true }> {
-      assertTier1Benefits(input.memberId);
       const row = runSqliteRead('getMemberMediaItemById', () =>
         media.getMemberMediaItemById.get(input.mediaId, input.memberId),
       ) as MediaItemRow | undefined;
@@ -4166,6 +4264,11 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       const deletedTagIds = (tagStats.listTagIdsByMediaId.all(input.mediaId) as { tag_id: string }[]).map(r => r.tag_id);
 
       transaction(() => {
+        closeReportsOfDeletedMediaInTx(
+          input.mediaId,
+          { actorId: input.memberId, administratorId: null },
+          new Date().toISOString(),
+        );
         mediaTagsDb.deleteMediaTagsByMediaId.run(input.mediaId);
         media.deleteMediaItem.run(input.mediaId);
         appendAuditEntry({
@@ -4207,12 +4310,14 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
      * Whether a member's video link plays at its platform, asked before a
      * Share Media submit writes anything, so a dead link refuses the whole
      * submit rather than leaving a gallery behind it. Null when it plays; the
-     * refusal sentence otherwise. The submit itself asks again, because the
+     * refusal sentence otherwise, a different one when the platform could not
+     * be reached to say. The submit itself asks again, because the
      * answer can change between the two.
      */
     async checkMemberVideoLink(videoUrl: string, videoPlatform: VideoPlatform): Promise<string | null> {
       const verify = await videoUrlVerifier(videoUrl, videoPlatform);
-      return verify.ok ? null : `Video is not available at the platform (oEmbed status ${verify.status}).`;
+      if (verify.ok) return null;
+      return videoLinkRefusal(verify, videoPlatform);
     },
 
     async submitVideoForMember(input: MemberVideoInput): Promise<MemberUploadResult> {
@@ -4267,9 +4372,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
 
       const verify = await videoUrlVerifier(input.videoUrl, input.videoPlatform);
       if (!verify.ok) {
-        throw new ValidationError(
-          `Video is not available at the platform (oEmbed status ${verify.status}).`,
-        );
+        throw new ValidationError(videoLinkRefusal(verify, input.videoPlatform));
       }
 
       // Store the canonical platform URL rebuilt from the parsed link, not
@@ -5626,6 +5729,11 @@ export async function shareCuratorMedia(
   if (mediaType === 'video' && input.videoFile && (!input.poster || input.poster.length === 0)) {
     return refuse('Please select a poster image for the video.', 'poster');
   }
+  // A gallery with no hashtags of its own lends its items its default one.
+  const itemTags = plan?.preview.defaultTagUsed ? plan.preview.tags.slice(1) : tags;
+  if (hasMedia && !isPhoto && itemTags.length === 0) {
+    return refuse(CURATED_VIDEO_HASHTAG_MESSAGE, 'tags');
+  }
 
   // The sidecar's directory and file name, asked for only where one is written.
   let category: string | undefined;
@@ -5665,7 +5773,6 @@ export async function shareCuratorMedia(
     }
     gallery = made.gallery;
   }
-  const itemTags = plan?.preview.defaultTagUsed ? plan.preview.tags.slice(1) : tags;
   if (!hasMedia) return { status: 'gallery_saved', gallery: gallery as SharedGallery, folded };
 
   // 4. Each photo on its own, or the one link or video file. The curator
@@ -5772,7 +5879,7 @@ export async function signCuratorVideoUpload(
   },
 ): Promise<
   | { status: 'signed'; jobId: string; videoUrl: string; posterUrl: string; expiresAtIso: string }
-  | { status: 'invalid'; error: string }
+  | { status: 'invalid'; error: string; fieldErrors?: Record<string, string> }
 > {
   let tags: string[];
   try {
@@ -5861,7 +5968,11 @@ export interface CuratorMediaEditContent {
     mediaType: 'photo' | 'video';
     caption: string;
     tagsString: string;
+    /** The stored thumbnail, drawn as the item's picture. */
     thumbnailUrl: string;
+    /** What the thumbnail field holds: the stored address, or a refused one as
+     *  typed, which must never be drawn as a picture. */
+    thumbnailField: string;
     isSidecarBacked: boolean;
     videoPlatform: string | null;
     videoUrl: string | null;
@@ -5893,7 +6004,8 @@ export interface CuratorGalleryListRow extends CuratorGallerySummary {
 export interface CuratorGalleryListContent {
   items: CuratorGalleryListRow[];
   emptyState: boolean;
-  savedFlag: boolean;
+  /** What the last save or deletion did; null when there was none. */
+  savedMessage: string | null;
   /** Names the typed tags the save stored folded; null when none were. */
   savedFoldLine: string | null;
   sidecarWritesEnabled: boolean;
@@ -6129,6 +6241,7 @@ function curatorMediaEditFields(item: CuratorMediaListItem): CuratorMediaEditFie
     caption: item.caption ?? '',
     tagsString: item.tags.filter((t) => t !== '#curated').join(' '),
     thumbnailUrl: item.thumbnailUrl,
+    thumbnailField: item.thumbnailUrl,
     isSidecarBacked: isVideoLinkPlatform(item.videoPlatform),
     videoPlatform: item.videoPlatform,
     videoUrl: item.videoUrl,
@@ -6147,7 +6260,7 @@ export async function getCuratorMediaEditPage(
   // What the curator had typed when the player picker posted the page back, laid
   // over the stored fields so a search never erases an unsaved edit.
   typed: Partial<Pick<CuratorMediaEditFields,
-    'caption' | 'tagsString' | 'sourceId' | 'startSeconds' | 'endSeconds' | 'externalUrl'>> = {},
+    'caption' | 'tagsString' | 'sourceId' | 'thumbnailField' | 'startSeconds' | 'endSeconds' | 'externalUrl'>> = {},
 ): Promise<PageViewModel<CuratorMediaEditContent> | null> {
   const item = await svc.getMediaItem(mediaId);
   if (!item) return null;
@@ -6177,7 +6290,7 @@ export async function getCuratorMediaEditErrorPage(
   mediaId: string,
   errorMessage: string,
   submitted: Partial<Pick<CuratorMediaEditFields,
-    'caption' | 'tagsString' | 'sourceId' | 'startSeconds' | 'endSeconds' | 'externalUrl'>>,
+    'caption' | 'tagsString' | 'sourceId' | 'thumbnailField' | 'startSeconds' | 'endSeconds' | 'externalUrl'>>,
   fieldErrors?: Record<string, string>,
 ): Promise<PageViewModel<CuratorMediaEditContent> | null> {
   const item = await svc.getMediaItem(mediaId);
@@ -6201,7 +6314,7 @@ export async function getCuratorMediaEditErrorPage(
 
 export function getCuratorGalleryListPage(
   svc: CuratorMediaService,
-  input: { confirmDeleteId: string | null; savedFlag: boolean; savedFolded?: { typed: string; stored: string }[] },
+  input: { confirmDeleteId: string | null; savedFlag: string | null; savedFolded?: { typed: string; stored: string }[] },
 ): PageViewModel<CuratorGalleryListContent> {
   const items = svc.listOwnedGalleries();
   return {
@@ -6230,7 +6343,7 @@ export function getCuratorGalleryListPage(
         excludeTagsEmpty: item.excludeTags.length === 0,
       })),
       emptyState: items.length === 0,
-      savedFlag: input.savedFlag,
+      savedMessage: input.savedFlag === 'delete' ? 'Deleted.' : input.savedFlag ? 'Saved.' : null,
       savedFoldLine: input.savedFlag ? foldedTagsLine(input.savedFolded ?? []) : null,
       sidecarWritesEnabled: writesAuthoringFiles(),
       // A gallery is made on the curator Share Media form by naming hashtags.
@@ -6648,6 +6761,8 @@ export interface MemberMediaDeleteConfirmContent {
   summary: { label: string; value: string }[];
   deleteHref: string;
   cancelHref: string;
+  /** Why the delete just posted was refused; null on a plain visit. */
+  errorMessage: string | null;
 }
 
 export interface MemberMediaEditContent {
@@ -7084,9 +7199,9 @@ function memberGalleryRows(
  *
  * This is the one media surface a member without the Tier 1 benefits still
  * reaches, so it is where they learn what they no longer hold, and the notice
- * decides the page: every write control leads to a form the gate would refuse,
- * so where the notice is present the hrefs behind those controls are absent and
- * nothing downstream can draw one.
+ * decides the page: sharing and editing lead to a form the gate would refuse,
+ * so neither is offered where the notice is present. Deleting is, because an
+ * owner may always take down their own gallery.
  *
  * `readCommunityExamples` is taken as an input rather than called directly
  * because the community browse shaping it performs belongs to the media
@@ -7132,7 +7247,8 @@ export function getMemberGalleryListPage(
       benefitNotice,
       teaching,
       // Pre-shaped so the template never branches on the raw flash code.
-      savedMessage: input.savedFlag === 'upload' ? 'Uploaded.' : input.savedFlag ? 'Saved.' : null,
+      savedMessage: input.savedFlag === 'upload' ? 'Uploaded.'
+        : input.savedFlag === 'delete' ? 'Deleted.' : input.savedFlag ? 'Saved.' : null,
       savedFoldLine: input.savedFlag ? foldedTagsLine(input.savedFolded ?? []) : null,
       errorMessage: null,
     },
@@ -7142,21 +7258,24 @@ export function getMemberGalleryListPage(
 /**
  * The same list re-rendered after a refused write.
  *
- * It carries the write controls whatever the tier gate would say now, because
- * only a member holding the benefits can have attempted the write that failed,
- * and it teaches nobody: a member who just tried to write is not in the empty
- * state the teaching block is for.
+ * It offers what the plain list offers, because a delete, which any owner may
+ * attempt, can be the write that failed. It teaches nobody: a member who just
+ * tried to write is not in the empty state the teaching block is for.
  */
 export function getMemberGalleryListErrorPage(
   svc: CuratorMediaService,
   input: {
     memberKey: string;
     memberId: string;
+    memberSlug: string;
     errorMessage: string;
   },
 ): PageViewModel<MemberGalleryListContent> {
   const { memberKey } = input;
   const listHref = memberGalleriesHref(memberKey);
+  const benefitNotice = hasTier1Benefits(input.memberId)
+    ? null
+    : buildTierBenefitNotice(input.memberSlug, 'media');
   return {
     seo: { title: 'My Galleries' },
     page: { sectionKey: 'members', pageKey: 'member_galleries_list', title: 'My Galleries' },
@@ -7164,8 +7283,8 @@ export function getMemberGalleryListErrorPage(
       galleries: memberGalleryRows(svc, svc.listGalleriesForOwner(input.memberId), memberKey, null),
       listHref,
       intro: MEMBER_GALLERY_LIST_INTRO,
-      uploadMediaHref: `/members/${memberKey}/media/upload`,
-      benefitNotice: null,
+      uploadMediaHref: benefitNotice ? null : `/members/${memberKey}/media/upload`,
+      benefitNotice,
       teaching: null,
       savedMessage: null,
       savedFoldLine: null,

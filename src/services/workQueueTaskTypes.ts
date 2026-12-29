@@ -632,7 +632,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
         label: 'Approve Sanction',
         style: 'primary',
         fields: [
-          { name: 'note', label: 'Note for the record (optional)', input: 'textarea', maxLength: 500, required: false },
+          { name: 'note', label: 'Reason, sent to the organizers (optional)', input: 'textarea', maxLength: 500, required: false },
         ],
       },
       {

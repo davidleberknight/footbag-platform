@@ -66,7 +66,8 @@
  *   - outbox enqueue (the deletion confirmation, the administrator's
  *     deletion notice, or the expulsion notice when the deletion carries out a
  *     board expulsion; the notice to each doubles partner left behind)
- *   - work-queue insert (an event left without an organizer)
+ *   - work-queue insert (an event left without an organizer), and the close of
+ *     any open report on a deleted media item, emailing nobody about it
  *   - object-storage deletes (the member's media), each cleared from the edge
  *     cache in the same adapter call
  *
@@ -90,6 +91,7 @@ import {
 import { logger } from '../config/logger';
 import { readIntConfig } from './configReader';
 import { appendAuditEntry } from './auditService';
+import { closeReportsOfDeletedMediaInTx } from './deletedMediaReports';
 import { emailService } from './emailService';
 import { paymentService } from './paymentService';
 import { eventService } from './eventService';
@@ -242,6 +244,11 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
         const tagIds = (tagStats.listTagIdsByMediaId.all(item.id) as { tag_id: string }[])
           .map((t) => t.tag_id);
         transaction(() => {
+          closeReportsOfDeletedMediaInTx(
+            item.id,
+            { actorId: byAdmin?.adminMemberId ?? input.memberId, administratorId: byAdmin?.adminMemberId ?? null },
+            new Date().toISOString(),
+          );
           mediaTags.deleteMediaTagsByMediaId.run(item.id);
           media.deleteMediaItem.run(item.id);
         });

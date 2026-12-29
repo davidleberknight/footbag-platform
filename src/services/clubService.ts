@@ -192,8 +192,9 @@
  *     no number. Leaving retires the imported row alongside the live one, so the
  *     roster reflects the member's own action rather than the import alone.
  *   - Cover photo: the creator, and later any current co-leader from the club
- *     page, may upload a cover photo; a member who does not co-lead the club is
- *     refused as not-found. It goes through the Share Media photo path and its
+ *     page, may upload a cover photo; removing it takes no Tier 1 benefits; a
+ *     member who does not co-lead the club is refused both as not-found. An
+ *     upload goes through the Share Media photo path and its
  *     Tier 1 benefits gate, owned by the uploader and tagged with the club's
  *     hashtag, so it is also in the club's gallery. The club is created in its
  *     own transaction first and the photo uploaded after, outside any
@@ -276,7 +277,7 @@ import { hit as rateLimitHit } from './rateLimitService';
 import { readIntConfig } from './configReader';
 import { formatDateDisplay } from './dateFormat';
 import {
-  clubCoverPhotos, coverPhotoImage, isCoverCandidate, refusedCoverChange, uploadCoverPhoto as uploadEntityCoverPhoto,
+  COVER_PHOTO_TIER_NOTE, clubCoverPhotos, coverPhotoImage, isCoverCandidate, refusedCoverChange, uploadCoverPhoto as uploadEntityCoverPhoto,
   type CoverPhotoChange, type CoverPhotoFile, type CoverPhotoImage, type CoverPhotoSection, type CoverPhotoUploader,
 } from './entityCoverPhoto';
 import { validateExternalUrl } from '../lib/externalUrlValidator';
@@ -304,7 +305,9 @@ import {
   personLocation,
   subdivisionsForCountry,
 } from './countryUtils';
-import { COUNTRY_CHOICE_MESSAGE, capitalizeLowercaseCity } from './memberLocationRules';
+import {
+  CITY_TOO_LONG_MESSAGE, COUNTRY_CHOICE_MESSAGE, PLACE_NAME_MAX, REGION_TOO_LONG_MESSAGE, capitalizeLowercaseCity,
+} from './memberLocationRules';
 import { descriptionMentionsIndividuals } from '../lib/clubDescriptionPrivacy';
 import { hasUnconvertibleLetters, slugifyForTag } from './slugify';
 import { checkTypedSlug, stripStandardPrefix } from './typedTokenRules';
@@ -1942,14 +1945,16 @@ export class ClubService {
             club.hashtagChangeHref = `/members/${leader.slug}/contact-admin`
               + `?category=club_hashtag_correction&club=${encodeURIComponent(clubKey)}`;
           }
-          // The controls follow the Share Media gate, Tier 1 benefits.
-          const mayChange = actorHasTier1Benefits(viewerMemberId);
+          // The upload follows the Share Media gate, Tier 1 benefits; any
+          // co-leader may remove the cover.
+          const mayUpload = actorHasTier1Benefits(viewerMemberId);
           const base = `/clubs/${encodeURIComponent(clubKey)}`;
           club.coverPhotoSection = {
             thumbUrl: cover?.thumbUrl ?? null,
             thumbAlt: club.coverPhoto?.alt ?? '',
-            uploadAction: mayChange ? `${base}/cover-photo` : null,
-            removeAction: mayChange && cover ? `${base}/cover-photo/remove` : null,
+            uploadAction: mayUpload ? `${base}/cover-photo` : null,
+            tierNote: mayUpload ? null : COVER_PHOTO_TIER_NOTE,
+            removeAction: cover ? `${base}/cover-photo/remove` : null,
           };
         }
 
@@ -2797,6 +2802,8 @@ export class ClubService {
       fieldErrors.description = CLUB_DESCRIPTION_TOO_LONG_MESSAGE;
     }
     if (!fieldErrors.city && !city) fieldErrors.city = 'City is required.';
+    if (city.length > PLACE_NAME_MAX) fieldErrors.city = CITY_TOO_LONG_MESSAGE;
+    if (region !== null && region.length > PLACE_NAME_MAX) fieldErrors.region = REGION_TOO_LONG_MESSAGE;
     if (!submittedCountry) fieldErrors.country = 'Country is required.';
     else if (!country) fieldErrors.country = COUNTRY_CHOICE_MESSAGE;
 
@@ -3547,6 +3554,7 @@ export class ClubService {
     const city = keepIfSame(
       cleanedCity === undefined ? undefined : capitalizeLowercaseCity(cleanedCity), club.city, 'single_line',
     ) as string | undefined;
+    if (city !== undefined && city !== club.city && city.length > PLACE_NAME_MAX) fieldErrors.city = CITY_TOO_LONG_MESSAGE;
     // A club does not move between countries, so its leaders cannot change the
     // country: it is set when the club is created. Only an administrator's
     // correction of a mistaken country reaches it, held to the country rule
@@ -3577,9 +3585,13 @@ export class ClubService {
       const submittedRegion = input.region !== undefined
         ? cleanClubText(input.region, 'single_line', 'region', fieldErrors) || null
         : club.region;
+      if (submittedRegion !== null && submittedRegion.length > PLACE_NAME_MAX
+        && submittedRegion !== comparableClubText(club.region, 'single_line')) {
+        fieldErrors.region = REGION_TOO_LONG_MESSAGE;
+      }
       const regionResolution = resolveClubRegion(effectiveCountry, submittedRegion);
       if (fieldErrors.region) {
-        // Unreadable text, already refused; no region is resolved from it.
+        // Unreadable or too long, already refused; no region is resolved from it.
       } else if (regionResolution.status === 'missing') {
         fieldErrors.region = CLUB_REGION_REQUIRED_MESSAGE;
       } else if (regionResolution.status === 'unrecognized') {
@@ -3818,14 +3830,11 @@ export class ClubService {
   }
 
   /**
-   * Clear the club's cover pointer. The photo itself is not deleted; it stays
-   * in the gallery. Removing a cover already gone repeats cleanly.
+   * Clear the club's cover pointer. Any current co-leader may, whatever their
+   * tier. The photo itself is not deleted; it stays in the gallery. Removing a
+   * cover already gone repeats cleanly.
    */
   removeCoverPhoto(actorMemberId: string, clubKey: string): CoverPhotoChange {
-    this.requireLedClub(clubKey, actorMemberId);
-    if (!actorHasTier1Benefits(actorMemberId)) {
-      throw new ForbiddenError('Tier 1 benefits required to manage member-owned media.');
-    }
     return transaction((): CoverPhotoChange => {
       const row = this.requireLedClub(clubKey, actorMemberId);
       const current = (clubContent.findCoverMediaId.get(row.club_id) as { cover_media_id: string | null }).cover_media_id;

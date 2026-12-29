@@ -44,7 +44,7 @@ process.env.VIDEO_MAX_BYTES   = String(1024 * 1024);
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 let createApp: typeof import('../../src/app').createApp;
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import { insertMember, createTestSessionJwt } from '../fixtures/factories';
 
@@ -224,6 +224,43 @@ describe('the upload page and the upload script, together', () => {
     const submit = new window.Event('submit', { bubbles: true, cancelable: true });
     form!.dispatchEvent(submit);
     expect(submit.defaultPrevented, 'a submit the page had no reason to stop').toBe(false);
+
+    await window.happyDOM.close();
+  });
+
+  // Defect caught: on a site that stores video directly, the refusal for a
+  // video with no hashtag appears away from the field that needs one, or the
+  // form is left unable to send again.
+  it('shows the missing-hashtag refusal under the hashtags field and leaves the form ready to send again', async () => {
+    const { CURATED_VIDEO_HASHTAG_MESSAGE } = await import('../../src/services/curatorMediaService');
+    const window = await renderedFormWithScript();
+    const form = window.document.querySelector('form[action="/admin/curator/upload"]')!;
+    form.setAttribute('data-async-enabled', '');
+    (form.querySelector('input[name="mediaType"][value="video"]') as unknown as HTMLInputElement).checked = true;
+    const caption = form.querySelector('[name="fileCaption"]') as unknown as HTMLInputElement;
+    caption.value = 'Typed before the refusal';
+    chooseVideo(window, fileOfSize(window, 1024, 'untagged.mp4'));
+    Object.defineProperty(form.querySelector('input[name="poster"]'), 'files', {
+      value: [new window.File([new Uint8Array(512)], 'poster.jpg', { type: 'image/jpeg' })], configurable: true,
+    });
+
+    // The page's request goes to the real sign step.
+    const asked: string[] = [];
+    window.fetch = (async (url: string, init: { body: string }) => {
+      asked.push(url);
+      const res = await request(createApp()).post(url).set('Cookie', adminCookie()).send(JSON.parse(init.body));
+      return { ok: res.status < 400, status: res.status, text: async () => res.text };
+    }) as unknown as typeof window.fetch;
+    const submitButton = form.querySelector('button[type="submit"]') as unknown as HTMLButtonElement;
+    form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    expect(submitButton.disabled).toBe(true);
+    await vi.waitFor(() => expect(submitButton.disabled).toBe(false), { timeout: 300_000, interval: 10 });
+
+    expect(asked).toEqual(['/admin/curator/upload/sign']);
+    const shown = form.querySelector('#share-tags')!.closest('.form-field')!.querySelector('.form-field-error:not([hidden])');
+    expect(shown?.textContent).toBe(CURATED_VIDEO_HASHTAG_MESSAGE);
+    expect(form.querySelector('[data-async-status]')!.textContent).toBe('');
+    expect(caption.value).toBe('Typed before the refusal');
 
     await window.happyDOM.close();
   });

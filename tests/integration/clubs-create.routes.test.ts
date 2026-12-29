@@ -321,6 +321,25 @@ describe('POST /clubs/create', () => {
     db.close();
   });
 
+  // Defect caught: a new club stores a place name too long for the pages that
+  // show it, or the limit appears only after the form is sent.
+  it('refuses a city or state over 100 characters under its field, and the form holds typing to that', async () => {
+    const send = (overrides: Record<string, string>) => request(createApp())
+      .post('/clubs/create')
+      .set('Cookie', authCookie(VALID_ERR_ID))
+      .set('Content-Type', 'application/x-www-form-urlencoded')
+      .send(formData({ name: 'Long Place Club', slug: 'long_place', country: 'Germany', region: '', ...overrides }));
+    for (const field of ['city', 'region']) {
+      const res = await send({ [field]: 'x'.repeat(101) });
+      expect(res.status, field).toBe(422);
+      expect(res.text, field).toMatch(new RegExp(`<input[^>]*name="${field}"[^>]*maxlength="100"[\\s\\S]{0,400}?role="alert">[^<]*100`));
+    }
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const made = db.prepare("SELECT COUNT(*) AS n FROM clubs WHERE name = 'Long Place Club'").get();
+    db.close();
+    expect(made).toEqual({ n: 0 });
+  });
+
   it('returns 422 with field errors when name is empty', async () => {
     const app = createApp();
     const res = await request(app)

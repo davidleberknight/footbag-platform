@@ -224,6 +224,24 @@ describe('the public snapshot: what it refuses', () => {
     expect(result.err).not.toContain('cus_LIVECUSTOMER01');
   });
 
+  // Defect caught: news about a member's honor carries the member's id out in
+  // the column naming what the item was created for, or an event's own news
+  // loses that name and the snapshot's site posts it twice.
+  it('names what an automatic item was created for when that is an event, and never when it is a member', async () => {
+    const result = await build((s) => {
+      insertNewsItem(s, { id: 'news-honor', news_type: 'member_honor', entity_type: 'member', entity_id: MEMBER_ID });
+      insertNewsItem(s, { id: 'news-event', news_type: 'event_published', entity_type: 'event', entity_id: 'event-public' });
+    });
+    expect(result.err).toBe('');
+    expect(result.code).toBe(0);
+    const out = new BetterSqlite3(result.file, { readonly: true });
+    expect(out.prepare("SELECT id, entity_id, source_entity_id FROM news_items WHERE id <> 'news-official' ORDER BY id").all()).toEqual([
+      { id: 'news-event', entity_id: 'event-public', source_entity_id: 'event-public' },
+      { id: 'news-honor', entity_id: null, source_entity_id: null },
+    ]);
+    out.close();
+  });
+
   // Defect caught: a build aimed at a database already in use overwrites it, or
   // deletes it while cleaning up after the refusal.
   it('refuses a target that already holds a database and leaves it as it was', async () => {

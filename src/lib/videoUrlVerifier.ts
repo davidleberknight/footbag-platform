@@ -17,6 +17,10 @@ export interface VideoVerifyResult {
   ok: boolean;
   status: number;
   body?: Record<string, unknown>;
+  // Set when the platform gave no usable answer, so the video's own
+  // availability is unknown; `cause` is the reason, for the server log only.
+  unreachable?: boolean;
+  cause?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -65,8 +69,16 @@ export async function verifyExternalVideoUrl(
       try { await res.text(); } catch { /* ignore */ }
       return { ok: false, status: res.status };
     }
-    const body = (await res.json()) as Record<string, unknown>;
-    return { ok: true, status: 200, body };
+    const body: unknown = await res.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return { ok: false, status: res.status, unreachable: true, cause: 'the oEmbed reply is not a JSON object' };
+    }
+    return { ok: true, status: 200, body: body as Record<string, unknown> };
+  } catch (err) {
+    // A timeout, a failed connection or a reply that is not JSON says nothing
+    // about the video, so it is an answer the caller tells apart from a video
+    // the platform refuses, never an error that loses what the person typed.
+    return { ok: false, status: 0, unreachable: true, cause: err instanceof Error ? err.message : String(err) };
   } finally {
     clearTimeout(timer);
   }

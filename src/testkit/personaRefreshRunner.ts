@@ -29,7 +29,7 @@
  * persona record), outbox emails, audit rows the persona acted in, media items,
  * galleries, payments and their status transitions, recurring donations and
  * their transitions, vouches given or received, work-queue items about the
- * persona, media jobs, expiry-reminder rows, and event registrations with
+ * persona or its seeded event, media jobs, expiry-reminder rows, and event registrations with
  * their entries. The finance persona's synthetic money goes with it: its fake
  * members (under the persona prefix), its test event and that event's tag,
  * divisions, organizers and registrations, the reconciliation issues on any
@@ -173,7 +173,7 @@ export const MEMBER_REFERENCE_TEARDOWN: Readonly<Record<string, string>> = {
   'member_tier_grants.member_id': 'deleted',
   'members.restricted_by': 'reference cleared',
   'membership_discipline_decisions.member_id': 'deleted',
-  'news_items.author_member_id': 'deleted',
+  'news_items.author_member_id': 'deleted; reference cleared on an automatic item',
   'outbox_emails.recipient_member_id': 'deleted',
   'outbox_emails.reviewed_by_member_id': 'reference cleared',
   'outbox_emails.sender_member_id': 'deleted',
@@ -546,7 +546,15 @@ export function refreshAllPersonas(
     }
     // A persona's news items (a Community post, or a News item a persona
     // administrator wrote) go with it; the schema clears the announcement's
-    // link to a deleted post.
+    // link to a deleted post. An automatic item whose text a persona
+    // administrator changed is still its event's, so it stays.
+    if (memberIds.length > 0) {
+      db.prepare(
+        `UPDATE news_items SET author_member_id = NULL
+          WHERE news_type NOT IN ('announcement','community_post','blog_post')
+            AND author_member_id IN (${placeholders(memberIds.length)})`,
+      ).run(...memberIds);
+    }
     delIn('news_items', 'author_member_id', memberIds);
     delIn('member_announcements', 'member_id', memberIds);
     delIn('email_archives', 'sender_member_id', memberIds);
@@ -717,10 +725,23 @@ export function refreshAllPersonas(
     delIn('event_organizers', 'event_id', removedEventIds);
     delIn('event_disciplines', 'event_id', removedEventIds);
     // The news items about a persona event go with it, as deleting an event
-    // deletes every item about it.
+    // deletes every item about it. An item created for one and linked elsewhere
+    // since goes too, because the reseed writes it again under the same id.
     db.prepare(
       `DELETE FROM news_items WHERE entity_type = 'event'
         AND entity_id IN (${placeholders(removedEventIds.length)})`,
+    ).run(...removedEventIds);
+    delIn('news_items', 'source_entity_id', removedEventIds);
+    // Its queue items, a sanction or results exception request, go with it and
+    // any question asked on one, so none is left open for an event that is gone.
+    db.prepare(
+      `DELETE FROM member_messages WHERE work_queue_item_id IN (
+        SELECT id FROM work_queue_items
+         WHERE entity_type = 'event' AND entity_id IN (${placeholders(removedEventIds.length)}))`,
+    ).run(...removedEventIds);
+    db.prepare(
+      `DELETE FROM work_queue_items
+        WHERE entity_type = 'event' AND entity_id IN (${placeholders(removedEventIds.length)})`,
     ).run(...removedEventIds);
     delIn('events', 'id', removedEventIds);
     delIn('tag_stats', 'tag_id', [FINANCE_DEMO_EVENT_TAG_ID, ...personaEventTagIds]);

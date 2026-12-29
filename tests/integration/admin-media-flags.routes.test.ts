@@ -32,6 +32,7 @@ import {
   insertWorkQueueItem,
   createTestSessionJwt,
 } from '../fixtures/factories';
+import { expectLoggedError } from '../setup-env';
 
 const { dbPath } = setTestEnv('4182');
 
@@ -227,6 +228,115 @@ describe('an administrator is not the judge of their own upload', () => {
     expect(res.status).toBe(422);
     expect(res.text).toContain('your own upload');
     expect(flagsFor(ITEM_ADMIN_OWN).map((f) => f.status)).toEqual(['open']);
+  });
+});
+
+/**
+ * A report goes with its item, so a card left open after the item is deleted
+ * sends an administrator to a page that no longer exists, for good. Nobody
+ * decided anything, so nobody is written to.
+ */
+describe('deleting a reported item closes its card', () => {
+  const OWNER = 'eeeeeeee-0000-0000-0000-0000000af008';
+  const LEAVER = 'eeeeeeee-0000-0000-0000-0000000af006';
+  const FOOTBAG_HACKY = 'eeeeeeee-0000-0000-0000-0000000af007';
+  // Reported beside each deleted item and never deleted, so a card closed by
+  // anything but its own item's deletion shows up.
+  const BYSTANDER = 'media_af_bystander';
+
+  const post = (path: string, memberId: string, role: 'admin' | 'member') => request(createApp())
+    .post(path).set('Cookie', cookieFor(memberId, role)).type('form').send({ confirmed: '1' });
+
+  const jpegOf = async () => (await import('sharp')).default({
+    create: { width: 256, height: 256, channels: 3, background: { r: 10, g: 20, b: 30 } },
+  }).jpeg().toBuffer();
+
+  async function replaceAvatar(): Promise<void> {
+    const { createAvatarService } = await import('../../src/services/avatarService');
+    const { getMediaStorageAdapter } = await import('../../src/adapters/mediaStorageAdapter');
+    const picture = { thumb: Buffer.from('t'), display: Buffer.from('d'), widthPx: 300, heightPx: 300 };
+    const imageProcessor = { processAvatar: async () => picture, processPhoto: async () => picture };
+    await createAvatarService({ storage: getMediaStorageAdapter(), imageProcessor })
+      .uploadAvatar(OWNER, 'af_owner', await jpegOf(), 'new-face.jpg');
+  }
+
+  // [how, the item, who deletes it, the administrator named on the card, the
+  // mail the act itself sends].
+  const WAYS: Array<[string, string, () => Promise<unknown>, string, string | null, string[]]> = [
+    ['its owner', 'media_af_del_member', () => post('/members/af_owner/media/media_af_del_member/delete', OWNER, 'member'), OWNER, null, []],
+    ['a replaced profile picture', 'media_af_del_avatar', replaceAvatar, OWNER, null, []],
+    ['an administrator, a curated item', 'media_af_del_curated', () => post('/admin/curator/media/media_af_del_curated/delete', ADMIN_ID, 'admin'), FOOTBAG_HACKY, ADMIN_ID, []],
+    ['the owner\'s account going', 'media_af_del_account', () => post('/members/af_leaver/delete', LEAVER, 'member'), LEAVER, null, ['account_deletion_requested']],
+  ];
+
+  beforeAll(() => {
+    const db = new BetterSqlite3(dbPath);
+    db.pragma('foreign_keys = ON');
+    try {
+      insertMember(db, { id: OWNER, slug: 'af_owner', display_name: 'AF Owner', login_email: 'af-owner@example.com' });
+      insertMember(db, { id: LEAVER, slug: 'af_leaver', display_name: 'AF Leaver', login_email: 'af-leaver@example.com' });
+      insertMember(db, { id: FOOTBAG_HACKY, slug: 'af_hacky', display_name: 'Footbag Hacky', is_system: 1 });
+      for (const id of [OWNER, LEAVER]) completeOnboarding(db, id);
+      insertMemberTierGrant(db, { member_id: OWNER, new_tier_status: 'tier1' });
+      const items: Array<[string, string]> = [...WAYS.map(([, id, , owner]) => [id, owner] as [string, string]), [BYSTANDER, OWNER]];
+      for (const [id, owner] of items) {
+        insertMediaItem(db, {
+          id, uploader_member_id: owner, is_avatar: id === 'media_af_del_avatar' ? 1 : 0,
+          tags: owner === FOOTBAG_HACKY ? ['#curated'] : [],
+        });
+        insertMediaFlag(db, { media_id: id, reporter_member_id: REPORTER_ID, reason_code: 'illegal_or_harassing' });
+        insertWorkQueueItem(db, { task_type: 'media_flag_review', entity_type: 'media_item', entity_id: id, status: 'open' });
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  // Defect caught: the card is closed although the delete then failed, so a
+  // reported item that is still up is on nobody's list.
+  it.each(WAYS)('leaves the card open when the delete itself fails, by %s', async (_how, itemId, act) => {
+    expectLoggedError('unhandled error');
+    const write = (sql: string) => {
+      const db = new BetterSqlite3(dbPath);
+      try { db.exec(sql); } finally { db.close(); }
+    };
+    write(`CREATE TRIGGER af_delete_fails BEFORE DELETE ON media_items WHEN OLD.id = '${itemId}'
+      BEGIN SELECT RAISE(ABORT, 'delete refused for the test'); END`);
+    try {
+      const outcome = await act().then((res) => (res as { status?: number } | undefined)?.status, () => 500);
+      expect(outcome).toBe(500);
+    } finally {
+      write('DROP TRIGGER af_delete_fails');
+    }
+    expect(mediaRow(itemId).moderation_status).toBe('active');
+    expect(queueFor(itemId).map((q) => q.status)).toEqual(['open']);
+  });
+
+  it.each(WAYS)('deleted by %s', async (_how, itemId, act, _owner, administrator, ownMail) => {
+    const mailIds = () => {
+      const db = readDb();
+      try {
+        return new Map((db.prepare('SELECT id, template_key FROM outbox_emails').all() as { id: string; template_key: string }[])
+          .map((r) => [r.id, r.template_key]));
+      } finally { db.close(); }
+    };
+    const before = mailIds();
+    expect(queueFor(itemId).map((q) => q.status)).toEqual(['open']);
+
+    await act();
+
+    const db = readDb();
+    try {
+      expect(db.prepare('SELECT 1 FROM media_items WHERE id = ?').get(itemId)).toBeUndefined();
+      expect(db.prepare(
+        "SELECT status, decision_label, reason_text, resolved_by_member_id, resolved_at IS NOT NULL AS closed FROM work_queue_items WHERE entity_type = 'media_item' AND entity_id = ?",
+      ).all(itemId)).toEqual([{
+        status: 'resolved', decision_label: 'deleted', reason_text: 'Closed: the item was deleted.',
+        resolved_by_member_id: administrator, closed: 1,
+      }]);
+    } finally { db.close(); }
+    expect(queueFor(BYSTANDER).map((q) => q.status)).toEqual(['open']);
+    expect([...mailIds()].filter(([id]) => !before.has(id)).map(([, key]) => key)).toEqual(ownMail);
   });
 });
 

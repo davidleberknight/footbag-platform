@@ -254,8 +254,8 @@ function flashResolved(req: Request, res: Response, result: { memberNotified: bo
 /**
  * After a decision on a held announcement: back to the list, saying whether the
  * member was emailed. The administrator's own decision submitted again reports
- * that same success; one another decision already settled says the item is no
- * longer open, informationally, rather than claiming a change.
+ * that same success; one another decision already settled shows the closed item,
+ * so the administrator sees how, rather than claiming a change.
  */
 function redirectAnnouncementDecision(
   req: Request,
@@ -263,13 +263,8 @@ function redirectAnnouncementDecision(
   result: AnnouncementDecisionResult,
   form: ListForm,
 ): void {
-  if (result.status === 'already_held') {
-    redirectWithOutcome(req, res, {
-      flash: FLASH_KIND.WORK_QUEUE_OUTCOME,
-      to: adminWorkQueueService.listReturnPath(form),
-      ending: 'already_held',
-      text: 'That queue item is no longer open.',
-    });
+  if (result.status === 'item_closed') {
+    renderGone(req, res, form, 'That queue item is no longer open.');
     return;
   }
   flashResolved(req, res, result);
@@ -287,13 +282,8 @@ function redirectSanctionDecision(
   result: SanctionDecisionResult | ResultsExceptionDecisionResult,
   form: ListForm,
 ): void {
-  if (result.status === 'already_held') {
-    redirectWithOutcome(req, res, {
-      flash: FLASH_KIND.WORK_QUEUE_OUTCOME,
-      to: adminWorkQueueService.listReturnPath(form),
-      ending: 'already_held',
-      text: 'That queue item is no longer open.',
-    });
+  if (result.status === 'item_closed') {
+    renderGone(req, res, form, 'That queue item is no longer open.');
     return;
   }
   flashResolved(req, res, result);

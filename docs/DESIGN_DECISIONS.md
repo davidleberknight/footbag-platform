@@ -3092,7 +3092,7 @@ The `/login?returnTo=...` redirect from the authentication gate (`requireAuth`, 
 
 HTTP Response Convention:
 
-State-changing POST handlers follow Post-Redirect-Get: on success, the handler issues an explicit `303 See Other` to the GET URL that owns the resulting state. A repeated submit the server recognises takes the same 303 and message as the first (Every State-changing Action Is Safe to Submit Twice). Inline validation failures re-render the same form at 422 with submitted values preserved. Rate-limit responses re-render at 429 with a `Retry-After` header. Resource-not-found and anti-enumeration responses use 404. Authenticated-but-not-permitted responses use 403. Parser-level failures (malformed token, JSON-API field validation) use 400. Permanent URL canonicalization uses 301. A transient outage (database contention, a dependency down) uses 503 with a `Retry-After` header. A form that cannot open a checkout, because payments are paused or the payment provider does not answer, re-renders at 422 with the submitted values and the reason instead, because the site itself is working and the member's choices are kept. A profile save whose photo cannot be processed, because the image worker is down or busy, does the same and raises the operator alarm. The framework's implicit 302 default does not reach the wire: every redirect site sets its status explicitly, and the only 302 emitted anywhere is the auth-gate redirect described above.
+State-changing POST handlers follow Post-Redirect-Get: on success, the handler issues an explicit `303 See Other` to the GET URL that owns the resulting state. A repeated submit the server recognises takes the same 303 and message as the first (Every State-changing Action Is Safe to Submit Twice). Inline validation failures re-render the same form at 422 with submitted values preserved. Rate-limit responses re-render at 429 with a `Retry-After` header. Resource-not-found and anti-enumeration responses use 404. Authenticated-but-not-permitted responses use 403. Parser-level failures (malformed token, JSON-API field validation) use 400. Permanent URL canonicalization uses 301. A transient outage (database contention, a dependency down) uses 503 with a `Retry-After` header. A form that cannot open a checkout, because payments are paused or the payment provider does not answer, re-renders at 422 with the submitted values and the reason instead, because the site itself is working and the member's choices are kept. A profile save whose photo cannot be processed or stored, because the image worker is down or busy or photo storage does not answer, does the same and raises the operator alarm. So does a video link whose platform does not answer the check, without the alarm. The framework's implicit 302 default does not reach the wire: every redirect site sets its status explicitly, and the only 302 emitted anywhere is the auth-gate redirect described above.
 
 | Code | Use |
 |------|-----|
@@ -3148,7 +3148,7 @@ State-changing service methods return a discriminated union. The canonical arms 
 | `not_found`         | 404           | (empty, or `reason: string` for log-only diagnostics)                                              |
 | `forbidden`         | 403           | (empty, or `reason: string` for log-only diagnostics)                                              |
 
-A repeat the method recognises returns `own_repeat` or `already_held`, never `conflict`.
+A repeat the method recognises returns `own_repeat` or `already_held`, never `conflict`. A decision sent for a work-queue item that has since closed is neither: it answers 404 with the closed item, showing how it was settled.
 
 `validation_error.formState` is typed per method, never `unknown`. The controller renders the error response without a second service call; the service is the single source of the form-state payload.
 
@@ -4217,7 +4217,7 @@ Concurrency control: Limit concurrent image processing via a semaphore sized per
 
 Error handling: Processing failures reach the uploader without implementation details or library error messages that could aid attackers.
 
-Both processed variants are stored in S3 and edge-cached under the single immutable `/media-store/*` cache policy, versioned by the `?v={media_id}` token (§6.7). Error responses: 422 with an inline form error for a limit rejection, 429 for a rate-limited upload, and 503 when the image worker is unavailable, except that a profile save returns its form at 422 with the submitted values.
+Both processed variants are stored in S3 and edge-cached under the single immutable `/media-store/*` cache policy, versioned by the `?v={media_id}` token (§6.7). Error responses: 422 with an inline form error for a limit rejection, 429 for a rate-limited upload, and 503 when the image worker or photo storage is unavailable, except that a profile save returns its form at 422 with the submitted values, and an event or club just created with a cover photo stays created and its success message says the photo was not saved.
 
 Curator Media Processing:
 

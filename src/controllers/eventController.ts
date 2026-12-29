@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import {
   eventService, resultsDecisionsFromFields,
-  type CreateEventKind, type EntryInput, type EventFormValues, type PartnerInput, type RegistrationInput, type ResultsUploadInput, type SanctionFormValues,
+  type CreateEventKind, type DivisionInput, type EntryInput, type EventFormValues, type PartnerInput, type RegistrationInput, type ResultsUploadInput, type SanctionFormValues,
 } from '../services/eventService';
 import { RESULTS_FILE_MAX_BYTES, RESULTS_FILE_MAX_ROWS } from '../services/eventResultsFile';
 import { readMultipart } from '../lib/multipartForm';
@@ -212,6 +212,19 @@ function toRegistrationInput(d: z.output<typeof registerForm>): RegistrationInpu
 
 function eventHref(eventKey: string): string {
   return `/events/${encodeURIComponent(eventKey)}`;
+}
+
+function toDivisionInput(typed: Partial<Record<string, string>>): DivisionInput {
+  return {
+    divisionId: typed.division_id || undefined,
+    gameId: typed.game_id ?? '',
+    customName: typed.custom_name ?? '',
+    customDiscipline: typed.custom_discipline ?? '',
+    teamType: typed.team_type ?? '',
+    gender: typed.gender ?? '',
+    divisionClass: typed.division_class ?? '',
+    offersPrizeMoney: typed.offers_prize_money === '1',
+  };
 }
 
 function toFormValues(typed: Partial<Record<string, string>>): EventFormValues {
@@ -555,23 +568,22 @@ export const eventController = {
     try {
       const eventKey = eventKeyParam(req);
       const parsed = parseFormBody(divisionForm, req.body);
-      if (!parsed.ok) { flashTo(req, res, manageHref(eventKey), 'refused', parsed.message); return; }
-      const d = parsed.data;
+      // A ticked box arrives as its hidden 0 and then its 1.
+      const input = toDivisionInput(parsed.ok
+        ? parsed.data
+        : { offers_prize_money: parsed.submittedLists.offers_prize_money?.at(-1), ...parsed.submitted });
+      const refuse = (text: string): void => {
+        res.status(422).render('events/manage', eventService.getManageEventPage(
+          eventKey, req.user!.userId, {}, { notice: { text, tone: 'no' }, divisionForm: input },
+        ));
+      };
+      if (!parsed.ok) { refuse(parsed.message); return; }
       try {
-        const result = eventService.saveDivision(req.user!.userId, eventKey, {
-          divisionId: d.division_id || undefined,
-          gameId: d.game_id,
-          customName: d.custom_name,
-          customDiscipline: d.custom_discipline,
-          teamType: d.team_type,
-          gender: d.gender,
-          divisionClass: d.division_class,
-          offersPrizeMoney: d.offers_prize_money === '1',
-        });
+        const result = eventService.saveDivision(req.user!.userId, eventKey, input);
         const text = result.branch === 'added' ? 'Competition added.' : 'Competition saved.';
         flashTo(req, res, manageHref(eventKey), result.branch === 'unchanged' ? 'own_repeat' : 'advance', text);
       } catch (err) {
-        if (err instanceof ValidationError) { flashTo(req, res, manageHref(eventKey), 'refused', err.message); return; }
+        if (err instanceof ValidationError) { refuse(err.message); return; }
         throw err;
       }
     } catch (err) {

@@ -28,7 +28,8 @@
  *     changes it in place, and the member may withdraw it, which closes its
  *     review item. A preview of the form shows what each chosen place would
  *     carry and writes nothing; it refuses what a submit would, except a
- *     missing agreement tick. An organizer of a sanctioned event that has ended may
+ *     missing agreement tick. An organizer of a sanctioned event whose last day has
+ *     ended by the date where it is, or by the UTC date when it names no zone, may
  *     mark the announcement as that event's after-event summary; only an
  *     event the member currently organizes and whose summary has not been sent
  *     is accepted, a summary must include the announce list among its places,
@@ -152,6 +153,7 @@ import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { getCommunicationService, WITHHELD_AT_SEND_PREFIX } from './communicationService';
 import { readIntConfig } from './configReader';
 import { actNoticeQueued, emailService } from './emailService';
+import { addDaysIso } from './eventResultsObligation';
 import { enforceWorkQueueResolveLimit } from './identityAccessService';
 import {
   blogPostHref, NEWS_TITLE_MAX_LENGTH, newItemAddress, newsDateText, newsItemHref, newsService,
@@ -162,6 +164,7 @@ import { workQueueService } from './workQueueService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
 import { applyListPrefix } from '../lib/listSubject';
 import { renderNewsMarkdown } from '../lib/newsMarkdown';
+import { dateInZone } from '../lib/placeTime';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
@@ -261,11 +264,17 @@ const APPROVED_PLACES_PHRASE: Record<PublishTo, string> = {
   list_blog: ', sent to the announcements list and published on the footbag.org blog',
 };
 
-/** The sanctioned events a member organizes that have ended and still owe their summary. */
+/**
+ * The sanctioned events a member organizes that have ended, by the date where
+ * each is, and still owe their summary.
+ */
 function summaryEventChoices(memberId: string): Array<{ id: string; title: string; end_date: string }> {
-  return memberAnnouncements.listSummaryEventChoices.all(memberId, new Date().toISOString().slice(0, 10)) as Array<{
-    id: string; title: string; end_date: string;
-  }>;
+  const now = new Date();
+  // Read a day wide of UTC, since it is already tomorrow at some events.
+  const rows = memberAnnouncements.listSummaryEventChoices.all(
+    memberId, addDaysIso(dateInZone(now, null), 1),
+  ) as Array<{ id: string; title: string; end_date: string; time_zone: string | null }>;
+  return rows.filter((e) => e.end_date < dateInZone(now, e.time_zone));
 }
 
 export type SubmitAnnouncementResult =
@@ -348,7 +357,7 @@ export type AnnouncementDecisionResult =
   /** This administrator's own decision, submitted again: what the first submit left. */
   | { status: 'own_repeat'; decision: 'approved' | 'returned'; memberNotified: boolean }
   /** Another decision already settled it. */
-  | { status: 'already_held'; decision: 'approved' | 'returned' };
+  | { status: 'item_closed'; decision: 'approved' | 'returned' };
 
 interface AnnouncementRow {
   id: string;
@@ -401,7 +410,7 @@ function settledDecision(
     const template = actionType === 'announce.approved' ? 'announce_approved' : 'announce_returned';
     return { status: 'own_repeat', decision, memberNotified: actNoticeQueued(template, own.id) };
   }
-  return { status: 'already_held', decision };
+  return { status: 'item_closed', decision };
 }
 
 function isUniqueViolation(err: unknown): boolean {
@@ -1597,6 +1606,7 @@ export const broadcastService = {
    * An administrator sends a held announcement back to the member with a
    * required note. Nothing is sent to the list and nothing counts against the
    * member's daily limit; the member is emailed the note, never their own body.
+   * The closed review item keeps the note, so any administrator can see why.
    */
   returnAnnouncement(input: {
     queueItemId: string;
@@ -1628,7 +1638,7 @@ export const broadcastService = {
         throw new Error(`announcement ${announcement.id} left pending between its read and its return`);
       }
       workQueue.resolve.run(
-        nowIso, input.adminMemberId, 'returned', null, nowIso, input.adminMemberId, item.id,
+        nowIso, input.adminMemberId, 'returned', comment, nowIso, input.adminMemberId, item.id,
       );
       const auditId = appendAuditEntry({
         actionType: 'announce.returned',
@@ -1636,8 +1646,8 @@ export const broadcastService = {
         actorMemberId: input.adminMemberId,
         entityType: 'member_announcement',
         entityId: announcement.id,
-        // The note stays on the announcement row, which erasure reaches; the
-        // ledger, which it cannot, keeps none of it.
+        // The note stays on the announcement row and its closed review item,
+        // which erasure reaches; the ledger, which it cannot, keeps none of it.
         metadata: { work_queue_item_id: item.id },
       });
       if (author) {

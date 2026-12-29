@@ -30,10 +30,11 @@ export const adminEventSanctionController = {
 
   /** POST /admin/events/:eventId/sanction-award */
   award(req: Request, res: Response, next: NextFunction): void {
+    const eventId = typeof req.params.eventId === 'string' ? req.params.eventId : '';
+    const parsed = parseFormBody(awardForm, req.body);
     try {
-      const parsed = parseFormBody(awardForm, req.body);
       if (!parsed.ok) throw new ValidationError(parsed.message);
-      const outcome = eventService.recordBoardAward(req.user!.userId, req.params.eventId ?? '', parsed.data.citation);
+      const outcome = eventService.recordBoardAward(req.user!.userId, eventId, parsed.data.citation);
       redirectWithOutcome(req, res, {
         flash: FLASH_KIND.EVENT_SANCTION_OUTCOME,
         to: SANCTIONS_PATH,
@@ -42,7 +43,10 @@ export const adminEventSanctionController = {
       });
     } catch (err) {
       if (err instanceof ValidationError) {
-        res.status(422).render('admin/event-sanctions/index', eventService.getSanctionAwardPage({ errorMessage: err.message }));
+        const citation = (parsed.ok ? parsed.data.citation : parsed.submitted.citation) ?? '';
+        res.status(422).render('admin/event-sanctions/index', eventService.getSanctionAwardPage({
+          refused: { eventId, citation, message: err.message },
+        }));
         return;
       }
       handleControllerError(err, res, next, 'admin event sanction controller');

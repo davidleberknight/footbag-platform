@@ -21,7 +21,7 @@ export const COVER_PHOTO_FIELD = 'cover_photo';
 /** Said when the server is sent the Cover Photo form with no file chosen. */
 export const COVER_PHOTO_MISSING_MESSAGE = 'Choose a photo to upload.';
 
-/** Said in place of an upload's own refusal when the image worker is down. */
+/** Said in place of an upload's own refusal when the photo failed through no fault of its own. */
 export const COVER_PHOTO_UNAVAILABLE_MESSAGE = 'Photo processing is temporarily unavailable.';
 
 export interface CoverForm {
@@ -117,7 +117,9 @@ export function readCoverForm(
  * Attempt the cover photo of an entity just created, and return what to add to
  * the creation's success message: nothing when the photo was saved or none was
  * chosen, otherwise the sentence naming the upload's own refusal and where to
- * add the photo later. The entity stays created whatever happens here.
+ * add the photo later. The entity is already created, so an error page here
+ * would send the person to create it a second time: every failure is logged and
+ * told as the photo's alone.
  */
 export async function coverNoteAfterCreate(
   form: CoverForm,
@@ -130,8 +132,10 @@ export async function coverNoteAfterCreate(
       const result = await upload(form.file);
       if (result.branch === 'refused') reason = result.message;
     } catch (err) {
-      if (!(err instanceof ImageProcessingError)) throw err;
-      logger.error('cover photo at creation: image worker unavailable', { error: err.message, status: err.status });
+      logger.error('cover photo at creation could not be saved', {
+        error: err instanceof Error ? err.message : String(err),
+        ...(err instanceof ImageProcessingError ? { status: err.status } : {}),
+      });
       reason = COVER_PHOTO_UNAVAILABLE_MESSAGE;
     }
   }

@@ -608,7 +608,9 @@ export interface PersonaSpec {
    * contact details; open contact requests the member filed; a registration
    * for another persona's event, in a named competition and with a partner
    * persona for a doubles one; and, on an organizer, a walk-up added at the
-   * event and then corrected.
+   * event and then corrected, or a sanction request for the draft they
+   * organize, sent by a co-organizer when one is named, and refused with a
+   * reason when an administrator persona is.
    */
   postSeed?: {
     erase?: 'account' | 'deceased_contact';
@@ -621,6 +623,11 @@ export interface PersonaSpec {
       correctedCompetition: string;
       partner: string;
       paidAtEvent: boolean;
+    };
+    requestsSanction?: {
+      sentByPersona?: string;
+      feeJustification: string;
+      refused?: { byPersona: string; reason: string };
     };
   };
   /** Testing dimensions this persona exercises. Must be non-empty. */
@@ -719,6 +726,10 @@ export interface PersonaEventSpec {
    * fees it charges online; an organizer may also take the fee at the table.
    */
   sanctionedWithFees?: { byPersona: string; competitorCents: number; spectatorCents: number };
+  /** A draft on the sanctioned path, not yet public, with the fees it would charge. */
+  draftWithFees?: { competitorCents: number; spectatorCents: number };
+  /** Another organizer of the event: a persona earlier in the catalog. */
+  coOrganizer?: string;
   competitions: Array<{
     name: string; category: 'net' | 'freestyle'; gameId: string;
     teamType: 'singles' | 'doubles'; gender: 'open' | 'women' | 'mixed';
@@ -1291,6 +1302,10 @@ export function seedPersona(
       registration_deadline: isoDateDaysFromNow(ev.startInDays - ev.deadlineDaysBefore),
       status: ev.registration === 'closed' ? 'closed' : 'reg_open',
       registration_status: ev.registration === 'paused' ? 'closed' : 'open',
+      // Creating a free event or granting a sanction records when it opened, as
+      // the news of it is published; the site reads a canceled event without it
+      // as one that never opened.
+      reg_opened_at: seededPublishedAt(2),
       ...(ev.sanctionedWithFees ? {
         sanction_status: 'approved',
         sanction_requested_by_member_id: memberId,
@@ -1303,8 +1318,16 @@ export function seedPersona(
         attendee_fee_cents: ev.sanctionedWithFees.spectatorCents,
         is_attendee_registration_open: 1 as const,
       } : {}),
+      ...(ev.draftWithFees ? {
+        status: 'draft' as const,
+        reg_opened_at: null,
+        competitor_fee_cents: ev.draftWithFees.competitorCents,
+        attendee_fee_cents: ev.draftWithFees.spectatorCents,
+        is_attendee_registration_open: 1 as const,
+      } : {}),
     });
     insertEventOrganizer(db, eventId, memberId);
+    if (ev.coOrganizer) insertEventOrganizer(db, eventId, `${SEEDED_PERSONA_MEMBER_ID_PREFIX}${ev.coOrganizer}`);
     // The real flow announces a public event in the news feed: a free event
     // when it is created, unless its last day has passed, and a sanctioned one
     // when its sanction is approved. Seeding the row directly skips that flow,
@@ -1312,7 +1335,7 @@ export function seedPersona(
     const sanctionedBy = ev.sanctionedWithFees
       ? `${SEEDED_PERSONA_MEMBER_ID_PREFIX}${ev.sanctionedWithFees.byPersona}` : null;
     const endDate = isoDateDaysFromNow(ev.startInDays + ev.days - 1);
-    if (sanctionedBy || endDate >= isoDateDaysFromNow(0)) {
+    if (!ev.draftWithFees && (sanctionedBy || endDate >= isoDateDaysFromNow(0))) {
       const newsText = eventItemText(sanctionedBy ? 'sanctioned' : 'opened', {
         title: ev.title, start_date: startDate, end_date: endDate,
         city: ev.city, region: ev.region, country: ev.country,

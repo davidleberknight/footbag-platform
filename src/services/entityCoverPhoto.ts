@@ -52,17 +52,24 @@ export interface CoverPhotoUploader {
   isAdmin: boolean;
 }
 
+/** Shown in place of the upload to an organizer or co-leader who lacks the benefits it takes. */
+export const COVER_PHOTO_TIER_NOTE = 'Adding a cover photo takes Tier 1 benefits, like sharing any photo.';
+
 /**
  * The Cover Photo section of an event's manage page or a club's edit area: the
- * current cover's thumbnail, if one is honoured, and the controls, offered only
- * to a member holding the Tier 1 benefits Share Media requires.
+ * current cover's thumbnail, if one is honoured, and the controls: the upload,
+ * offered only to a member holding the Tier 1 benefits Share Media requires,
+ * with a note saying so to one who lacks them, and the removal, which takes
+ * none.
  */
 export interface CoverPhotoSection {
   thumbUrl: string | null;
   thumbAlt: string;
-  /** The upload form's action; null when the viewer may not change the cover. */
+  /** The upload form's action; null when the viewer may not upload one. */
   uploadAction: string | null;
-  /** The remove button's action; null with no cover, or when the viewer may not change it. */
+  /** What adding a cover takes, for a viewer who only lacks that; null otherwise. */
+  tierNote: string | null;
+  /** The remove button's action; null with no cover, or when the event takes no changes. */
   removeAction: string | null;
 }
 
@@ -135,7 +142,8 @@ export function isCoverCandidate(mediaId: string, tagNormalized: string): boolea
  * per-photo size limit, the accepted formats, the upload rate limit and the
  * one-file-name-per-uploader rule. The same file submitted again returns the
  * photo the first submit stored. A refusal carries the upload's own message.
- * An image worker outage is not a refusal and is thrown as it arrives.
+ * An outage of the image worker or of photo storage is not a refusal and is
+ * thrown as it arrives.
  */
 export async function uploadCoverPhoto(
   uploader: CoverPhotoUploader,

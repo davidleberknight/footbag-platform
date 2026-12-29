@@ -94,6 +94,9 @@
         {{#if content.ownerEditHref}}
           <p><a href="{{content.ownerEditHref}}" class="btn btn-outline">Edit This Item</a></p>
         {{/if}}
+        {{#if content.ownerDeleteHref}}
+          <p><a href="{{content.ownerDeleteHref}}" class="btn btn-outline">Delete This Item</a></p>
+        {{/if}}
 
         {{#if content.flag}}
           {{#if content.flag.alreadyFlagged}}

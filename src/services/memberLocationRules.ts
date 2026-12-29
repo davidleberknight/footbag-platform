@@ -67,6 +67,11 @@ export const REGION_CODE_MESSAGE =
 export const COUNTRY_CHOICE_MESSAGE =
   'Country must be one of the countries offered in the list, such as United States or Canada.';
 
+/** The longest city or state a club or an event may be given. */
+export const PLACE_NAME_MAX = 100;
+export const CITY_TOO_LONG_MESSAGE = `City must be ${PLACE_NAME_MAX} characters or fewer.`;
+export const REGION_TOO_LONG_MESSAGE = `State or province must be ${PLACE_NAME_MAX} characters or fewer.`;
+
 function trimmed(val: unknown): string {
   return typeof val === 'string' ? val.trim() : '';
 }

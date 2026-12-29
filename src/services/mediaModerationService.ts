@@ -8,10 +8,13 @@
  *     or uploader who is a prospective member is shown by id, never
  *     named or linked
  *   - The two decisions, Delete and No Action, and the clearing of a single flag
- *   - Clearing the caption of an item a member uploaded, which is their own
- *     words and so is cleared rather than rewritten: with a reason, an audit row
- *     (`media.member_item_moderated`) carrying the caption before and after, and
- *     the member emailed, in one transaction. Served on the admin media edit
+ *   - Taking the caption, one hashtag or the link off an item a member
+ *     uploaded, which are their own choices and so are removed, never
+ *     rewritten: with a reason, an audit row (`media.member_item_moderated`)
+ *     carrying the value before and after, and the member emailed, in one
+ *     transaction. The uploader's own `#by_` hashtag is never offered and is
+ *     refused if posted, and an item already taken down offers its caption
+ *     alone. Served on the admin media edit
  *     address, which reaches the platform's own items through the curator
  *     service; an administrator's own upload is refused here, since they edit
  *     it as its owner
@@ -50,9 +53,9 @@
  *     the same transaction, so a settled item cannot leave a card behind.
  *   - Rate limiting per reporter comes from `media_flag_rate_limit_per_hour`.
  *   - Tier 1 benefits are required to report, checked here as well as at the route.
- *   - Removing an item and clearing a caption take a mandatory reason, because
- *     the member loses something and is emailed why. Closing with no action and
- *     clearing one report take an optional one.
+ *   - Removing an item, or the caption, a hashtag or the link from one, takes
+ *     a mandatory reason, because the member loses something and is emailed
+ *     why. Closing with no action and clearing one report take an optional one.
  *   - The reporter's words and an administrator's reason are cleaned with the
  *     shared sanitizer before validation, so the required and length checks
  *     apply to what is stored.
@@ -78,16 +81,20 @@
  *   transaction, so a rolled-back decision cannot announce itself. The mail is
  *   best-effort: a recipient who cannot be mailed is skipped and the decision
  *   still stands. Object-storage
- *   removal happens after it commits.
+ *   removal happens after it commits, and so does lowering the count of a
+ *   hashtag taken off an item.
  *
  * Persistence:
- *   media_flags, media_items, work_queue_items, audit_entries, members.
+ *   media_flags, media_items, media_tags, tag_stats, work_queue_items,
+ *   audit_entries, members.
  *
  * Side effects:
  *   - audit_entries append: `media.flagged`, `media.deleted`, `media.flag_resolved`,
  *     `media.flag_cleared`, `media.member_item_moderated`
- *   - outbox enqueue of the member's record-corrected mail on a caption clear
- *   - work-queue insert of `media_flag_review`, and its close on a decision
+ *   - outbox enqueue of the member's record-corrected mail when a caption,
+ *     hashtag or link is taken off their item
+ *   - work-queue insert of `media_flag_review`, and its close on a decision; a
+ *     reported item deleted outright has it closed by the path that deletes it
  *   - work-queue insert of `media_takedown_storage_removal` on a failed object
  *     removal, and its close on a removal that succeeds
  *   - outbox enqueue of a receipt to a member who files a report
@@ -101,7 +108,7 @@
  * media storage adapter so tests can inject a fake.
  */
 import { randomUUID } from 'crypto';
-import { media, mediaFlags, transaction, workQueue } from '../db/db';
+import { media, mediaFlags, mediaTags, queryCuratorMediaTags, transaction, workQueue } from '../db/db';
 import { logger } from '../config/logger';
 import { MediaStorageAdapter, getMediaStorageAdapter } from '../adapters/mediaStorageAdapter';
 import { ForbiddenError, NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
@@ -112,7 +119,10 @@ import { appendAuditEntry } from './auditService';
 import { runSqliteRead } from './sqliteRetry';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText, type TextShape } from '../lib/textSanitizer';
 import { waitInMinutes } from '../lib/waitText';
+import { UPLOADER_TAG_PREFIX } from './curatorMediaService';
+import { MEDIA_FLAG_REVIEW_TASK } from './deletedMediaReports';
 import { emailService } from './emailService';
+import { hashtagDiscoveryService } from './hashtagDiscoveryService';
 import { workQueueService } from './workQueueService';
 import { formatDateDisplay } from './dateFormat';
 import type { PageViewModel } from '../types/page';
@@ -151,8 +161,7 @@ export const DECISION_REASON_MAX_LEN = 500;
 const PATTERN_WINDOW_DAYS = 30;
 
 /** The task type whose card points at this surface. */
-const TASK_TYPE = 'media_flag_review';
-
+const TASK_TYPE = MEDIA_FLAG_REVIEW_TASK;
 /** The card raised when a takedown's stored files outlive the decision. */
 const STORAGE_TASK_TYPE = 'media_takedown_storage_removal';
 
@@ -258,8 +267,8 @@ export interface FlaggedMediaViewModel {
   reports: FlaggedReportViewModel[];
   deleteHref: string;
   noActionHref: string;
-  /** Where the caption is cleared, when the item has one. */
-  captionClearHref: string | null;
+  /** Where a caption, hashtag or link is taken off; null for a hidden item with no caption. */
+  removePartHref: string | null;
 }
 
 /** A hidden item whose stored files are still there. */
@@ -305,6 +314,10 @@ interface ModerationRow {
   uploader_is_system: number;
 }
 
+/** What an administrator can take off an item a member uploaded. */
+export const MODERATED_PARTS = ['caption', 'hashtag', 'link'] as const;
+export type ModeratedPart = typeof MODERATED_PARTS[number];
+
 /** The admin media edit page as it serves an item a member uploaded. */
 export interface CaptionModerationContent {
   mediaId: string;
@@ -314,6 +327,13 @@ export interface CaptionModerationContent {
   hasCaption: boolean;
   formAction: string;
   reason: string;
+  /** False on an item already taken down, which offers only its caption. */
+  offersHashtagsAndLink: boolean;
+  /** Every hashtag but the uploader's own. */
+  hashtagOptions: { value: string; label: string; selected: boolean }[];
+  hashtagReason: string;
+  externalUrl: string | null;
+  linkReason: string;
   errorMessage: string | null;
   outcome: OutcomeNoticeView | null;
 }
@@ -511,6 +531,149 @@ export function buildMediaFlagBlock(input: {
 
 export interface MediaModerationServiceDeps {
   storage: MediaStorageAdapter;
+}
+
+/** An administrator taking one thing off a member's item, once it is allowed. */
+interface RemovalAct {
+  row: ModerationRow;
+  adminMemberId: string;
+  reason: string;
+}
+
+/** Whether anything was taken off, and the sentence that says so. */
+export interface RemovalResult {
+  changed: boolean;
+  text: string;
+}
+
+// The ledger row and the member's email of one removal, inside the transaction
+// that makes it, so a rolled-back removal can neither be on record nor
+// announce itself.
+function recordRemovalInTx(
+  act: RemovalAct,
+  removed: { before: Record<string, unknown>; after: Record<string, unknown>; whatChanged: string },
+): void {
+  const auditId = appendAuditEntry({
+    actionType:    'media.member_item_moderated',
+    actorType:     'admin',
+    actorMemberId: act.adminMemberId,
+    entityType:    'media_item',
+    entityId:      act.row.id,
+    reasonText:    act.reason,
+    metadata:      {
+      uploaderMemberId: act.row.uploader_member_id,
+      before: removed.before,
+      after:  removed.after,
+    },
+  });
+  emailService.sendActNotice({
+    template: 'member_record_corrected',
+    params: {
+      memberName:  act.row.uploader_display_name,
+      whatChanged: removed.whatChanged,
+      note:        act.reason,
+    },
+    memberId: act.row.uploader_member_id,
+    actId:    auditId,
+  });
+}
+
+function clearCaption(act: RemovalAct): RemovalResult {
+  const changed = transaction(() => {
+    const res = media.clearCaptionByAdmin.run(new Date().toISOString(), act.adminMemberId, act.row.id);
+    if (res.changes === 0) return false;
+    recordRemovalInTx(act, {
+      before: { caption: act.row.caption ?? '' },
+      after:  { caption: '' },
+      whatChanged: 'the caption on one of your media items',
+    });
+    return true;
+  });
+  return {
+    changed,
+    text: changed
+      ? 'The caption has been cleared, the text is recorded in the audit log, and the member has been emailed your reason.'
+      : 'The caption was already empty, so nothing changed.',
+  };
+}
+
+function removeLink(act: RemovalAct): RemovalResult {
+  const changed = transaction(() => {
+    const externalUrl = memberItemLink(act.row);
+    if (externalUrl === null) return false;
+    media.updateMediaItemExternalUrl.run(
+      null, null, new Date().toISOString(), act.adminMemberId,
+      act.row.id, act.row.uploader_member_id,
+    );
+    recordRemovalInTx(act, {
+      before: { externalUrl },
+      after:  { externalUrl: null },
+      whatChanged: 'the link on one of your media items',
+    });
+    return true;
+  });
+  return {
+    changed,
+    text: changed
+      ? 'The link has been removed, the change is recorded in the audit log, and the member has been emailed your reason.'
+      : 'The item already had no link, so nothing changed.',
+  };
+}
+
+// A hashtag is matched on its lowercase form, so it is found however it was
+// written. The uploader's own hashtag says whose item this is and holds it in
+// their Personal Gallery, so it is never one that can be taken off.
+function removeHashtag(act: RemovalAct, posted: unknown): RemovalResult {
+  const wanted = typeof posted === 'string' ? posted.trim().toLowerCase() : '';
+  if (wanted === '') throw new ValidationError('Choose a hashtag to remove.');
+  if (wanted.startsWith(UPLOADER_TAG_PREFIX)) {
+    throw new ValidationError('The uploader\'s own hashtag cannot be removed.');
+  }
+  const removed = transaction(() => {
+    const before = queryCuratorMediaTags([act.row.id]);
+    const target = before.find((t) => t.tag_normalized === wanted);
+    if (!target) return null;
+    const kept = before.filter((t) => t !== target);
+    const nowIso = new Date().toISOString();
+    mediaTags.deleteMediaTagsByMediaId.run(act.row.id);
+    for (const tag of kept) {
+      mediaTags.insertMediaTag.run(
+        `mtag_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+        nowIso, act.adminMemberId, nowIso, act.adminMemberId,
+        act.row.id, tagIdOf(tag.tag_normalized), tag.tag_display,
+      );
+    }
+    recordRemovalInTx(act, {
+      before: { tags: before.map((t) => t.tag_display) },
+      after:  { tags: kept.map((t) => t.tag_display) },
+      whatChanged: `the hashtag ${target.tag_display} on one of your media items`,
+    });
+    return target;
+  });
+  if (!removed) {
+    return { changed: false, text: 'That hashtag was already off this item, so nothing changed.' };
+  }
+  // A profile picture was never in its hashtags' counts, so taking one off it
+  // would lower somebody else's.
+  if (act.row.is_avatar === 0) {
+    hashtagDiscoveryService.decrementTagStats([tagIdOf(removed.tag_normalized)]);
+  }
+  return {
+    changed: true,
+    text: `The hashtag ${removed.tag_display} has been removed, the change is recorded in the audit log, and the member has been emailed your reason.`,
+  };
+}
+
+function tagIdOf(tagNormalized: string): string {
+  return (mediaTags.findTagByNormalized.get(tagNormalized) as { id: string }).id;
+}
+
+/** The link saved on an item that is up, or null. */
+function memberItemLink(row: ModerationRow): string | null {
+  const item = runSqliteRead('getMemberMediaItemById', () =>
+    media.getMemberMediaItemById.get(row.id, row.uploader_member_id),
+  ) as { external_url: string | null } | undefined;
+  return item?.external_url ?? null;
 }
 
 export function createMediaModerationService(deps: MediaModerationServiceDeps) {
@@ -900,15 +1063,18 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
     },
 
     /**
-     * The admin media edit page for an item a member uploaded. A member's
-     * caption is their own words, so the one edit an administrator makes here
-     * is clearing it; the item's hashtags and media are the member's to change.
+     * The admin media edit page for an item a member uploaded. Its caption,
+     * hashtags and link are the member's own choices, so an administrator only
+     * takes one off, and never rewrites or adds one. An item already taken down
+     * offers its caption alone, because nobody is shown its hashtags or link.
      * Null for an item the platform's own account uploaded, which the curator
      * edit page serves instead, so one address reaches both.
      */
     getCaptionModerationPage(mediaId: string, opts: {
       errorMessage?: string | null;
-      reason?: string;
+      /** What a refused form was removing and what it held, so each value
+       *  comes back on the form it was typed on. */
+      refused?: { remove: ModeratedPart; reason: string; hashtag: string };
       outcome?: OutcomeNoticeView | null;
     } = {}): PageViewModel<CaptionModerationContent> | null {
       const row = runSqliteRead('getMediaItemForModeration', () =>
@@ -916,18 +1082,27 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       ) as ModerationRow | undefined;
       if (!row || row.uploader_is_system === 1) return null;
       const caption = row.caption ?? '';
+      const isUp = row.moderation_status === 'active';
+      const removable = isUp
+        ? queryCuratorMediaTags([row.id])
+          .filter((t) => !t.tag_normalized.startsWith(UPLOADER_TAG_PREFIX))
+          .sort((a, b) => a.tag_normalized.localeCompare(b.tag_normalized))
+        : [];
+      const { refused } = opts;
+      const reasonTypedFor = (part: ModeratedPart): string => (refused?.remove === part ? refused.reason : '');
+      const chosen = refused?.hashtag.trim().toLowerCase();
       return {
         seo:  { title: 'Moderate a Member\'s Media Item', noindex: true },
         page: {
           sectionKey: 'admin', pageKey: 'admin_media_caption_moderation',
           title: 'Moderate a Member\'s Media Item',
           instructions: {
-            what: 'An item a member uploaded, and the one change an administrator makes to it here: clearing its caption.',
-            why: 'A caption is the member\'s own words, so one that breaks the Community Standards is cleared rather than rewritten.',
-            how: 'Give the reason and clear the caption. To take the whole item down, use the takedown queue.',
+            what: 'An item a member uploaded, and what an administrator can take off it here: its caption, a hashtag or its link.',
+            why: 'These are the member\'s own choices, so one that breaks the Community Standards is removed, never rewritten.',
+            how: 'Give the reason and remove one thing at a time. To take the whole item down, use the takedown queue.',
             headsUp: [
               'The member is emailed your reason.',
-              'The caption is kept in the audit log, and the member can write a new one.',
+              'What you remove is kept in the audit log, and the member can add it again.',
             ],
           },
         },
@@ -938,7 +1113,14 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
           caption,
           hasCaption: caption !== '',
           formAction: `/admin/curator/media/${row.id}/edit`,
-          reason: opts.reason ?? '',
+          reason: reasonTypedFor('caption'),
+          offersHashtagsAndLink: isUp,
+          hashtagOptions: removable.map((t) => ({
+            value: t.tag_normalized, label: t.tag_display, selected: t.tag_normalized === chosen,
+          })),
+          hashtagReason: reasonTypedFor('hashtag'),
+          externalUrl: isUp ? memberItemLink(row) : null,
+          linkReason: reasonTypedFor('link'),
           errorMessage: opts.errorMessage ?? null,
           outcome: opts.outcome ?? null,
         },
@@ -946,16 +1128,20 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
     },
 
     /**
-     * Clear a member item's caption with a reason. The text before is kept in
-     * the audit row, and the member is emailed the reason, in one transaction.
-     * An administrator's own upload is refused here: they edit it as its owner.
-     * A caption already empty writes nothing.
+     * Take one thing off an item a member uploaded: its caption, one hashtag or
+     * its link. Each needs a reason, keeps what it removed in the audit row and
+     * emails the member the reason, in one transaction. Something already off
+     * the item writes nothing. An administrator's own upload is refused here:
+     * they edit it as its owner. The answer is the sentence the page shows and
+     * whether anything changed.
      */
-    clearCaption(input: {
+    removeFromMemberItem(input: {
       mediaId: string;
       adminMemberId: string;
+      remove: ModeratedPart;
+      hashtag: unknown;
       reason: unknown;
-    }): { status: 'cleared' } | { status: 'already_empty' } {
+    }): RemovalResult {
       const reason = requireDecisionReason(input.reason);
       const row = loadItemForModeration(input.mediaId);
       if (row.uploader_is_system === 1) {
@@ -963,42 +1149,18 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       }
       if (row.uploader_member_id === input.adminMemberId) {
         throw new ValidationError(
-          'This is your own item. Edit its caption from your own media, as its owner.',
+          'This is your own item. Edit it from your own media, as its owner.',
           { reason: 'This is your own item.' },
         );
       }
-      const before = row.caption ?? '';
-      let cleared = false;
-      transaction(() => {
-        const nowIso = new Date().toISOString();
-        const res = media.clearCaptionByAdmin.run(nowIso, input.adminMemberId, row.id);
-        if (res.changes === 0) return;
-        const auditId = appendAuditEntry({
-          actionType:    'media.member_item_moderated',
-          actorType:     'admin',
-          actorMemberId: input.adminMemberId,
-          entityType:    'media_item',
-          entityId:      row.id,
-          reasonText:    reason,
-          metadata:      {
-            uploaderMemberId: row.uploader_member_id,
-            before: { caption: before },
-            after:  { caption: '' },
-          },
-        });
-        emailService.sendActNotice({
-          template: 'member_record_corrected',
-          params: {
-            memberName:  row.uploader_display_name,
-            whatChanged: 'the caption on one of your media items',
-            note:        reason,
-          },
-          memberId: row.uploader_member_id,
-          actId:    auditId,
-        });
-        cleared = true;
-      });
-      return cleared ? { status: 'cleared' } : { status: 'already_empty' };
+      const act: RemovalAct = { row, adminMemberId: input.adminMemberId, reason };
+      if (input.remove === 'caption') return clearCaption(act);
+      // Neither is offered on an item already taken down, so a form still open
+      // from before the takedown finds nothing to act on.
+      if (row.moderation_status !== 'active') {
+        throw new NotFoundError(`Member media item is not up: ${input.mediaId}`);
+      }
+      return input.remove === 'link' ? removeLink(act) : removeHashtag(act, input.hashtag);
     },
 
     /** Delete: the item is hidden, then its stored objects are removed. */
@@ -1104,9 +1266,12 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
             reports: [],
             deleteHref:   `/admin/media-flags/${r.media_id}/delete`,
             noActionHref: `/admin/media-flags/${r.media_id}/no-action`,
-            // A report about the words alone is answered by clearing the
-            // caption, which leaves the item up.
-            captionClearHref: r.caption ? `/admin/curator/media/${r.media_id}/edit` : null,
+            // A report about the caption, a hashtag or the link alone is
+            // answered by taking that off, which leaves the item up. An item
+            // already hidden offers its caption alone.
+            removePartHref: r.moderation_status === 'active' || r.caption
+              ? `/admin/curator/media/${r.media_id}/edit`
+              : null,
           };
           byMedia.set(r.media_id, item);
         }

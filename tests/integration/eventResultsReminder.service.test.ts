@@ -76,6 +76,7 @@ interface SeedOpts {
   /** How many of the event's two divisions have results. */
   divisionsWithResults?: 0 | 1 | 2;
   notHeld?: boolean;
+  timeZone?: string;
 }
 
 function seed(opts: SeedOpts): Seeded {
@@ -87,6 +88,7 @@ function seed(opts: SeedOpts): Seeded {
       end_date: opts.endDate,
       status: opts.status ?? 'closed',
       sanction_status: opts.sanctioned ? 'approved' : 'none',
+      ...(opts.timeZone ? { time_zone: opts.timeZone } : {}),
       ...(opts.notHeld ? { not_held_at: `${opts.endDate}T20:00:00.000Z`, not_held_by_member_id: opts.organizers[0] } : {}),
     });
     for (const m of opts.organizers) insertEventOrganizer(db, eventId, m);
@@ -186,6 +188,32 @@ describe('the reminder pass', () => {
     reminders.runDailyPass({ now: late.at('06-25') });
     expect(outboxFor(b).map((r) => r.template_key)).toEqual(['event_results_reminder_overdue']);
     expect(ledgerFor(t.eventId, b)).toEqual(['overdue']);
+  });
+
+  // Defect caught: a California organizer is reminded, or told they are overdue,
+  // a day early; a New Zealand one a day late; or an unsanctioned event is asked
+  // after its deadline has passed where it is.
+  it.each([
+    ['America/Los_Angeles', true, '06-16T05:00', null, '06-16T12:00', 'due'],
+    ['America/Los_Angeles', true, '06-22T05:00', 'due', '06-22T12:00', 'overdue'],
+    ['Pacific/Auckland', true, '06-15T11:00', null, '06-15T14:00', 'due'],
+    ['Pacific/Auckland', true, '06-21T11:00', 'due', '06-21T14:00', 'overdue'],
+    ['America/Los_Angeles', false, '06-16T05:00', null, '06-22T05:00', 'due'],
+    ['Pacific/Auckland', false, '06-21T14:00', null, '06-21T11:00', 'due'],
+  ] as const)('counts the days in %s, sanctioned %s: at %s it sends %s, at %s %s', (timeZone, sanctioned, first, firstSent, then, thenSent) => {
+    const y = nextYear();
+    const at = (monthDayTime: string) => new Date(`${y.end.slice(0, 4)}-${monthDayTime}:00.000Z`);
+    const a = organizer();
+    // The pass is counted beside one at the same moment without this event, after
+    // one that sends what earlier cases' events still have to come.
+    reminders.runDailyPass({ now: at(first) });
+    const scannedBefore = reminders.runDailyPass({ now: at(first) }).events_scanned;
+    const s = seed({ endDate: y.end, organizers: [a], sanctioned, timeZone });
+    const firstPass = reminders.runDailyPass({ now: at(first) });
+    expect(firstPass.events_scanned - scannedBefore).toBe(firstSent === null ? 0 : 1);
+    expect(ledgerFor(s.eventId, a)).toEqual(firstSent === null ? [] : [firstSent]);
+    reminders.runDailyPass({ now: at(then) });
+    expect(ledgerFor(s.eventId, a)).toEqual([...(firstSent === null ? [] : [firstSent]), thenSent].sort());
   });
 
   it('sends the overdue reminder from the day after the deadline, once to each organizer', () => {

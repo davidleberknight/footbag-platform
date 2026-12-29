@@ -9,8 +9,8 @@
  * a photo the upload refuses leaves the event created with no cover. Replacing
  * a cover moves the pointer and leaves the earlier photo in the gallery;
  * removing it clears the pointer and deletes no photo; either, submitted twice,
- * repeats cleanly. Only a current organizer holding Tier 1 benefits may change
- * it. A cover shows only while its photo is active, not an avatar and still
+ * repeats cleanly. Only a current organizer may change it: uploading takes
+ * Tier 1 benefits, removing does not. A cover shows only while its photo is active, not an avatar and still
  * carries the hashtag; a deleted photo stops being the cover. Every list of
  * events resolves its covers in one statement, and the compact list draws no
  * thumbnail.
@@ -21,6 +21,8 @@ import sharp from 'sharp';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { flashValueOf } from '../fixtures/flashCookie';
+import { STORAGE_FAILURE_LOG, whileStorageRefuses } from '../fixtures/failingMediaStorage';
+import { expectLoggedError } from '../setup-env';
 import {
   attachMediaTag,
   completeOnboarding,
@@ -283,6 +285,36 @@ describe('creating an event with a cover photo', () => {
     expect(refusedFlash.startsWith(cleanFlash)).toBe(true);
     expect(refusedFlash.length).toBeGreaterThan(cleanFlash.length);
   });
+
+  it('photo storage that does not answer leaves the event created and names the photo as what failed; the cover form answers as an outage', async () => {
+    // Defect caught: the organizer is shown an error page for an event that was
+    // in fact created, so they make it a second time; or half a photo is left
+    // stored with nothing pointing at it.
+    expectLoggedError(STORAGE_FAILURE_LOG);
+    expectLoggedError('cover photo at creation');
+    const { COVER_PHOTO_UNAVAILABLE_MESSAGE } = await import('../../src/lib/coverPhotoForm');
+    const key = `event_${YEAR}_storage_down`;
+    const before = photoCountFor(CO_ORGANIZER);
+    const photo = { buffer: await jpeg(150), filename: 'storage-down.jpg' };
+    const created = await whileStorageRefuses(async () => postCreate(CO_ORGANIZER, createFields('Storage Down Open', 'storage_down'), photo));
+    expect(created.result.status).toBe(303);
+    expect(created.result.headers.location).toBe(`/events/${key}/manage`);
+    expect(eventByKey(key)).toMatchObject({ cover_media_id: null });
+    expect(flashValueOf(created.result)).toContain(COVER_PHOTO_UNAVAILABLE_MESSAGE.replace(/\.$/, ''));
+
+    const later = await whileStorageRefuses(async () => postCover(CO_ORGANIZER, key, photo));
+    expect(later.result.status).toBe(503);
+    expect(eventByKey(key)).toMatchObject({ cover_media_id: null });
+    expect(photoCountFor(CO_ORGANIZER)).toBe(before);
+    for (const attempt of [created, later]) {
+      expect(attempt.stored).toHaveLength(1);
+      expect(attempt.left).toEqual([]);
+    }
+
+    // The same photo once storage answers again.
+    expect((await postCover(CO_ORGANIZER, key, photo)).status).toBe(303);
+    expect(eventByKey(key)?.cover_media_id).toBeTruthy();
+  });
 });
 
 describe('changing the cover from the manage page', () => {
@@ -385,12 +417,15 @@ describe('changing the cover from the manage page', () => {
     expect(photoCountFor(OUTSIDER)).toBe(0);
   });
 
-  it('offers the cover controls only to an organizer holding Tier 1 benefits', async () => {
+  it('offers the upload only to an organizer holding Tier 1 benefits, and the removal to every organizer', async () => {
     // Defect caught: a Tier 0 organizer is shown a form the upload would
-    // refuse, or a Tier 1 organizer is not offered it.
+    // refuse, a Tier 1 organizer is not offered it, or a Tier 0 organizer
+    // cannot take down a cover that should not be there.
     const key = `event_${YEAR}_tiered_open`;
-    await postCreate(ORGANIZER, createFields('Tiered Open', 'tiered_open'));
-    withDb((db) => insertEventOrganizer(db, eventByKey(key)!.id, TIER0_ORGANIZER));
+    await postCreate(ORGANIZER, createFields('Tiered Open', 'tiered_open'), { buffer: await jpeg(145), filename: 'tiered.jpg' });
+    const event = eventByKey(key)!;
+    expect(event.cover_media_id).toBeTruthy();
+    withDb((db) => insertEventOrganizer(db, event.id, TIER0_ORGANIZER));
 
     const tier1 = await request(createApp()).get(`/events/${key}/manage`).set('Cookie', cookieFor(ORGANIZER));
     expect(tier1.status).toBe(200);
@@ -401,11 +436,39 @@ describe('changing the cover from the manage page', () => {
     expect(tier0.status).toBe(200);
     expect(tier0.text).toContain('id="cover-photo"');
     expect(tier0.text).not.toContain('/cover-photo"');
-    expect(tier0.text).not.toContain('/cover-photo/remove"');
+    expect(tier0.text).toContain(`action="/events/${key}/cover-photo/remove"`);
 
     const post = await postCover(TIER0_ORGANIZER, key, { buffer: await jpeg(140), filename: 'tier0.jpg' });
     expect(post.status).toBe(403);
+    expect(eventByKey(key)!.cover_media_id).toBe(event.cover_media_id);
+
+    const removed = await postRemove(TIER0_ORGANIZER, key);
+    expect(removed.status).toBe(303);
+    expect(flashValueOf(removed)).toMatch(/:o:/);
     expect(eventByKey(key)!.cover_media_id).toBeNull();
+    expect(media(event.cover_media_id!)?.moderation_status).toBe('active');
+    expect(auditCount('event.cover_photo_removed', event.id)).toBe(1);
+  });
+
+  // Defect caught: an organizer without Tier 1 benefits finds a cover section
+  // with no way to add one and nothing saying what adding one takes; or one who
+  // may add it, or whose event is canceled, is told so for nothing.
+  it('says what adding a cover takes only to an organizer who lacks it', async () => {
+    const { COVER_PHOTO_TIER_NOTE } = await import('../../src/services/entityCoverPhoto');
+    const open = `event_${YEAR}_noted_open`;
+    const canceled = `event_${YEAR}_noted_canceled`;
+    seedEventWithCover({ key: open, title: 'Noted Open', start: `${YEAR}-09-05`, end: `${YEAR}-09-06`, photo: { tagged: true } });
+    seedEventWithCover({ key: canceled, title: 'Noted Canceled', start: `${YEAR}-09-07`, end: `${YEAR}-09-08`, status: 'canceled', photo: { tagged: true } });
+    for (const key of [open, canceled]) withDb((db) => insertEventOrganizer(db, eventByKey(key)!.id, TIER0_ORGANIZER));
+    const section = async (key: string, member: string): Promise<string> => {
+      const html = (await request(createApp()).get(`/events/${key}/manage`).set('Cookie', cookieFor(member))).text;
+      const at = html.indexOf('id="cover-photo"');
+      expect(at).toBeGreaterThan(-1);
+      return html.slice(at, html.indexOf('</section>', at));
+    };
+    expect(await section(open, TIER0_ORGANIZER)).toContain(COVER_PHOTO_TIER_NOTE);
+    expect(await section(open, ORGANIZER)).not.toContain(COVER_PHOTO_TIER_NOTE);
+    expect(await section(canceled, TIER0_ORGANIZER)).not.toContain(COVER_PHOTO_TIER_NOTE);
   });
 });
 

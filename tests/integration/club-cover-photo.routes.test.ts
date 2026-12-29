@@ -8,8 +8,8 @@
  * photo the upload refuses leaves the club created with no cover. Replacing a
  * cover moves the pointer and leaves the earlier photo in the gallery; removing
  * it clears the pointer and deletes no photo; either, submitted twice, repeats
- * cleanly. Only a current co-leader holding Tier 1 benefits may change it. A
- * cover shows only while its photo is active and still carries the hashtag.
+ * cleanly. Only a current co-leader may change it: uploading takes Tier 1
+ * benefits, removing does not. A cover shows only while its photo is active and still carries the hashtag.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -17,6 +17,8 @@ import sharp from 'sharp';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { flashValueOf } from '../fixtures/flashCookie';
+import { STORAGE_FAILURE_LOG, whileStorageRefuses } from '../fixtures/failingMediaStorage';
+import { expectLoggedError } from '../setup-env';
 import {
   attachMediaTag,
   completeOnboarding,
@@ -197,6 +199,30 @@ describe('creating a club with a cover photo', () => {
     expect(refusedFlash.startsWith(cleanFlash)).toBe(true);
     expect(refusedFlash.length).toBeGreaterThan(cleanFlash.length);
   });
+
+  it('photo storage that does not answer leaves the club created and names the photo as what failed; the cover form answers as an outage', async () => {
+    // Defect caught: the creator is shown an error page for a club that was in
+    // fact created, or half a photo is left stored with nothing pointing at it.
+    expectLoggedError(STORAGE_FAILURE_LOG);
+    expectLoggedError('cover photo at creation');
+    const { COVER_PHOTO_UNAVAILABLE_MESSAGE } = await import('../../src/lib/coverPhotoForm');
+    const before = photoCountFor(CREATOR_B);
+    const photo = { buffer: await jpeg(150), filename: 'storage-down.jpg' };
+    const created = await whileStorageRefuses(async () => postCreate(CREATOR_B, createFields('Sisters Sacks', 'Sisters', 'sisters_sacks'), photo));
+    expect(created.result.status).toBe(303);
+    expect(created.result.headers.location).toBe('/clubs/club_usa_sisters_sacks');
+    expect(clubByKey('club_usa_sisters_sacks')).toMatchObject({ cover_media_id: null });
+    expect(flashValueOf(created.result)).toContain(COVER_PHOTO_UNAVAILABLE_MESSAGE.replace(/\.$/, ''));
+
+    const later = await whileStorageRefuses(async () => postCover(CREATOR_B, 'club_usa_sisters_sacks', photo));
+    expect(later.result.status).toBe(503);
+    expect(clubByKey('club_usa_sisters_sacks')).toMatchObject({ cover_media_id: null });
+    expect(photoCountFor(CREATOR_B)).toBe(before);
+    for (const attempt of [created, later]) {
+      expect(attempt.stored).toHaveLength(1);
+      expect(attempt.left).toEqual([]);
+    }
+  });
 });
 
 describe('a co-leader changing the cover', () => {
@@ -267,9 +293,12 @@ describe('a co-leader changing the cover', () => {
     expect(photoCountFor(OUTSIDER)).toBe(0);
   });
 
-  it('offers the cover controls only to a co-leader holding Tier 1 benefits', async () => {
+  it('offers the upload only to a co-leader holding Tier 1 benefits, and the removal to every co-leader', async () => {
     // Defect caught: a Tier 0 co-leader is shown a form the upload would
-    // refuse, or a Tier 1 co-leader is not offered it.
+    // refuse, a Tier 1 co-leader is not offered it, or a Tier 0 co-leader
+    // cannot take down a cover that should not be there.
+    const club = clubByKey('club_usa_ashland_kickers')!;
+    expect(club.cover_media_id).toBeTruthy();
     withDb((db) => insertClubLeader(db, { club_id: clubByKey('club_usa_ashland_kickers')!.id, member_id: TIER0_LEADER }));
     const tier1 = await request(createApp()).get('/clubs/club_usa_ashland_kickers').set('Cookie', cookieFor(CREATOR_A));
     expect(tier1.text).toContain('action="/clubs/club_usa_ashland_kickers/cover-photo"');
@@ -278,9 +307,24 @@ describe('a co-leader changing the cover', () => {
     expect(tier0.status).toBe(200);
     expect(tier0.text).toContain('id="cover-photo"');
     expect(tier0.text).not.toContain('/cover-photo"');
-    expect(tier0.text).not.toContain('/cover-photo/remove"');
-    expect((await postRemove(TIER0_LEADER, 'club_usa_ashland_kickers')).status).toBe(403);
-    expect(clubByKey('club_usa_ashland_kickers')!.cover_media_id).toBeTruthy();
+    expect(tier0.text).toContain('action="/clubs/club_usa_ashland_kickers/cover-photo/remove"');
+
+    const refused = await postCover(TIER0_LEADER, 'club_usa_ashland_kickers', { buffer: await jpeg(95), filename: 'tier0.jpg' });
+    expect(refused.status).toBe(403);
+    expect(clubByKey('club_usa_ashland_kickers')!.cover_media_id).toBe(club.cover_media_id);
+
+    const removed = await postRemove(TIER0_LEADER, 'club_usa_ashland_kickers');
+    expect(removed.status).toBe(303);
+    expect(flashValueOf(removed)).toMatch(/:o:/);
+    expect(clubByKey('club_usa_ashland_kickers')!.cover_media_id).toBeNull();
+    expect(media(club.cover_media_id!)?.moderation_status).toBe('active');
+    expect(auditCount('club.cover_photo_removed', club.id)).toBe(1);
+
+    // Defect caught: a co-leader without Tier 1 benefits finds a cover section
+    // with no way to add one and nothing saying what adding one takes.
+    const { COVER_PHOTO_TIER_NOTE } = await import('../../src/services/entityCoverPhoto');
+    expect(tier0.text).toContain(COVER_PHOTO_TIER_NOTE);
+    expect(tier1.text).not.toContain(COVER_PHOTO_TIER_NOTE);
   });
 });
 

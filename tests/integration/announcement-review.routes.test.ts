@@ -462,10 +462,10 @@ describe('approving', () => {
     const { itemId, annId } = seedHeld(AUTHOR, { subject: 'Decided elsewhere' });
     expect((await sendBack(itemId, 'Needs a date.', OTHER_ADMIN)).status).toBe(303);
     const res = await approve(itemId, UNTICKED);
-    expect(res.status).toBe(303);
-    // Reported as already settled, informationally, never as this
-    // administrator's own success.
-    expect(flashValueOf(res)).toMatch(/^work_queue_outcome:/);
+    // Answered with the closed item and the note it was sent back with, never
+    // as this administrator's own success.
+    expect(res.status).toBe(404);
+    expect(res.text).toContain('Needs a date.');
     expect(listMail('Decided elsewhere')).toHaveLength(0);
     expect(annRow(annId).status).toBe('returned');
   });
@@ -594,10 +594,34 @@ describe('sending back', () => {
     expect(flashValueOf(first)).toMatch(/^work_queue_resolved:/);
     const before = memberMail('announce_returned').length;
     const changed = await sendBack(itemId, 'Note B.');
-    expect(changed.status).toBe(303);
-    expect(flashValueOf(changed)).toMatch(/^work_queue_outcome:/);
+    expect(changed.status).toBe(404);
+    expect(changed.text).toContain('Note A.');
+    expect(changed.text).not.toContain('Note B.');
     expect(memberMail('announce_returned')).toHaveLength(before);
     expect(annRow(annId).admin_comment).toBe('Note A.');
+  });
+
+  // Defect caught: a member's account is erased and the note about them stays
+  // readable on the closed item; or one member's erasure clears another's.
+  it('loses the note on the closed item with the member\'s account, and only theirs', async () => {
+    const { memberService } = await import('../../src/services/memberService');
+    const page = async (id: string) => (await request(createApp()).get(`/admin/work-queue/${id}`).set('Cookie', cookieFor(ADMIN))).text;
+    const sentBackTo = async (memberId: string, over: { is_deceased?: 0 | 1 } = {}): Promise<string> => {
+      insertMember(db, { id: memberId, slug: memberId, login_email: `${memberId}@example.com` });
+      const { itemId } = seedHeld(memberId);
+      await sendBack(itemId, `Leave out the phone number, ${memberId}.`);
+      expect(await page(itemId)).toContain(`Leave out the phone number, ${memberId}.`);
+      if (over.is_deceased) db.prepare("UPDATE members SET is_deceased = 1, deceased_at = '2026-01-02T00:00:00.000Z' WHERE id = ?").run(memberId);
+      return itemId;
+    };
+    const erased = await sentBackTo('ar_erased');
+    const deceased = await sentBackTo('ar_deceased', { is_deceased: 1 });
+    const staying = await sentBackTo('ar_staying');
+    expect((await memberService.purgeAccountPII('ar_erased')).status).toBe('purged');
+    expect((await memberService.scrubDeceasedMemberPII('ar_deceased')).status).toBe('scrubbed');
+    expect(await page(erased)).not.toContain('Leave out the phone number');
+    expect(await page(deceased)).not.toContain('Leave out the phone number');
+    expect(await page(staying)).toContain('Leave out the phone number, ar_staying.');
   });
 
   // Defect caught: a double click emails the member twice.

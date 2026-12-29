@@ -695,12 +695,15 @@ describe('tier gate — an owned gallery outliving the benefits that created it'
       .set('Cookie', cookies.get(SLUG)!)
       .send({ name: 'Authorization matrix probe' });
     expect(res.status, 'expired Active Player -> own gallery write (tier deny)').toBe(403);
+  });
 
+  // Last, because it removes the gallery the cases above read.
+  it('still lets the owner delete its own gallery after the Active Player grant expired', async () => {
     const del = await request(createApp())
       .post(`/members/${SLUG}/galleries/${GALLERY}/delete`)
       .set('Cookie', cookies.get(SLUG)!)
       .send({ confirmed: '1' });
-    expect(del.status, 'expired Active Player -> own gallery delete (tier deny)').toBe(403);
+    expect(del.status, 'expired Active Player -> own gallery delete (allow)').toBe(303);
   });
 });
 

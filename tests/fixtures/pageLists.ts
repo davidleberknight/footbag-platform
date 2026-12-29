@@ -42,6 +42,9 @@ export const REACH_ROWS = {
   eventId: 'event-rs-open',
   sanctionDraftKey: 'event_2026_rendered_style_sanction_draft',
   sanctionDraftId: 'event-rs-sanction-draft',
+  sanctionPendingKey: 'event_2026_rendered_style_sanction_pending',
+  sanctionPendingId: 'event-rs-sanction-pending',
+  sanctionItemId: 'wq-rs-sanction',
   exceptionEventKey: 'event_2026_rendered_style_exception',
   exceptionEventId: 'event-rs-exception',
   resultDisciplineId: 'disc-rs-open-singles',
@@ -165,7 +168,7 @@ export const REACH: readonly Reach[] = [
   { template: 'admin/event-results/entry', viewer: 'admin', url: `/admin/events/${R.eventId}/results/entries/${R.resultEntryId}`, why: 'linked only from an event\'s results page' },
   { template: 'admin/event-results/discipline', viewer: 'admin', url: `/admin/events/${R.eventId}/results/disciplines/${R.resultDisciplineId}`, why: 'linked only from an event\'s results page' },
   { template: 'admin/curator/edit', viewer: 'admin', url: `/admin/curator/media/${R.curatorMediaId}/edit`, why: 'linked from curated media the walk groups together' },
-  { template: 'admin/curator/moderate-item', viewer: 'admin', url: `/admin/curator/media/${R.memberMediaId}/edit`, why: 'linked from a reported item on the takedown queue only while its caption is under report' },
+  { template: 'admin/curator/moderate-item', viewer: 'admin', url: `/admin/curator/media/${R.memberMediaId}/edit`, why: 'linked from the takedown queue only while a member item is under report' },
   { template: 'admin/curator/job-status', viewer: 'admin', url: `/admin/curator/upload/jobs/${R.curatorJobId}`, why: 'reached by redirect after an upload starts' },
   { template: 'admin/broadcasts/detail', viewer: 'admin', url: `/admin/broadcasts/${R.broadcastId}`, why: 'linked from the broadcast list only once a message was sent' },
   { template: 'admin/payments/report', viewer: 'admin', url: `/admin/payments/reports/${R.reconciliationRunId}`, why: 'linked only once the reconciliation job has run' },
@@ -223,6 +226,7 @@ export const STRESS: readonly Reach[] = [
   { template: 'clubs/detail', viewer: 'anonymous', url: '/clubs/club_stress_longest', why: 'longest club name and website address' },
   { template: 'freestyle/trick-shell', viewer: 'anonymous', url: '/freestyle/tricks/stress_surging_ducking_paradox_symposium_whirls', why: 'longest unbreakable slug, name and notation' },
   { template: 'admin/audit-log/index', viewer: 'admin', url: '/admin/audit-log?entityType=member&entityId=member-stress-audit-metadata', why: 'longest unbreakable metadata preview' },
+  { template: 'admin/work-queue/item', viewer: 'admin', url: `/admin/work-queue/${R.sanctionItemId}`, why: 'the sanction request\'s facts, whose labels are sentences beside long values' },
 ];
 
 // The audit viewer's metadata preview is cut at 240 characters, and an object

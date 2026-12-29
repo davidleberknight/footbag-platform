@@ -204,7 +204,7 @@
 import { randomUUID } from 'crypto';
 import { account, publicPlayers, memberClubAffiliations, memberLinks, clubBootstrapLeaders, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, legacyPersonClubAffiliations, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, historicalRecordCorrection, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
 import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
-import { toEventDatedItem, type EventListingRow } from './eventListing';
+import { eventStatusBadge, toEventDatedItem, type EventListingRow, type EventStatusRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
 import { textHasContactDetail } from '../lib/clubDescriptionPrivacy';
 import { formatDateRange } from '../lib/handlebarsHelpers';
@@ -1356,7 +1356,8 @@ const ANNOUNCEMENT_ERASED_NOTE = 'Closed on account erasure; the announcement wa
  *     link is personal data and no part of the record the honor keeps
  *   - one member.pii_purged audit row recording what was cleared
  *   - member-authored free text redacted wherever it lives outside the audit
- *     ledger: contact-request text, and the club insight notes left in the
+ *     ledger: contact-request text, the note an administrator sent an
+ *     announcement back with on its closed review, and the club insight notes left in the
  *     onboarding wizard (the text clears, the evidence row survives). The one
  *     deliberate exception is the note a donor wrote alongside a gift, which is
  *     the gift's own meaning rather than correspondence and is retained: this
@@ -1434,8 +1435,9 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
     // personal data with nothing a record needs to keep, so the rows go.
     mailingListSubscriptions.deleteAllForMember.run(memberId);
     // Member-authored contact-request free text lives in work_queue_items, not
-    // the audit ledger, so erasure must redact it here.
-    workQueue.scrubTextForMember.run(now, memberId);
+    // the audit ledger, so erasure must redact it here, with any note an
+    // announcement of theirs was sent back with.
+    workQueue.scrubTextForMember.run(now, memberId, memberId);
     // An administrator's direct questions and the member's answers are
     // owner-and-admin private content. Subject, body and note all clear; the
     // rows stay so the queue item's trail keeps its shape.
@@ -1574,8 +1576,9 @@ async function scrubDeceasedMemberPII(memberId: string): Promise<ScrubDeceasedMe
     if (res.changes === 0) return { status: 'already_scrubbed' as const };
 
     const anchors = declaredAnchors.deleteAllForMember.run(memberId);
-    // Contact-request free text is contact PII; redact it on the deceased scrub.
-    workQueue.scrubTextForMember.run(now, memberId);
+    // Contact-request free text is contact PII; redact it on the deceased scrub,
+    // with any note an announcement of theirs was sent back with.
+    workQueue.scrubTextForMember.run(now, memberId, memberId);
     // An administrator's questions and the member's answers are private content
     // about them; the deceased scrub clears the words and keeps the rows.
     memberMessages.scrubTextForMember.run(now, memberId);
@@ -2023,7 +2026,8 @@ export const memberService = {
    * `photo` is the new avatar the member's own save carried. It is judged only
    * once every other field has passed, and it lands in the same transaction as
    * them; a photo that is refused throws ProfilePhotoRefusedError, one the photo
-   * service cannot process throws ImageProcessingError, and neither saves
+   * service cannot process throws ImageProcessingError, one that photo storage
+   * will not take throws PhotoStorageUnavailableError, and none of them saves
    * anything.
    */
   async updateOwnProfile(
@@ -2923,11 +2927,11 @@ function buildPlayerMediaView(slug: string, displayName: string): PlayerMediaVie
   };
 }
 
+/** An event not yet public reads as where it stands with its organizer; a
+ *  public one reads as its status badge does everywhere. */
 const MY_EVENT_STATUS_LABELS: Record<string, string> = {
   draft: 'Draft',
   pending_approval: 'Sanction pending',
-  reg_open: 'Registration open',
-  closed: 'Registration closed',
 };
 
 // The events the member organizes, each with its manage page and the step-down
@@ -2935,8 +2939,8 @@ const MY_EVENT_STATUS_LABELS: Record<string, string> = {
 // to create one. A member without Tier 1 IFPA Member benefits reads what the benefit is and
 // how to earn it instead.
 function buildMyEventsView(memberId: string, slug: string): MyEventsView {
-  const rows = eventOrganizers.listOpenEventsForMember.all(memberId) as Array<{
-    id: string; title: string; start_date: string; end_date: string; status: string; tag_normalized: string;
+  const rows = eventOrganizers.listOpenEventsForMember.all(memberId) as Array<EventStatusRow & {
+    id: string; title: string; tag_normalized: string;
   }>;
   const canCreate = hasTier1Benefits(memberId);
   const todayIso = new Date().toISOString();
@@ -2951,7 +2955,7 @@ function buildMyEventsView(memberId: string, slug: string): MyEventsView {
       return {
         title: r.title,
         dates: formatDateRange(r.start_date === r.end_date ? r.start_date : `${r.start_date}/${r.end_date}`),
-        statusLabel: MY_EVENT_STATUS_LABELS[r.status] ?? r.status,
+        statusLabel: MY_EVENT_STATUS_LABELS[r.status] ?? eventStatusBadge(r, todayIso).text,
         manageHref: `${base}/manage`,
         stepDownAction: `${base}/step-down`,
       };

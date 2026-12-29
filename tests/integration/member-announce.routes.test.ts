@@ -27,7 +27,7 @@
  *     chosen while that event still owes its summary
  *   - the shortcut appears on an organizer's profile and not on a Tier 1 one
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { newsItemPath } from '../fixtures/newsItemPath';
 import request from '../fixtures/supertestWithOrigin';
 import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
@@ -200,6 +200,26 @@ describe('who may submit an announcement', () => {
       .send(formBody({ subject: 'Not mine to send', bodyText: 'Body', sendToken: 'tok-plain' }, true));
     expect(res.status).toBe(403);
     expect(withDb((db) => db.prepare('SELECT COUNT(*) AS c FROM member_announcements').get())).toEqual({ c: 0 });
+  });
+
+  // Defect caught: a Tier 1 organizer, asked for their event's summary, sends
+  // it themselves by marking an announcement as the summary, or an attempt
+  // clears what the event still owes.
+  it('refuses the after-event summary from an organizer below Tier 2, and the event still owes it', async () => {
+    const eventId = withDb((db) => {
+      const id = insertEvent(db, {
+        title: 'Summary Owed Open', status: 'completed', sanction_status: 'approved',
+        start_date: isoDaysFromNow(-6).slice(0, 10), end_date: isoDaysFromNow(-5).slice(0, 10),
+      });
+      insertEventOrganizer(db, id, PLAIN);
+      return id;
+    });
+    const summary = `${formBody({ subject: 'How it went', bodyText: 'Forty players.', sendToken: 'tok-summary' }, true)}&summaryEventId=${eventId}`;
+    const res = await request(createApp())
+      .post(`/members/${PLAIN_SLUG}/announce`).set('Cookie', plainCookie()).type('form').send(summary);
+    expect(res.status).toBe(403);
+    expect(withDb((db) => db.prepare('SELECT COUNT(*) AS c FROM member_announcements').get())).toEqual({ c: 0 });
+    expect(withDb((db) => db.prepare("SELECT COUNT(*) AS c FROM work_queue_items WHERE task_type = 'announcement_review'").get())).toEqual({ c: 0 });
   });
 
   it('404s an organizer reaching for another member\'s announce form', async () => {
@@ -994,6 +1014,35 @@ describe('an after-event summary that comes back to its member', () => {
       'SELECT status, summary_event_id FROM member_announcements WHERE member_id = ? ORDER BY status DESC',
     ).all(ORGANIZER) as Array<{ status: string; summary_event_id: string | null }>);
   }
+
+  // Defect caught: an organizer in California is asked for the summary of an
+  // event still on its last day there, or one in New Zealand cannot choose an
+  // event that is over until UTC catches up.
+  it('offers an event once its last day has ended where it is', async () => {
+    const today = isoDaysFromNow(0).slice(0, 10);
+    const yesterday = isoDaysFromNow(-1).slice(0, 10);
+    const ending = (title: string, day: string, zone: string | null): string => {
+      const id = owingEvent(title);
+      withDb((db) => db.prepare('UPDATE events SET start_date = ?, end_date = ?, time_zone = ? WHERE id = ?').run(day, day, zone, id));
+      return id;
+    };
+    const california = ending('Evening Before Open', yesterday, 'America/Los_Angeles');
+    const auckland = ending('Next Morning Open', today, 'Pacific/Auckland');
+    const plainToday = ending('Plain Today Open', today, null);
+    const plainYesterday = ending('Plain Yesterday Open', yesterday, null);
+    const offeredAt = async (hour: string): Promise<string[]> => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(`${today}T${hour}:00.000Z`));
+      try {
+        const html = await openForm();
+        return [california, auckland, plainToday, plainYesterday].filter((id) => html.includes(`<option value="${id}"`));
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    expect(await offeredAt('05:00')).toEqual([plainYesterday]);
+    expect(await offeredAt('14:00')).toEqual([california, auckland, plainYesterday]);
+  });
 
   // Defect caught: a sent-back summary reopens as an ordinary announcement, so
   // it is mailed on resubmission and the event still owes its summary.

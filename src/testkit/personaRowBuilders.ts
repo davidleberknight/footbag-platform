@@ -1537,7 +1537,8 @@ export function insertMemberAnnouncement(
 
 /**
  * One news feed item. The default is an administrator-style News item with no
- * source entity; an automatic item passes its type and entity, and a
+ * source entity; an automatic item passes its type and entity, and records
+ * that entity as the one it was created for unless told otherwise; and a
  * Community post passes `community_post` and its author. The body is stored
  * as the Markdown the author wrote, so any Markdown may be passed here.
  */
@@ -1549,6 +1550,8 @@ export interface NewsItemOverrides {
   body?: string;
   entity_type?: string | null;
   entity_id?: string | null;
+  /** The entity an automatic item was created for, where it links elsewhere since. */
+  source_entity_id?: string | null;
   is_public?: 0 | 1;
   author_member_id?: string | null;
   created_by?: string;
@@ -1574,12 +1577,13 @@ export function insertNewsItem(db: BetterSqlite3.Database, o: NewsItemOverrides 
     publishedAt, eventTag ? eventNameOfTag(eventTag.tag) : title,
     (candidate) => taken.get(candidate, ...authorArg) !== undefined,
   );
+  const isAutomatic = !['announcement', 'community_post', 'blog_post'].includes(newsType);
   db.prepare(`
     INSERT INTO news_items (
       id, created_at, created_by, updated_at, updated_by, version,
-      published_at, news_type, title, body, entity_type, entity_id, is_public,
+      published_at, news_type, title, body, entity_type, entity_id, source_entity_id, is_public,
       author_member_id, address_slug
-    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, nowIso(), createdBy, nowIso(), createdBy,
     publishedAt,
@@ -1588,6 +1592,7 @@ export function insertNewsItem(db: BetterSqlite3.Database, o: NewsItemOverrides 
     o.body ?? 'A short **Markdown** body.',
     o.entity_type ?? null,
     o.entity_id ?? null,
+    o.source_entity_id !== undefined ? o.source_entity_id : isAutomatic ? o.entity_id ?? null : null,
     o.is_public ?? 1,
     o.author_member_id ?? null,
     address,

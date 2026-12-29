@@ -130,7 +130,9 @@ describe('verifyExternalVideoUrl', () => {
     ).resolves.toBeDefined();
   });
 
-  it('Timeout: fetchImpl that hangs is aborted', async () => {
+  // Defect caught in the three cases below: a platform that is down answers the
+  // person sharing a link with a server error page, and what they typed is gone.
+  it('a platform that never answers is an unreachable refusal, not an error', async () => {
     const fetchImpl: typeof fetch = (_input, init) =>
       new Promise((_resolve, reject) => {
         const signal = init?.signal as AbortSignal | undefined;
@@ -140,26 +142,44 @@ describe('verifyExternalVideoUrl', () => {
           reject(err);
         });
       });
-    await expect(
-      verifyExternalVideoUrl(
-        'https://www.youtube.com/watch?v=Dmr7zj_c7cY',
-        'youtube',
-        { fetchImpl, timeoutMs: 50 },
-      ),
-    ).rejects.toThrow();
+    const result = await verifyExternalVideoUrl(
+      'https://www.youtube.com/watch?v=Dmr7zj_c7cY',
+      'youtube',
+      { fetchImpl, timeoutMs: 50 },
+    );
+    expect(result).toMatchObject({ ok: false, unreachable: true });
+    expect(result.body).toBeUndefined();
   });
 
-  it('Network error from fetchImpl propagates', async () => {
+  it('a failed connection is an unreachable refusal that names its cause', async () => {
     const fetchImpl: typeof fetch = async () => {
       throw new Error('ECONNREFUSED');
     };
-    await expect(
-      verifyExternalVideoUrl(
-        'https://www.youtube.com/watch?v=Dmr7zj_c7cY',
-        'youtube',
-        { fetchImpl },
-      ),
-    ).rejects.toThrow(/ECONNREFUSED/);
+    const result = await verifyExternalVideoUrl(
+      'https://www.youtube.com/watch?v=Dmr7zj_c7cY',
+      'youtube',
+      { fetchImpl },
+    );
+    expect(result).toMatchObject({ ok: false, unreachable: true });
+    expect(result.cause).toContain('ECONNREFUSED');
+  });
+
+  it.each([
+    ['not JSON', '<html>We will be back soon</html>'],
+    ['JSON that is not an object', 'null'],
+    ['a JSON list', '[]'],
+  ])('a 200 whose reply is %s is an unreachable refusal', async (_shape, body) => {
+    const fetchImpl: typeof fetch = async () => new Response(body, { status: 200 });
+    const result = await verifyExternalVideoUrl('https://vimeo.com/12345678', 'vimeo', { fetchImpl });
+    expect(result).toMatchObject({ ok: false, unreachable: true });
+  });
+
+  // Defect caught: a video the platform says is gone is reported as the
+  // platform being down, so the person keeps trying a dead link.
+  it('an answer that refuses the video is not marked unreachable', async () => {
+    const fetchImpl: typeof fetch = async () => emptyResponse(404);
+    const result = await verifyExternalVideoUrl('https://vimeo.com/12345678', 'vimeo', { fetchImpl });
+    expect(result).toEqual({ ok: false, status: 404 });
   });
 });
 

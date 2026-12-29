@@ -90,6 +90,7 @@
           id="city"
           name="city"
           value="{{club.city}}"
+          maxlength="100"
           required
         />
         {{#if fieldErrors.city}}
@@ -104,6 +105,7 @@
           id="region"
           name="region"
           value="{{club.region}}"
+          maxlength="100"
         />
         {{#if fieldErrors.region}}
           <p class="form-field-error" role="alert">{{fieldErrors.region}}</p>

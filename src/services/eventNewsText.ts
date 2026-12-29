@@ -7,8 +7,8 @@ import { escapeNewsMarkdown } from '../lib/newsMarkdown';
 import { personLocation } from './countryUtils';
 import { eventDateRange } from './eventListing';
 
-/** The three moments an event emits an automatic item. */
-export type EventNewsKind = 'opened' | 'sanctioned' | 'results';
+/** The four moments an event emits an automatic item. */
+export type EventNewsKind = 'opened' | 'sanctioned' | 'results' | 'canceled';
 
 /** The event fields an automatic item's wording names. */
 export interface EventNewsFacts {
@@ -44,6 +44,11 @@ export function eventItemText(kind: EventNewsKind, event: EventNewsFacts): { tit
       return {
         title: `Results posted for ${event.title}`,
         body: `The results of ${name}, held ${dates} in ${where}, are now on the event page.`,
+      };
+    case 'canceled':
+      return {
+        title: `${event.title} is canceled`,
+        body: `${name}, planned for ${dates} in ${where}, is canceled.`,
       };
   }
 }

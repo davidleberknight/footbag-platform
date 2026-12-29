@@ -6,7 +6,10 @@
  * repeat of the act, or a later results upload, keeps the one item. A
  * sanctioned draft has nothing to announce yet, and neither does a free event
  * whose last day has passed, until its results go up. Deleting an event deletes its
- * items, and cancelling it takes them off every public news surface.
+ * items, and cancelling it takes them off every public news surface; for a
+ * sanctioned event that was public, one item saying it is canceled takes their
+ * place. An administrator may link an item to another event, and each event
+ * still yields its own one item of each kind.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -22,6 +25,7 @@ import {
   insertEvent,
   insertEventOrganizer,
   insertMember,
+  insertNewsItem,
   insertRegistration,
   insertRegistrationDisciplineSelection,
 } from '../fixtures/factories';
@@ -73,16 +77,20 @@ function itemsFor(eventId: string): NewsRow[] {
 interface SeededEvent { id: string; base: string }
 
 function seedEvent(o: {
-  title?: string; status?: 'draft' | 'reg_open'; organizer: string; endDaysAgo?: number; city?: string;
+  title?: string; status?: 'draft' | 'pending_approval' | 'reg_open' | 'closed'; organizer: string; endDaysAgo?: number; city?: string;
+  sanction?: 'none' | 'pending' | 'approved'; dates?: { start_date: string; end_date: string };
 }): SeededEvent {
   return withDb((db) => {
-    const dates = o.endDaysAgo === undefined
+    const dates = o.dates ?? (o.endDaysAgo === undefined
       ? {}
-      : { start_date: isoDaysFromNow(-o.endDaysAgo).slice(0, 10), end_date: isoDaysFromNow(-o.endDaysAgo).slice(0, 10) };
+      : { start_date: isoDaysFromNow(-o.endDaysAgo).slice(0, 10), end_date: isoDaysFromNow(-o.endDaysAgo).slice(0, 10) });
+    const status = o.status ?? 'reg_open';
     const id = insertEvent(db, {
       title: o.title ?? `News Test ${Math.random().toString(36).slice(2, 8)}`,
-      status: o.status ?? 'reg_open',
+      status,
       city: o.city ?? 'Testville',
+      sanction_status: o.sanction ?? 'none',
+      ...(status === 'reg_open' || status === 'closed' ? { reg_opened_at: isoDaysFromNow(-30) } : {}),
       ...dates,
     });
     insertEventOrganizer(db, id, o.organizer);
@@ -297,6 +305,132 @@ describe('publishing results', () => {
   });
 });
 
+describe('an item an administrator links to another event', () => {
+  function enterOpen(ev: SeededEvent): void {
+    withDb((db) => {
+      const reg = insertRegistration(db, ev.id, player, { status: 'confirmed' });
+      for (const name of ['Division 0', 'Division 1']) {
+        const division = (db.prepare('SELECT id FROM event_disciplines WHERE event_id = ? AND name = ?')
+          .get(ev.id, name) as { id: string }).id;
+        insertRegistrationDisciplineSelection(db, reg, division, {});
+      }
+    });
+  }
+
+  // Defect caught: moving a results item lets the first event announce its
+  // results a second time, or takes the place of the second event's own.
+  it('still counts for the event it was created for, and leaves the other event its own', async () => {
+    const first = seedEvent({ organizer, endDaysAgo: 2 });
+    const second = seedEvent({ organizer, endDaysAgo: 2 });
+    enterOpen(first);
+    enterOpen(second);
+    expect((await commitResults(organizer, first, `${RESULTS_HEADER}Division 0,,1,Member en-ben,,\n`)).status).toBe(303);
+    const [item] = itemsFor(first.id);
+
+    const moved = await post(admin, `/admin/news/${item.id}`, {
+      title: item.title, body: item.body, hashtag: `#${second.base.slice('/events/'.length)}`, publishedAt: '', step: 'save',
+    }, true);
+    expect(moved.status).toBe(303);
+    expect(itemsFor(first.id)).toEqual([]);
+    expect(itemsFor(second.id).map((i) => i.id)).toEqual([item.id]);
+
+    expect((await commitResults(organizer, first, `${RESULTS_HEADER}Division 1,,1,Member en-ben,,\n`)).status).toBe(303);
+    expect(itemsFor(first.id)).toEqual([]);
+
+    expect((await commitResults(organizer, second, `${RESULTS_HEADER}Division 0,,1,Member en-ben,,\n`)).status).toBe(303);
+    const about = itemsFor(second.id);
+    expect(about.map((i) => i.news_type)).toEqual(['event_results', 'event_results']);
+    expect(withDb((db) => db.prepare(
+      "SELECT source_entity_id FROM news_items WHERE news_type = 'event_results' AND entity_id = ? ORDER BY source_entity_id",
+    ).pluck().all(second.id))).toEqual([first.id, second.id].sort());
+  });
+});
+
+describe('canceling a sanctioned event', () => {
+  function canceledItem(eventId: string): NewsRow & { published_at: string } {
+    const rows = withDb((db) => db.prepare(
+      "SELECT * FROM news_items WHERE news_type = 'event_canceled' AND entity_id = ?",
+    ).all(eventId) as Array<NewsRow & { published_at: string }>);
+    expect(rows).toHaveLength(1);
+    return rows[0];
+  }
+
+  // Defect caught: people who read that a sanctioned event was on are never told
+  // it is off, or the old announcement still stands beside the news, or a
+  // second submit posts it twice, or the organizer's title renders as markup.
+  it('by its organizer puts one item in place of the event\'s others, dated the cancellation', async () => {
+    const ev = seedEvent({
+      title: 'River <b>Cup</b> *Finals*', city: 'Hood River', organizer: director, sanction: 'approved',
+      dates: { start_date: '2098-06-12', end_date: '2098-06-14' },
+    });
+    const opened = withDb((db) => insertNewsItem(db, {
+      news_type: 'event_published', entity_type: 'event', entity_id: ev.id, title: 'River Cup is sanctioned',
+      published_at: isoDaysFromNow(-20),
+    }));
+    const openedPath = withDb((db) => newsItemPath(db, opened));
+    expect((await get(openedPath)).status).toBe(200);
+
+    expect((await post(director, `${ev.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' })).status).toBe(303);
+    const item = canceledItem(ev.id);
+    expect(item).toMatchObject({
+      title: 'River <b>Cup</b> *Finals* is canceled', author_member_id: null, created_by: director, is_public: 1,
+    });
+    const event = withDb((db) => db.prepare('SELECT status, canceled_at FROM events WHERE id = ?').get(ev.id)) as { status: string; canceled_at: string };
+    expect(event.status).toBe('canceled');
+    expect(item.published_at).toBe(event.canceled_at);
+
+    const path = withDb((db) => newsItemPath(db, item.id));
+    const page = await get(path);
+    expect(page.status).toBe(200);
+    expect(page.text).toContain(
+      '<p>River &lt;b&gt;Cup&lt;/b&gt; *Finals*, planned for 12–14 June 2098 in Hood River, United States, is canceled.</p>',
+    );
+    // The event has no page of its own any more, so nothing leads to it.
+    expect(page.text).not.toContain(`href="${ev.base}"`);
+    for (const surface of ['/news', '/', '/sitemap.xml']) {
+      const listed = await get(surface);
+      expect(listed.text, surface).toMatch(new RegExp(`${path}["<]`));
+      expect(listed.text, surface).not.toMatch(new RegExp(`${openedPath}["<]`));
+    }
+    expect((await get(openedPath)).status).toBe(404);
+    expect((await get(ev.base)).status).toBe(404);
+
+    for (const reason of ['Venue flooded', 'Another reason']) {
+      expect((await post(director, `${ev.base}/cancel`, { confirmed: '1', reason })).status).toBe(303);
+    }
+    expect(canceledItem(ev.id).id).toBe(item.id);
+  });
+
+  // Defect caught: an administrator's cancellation, or one after registration
+  // closed, goes unannounced.
+  it('by an administrator, once registration has closed, posts the same item', async () => {
+    const ev = seedEvent({ title: 'Closed Gorge Open', organizer: director, status: 'closed', sanction: 'approved' });
+    const res = await post(admin, `/admin/events/${ev.id}/cancel`, { confirmed: '1', reason: 'Permit withdrawn' }, true);
+    expect(res.status).toBe(303);
+    const item = canceledItem(ev.id);
+    expect(item).toMatchObject({ title: 'Closed Gorge Open is canceled', created_by: admin });
+    expect((await get(withDb((db) => newsItemPath(db, item.id)))).status).toBe(200);
+  });
+
+  // Defect caught: canceling an event nobody could see tells the public about
+  // it, or a free event's cancellation is announced as a sanctioned one's.
+  it('posts nothing for a free event, or for one canceled before it was public', async () => {
+    const quiet = [
+      seedEvent({ title: 'Free Quiet Jam', organizer: director }),
+      seedEvent({ title: 'Free Closed Jam', organizer: director, status: 'closed' }),
+      seedEvent({ title: 'Draft Quiet Open', organizer: director, status: 'draft' }),
+      seedEvent({ title: 'Pending Quiet Open', organizer: director, status: 'pending_approval', sanction: 'pending' }),
+    ];
+    const announced = seedEvent({ title: 'Announced Open', organizer: director, sanction: 'approved' });
+    for (const ev of [...quiet, announced]) {
+      expect((await post(director, `${ev.base}/cancel`, { confirmed: '1', reason: 'Not happening' })).status).toBe(303);
+      expect(withDb((db) => db.prepare('SELECT status FROM events WHERE id = ?').pluck().get(ev.id))).toBe('canceled');
+    }
+    expect(quiet.map((ev) => itemsFor(ev.id).length)).toEqual([0, 0, 0, 0]);
+    expect(itemsFor(announced.id).map((i) => i.news_type)).toEqual(['event_canceled']);
+  });
+});
+
 describe('removing an event', () => {
   // Defect caught: a deleted event's item stays in the feed, pointing at an
   // event that no longer exists.
@@ -332,5 +466,139 @@ describe('removing an event', () => {
     expect(itemsFor(eventId)).toHaveLength(1);
     expect((await get(withDb((db) => newsItemPath(db, item.id)))).status).toBe(404);
     expect((await get('/news')).text).not.toContain(`href="${withDb((db) => newsItemPath(db, item.id))}"`);
+  });
+});
+
+describe('an event whose facts change after it was announced', () => {
+  interface StandingItem {
+    id: string; news_type: string; title: string; body: string; published_at: string; address_slug: string;
+    author_member_id: string | null; entity_id: string; version: number;
+  }
+  const standing = (sourceEventId: string, newsType: string): StandingItem => withDb((db) => {
+    const rows = db.prepare(
+      `SELECT id, news_type, title, body, published_at, address_slug, author_member_id, entity_id, version
+         FROM news_items WHERE source_entity_id = ? AND news_type = ?`,
+    ).all(sourceEventId, newsType) as StandingItem[];
+    expect(rows).toHaveLength(1);
+    return rows[0];
+  });
+  const kept = (i: StandingItem) => ({
+    id: i.id, published_at: i.published_at, address_slug: i.address_slug, author_member_id: i.author_member_id, entity_id: i.entity_id,
+  });
+
+  /** The details form as either page posts it, from the event as stored. */
+  function detailsForm(eventId: string, overrides: Record<string, string>): Record<string, string> {
+    const e = withDb((db) => db.prepare('SELECT * FROM events WHERE id = ?').get(eventId)) as Record<string, string | number | null>;
+    const stored = (column: string) => String(e[column] ?? '');
+    return {
+      title: stored('title'), description: stored('description'), start_date: stored('start_date'), end_date: stored('end_date'),
+      start_time: stored('start_time'), end_time: stored('end_time'), time_zone: stored('time_zone'),
+      city: stored('city'), region: stored('region'), country: stored('country'),
+      registration_deadline: stored('registration_deadline'), tshirt_size_collected: '0', attendee_registration_open: '0',
+      competitor_fee: '', spectator_fee: '', ...overrides,
+    };
+  }
+  const edit = async (memberId: string, ev: SeededEvent, overrides: Record<string, string>) =>
+    expect((await post(memberId, `${ev.base}/edit`, detailsForm(ev.id, overrides))).status).toBe(303);
+  const correct = async (ev: SeededEvent, overrides: Record<string, string>) =>
+    expect((await post(admin, `/admin/events/${ev.id}/details/confirm`, detailsForm(ev.id, overrides), true)).status).toBe(303);
+  const adminSaves = async (item: StandingItem, about: SeededEvent, o: { title?: string; body?: string }) =>
+    expect((await post(admin, `/admin/news/${item.id}`, {
+      title: o.title ?? item.title, body: o.body ?? item.body, hashtag: `#${about.base.slice('/events/'.length)}`,
+      publishedAt: item.published_at, step: 'save',
+    }, true)).status).toBe(303);
+
+  async function openedFree(title: string, city: string): Promise<SeededEvent> {
+    expect((await post(organizer, '/events/create/free', createForm(title, city))).status).toBe(303);
+    const id = eventIdByTitle(title);
+    const tag = withDb((db) => db.prepare(
+      'SELECT t.tag_normalized FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?',
+    ).pluck().get(id)) as string;
+    return { id, base: `/events/${tag.slice(1)}` };
+  }
+
+  // Defect caught: the news feed goes on sending readers to a renamed or moved
+  // event under its old name, dates or town; or rewriting the item changes its
+  // address, its date or its place in the feed.
+  it('follows its organizer\'s change of name, dates and place, keeping its address and date', async () => {
+    const ev = await openedFree('Umpqua Jam', 'Roseburg');
+    const before = standing(ev.id, 'event_published');
+    await edit(organizer, ev, { title: 'Umpqua Valley Jam', city: 'Oakland', start_date: `${YEAR}-07-03`, end_date: `${YEAR}-07-04` });
+    const after = standing(ev.id, 'event_published');
+    expect(after.title).toBe('Upcoming event: Umpqua Valley Jam');
+    expect(after.body).toContain('Umpqua Valley Jam runs 3–4 July');
+    expect(after.body).toContain('in Oakland, Oregon');
+    expect(after.body).not.toContain('Roseburg');
+    expect(kept(after)).toEqual(kept(before));
+  });
+
+  // Defect caught: a change the item never names, such as a time, rewrites it
+  // and records an edit that changed nothing.
+  it('leaves the item alone when only a time or the description changes', async () => {
+    const ev = await openedFree('Rogue Jam', 'Medford');
+    const before = standing(ev.id, 'event_published');
+    await edit(organizer, ev, { start_time: '09:00', time_zone: 'America/Los_Angeles', description: 'Bring water.' });
+    expect(standing(ev.id, 'event_published')).toEqual(before);
+  });
+
+  // Defect caught: a sanctioned event's announcement turns into the wording of
+  // a free event's opening, or an administrator's correction reaches no item.
+  it('follows an administrator\'s correction in the wording of each kind: sanctioned, results, canceled', async () => {
+    const sanctioned = seedEvent({ title: 'Klamath Open', status: 'draft', organizer: director, city: 'Klamath Falls' });
+    expect((await post(director, `${sanctioned.base}/sanction`, SANCTION_REQUEST)).status).toBe(303);
+    expect((await post(admin, `/admin/work-queue/${openSanctionItem(sanctioned.id)}/sanction/approve`, { note: '' }, true)).status).toBe(303);
+    await correct(sanctioned, { title: 'Klamath Basin Open', sanction_state: 'approved' });
+    const published = standing(sanctioned.id, 'event_published');
+    expect(published.title).toBe('Klamath Basin Open is sanctioned by IFPA');
+    expect(published.body).toContain('IFPA has sanctioned Klamath Basin Open, which runs');
+
+    const finished = seedEvent({ title: 'Deschutes Jam', organizer, endDaysAgo: 2 });
+    withDb((db) => {
+      const division = db.prepare("SELECT id FROM event_disciplines WHERE event_id = ? AND name = 'Division 0'").pluck().get(finished.id) as string;
+      insertRegistrationDisciplineSelection(db, insertRegistration(db, finished.id, player, { status: 'confirmed' }), division, {});
+    });
+    expect((await commitResults(organizer, finished, `${RESULTS_HEADER}Division 0,,1,Member en-ben,,\n`)).status).toBe(303);
+    await correct(finished, { title: 'Deschutes River Jam', sanction_state: 'none' });
+    const results = standing(finished.id, 'event_results');
+    expect(results.title).toBe('Results posted for Deschutes River Jam');
+    expect(results.body).toContain('Deschutes River Jam');
+
+    const off = seedEvent({ title: 'Siuslaw Open', city: 'Florence', organizer: director, sanction: 'approved' });
+    expect((await post(director, `${off.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' })).status).toBe(303);
+    await correct(off, { city: 'Dunes City' });
+    const canceled = standing(off.id, 'event_canceled');
+    expect(canceled.title).toBe('Siuslaw Open is canceled');
+    expect(canceled.body).toContain('in Dunes City');
+  });
+
+  // Defect caught: an organizer's edit wipes out the headline or the text an
+  // administrator wrote; or, having found one of them rewritten, leaves the
+  // other naming the old event.
+  it('keeps an administrator\'s own title or text and still updates the other', async () => {
+    const retitled = await openedFree('Alsea Jam', 'Waldport');
+    await adminSaves(standing(retitled.id, 'event_published'), retitled, { title: 'Kick by the sea this summer' });
+    await edit(organizer, retitled, { city: 'Yachats' });
+    const first = standing(retitled.id, 'event_published');
+    expect(first.title).toBe('Kick by the sea this summer');
+    expect(first.body).toContain('in Yachats, Oregon');
+
+    const rewritten = await openedFree('Nestucca Jam', 'Cloverdale');
+    await adminSaves(standing(rewritten.id, 'event_published'), rewritten, { body: 'Camping at Cloverdale is free.' });
+    await edit(organizer, rewritten, { title: 'Nestucca Bay Jam', city: 'Hebo' });
+    const second = standing(rewritten.id, 'event_published');
+    expect(second.title).toBe('Upcoming event: Nestucca Bay Jam');
+    expect(second.body).toBe('Camping at Cloverdale is free.');
+  });
+
+  // Defect caught: once an administrator links an item to another event, the
+  // event it was made for no longer updates it, or the other event's edit does.
+  it('still follows the event it was made for after an administrator links it elsewhere', async () => {
+    const own = await openedFree('Tillamook Jam', 'Tillamook');
+    const other = await openedFree('Manzanita Jam', 'Manzanita');
+    await adminSaves(standing(own.id, 'event_published'), other, {});
+    await edit(organizer, other, { title: 'Manzanita Beach Jam' });
+    expect(standing(own.id, 'event_published')).toMatchObject({ title: 'Upcoming event: Tillamook Jam', entity_id: other.id });
+    await edit(organizer, own, { title: 'Tillamook Bay Jam' });
+    expect(standing(own.id, 'event_published')).toMatchObject({ title: 'Upcoming event: Tillamook Bay Jam', entity_id: other.id });
   });
 });

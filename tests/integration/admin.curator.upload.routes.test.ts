@@ -561,6 +561,7 @@ describe('POST /admin/curator/upload — video (local-adapter sync path)', () =>
       .field('mediaType', 'video')
       .field('newCategory', 'videos')
       .field('fileCaption', caption)
+      .field('tags', '#vertical_demo')
       .attach('mediaFile', makeFakeMp4(), 'vertical-clip.mp4')
       .attach('poster', await makeJpeg(450, 800), 'poster.jpg');
     expect(res.status).toBe(303);
@@ -568,6 +569,50 @@ describe('POST /admin/curator/upload — video (local-adapter sync path)', () =>
     const rows = db.prepare('SELECT id FROM media_items WHERE caption = ?').all(caption);
     db.close();
     expect(rows).toHaveLength(1);
+  });
+
+  // Defect caught: a video file that names nothing it shows is stored and
+  // published, or its hashtags are cleared afterwards on the edit form, so no
+  // gallery ever finds it.
+  it('a video file with no hashtag is refused under the hashtags field, storing nothing, and cannot be edited down to none', async () => {
+    const { CURATED_VIDEO_HASHTAG_MESSAGE, CURATED_VIDEO_HASHTAG_EDIT_MESSAGE } = await import('../../src/services/curatorMediaService');
+    const caption = 'untagged-video-file';
+    const poster = await makeJpeg(320, 240);
+    const share = (tags: string) => request(createApp())
+      .post('/admin/curator/upload')
+      .set('Cookie', adminCookie())
+      .field('mediaType', 'video')
+      .field('newCategory', 'untagged_videos')
+      .field('fileCaption', caption)
+      .field('tags', tags)
+      .attach('mediaFile', makeFakeMp4(), 'untagged-clip.mp4')
+      .attach('poster', poster, 'poster.jpg');
+    const stored = () => {
+      const db = openDb();
+      try { return db.prepare('SELECT id FROM media_items WHERE caption = ?').all(caption) as { id: string }[]; } finally { db.close(); }
+    };
+
+    const refused = await share('');
+    expect(refused.status).toBe(422);
+    const field = /id="share-tags"[\s\S]*?<p class="form-field-error" role="alert">([^<]*)</.exec(refused.text);
+    expect(field?.[1]).toBe(CURATED_VIDEO_HASHTAG_MESSAGE);
+    expect(refused.text).toContain(`>${caption}</textarea>`);
+    expect(refused.text).toContain('value="untagged_videos"');
+    expect(stored()).toHaveLength(0);
+    expect(fs.existsSync(path.join(TEST_CURATED_DIR, 'untagged_videos'))).toBe(false);
+
+    expect((await share('#untagged_file_demo')).status).toBe(303);
+    const [{ id }] = stored();
+    const edited = await request(createApp())
+      .post(`/admin/curator/media/${id}/edit`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ caption: 'typed-over', tags: '', externalUrl: '' });
+    expect(edited.status).toBe(422);
+    const editField = /id="curator-edit-tags"[\s\S]*?<p class="form-field-error" role="alert">([^<]*)</.exec(edited.text);
+    expect(editField?.[1]).toBe(CURATED_VIDEO_HASHTAG_EDIT_MESSAGE);
+    expect(edited.text).toContain('value="typed-over"');
+    expect(stored()).toEqual([{ id }]);
   });
 
   it('missing category in local mode -> 422', async () => {
@@ -578,6 +623,7 @@ describe('POST /admin/curator/upload — video (local-adapter sync path)', () =>
       .post('/admin/curator/upload')
       .set('Cookie', adminCookie())
       .field('mediaType', 'video')
+      .field('tags', '#no_category_demo')
       .attach('mediaFile', mp4, 'clip-no-cat.mp4')
       .attach('poster', poster, 'poster.jpg');
     expect(res.status).toBe(422);
@@ -626,6 +672,7 @@ describe('POST /admin/curator/upload — video (local-adapter sync path)', () =>
       .field('mediaType', 'video')
       .field('newCategory', 'videos')
       .field('fileCaption', uniqueCaption)
+      .field('tags', '#multifile_demo')
       .attach('photoFiles', Buffer.alloc(0), '')
       .attach('mediaFile', mp4, uniqueFilename)
       .attach('poster', poster, 'poster.jpg');
@@ -845,9 +892,106 @@ describe('/admin/curator/upload — URL reference', () => {
       .field('videoCaption','Dead URL test')
       .field('tags', '#freestyle #trick #dimwalk');
     expect(res.status).toBe(422);
-    expect(res.text).toContain('oEmbed status 404');
+    const { VIDEO_NOT_AVAILABLE_MESSAGE } = await import('../../src/services/curatorMediaService');
+    expect(res.text).toContain(VIDEO_NOT_AVAILABLE_MESSAGE);
+    expect(res.text).not.toContain('oEmbed');
     const dirContents = fs.readdirSync(path.join(curatedRoot, 'freestyle_tricks'));
     expect(dirContents.some((f) => f.startsWith('dimwalk_'))).toBe(false);
+  });
+
+  // Defect caught: a curator who gives a video no hashtag is told so in words
+  // about a file format, or under another field; or adding one hashtag to the
+  // form as it came back is still not enough.
+  it('a video link with no hashtag is refused under the hashtags field and shared once one is added', async () => {
+    await setVerifierToOk({ title: 'Untagged' });
+    const { CURATED_VIDEO_HASHTAG_MESSAGE } = await import('../../src/services/curatorMediaService');
+    const share = (tags: string) => request(createApp())
+      .post('/admin/curator/upload')
+      .set('Cookie', adminCookie())
+      .field('mediaType', 'url_reference')
+      .field('category', 'freestyle_tricks')
+      .field('videoUrl', 'https://www.youtube.com/watch?v=UNTAGGED001')
+      .field('primarySlug', 'untagged')
+      .field('videoCaption', 'Untagged video')
+      .field('tags', tags);
+    const refused = await share('');
+    expect(refused.status).toBe(422);
+    const field = /id="share-tags"[\s\S]*?<p class="form-field-error" role="alert">([^<]*)</.exec(refused.text);
+    expect(field?.[1]).toBe(CURATED_VIDEO_HASHTAG_MESSAGE);
+    expect(refused.text).toMatch(/id="share-video-url"[^>]*UNTAGGED001/);
+    expect(refused.text).not.toContain('non-empty array');
+    expect(fs.readdirSync(path.join(curatedRoot, 'freestyle_tricks')).some((f) => f.startsWith('untagged_'))).toBe(false);
+    expect((await share('#untagged_demo')).status).toBe(303);
+  });
+
+  // The hashtags of the one item holding this link, as the site shows them, and
+  // those of the file written for it.
+  function savedTags(videoUrl: string, slug: string): { shown: string[]; filed: string[] } {
+    const db = openDb();
+    const shown = (db.prepare(`
+      SELECT mt.tag_display FROM media_tags mt JOIN media_items mi ON mi.id = mt.media_id WHERE mi.video_url = ?
+    `).all(videoUrl) as { tag_display: string }[]).map((r) => r.tag_display).sort();
+    db.close();
+    const dir = path.join(curatedRoot, 'freestyle_tricks');
+    const files = fs.readdirSync(dir).filter((f) => f.startsWith(`${slug}_`));
+    expect(files).toHaveLength(1);
+    return { shown, filed: (JSON.parse(fs.readFileSync(path.join(dir, files[0]), 'utf-8')) as { tags: string[] }).tags };
+  }
+
+  function shareLink(videoUrl: string, slug: string, tags: string) {
+    return request(createApp())
+      .post('/admin/curator/upload')
+      .set('Cookie', adminCookie())
+      .field('mediaType', 'url_reference')
+      .field('category', 'freestyle_tricks')
+      .field('videoUrl', videoUrl)
+      .field('primarySlug', slug)
+      .field('videoCaption', 'Capitals')
+      .field('tags', tags);
+  }
+
+  // Defect caught: a curator who names a new gallery and types no hashtag gets
+  // the gallery but not the video, refused over the capitals the gallery's own
+  // hashtag kept.
+  it('a video link sent with a new gallery name and no hashtag is shared under the hashtag the gallery lends it', async () => {
+    await setVerifierToOk({ title: 'Lent' });
+    const svcMod = await import('../../src/services/curatorMediaService');
+    const preview = svcMod.previewNewCuratorGallery('Walk Lent Tag', [], '', () => false);
+    if ('refusal' in preview) throw new Error(preview.refusal);
+    const url = 'https://www.youtube.com/watch?v=LENTTAG0001';
+    const res = await shareLink(url, 'lent_tag', '')
+      .field('galleryName', 'Walk Lent Tag')
+      .field('galleryPreview', svcMod.newGalleryPreviewToken(preview));
+    expect(res.status).toBe(303);
+    expect(savedTags(url, 'lent_tag')).toEqual({ shown: ['#Walk_Lent_Tag', '#curated'], filed: ['#walk_lent_tag'] });
+  });
+
+  // Defect caught: a hashtag typed with capitals on a video link is refused as
+  // not lowercase, on sharing or on a later edit, or loses the capitals the site
+  // shows it with.
+  it('a hashtag typed with capitals on a video link is shown as typed and filed in lowercase, when shared', async () => {
+    await setVerifierToOk({ title: 'Typed' });
+    const url = 'https://www.youtube.com/watch?v=CAPITALS001';
+    expect((await shareLink(url, 'capitals_shared', '#Walk_Typed #walk_plain')).status).toBe(303);
+    expect(savedTags(url, 'capitals_shared')).toEqual({
+      shown: ['#Walk_Typed', '#curated', '#walk_plain'], filed: ['#walk_plain', '#walk_typed'],
+    });
+  });
+
+  it('a hashtag typed with capitals on a video link is shown as typed and filed in lowercase, when edited', async () => {
+    await setVerifierToOk({ title: 'Edited' });
+    const url = 'https://www.youtube.com/watch?v=CAPITALS002';
+    expect((await shareLink(url, 'capitals_edited', '#walk_before')).status).toBe(303);
+    const db = openDb();
+    const { id } = db.prepare('SELECT id FROM media_items WHERE video_url = ?').get(url) as { id: string };
+    db.close();
+    const res = await request(createApp())
+      .post(`/admin/curator/media/${id}/edit`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ caption: 'Capitals', tags: '#Walk_After', sourceId: '', startSeconds: '', endSeconds: '', externalUrl: '' });
+    expect(res.status).toBe(303);
+    expect(savedTags(url, 'capitals_edited')).toEqual({ shown: ['#Walk_After', '#curated'], filed: ['#walk_after'] });
   });
 
   // Defect caught: a link the platform cannot be read from is stored under a

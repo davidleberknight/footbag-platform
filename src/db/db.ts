@@ -97,13 +97,15 @@ const TOKEN_LINK_TEMPLATE_SQL = TOKEN_LINK_TEMPLATE_KEYS.map((k) => `'${k}'`).jo
 
 // A news item is public when it is not hidden, its publication time has come
 // (the one `?`, the current instant), and, when it is about an event, that
-// event is publicly visible. Every public news read applies it, joined to the
-// event as `e`. A blog post shares the table but belongs to the blog alone, so
-// no news surface shows one.
+// event is publicly visible. The one exception is the news that an event is
+// canceled, which shows while its event is. Every public news read applies it,
+// joined to the event as `e`. A blog post shares the table but belongs to the
+// blog alone, so no news surface shows one.
 const PUBLIC_NEWS_VISIBLE = `n.is_public = 1 AND n.published_at <= ?
     AND n.news_type <> 'blog_post'
     AND (n.entity_type IS NULL OR n.entity_type <> 'event'
-         OR e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL}))`;
+         OR e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL})
+         OR (n.news_type = 'event_canceled' AND e.status = 'canceled'))`;
 
 // A blog post is public when it is not hidden and its publication time has
 // come (the one `?`, the current instant). Every public blog read applies it.
@@ -254,7 +256,7 @@ const PAST_EVENT_CANDIDATE = `(e.status = 'completed'
 // columns its status badge needs come with it.
 const PUBLIC_NEWS_SELECT = `
     SELECT n.id, n.news_type, n.title, n.body, n.published_at, n.address_slug,
-           n.entity_type, n.entity_id,
+           n.entity_type, n.entity_id, n.author_member_id,
            e.id AS event_id, e.title AS event_title,
            e.description AS event_description,
            e.start_date AS event_start_date, e.end_date AS event_end_date,
@@ -7058,9 +7060,10 @@ export const media = {
   // the row reports this change rather than whoever last changed something
   // else about it. An edit touching the URL alone runs no other statement over
   // the row, so this is the only stamp it gets. The actor token is a parameter
-  // because the two edit surfaces record different ones, matching the caption
-  // and source statements above: 'admin-act-as' for a curator edit and
-  // 'member-self' for the uploader's own. Same validation contract as the
+  // because its callers record different ones, matching the caption
+  // and source statements above: 'admin-act-as' for a curator edit,
+  // 'member-self' for the uploader's own, and the administrator's member id
+  // when one takes a member's link off. Same validation contract as the
   // statement above.
   get updateMediaItemExternalUrl() { return db.prepare(`
     UPDATE media_items
@@ -10658,6 +10661,7 @@ export interface EventResultsReminderCandidateRow {
   title: string;
   start_date: string;
   end_date: string;
+  time_zone: string | null;
   sanction_status: string;
   tag_normalized: string;
   has_results: number;
@@ -10675,14 +10679,16 @@ export const eventResultsReminders = {
   // and whose reminder window has opened, with what the shared results test
   // reads. A sanctioned event stays a candidate from its window's opening until
   // the organizer has had the overdue reminder; an unsanctioned one only while
-  // its single reminder can still be due. The service decides what is still
-  // owed. Deceased organizers stay in the set so the run record counts them.
+  // its single reminder can still be due. The service passes bounds a day wide
+  // of the window and judges each event by the date where it is, and decides
+  // what is still owed. Deceased organizers stay in the set so the run record counts them.
   // Params: (sanctionedLatestEnd, unsanctionedEarliestEnd, unsanctionedLatestEnd).
   get listCandidates() { return db.prepare(`
     SELECT e.id AS event_id,
            e.title,
            e.start_date,
            e.end_date,
+           e.time_zone,
            e.sanction_status,
            t.tag_normalized,
            EXISTS (SELECT 1 FROM event_result_entries WHERE event_id = e.id) AS has_results,
@@ -11347,12 +11353,18 @@ export const workQueue = {
   // type: contact requests and link-help requests (member-authored identity
   // statements) both carry member personal data, and over-scrubbing at erasure
   // is the safe direction. An administrator's reason for parking the item is
-  // about the member too, so it goes, and the item stays parked.
+  // about the member too, so it goes, and the item stays parked. The review of
+  // a member's announcement holds the note it was sent back with, so that goes
+  // too: it is found through the announcement, which must still be there.
+  // Params: (now, memberId, memberId).
   get scrubTextForMember() { return db.prepare(`
     UPDATE work_queue_items
     SET reason_text = '(removed on account erasure)', detail_text = NULL, park_reason = NULL,
         updated_at = ?, updated_by = 'operations_purge', version = version + 1
-    WHERE entity_id = ? AND entity_type = 'member'
+    WHERE (entity_type = 'member' AND entity_id = ?)
+       OR (entity_type = 'member_announcement'
+           AND (reason_text IS NOT NULL OR park_reason IS NOT NULL)
+           AND entity_id IN (SELECT id FROM member_announcements WHERE member_id = ?))
   `); },
 
   // Replace the structured payload on an open item. A member who re-files a
@@ -11372,6 +11384,14 @@ export const workQueue = {
     SELECT id FROM work_queue_items
     WHERE task_type = ? AND entity_type = ? AND entity_id = ? AND status = 'open'
     LIMIT 1
+  `); },
+
+  // The open item of one request, where an entity may have several waiting at
+  // once and each item's reason text holds its own request's id.
+  // Params: (taskType, entityType, entityId, requestId).
+  get findOpenByEntityAndReason() { return db.prepare(`
+    SELECT id FROM work_queue_items
+    WHERE task_type = ? AND entity_type = ? AND entity_id = ? AND reason_text = ? AND status = 'open'
   `); },
 
   // Latest item of a task type for one member, with that member's last sign-in,
@@ -11668,23 +11688,40 @@ export const workQueue = {
 // partial unique index, which the automatic insert names as its conflict
 // target, so a flow that runs twice leaves its first item standing.
 export const newsItems = {
-  // Writes no author: an automatic item is the platform's voice.
+  // Writes no author: an automatic item is the platform's voice. The entity is
+  // both what it links to and, for good, what it was created for.
   // Params: (id, nowIso, actorId, nowIso, actorId, publishedAt, newsType,
-  //          title, body, entityType, entityId, addressSlug).
+  //          title, body, entityType, entityId, sourceEntityId, addressSlug).
   get insertAutomatic() { return db.prepare(`
     INSERT INTO news_items (
       id, created_at, created_by, updated_at, updated_by, version,
-      published_at, news_type, title, body, entity_type, entity_id, address_slug, is_public
-    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 1)
-    ON CONFLICT(news_type, entity_type, entity_id)
+      published_at, news_type, title, body, entity_type, entity_id, source_entity_id, address_slug, is_public
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ON CONFLICT(news_type, source_entity_id)
       WHERE news_type NOT IN ('announcement','community_post','blog_post')
     DO NOTHING
   `); },
 
-  // Params: (newsType, entityType, entityId).
+  // The item one entity's flow created, whatever the item links to since.
+  // Params: (newsType, sourceEntityId).
   get findAutomatic() { return db.prepare(`
     SELECT id FROM news_items
-    WHERE news_type = ? AND entity_type = ? AND entity_id = ?
+    WHERE news_type = ? AND source_entity_id = ?
+  `); },
+
+  // The automatic items one event's flows created, whatever each links to since.
+  // Params: (eventId).
+  get listAutomaticForEvent() { return db.prepare(`
+    SELECT id, news_type, title, body FROM news_items
+    WHERE source_entity_id = ? AND news_type IN ('event_published', 'event_results', 'event_canceled')
+  `); },
+
+  // Only an item's words: its address, date, link and author stay.
+  // Params: (title, body, nowIso, actorId, id).
+  get updateWords() { return db.prepare(`
+    UPDATE news_items
+    SET title = ?, body = ?, updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ?
   `); },
 
   // Every item about one entity, whatever its type: deleting an event deletes
@@ -11696,7 +11733,8 @@ export const newsItems = {
   // The public reads. Each shows only an item that is public and whose
   // publication time has arrived, and an item about an event only while that
   // event is publicly visible, so a cancelled or unpublished event's items
-  // leave every public surface with it. The event's hashtag and id feed its
+  // leave every public surface with it, all but the news that it is canceled.
+  // The event's hashtag and id feed its
   // gallery link and cover photo; a club item's club joins only while its page
   // is public, so the item stays and its club link goes with an archived club.
 
@@ -11761,11 +11799,12 @@ export const newsItems = {
     ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `); },
 
-  // Params: (title, body, publishedAt, entityType, entityId, addressSlug,
-  //          nowIso, actorId, id).
+  // Leaves the entity an automatic item was created for as it is.
+  // Params: (title, body, publishedAt, entityType, entityId, authorMemberId,
+  //          addressSlug, nowIso, actorId, id).
   get updateContent() { return db.prepare(`
     UPDATE news_items
-    SET title = ?, body = ?, published_at = ?, entity_type = ?, entity_id = ?, address_slug = ?,
+    SET title = ?, body = ?, published_at = ?, entity_type = ?, entity_id = ?, author_member_id = ?, address_slug = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ?
   `); },
@@ -11934,9 +11973,10 @@ export const memberAnnouncements = {
 
   // The sanctioned events a member organizes that have ended and still owe
   // their after-event summary: what the announcement form offers to mark its
-  // text as. Params: (memberId, today).
+  // text as. Its time zone comes too, so the caller can judge "ended" by the
+  // date where each event is. Params: (memberId, dayAfterLatestEnd).
   get listSummaryEventChoices() { return db.prepare(`
-    SELECT e.id, e.title, e.end_date
+    SELECT e.id, e.title, e.end_date, e.time_zone
     FROM event_organizers_current AS eo
     INNER JOIN events AS e ON e.id = eo.event_id
     WHERE eo.member_id = ? AND e.end_date < ?
@@ -13465,7 +13505,8 @@ export const eventOrganizers = {
   // The events a member organizes now, for the My Events block on their own
   // profile. Canceled and completed events have nothing left to manage there.
   get listOpenEventsForMember() { return db.prepare(`
-    SELECT e.id, e.title, e.start_date, e.end_date, e.status, t.tag_normalized
+    SELECT e.id, e.title, e.start_date, e.end_date, e.time_zone, e.status, e.registration_status,
+           e.registration_deadline, t.tag_normalized, ${REGISTRATION_OFFER_COLUMNS_SQL}
     FROM event_organizers_current AS eo
     INNER JOIN events AS e ON e.id = eo.event_id
     INNER JOIN tags AS t ON t.id = e.hashtag_tag_id
@@ -13661,15 +13702,17 @@ export const eventWrites = {
   `); },
 
   // What stands between an event and its deletion: any registration it ever
-  // took, any result it carries, any attendance it granted, and any email
-  // sent to its participants. Params: the event id, five times.
+  // took, any result it carries, any attendance it granted, any email sent to
+  // its participants, and any announcement written as its after-event summary,
+  // whatever became of it. Params: the event id, six times.
   get deletionBlockers() { return db.prepare(`
     SELECT
       (SELECT COUNT(*) FROM registrations WHERE event_id = ?) AS registrations,
       (SELECT COUNT(*) FROM event_results_uploads WHERE event_id = ?)
         + (SELECT COUNT(*) FROM event_result_entries WHERE event_id = ?) AS results,
       (SELECT COUNT(*) FROM active_player_grants WHERE related_event_id = ?) AS attendance_grants,
-      (SELECT COUNT(*) FROM email_archives WHERE event_id = ?) AS participant_emails
+      (SELECT COUNT(*) FROM email_archives WHERE event_id = ?) AS participant_emails,
+      (SELECT COUNT(*) FROM member_announcements WHERE summary_event_id = ?) AS summaries
   `); },
 
   // The three deletes of an event with none of the blockers above: its
@@ -14350,7 +14393,9 @@ export const eventResults = {
   // The events a member currently organizes that have ended, with what their
   // after-event obligations stand at: whether results are committed, how many
   // divisions have none, whether an organizer said it did not take place, and
-  // whether an after-event summary went out. Params: (memberId, today).
+  // whether an after-event summary went out. Its time zone comes too, so the
+  // caller can judge "ended" by the date where each event is.
+  // Params: (memberId, dayAfterLatestEnd).
   get listEndedForOrganizer() { return db.prepare(`
     SELECT e.id, e.title, e.end_date, e.time_zone, e.sanction_status, e.status, t.tag_normalized,
            EXISTS (SELECT 1 FROM event_result_entries WHERE event_id = e.id) AS has_results,

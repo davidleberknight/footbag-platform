@@ -11,6 +11,7 @@ import {
   deleteUrlSidecarFile,
   resolveSidecarForRow,
   UrlSidecarValidationError,
+  VIMEO_THUMBNAIL_MESSAGE,
   type UrlSidecarData,
 } from '../../src/lib/curatorUrlSidecar';
 
@@ -88,13 +89,18 @@ describe('validateUrlSidecarData', () => {
   it('rejects Vimeo sidecar without thumbnailUrl', () => {
     const d = vimeoBase();
     delete d.thumbnailUrl;
-    expect(() => validateUrlSidecarData(d)).toThrow(/vimeo sidecars must include thumbnailUrl/);
+    expect(() => validateUrlSidecarData(d)).toThrow(VIMEO_THUMBNAIL_MESSAGE);
   });
 
-  it('rejects Vimeo sidecar with non-https thumbnailUrl', () => {
-    const d = vimeoBase();
-    d.thumbnailUrl = 'http://i.vimeocdn.com/video/abc_640.jpg';
-    expect(() => validateUrlSidecarData(d)).toThrow(/https:\/\//);
+  // The pages' image policy loads Vimeo pictures from this one host over https,
+  // so any other address saves and then shows a broken picture.
+  it.each([
+    ['an unencrypted address', 'http://i.vimeocdn.com/video/abc_640.jpg'],
+    ['another host', 'https://example.com/poster.jpg'],
+    ['a host that only starts like it', 'https://i.vimeocdn.com.example.com/poster.jpg'],
+    ['an empty address', ''],
+  ])('rejects a Vimeo thumbnail at %s', (_case, thumbnailUrl) => {
+    expect(() => validateUrlSidecarData({ ...vimeoBase(), thumbnailUrl })).toThrow(VIMEO_THUMBNAIL_MESSAGE);
   });
 
   it('rejects empty tags array', () => {

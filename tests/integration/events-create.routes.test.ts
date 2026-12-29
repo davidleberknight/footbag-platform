@@ -13,7 +13,7 @@
  * back before anything is saved when the slug rule changes what was typed, and
  * never shared with another event. The creator becomes the event's organizer.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
@@ -133,6 +133,7 @@ beforeAll(async () => {
   createApp = await importApp();
 });
 
+afterEach(() => { vi.useRealTimers(); });
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('who may create an event', () => {
@@ -314,6 +315,65 @@ describe('a free event', () => {
     const ahead = await create(tier1, form({ title: 'Still Ahead Jam', slug: 'still_ahead_jam' }));
     expect(await bannerAfter(ahead, tier1)).toContain(CREATED_EVENT_MESSAGES.open);
   });
+
+  // Defect caught: the organizer of an event already running is told members can
+  // register online, when registration closed the day after it began; or an
+  // event starting today, still open for registration, is told it is closed.
+  it('says an event already under way is closed to online registration, still announcing it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(`${new Date().toISOString().slice(0, 10)}T05:00:00.000Z`));
+    const day = (offset: number): string => isoDaysFromNow(offset).slice(0, 10);
+    const cases = [
+      { slug: 'began_yesterday_jam', start: -1, zone: '', state: 'under_way' },
+      { slug: 'begins_today_jam', start: 0, zone: '', state: 'open' },
+      { slug: 'begins_tomorrow_jam', start: 1, zone: '', state: 'open' },
+      // At 05:00 UTC it is still the evening before in California.
+      { slug: 'begins_there_today_jam', start: -1, zone: 'America/Los_Angeles', state: 'open' },
+    ] as const;
+    for (const c of cases) {
+      const body = form({ title: c.slug, slug: c.slug, start_date: day(c.start), end_date: day(3), time_zone: c.zone });
+      const res = await create(tier1, body);
+      expect(res.status, c.slug).toBe(303);
+      expect(await bannerAfter(res, tier1), c.slug).toContain(CREATED_EVENT_MESSAGES[c.state]);
+      const key = `event_${day(c.start).slice(0, 4)}_${c.slug}`;
+      const news = withDb((db) => db.prepare(
+        "SELECT COUNT(*) AS n FROM news_items WHERE news_type = 'event_published' AND entity_id = ?",
+      ).get(eventByTag(`#${key}`)!.id));
+      expect(news, c.slug).toEqual({ n: 1 });
+    }
+  });
+
+  // Defect caught: the organizer of an event that is already over is emailed
+  // that it is open and listed as upcoming, when it is neither; or the email
+  // names a section their profile does not have.
+  it('emails other words for an event already over than for one ahead or under way', async () => {
+    const day = (offset: number): string => isoDaysFromNow(offset).slice(0, 10);
+    // The words around the two facts the email carries, the title and the dates.
+    const mailWords = async (slug: string, start: string, end: string) => {
+      const title = `Mail ${slug}`;
+      expect((await create(tier1, form({ title, slug, start_date: start, end_date: end }))).status).toBe(303);
+      const event = eventByTag(`#event_${start.slice(0, 4)}_${slug}`)!;
+      const mail = withDb((db) => db.prepare('SELECT subject, body_text FROM outbox_emails WHERE idempotency_key = ?')
+        .get(`event-created:${event.id}:${tier1}`)) as { subject: string; body_text: string };
+      expect(mail.subject).toContain(title);
+      expect(mail.body_text).toMatch(/\(([^)]*\d{4})\)/);
+      return {
+        subject: mail.subject.replace(title, 'TITLE'),
+        body: mail.body_text.replace(title, 'TITLE').replace(/\([^)]*\d{4}\)/, '(DATES)'),
+      };
+    };
+    const over = await mailWords('mail_over_jam', day(-9), day(-8));
+    const ahead = await mailWords('mail_ahead_jam', START, END);
+    const underWay = await mailWords('mail_running_jam', day(-1), day(3));
+    expect(over.subject).not.toBe(ahead.subject);
+    expect(over.body).not.toBe(ahead.body);
+    expect(underWay).toEqual(ahead);
+
+    const profile = await request(createApp()).get('/members/ec_tier1').set('Cookie', cookieFor(tier1));
+    const heading = /id="organized-events">\s*<h2[^>]*>([^<]*)</.exec(profile.text)?.[1] ?? '';
+    expect(heading).not.toBe('');
+    for (const mail of [over, ahead]) expect(mail.body).toContain(`the ${heading} section of your profile`);
+  });
 });
 
 describe('a sanctioned event', () => {
@@ -459,6 +519,101 @@ describe('the event hashtag', () => {
     expect(second.status).toBe(303);
     expect(second.headers.location).toBe(first.headers.location);
     expect(counts(`#event_${YEAR}_twice_open`, tier1)).toEqual(before);
+  });
+
+  // Defect caught: a member who presses Create again after changing one answer is
+  // told their event was created, while the first submit's answer stays.
+  it('refuses a resubmission with any one answer changed, and stores nothing of it', async () => {
+    const stored = (tag: string) => withDb((db) => db.prepare(
+      'SELECT e.* FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE t.tag_normalized = ?',
+    ).get(tag));
+    const times = { start_time: '09:00', end_time: '17:00', time_zone: 'America/Los_Angeles' };
+    const free = form({ title: 'Answered Jam', slug: 'answered_jam', ...times });
+    const sanctioned = form({ title: 'Answered Classic', slug: 'answered_classic', competitor_fee: '25', spectator_fee: '5', ...times });
+    expect((await create(tier2, free)).status).toBe(303);
+    expect((await create(tier2, sanctioned, 'sanctioned')).status).toBe(303);
+
+    const freeTag = `#event_${YEAR}_answered_jam`;
+    const sanctionedTag = `#event_${YEAR}_answered_classic`;
+    const freeRow = stored(freeTag);
+    const sanctionedRow = stored(sanctionedTag);
+    // Every changed form is sent before judging, so a failure names each answer
+    // whose change was taken for a repeat.
+    const notRefused: string[] = [];
+    const resend = async (label: string, body: Record<string, string>, kind: 'free' | 'sanctioned'): Promise<void> => {
+      if ((await create(tier2, body, kind)).status !== 422) notRefused.push(`${kind} ${label}`);
+    };
+    for (const change of [
+      { title: 'Answered Again' }, { description: 'One day of golf.' },
+      { start_date: `${YEAR}-06-11` }, { end_date: `${YEAR}-06-13` },
+      { start_time: '10:00' }, { end_time: '18:00' }, { time_zone: 'America/Denver' },
+      { city: 'Bend' }, { region: 'Idaho' }, { country: 'Canada' },
+    ] as Array<Record<string, string>>) {
+      const field = Object.keys(change).join();
+      await resend(field, { ...free, ...change }, 'free');
+      await resend(field, { ...sanctioned, ...change }, 'sanctioned');
+    }
+    await resend('asked for on the other form', free, 'sanctioned');
+    await resend('asked for on the other form', sanctioned, 'free');
+    for (const change of [
+      { registration_deadline: `${YEAR}-06-01` }, { tshirt_size_collected: '1' }, { attendee_registration_open: '1' },
+      { competitor_fee: '30' }, { spectator_fee: '' },
+    ] as Array<Record<string, string>>) {
+      await resend(Object.keys(change).join(), { ...sanctioned, ...change }, 'sanctioned');
+    }
+    expect(notRefused).toEqual([]);
+    expect(stored(freeTag)).toEqual(freeRow);
+    expect(stored(sanctionedTag)).toEqual(sanctionedRow);
+
+    // The positive control: the same answers again are each form's own repeat.
+    expect((await create(tier2, free)).status).toBe(303);
+    expect((await create(tier2, sanctioned, 'sanctioned')).status).toBe(303);
+  });
+
+  // Defect caught: a creator who answered on the manage page what the free form
+  // never asks is told, on a repeat of that form, that their own hashtag is taken.
+  it('still answers a repeat once the questions the free form leaves out are answered', async () => {
+    const body = form({ title: 'Later Answers Jam', slug: 'later_answers_jam' });
+    const first = await create(tier1, body);
+    withDb((db) => db.prepare(`
+      UPDATE events SET registration_deadline = ?, is_tshirt_size_collected = 1, is_attendee_registration_open = 1
+       WHERE title = 'Later Answers Jam'`).run(`${YEAR}-06-01`));
+    const second = await create(tier1, body);
+    expect(second.status).toBe(303);
+    expect(second.headers.location).toBe(first.headers.location);
+  });
+
+  // Defect caught: a creator whose event was canceled meanwhile, resubmitting
+  // the same form, is told it was created and is open for registration.
+  it('refuses the same form again once the event is canceled', async () => {
+    const body = form({ title: 'Called Off Jam', slug: 'called_off_jam' });
+    expect((await create(tier1, body)).status).toBe(303);
+    const cancel = await request(createApp()).post(`/events/event_${YEAR}_called_off_jam/cancel`)
+      .set('Cookie', cookieFor(tier1)).type('form').send({ confirmed: '1', reason: 'Venue flooded' });
+    expect(cancel.status).toBe(303);
+    expect((await create(tier1, body)).status).toBe(422);
+  });
+
+  // Defect caught: a repeat is told what the event is by now, not what the first
+  // submit was told, so the same act is reported two ways.
+  it('repeats the first message after the event has started, ended or opened', async () => {
+    const now = Date.now();
+    const day = (offset: number): string => new Date(now + offset * 86_400_000).toISOString().slice(0, 10);
+    const free = form({ title: 'Passing Days Jam', slug: 'passing_days_jam', start_date: day(2), end_date: day(4) });
+    const draft = form({ title: 'Later Open Classic', slug: 'later_open_classic' });
+    const firstFree = await bannerAfter(await create(tier1, free), tier1);
+    const firstDraft = await bannerAfter(await create(tier2, draft, 'sanctioned'), tier2);
+    expect(firstFree).toContain(CREATED_EVENT_MESSAGES.open);
+    expect(firstDraft).toContain(CREATED_EVENT_MESSAGES.draft);
+
+    withDb((db) => db.prepare(`UPDATE events SET status = 'reg_open', sanction_status = 'approved' WHERE title = 'Later Open Classic'`).run());
+    expect(await bannerAfter(await create(tier2, draft, 'sanctioned'), tier2)).toBe(firstDraft);
+    for (const offset of [3, 9]) {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(now + offset * 86_400_000);
+      expect(await bannerAfter(await create(tier1, free), tier1), `${offset} days on`).toBe(firstFree);
+      vi.useRealTimers();
+    }
   });
 
   // Defect caught: another member submitting the same hashtag is told their

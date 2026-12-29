@@ -4,8 +4,9 @@
  * hide and restore controls, and the permanent delete behind its confirm page.
  *
  * An administrator lists every item whatever its state, writes a News item
- * after previewing it, edits a News item (an automatic one keeps the event it
- * was created for), never edits a Community post, hides an item and restores
+ * after previewing it, edits a News item, the entity it links to included (an
+ * automatic one records the administrator who changes its body), never edits a
+ * Community post, hides an item and restores
  * it, and deletes one permanently. Hiding or deleting a member's post needs a
  * reason, which the member is emailed; on any other item it is optional. Every act writes one audit
  * row; an edit records each changed value before and after.
@@ -216,6 +217,22 @@ describe('editing an item', () => {
     expect(newsRow(id)!.version).toBe(2);
   });
 
+  // Defect caught: correcting a headline moves the item within its minute, so
+  // it changes places in the feed with one published seconds from it; or a time
+  // the administrator did change is not taken.
+  it('keeps the stored second when the form comes back with the time it showed, and takes a new time', async () => {
+    const id = insertNewsItem(db, { title: 'Seconds matter', body: 'Body.', author_member_id: ADMIN_ID, published_at: '2026-05-04T10:20:41.318Z' });
+    const shown = /<input[^>]*name="publishedAt"[^>]*value="([^"]*)"/.exec((await get(`/admin/news/${id}`, admin())).text)?.[1] ?? '';
+    expect(shown).not.toBe('');
+    expect((await post(`/admin/news/${id}`, admin(), validBody({ title: 'Seconds mattered', body: 'Body.', publishedAt: shown }))).status).toBe(303);
+    expect(newsRow(id)).toMatchObject({ title: 'Seconds mattered', published_at: '2026-05-04T10:20:41.318Z' });
+    expect(JSON.parse(audits(id, 'news.item.updated')[0].metadata_json).changes)
+      .toEqual({ title: { before: 'Seconds matter', after: 'Seconds mattered' } });
+
+    expect((await post(`/admin/news/${id}`, admin(), validBody({ title: 'Seconds mattered', body: 'Body.', publishedAt: '2026-05-04 10:21' }))).status).toBe(303);
+    expect(newsRow(id)!.published_at).toBe('2026-05-04T10:21:00.000Z');
+  });
+
   // Defect caught: correcting a headline breaks every link already shared.
   it('keeps the address of an item that has been public when its title changes', async () => {
     const id = insertNewsItem(db, { title: 'Shared headline', body: 'Body.', author_member_id: ADMIN_ID, published_at: '2026-05-02T10:00:00.000Z' });
@@ -239,16 +256,113 @@ describe('editing an item', () => {
     expect(newsItemPath(db, id)).toBe('/news/2099_02_03_a_later_title');
   });
 
-  it('keeps an automatic item linked to its event whatever the form posts', async () => {
+  // Defect caught: an administrator cannot correct what an automatic item links
+  // to, or correcting it breaks its shared address or forgets which event it was
+  // created for.
+  it('moves an automatic item to the event or club its form names, and refuses an unknown one', async () => {
     const tagId = insertTag(db, { tag_normalized: '#event_2027_news_desk_open', tag_display: '#event_2027_news_desk_open' });
     const ownEvent = insertEvent(db, { hashtag_tag_id: tagId, title: 'News Desk Open', start_date: '2027-03-05', end_date: '2027-03-06' });
-    const id = insertNewsItem(db, { news_type: 'event_published', title: 'New event: News Desk Open', entity_type: 'event', entity_id: ownEvent });
-    const page = await get(`/admin/news/${id}`, admin());
-    expect(page.text).toMatch(/id="news-hashtag" value="#event_2027_news_desk_open" readonly/);
+    const id = insertNewsItem(db, {
+      news_type: 'event_published', title: 'New event: 東京オープン', body: 'Body.', entity_type: 'event', entity_id: ownEvent,
+      published_at: '2026-05-03T10:00:00.000Z',
+    });
+    const address = newsItemPath(db, id);
+    const sourceOf = () => db.prepare('SELECT source_entity_id FROM news_items WHERE id = ?').pluck().get(id);
+    const field = /<input[^>]*id="news-hashtag"[^>]*>/.exec((await get(`/admin/news/${id}`, admin())).text)?.[0] ?? '';
+    expect(field).toContain('name="hashtag"');
+    expect(field).toContain('value="#event_2027_news_desk_open"');
+    expect(field).not.toContain('readonly');
 
-    const res = await post(`/admin/news/${id}`, admin(), validBody({ title: 'Corrected wording', hashtag: CLUB_TAG }));
+    const fields = { title: 'New event: 東京オープン', body: 'Body.', publishedAt: '2026-05-03 10:00' };
+    const refused = await post(`/admin/news/${id}`, admin(), validBody({ ...fields, hashtag: '#no_such_thing' }));
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('value="#no_such_thing"');
+    expect(newsRow(id)).toMatchObject({ entity_type: 'event', entity_id: ownEvent });
+
+    expect((await post(`/admin/news/${id}`, admin(), validBody({ ...fields, hashtag: EVENT_TAG }))).status).toBe(303);
+    expect(newsRow(id)).toMatchObject({ title: fields.title, entity_type: 'event', entity_id: eventId });
+    expect(sourceOf()).toBe(ownEvent);
+    expect(newsItemPath(db, id)).toBe(address);
+    expect((await get(address)).text).toContain(`id="news-event-link" href="/events/${EVENT_TAG.slice(1)}"`);
+    expect(JSON.parse(audits(id, 'news.item.updated')[0].metadata_json).changes)
+      .toEqual({ entityId: { before: ownEvent, after: eventId } });
+
+    expect((await post(`/admin/news/${id}`, admin(), validBody({ ...fields, hashtag: CLUB_TAG }))).status).toBe(303);
+    expect(newsRow(id)).toMatchObject({ entity_type: 'club', entity_id: clubId });
+    expect(sourceOf()).toBe(ownEvent);
+  });
+
+  // Defect caught: correcting a headline silently cuts an item off from what it
+  // is about, because the form has no hashtag to show for it.
+  it('keeps a link that has no hashtag when the empty field is saved, and clears one the administrator empties', async () => {
+    const honor = insertNewsItem(db, {
+      news_type: 'member_honor', title: 'A new honor', body: 'Body.', entity_type: 'member', entity_id: AUTHOR_ID,
+    });
+    expect((await post(`/admin/news/${honor}`, admin(), validBody({ title: 'An honor', body: 'Body.', hashtag: '' }))).status).toBe(303);
+    expect(newsRow(honor)).toMatchObject({ title: 'An honor', entity_type: 'member', entity_id: AUTHOR_ID });
+
+    const linked = insertNewsItem(db, { title: 'About the club', author_member_id: ADMIN_ID, entity_type: 'club', entity_id: clubId });
+    expect((await post(`/admin/news/${linked}`, admin(), validBody({ title: 'About a club', hashtag: '' }))).status).toBe(303);
+    expect(newsRow(linked)).toMatchObject({ title: 'About a club', entity_type: null, entity_id: null });
+  });
+
+  // Defect caught: an administrator's rewrite of an automatic item stays behind
+  // the event's description, or a corrected headline, a new date or a hide and
+  // restore replaces that description with text nobody wrote.
+  it('shows an automatic item\'s text in the list once an administrator changes its body, and not before', async () => {
+    const tagId = insertTag(db, { tag_normalized: '#event_2024_news_desk_text', tag_display: '#event_2024_news_desk_text' });
+    const event = insertEvent(db, {
+      hashtag_tag_id: tagId, title: 'Text Open', start_date: '2024-08-05', end_date: '2024-08-06', description: 'What the organizer wrote.',
+    });
+    const id = insertNewsItem(db, {
+      news_type: 'event_published', title: 'Text Open opens', body: 'What the platform wrote.', entity_type: 'event', entity_id: event,
+      published_at: '2024-05-01T10:00:00.000Z',
+    });
+    const address = newsItemPath(db, id);
+    const excerpt = async (): Promise<string | undefined> => {
+      const list = await get('/news/year/2024');
+      const card = list.text.split('<article class="card">').find((c) => c.includes(`href="${address}"`));
+      expect(card).not.toContain('News Admin');
+      return /<p class="card-description">([^<]*)<\/p>/.exec(card ?? '')?.[1];
+    };
+    const save = (fields: Record<string, string>) => post(`/admin/news/${id}`, admin(), validBody({
+      title: 'Text Open is on', body: 'What the platform wrote.', publishedAt: '2024-05-02 10:00',
+      hashtag: '#event_2024_news_desk_text', ...fields,
+    }));
+
+    expect((await save({})).status).toBe(303);
+    expect(newsRow(id)).toMatchObject({ title: 'Text Open is on', published_at: '2024-05-02T10:00:00.000Z', author_member_id: null });
+    await post(`/admin/news/${id}/reject`, admin(), { reason: '' });
+    await post(`/admin/news/${id}/restore`, admin(), {});
+    expect(newsRow(id)).toMatchObject({ is_public: 1, author_member_id: null });
+    expect(await excerpt()).toBe('What the organizer wrote.');
+
+    expect((await save({ body: 'What the administrator wrote.' })).status).toBe(303);
+    expect(newsRow(id)!.author_member_id).toBe(ADMIN_ID);
+    expect(await excerpt()).toBe('What the administrator wrote.');
+    expect((await get(address)).text).not.toContain('News Admin');
+    // It is still the platform's item: the desk says so and it can still be edited.
+    const desk = await get(`/admin/news/${id}`, admin());
+    expect(desk.text).toMatch(/id="admin-news-facts">[\s\S]*?<span>Automatic<\/span>/);
+    expect(desk.text).toContain('name="title"');
+  });
+
+  // Defect caught: an administrator whose text another one replaced has no entry
+  // for it in their own audit history.
+  it('shows a replaced text in the audit history of the administrator who wrote it', async () => {
+    const earlier = insertMember(db, { slug: 'nw_admin_earlier', login_email: 'nw-admin-earlier@example.com', is_admin: 1 });
+    const id = insertNewsItem(db, {
+      news_type: 'event_published', title: 'Two hands', body: 'The first text.', entity_type: 'event', entity_id: eventId,
+      source_entity_id: 'event_two_hands', author_member_id: earlier, published_at: '2024-06-01T10:00:00.000Z',
+    });
+    const res = await post(`/admin/news/${id}`, admin(), validBody({
+      title: 'Two hands', body: 'The second text.', hashtag: EVENT_TAG, publishedAt: '2024-06-01 10:00',
+    }));
     expect(res.status).toBe(303);
-    expect(newsRow(id)).toMatchObject({ title: 'Corrected wording', entity_type: 'event', entity_id: ownEvent });
+    const historyOf = async (memberId: string) => (await get(`/admin/audit-log?member=${memberId}`, admin())).text;
+    expect(await historyOf(earlier)).toContain('The first text.');
+    expect(await historyOf(ADMIN_ID)).toContain('The first text.');
+    expect(await historyOf(MEMBER_ID)).not.toContain('The first text.');
   });
 
   // Defect caught: an administrator cannot correct an automatic item because its

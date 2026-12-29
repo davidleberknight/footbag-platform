@@ -59,6 +59,20 @@ describe('emitAutomaticItem', () => {
     expect(row).toEqual({ title: 'Open event', author_member_id: null, is_public: 1 });
   });
 
+  // Defect: once an administrator links an item elsewhere, its event's next run
+  // posts again or fails, or the event it now links to can post none of its own.
+  it('finds the item an entity left though it links elsewhere now, and lets the other entity have its own', () => {
+    const eventId = insertEvent(db, {});
+    const otherId = insertEvent(db, {});
+    const moved = insertNewsItem(db, {
+      news_type: 'event_published', entity_type: 'event', entity_id: otherId, source_entity_id: eventId,
+    });
+    expect(emit(eventId)).toEqual({ status: 'already_held', newsItemId: moved });
+    expect(countFor(eventId)).toBe(0);
+    expect(emit(otherId).status).toBe('created');
+    expect(countFor(otherId)).toBe(2);
+  });
+
   // Defect: the one-per-entity rule is applied across types, so an event's
   // results item is refused because its opening item exists.
   it('keeps one item of each type for one event', () => {

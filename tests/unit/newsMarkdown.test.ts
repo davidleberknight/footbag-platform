@@ -100,6 +100,17 @@ describe('renderNewsMarkdown: nothing executable comes out', () => {
     expect(html).not.toContain('example.com');
   });
 
+  // Defect: a reader sees "Al&#39;s" for an image's words, or markup typed in
+  // them, plainly or as entities, becomes live.
+  it('escapes an image\'s words once, so they read as typed and stay text', () => {
+    expect(news('![Al\'s & Bo\'s](/k.png)')).toBe('<p>Al&#39;s &amp; Bo&#39;s</p>\n');
+    for (const alt of ['<script>alert(1)</script>', '&lt;script&gt;alert(1)&lt;/script&gt;', '&#60;script&#62;alert(1)&#60;/script&#62;']) {
+      const html = news(`![${alt}](/k.png)`);
+      expect(tagNames(html), alt).toEqual(['p', 'p']);
+      expect(html, alt).toContain('&lt;script&gt;');
+    }
+  });
+
   // Defect: a table appears in a text-only post.
   it('renders a table as its source text', () => {
     const html = news('| a | b |\n|---|---|\n| 1 | 2 |');
@@ -161,6 +172,24 @@ describe('newsMarkdownToPlainText: the words a reader sees, on one line', () => 
   // Defect: raw HTML a member typed reaches a description as markup.
   it('keeps raw HTML as the literal text typed, never as markup to render', () => {
     expect(newsMarkdownToPlainText('Hello <b>there</b>')).toBe('Hello <b>there</b>');
+  });
+
+  // Defect: a list entry reads "Don&#39;t", or shows &quot; and &amp;, where the
+  // author typed ordinary punctuation, in running text, code, a link or an image's words.
+  it('shows apostrophes, quotes, ampersands and angle brackets as typed', () => {
+    expect(newsMarkdownToPlainText('Don\'t miss "Jam" & fun, 1 < 2')).toBe('Don\'t miss "Jam" & fun, 1 < 2');
+    expect(newsMarkdownToPlainText('`a<b && c`')).toBe('a<b && c');
+    expect(newsMarkdownToPlainText('[it\'s on](/events) ![Al\'s "kick"](/x.png)')).toBe('it\'s on Al\'s "kick"');
+    expect(newsMarkdownToPlainText('```\nx & y\n```')).toBe('x & y');
+  });
+
+  // Defect: the plain text differs from the page, which reads an entity the
+  // author typed in running text as its character and one typed in code as typed.
+  it('reads a typed entity as the page shows it, once only', () => {
+    expect(newsMarkdownToPlainText('Fish &amp; chips &#8211; &#x41; &lt;b&gt;')).toBe('Fish & chips – A <b>');
+    expect(newsMarkdownToPlainText('`&amp;lt;`')).toBe('&amp;lt;');
+    // No such characters: a browser draws the replacement character.
+    expect(newsMarkdownToPlainText('&#1114112; &#xD800; &#0;')).toBe('\uFFFD \uFFFD \uFFFD');
   });
 
   // Defect: an empty body yields stray whitespace for the excerpt.

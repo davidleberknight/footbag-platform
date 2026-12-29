@@ -56,9 +56,11 @@ beforeAll(async () => {
     curatedRoot: seedRoot,
     category: 'freestyle_tricks',
     primarySlug: 'blender',
-    videoUrl: 'https://www.youtube.com/watch?v=SIDECARS_OFF',
-    videoPlatform: 'youtube',
-    videoId: 'SIDECARS_OFF',
+    // Vimeo, the one platform whose edit form offers every field.
+    videoUrl: 'https://vimeo.com/901901901',
+    videoPlatform: 'vimeo',
+    videoId: '901901901',
+    thumbnailUrl: 'https://i.vimeocdn.com/video/original_640.jpg',
     caption: 'Original caption',
     sourceId: SOURCE_ID,
     startSeconds: 10,
@@ -104,7 +106,7 @@ describe('curator media with the authoring tree unwritable', () => {
       sourceId: OTHER_SOURCE_ID,
       startSeconds: 30,
       endSeconds: 45,
-      thumbnailUrl: 'https://example.com/poster.jpg',
+      thumbnailUrl: 'https://i.vimeocdn.com/video/edited_640.jpg',
     })).resolves.toBeDefined();
 
     const row = readRow();
@@ -112,11 +114,25 @@ describe('curator media with the authoring tree unwritable', () => {
     expect(row.source_id).toBe(OTHER_SOURCE_ID);
     expect(row.start_seconds).toBe(30);
     expect(row.end_seconds).toBe(45);
-    expect(row.thumbnail_url).toBe('https://example.com/poster.jpg');
+    expect(row.thumbnail_url).toBe('https://i.vimeocdn.com/video/edited_640.jpg');
 
     // The edit reached no filesystem path: nothing created the tree it would
     // have written into.
     expect(fs.existsSync(absentCuratedRoot)).toBe(false);
+  });
+
+  // Defect caught: with no save file to check, a thumbnail the pages refuse to
+  // load is stored and the video shows a broken picture.
+  it.each([
+    ['none', null],
+    ['an unencrypted address', 'http://i.vimeocdn.com/video/x_640.jpg'],
+    ['another host', 'https://example.com/poster.jpg'],
+  ])('refuses a Vimeo thumbnail the pages cannot show, %s, on its own field, and stores nothing', async (_case, thumbnailUrl) => {
+    const before = readRow();
+    await expect(buildService().editMedia({
+      adminMemberId: ADMIN_ID, mediaId, caption: 'Not stored', thumbnailUrl,
+    })).rejects.toMatchObject({ name: 'ValidationError', fieldErrors: { thumbnailUrl: expect.any(String) } });
+    expect(readRow()).toEqual(before);
   });
 
   it('rejects a provenance id that names no registered source', async () => {

@@ -35,6 +35,7 @@ import {
   insertRecurringDonationSubscription,
   insertMemberLink,
   insertMemberAnnouncement,
+  insertNewsItem,
 } from '../../src/testkit/personaRowBuilders';
 import {
   insertOutboxEmail,
@@ -682,6 +683,27 @@ describe('refreshAllPersonas', () => {
       `SELECT sanction_requested_by_member_id AS req, sanction_decided_by_member_id AS dec, canceled_by_member_id AS can
          FROM events WHERE id = ?`,
     ).get(eventId)).toEqual({ req: null, dec: null, can: null });
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+  });
+
+  // Defect caught: a real event's news disappears because a persona
+  // administrator corrected its text, or a persona event's item an administrator
+  // linked elsewhere blocks the reseed, so the dev stack never starts.
+  it('keeps a real event\'s news a persona edited, and rebuilds a persona event\'s item linked elsewhere', () => {
+    const realEvent = insertEvent(db, {});
+    const edited = insertNewsItem(db, {
+      news_type: 'event_published', entity_type: 'event', entity_id: realEvent, author_member_id: T2,
+    });
+    const seeded = db.prepare(
+      "SELECT id, entity_id FROM news_items WHERE news_type = 'event_published' AND entity_id <> ? ORDER BY id LIMIT 1",
+    ).get(realEvent) as { id: string; entity_id: string };
+    db.prepare('UPDATE news_items SET entity_id = ? WHERE id = ?').run(realEvent, seeded.id);
+
+    refreshAllPersonas(db);
+
+    expect(db.prepare('SELECT entity_id, author_member_id FROM news_items WHERE id = ?').get(edited))
+      .toEqual({ entity_id: realEvent, author_member_id: null });
+    expect(db.prepare('SELECT entity_id FROM news_items WHERE id = ?').get(seeded.id)).toEqual({ entity_id: seeded.entity_id });
     expect(db.pragma('foreign_key_check')).toEqual([]);
   });
 

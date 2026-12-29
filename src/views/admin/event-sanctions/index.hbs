@@ -25,10 +25,13 @@
       <div class="card">
         <div class="card-title">{{title}}</div>
         <p class="card-meta">{{dates}} &middot; {{location}}</p>
+        {{#if errorMessage}}
+          {{> outcome-notice text=errorMessage tone='no'}}
+        {{/if}}
         <form method="POST" action="{{action}}" class="form-block">
           <div class="form-field">
             <label for="citation_{{eventId}}">Board decision</label>
-            <textarea id="citation_{{eventId}}" name="citation" rows="2" maxlength="500" required></textarea>
+            <textarea id="citation_{{eventId}}" name="citation" rows="2" maxlength="500" required>{{citation}}</textarea>
           </div>
           <button type="submit" class="btn btn-outline btn-sm">Record Board-Awarded Sanction</button>
         </form>

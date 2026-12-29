@@ -296,6 +296,40 @@ describe('correcting the event', () => {
       .toEqual({ sanction_status: 'approved', payment_enabled: 1, competitor_fee_cents: 2500 });
   });
 
+  // Defect caught: an administrator cannot put right the fee of an event
+  // already sanctioned, which its organizers cannot change; or the correction
+  // loses the sanction, stops payment, or leaves the organizers untold.
+  it('corrects the fee of a sanctioned event, keeping its sanction and its payment', async () => {
+    const ev = seedEvent({ title: 'Wrong Fee Open', sanctioned: true });
+    withDb((db) => db.prepare('UPDATE events SET competitor_fee_cents = 2000, payment_enabled = 1 WHERE id = ?').run(ev.id));
+    const mailBefore = correctionMail(ev.id).length;
+    const body = detailsBody({ title: 'Wrong Fee Open', sanction_state: 'approved', competitor_fee: '35.50' });
+    expect((await adminPost(`${ev.record}/details`, body)).status).toBe(200);
+    expect((await adminPost(`${ev.record}/details/confirm`, body)).status).toBe(303);
+    expect(one('SELECT sanction_status, payment_enabled, competitor_fee_cents FROM events WHERE id = ?', ev.id))
+      .toEqual({ sanction_status: 'approved', payment_enabled: 1, competitor_fee_cents: 3550 });
+    const audit = one<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.corrected'", ev.id);
+    expect(JSON.parse(audit.metadata_json).changes).toEqual({ competitor_fee_cents: { before: 2000, after: 3550 } });
+    expect(correctionMail(ev.id)).toHaveLength(mailBefore + 1);
+  });
+
+  // Defect caught: a migrated event whose place is longer than a new one may be
+  // can no longer be corrected at all, or a new place of any length is stored.
+  it('refuses a longer new city or state, and leaves a longer stored one correctable', async () => {
+    const ev = seedEvent({ title: 'Long Town Open' });
+    const long = 'x'.repeat(120);
+    withDb((db) => db.prepare('UPDATE events SET city = ?, region = ? WHERE id = ?').run(long, long, ev.id));
+    const saved = await adminPost(`${ev.record}/details/confirm`, detailsBody({ title: 'Long Town Classic', city: long, region: long }));
+    expect(saved.status).toBe(303);
+    expect(one('SELECT title, city FROM events WHERE id = ?', ev.id)).toEqual({ title: 'Long Town Classic', city: long });
+    for (const field of ['city', 'region']) {
+      const refused = await adminPost(`${ev.record}/details/confirm`,
+        detailsBody({ title: 'Long Town Classic', city: long, region: long, [field]: `${long}y` }));
+      expect(refused.status, field).toBe(422);
+    }
+  });
+
   // Defect caught: the description clear leaves text on the event page, or
   // the organizers are not told it went.
   it('clears the description with a reason and tells the organizers', async () => {

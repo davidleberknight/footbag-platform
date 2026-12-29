@@ -18,6 +18,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { createTestDb } from '../fixtures/testDb';
+import { flashCookieOf } from '../fixtures/flashCookie';
 
 import {
   insertMember,
@@ -380,6 +381,27 @@ describe('POST /admin/curator/galleries/:id/edit (validation)', () => {
     expect(res.text).toMatch(/name is required/i);
   });
 
+  // Defect caught: giving a Footbag Hacky gallery a name another one holds is a
+  // server error page, after its save file already took the new name.
+  it('refuses a name another Footbag Hacky gallery holds, keeping what was typed and writing nothing', async () => {
+    const before = galleryRow(GALLERY_B);
+    const filesBefore = fs.readdirSync(CURATED_TMP_ROOT, { recursive: true });
+    const res = await request(createApp())
+      .post(`/admin/curator/galleries/${GALLERY_B}/edit`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({
+        name: (galleryRow(GALLERY_A) as { name: string }).name,
+        description: 'Typed before the refusal', sortOrder: 'upload_desc', criteriaTags: '#curated', excludeTags: '',
+      });
+    expect(res.status).toBe(422);
+    const at = res.text.indexOf('id="gallery-name"');
+    expect(res.text.slice(at, res.text.indexOf('</div>', at))).toContain('form-field-error');
+    expect(res.text).toContain('Typed before the refusal');
+    expect(galleryRow(GALLERY_B)).toEqual(before);
+    expect(fs.readdirSync(CURATED_TMP_ROOT, { recursive: true })).toEqual(filesBefore);
+  });
+
   it('rejects invalid sortOrder with 422', async () => {
     const res = await request(createApp())
       .post(`/admin/curator/galleries/${GALLERY_B}/edit`)
@@ -649,6 +671,14 @@ describe('POST /admin/curator/galleries/:id/delete', () => {
       .get('/admin/curator/galleries')
       .set('Cookie', adminCookie());
     expect(list.text).not.toContain('gallery_delete_target');
+
+    // Defect caught: a curator who just deleted a gallery is told it was saved.
+    const landed = await request(app)
+      .get('/admin/curator/galleries')
+      .set('Cookie', [adminCookie(), flashCookieOf(del)!]);
+    const banner = /class="form-success-banner"[^>]*>([\s\S]*?)<\/div>/.exec(landed.text)?.[1] ?? '';
+    expect(banner).toContain('Deleted.');
+    expect(banner).not.toContain('Saved.');
   });
 
   it('a repeated delete by the same admin reports the first delete: 303 to the same list, no 404', async () => {

@@ -5,9 +5,9 @@
  * The contract: every time is optional and local to the zone the organizer
  * chooses, so a time without a zone is refused. The event page and the
  * registration emails show each time with its zone and the UTC time, naming the
- * UTC date where it differs; an event with no times shows neither line. Results
- * and "Event Not Held" follow the date where the event is, or the UTC date when
- * it names no zone.
+ * UTC date where it differs; an event with no times shows neither line. Results,
+ * the deadline they are due by and "Event Not Held" follow the date where the
+ * event is, or the UTC date when it names no zone.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -299,6 +299,40 @@ describe('the date where the event is', () => {
       (await get(base, cookieFor(olive))).text.includes(`${base}/register`);
     expect(await canRegister(seed({ ...deadline, ...zone }).base)).toBe(true);
     expect(await canRegister(seed(deadline).base)).toBe(false);
+  });
+
+  // Defect caught: an organizer in California is asked for results while the last
+  // day is still running there, or one in New Zealand is not asked until UTC
+  // catches up.
+  it.each([
+    ['14:00', 'Pacific/Auckland', 'today', true],
+    ['14:00', undefined, 'today', false],
+    ['05:00', 'America/Los_Angeles', 'yesterday', false],
+    ['05:00', undefined, 'yesterday', true],
+  ] as const)('at %s UTC, zone %s, last day %s: the results are asked for is %s', async (hour, time_zone, lastDay, asked) => {
+    const day = freezeAt(hour)[lastDay];
+    const ev = seed({ status: 'closed', start_date: day, end_date: day, ...(time_zone ? { time_zone } : {}) });
+    const { eventActionSource } = await import('../../src/services/eventService');
+    const links = eventActionSource.itemsFor({ memberId: olive, slug: 'times_olive' }).flatMap((i) => i.options.map((o) => o.href));
+    expect(links.includes(`${ev.base}/results`)).toBe(asked);
+  });
+
+  // Defect caught: a sanctioned event is marked as failing its requirements on
+  // the twentieth day where it is, or keeps its good standing a day too long.
+  it.each([
+    ['14:00', 'Pacific/Auckland', 20, true],
+    ['14:00', undefined, 20, false],
+    ['05:00', 'America/Los_Angeles', 21, false],
+    ['05:00', undefined, 21, true],
+  ] as const)('at %s UTC, zone %s, %s days after the last day: overdue is %s', async (hour, time_zone, days, overdue) => {
+    const { today } = freezeAt(hour);
+    const lastDay = new Date(Date.parse(`${today}T00:00:00.000Z`) - days * 86_400_000).toISOString().slice(0, 10);
+    const ev = seed({
+      status: 'closed', sanction_status: 'approved', start_date: lastDay, end_date: lastDay, ...(time_zone ? { time_zone } : {}),
+    });
+    const { eventService } = await import('../../src/services/eventService');
+    const { results } = eventService.getManageEventPage(ev.base.slice('/events/'.length), olive).content;
+    expect(results!.badge !== null).toBe(overdue);
   });
 
   // Defect caught: a member cannot withdraw on the deadline day where the event

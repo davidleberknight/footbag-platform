@@ -171,6 +171,29 @@ describe('persona journeys', () => {
     ]);
   });
 
+  // Defect caught: no persona event waits for a sanction decision or was refused
+  // one, so the review item, the fixed fees and the rejected draft are never seen.
+  it('leaves one sanction request waiting and one refused, both sent by the Tier 2 organizer', () => {
+    const state = (slug: string) => one<Record<string, unknown>>(
+      `SELECT status, sanction_status AS sanction, sanction_requested_by_member_id AS sender,
+              sanction_decided_by_member_id AS decider, sanction_decision_reason IS NOT NULL AS reasoned
+         FROM events WHERE id = ?`, `event-test-persona-${slug}`,
+    );
+    const sender = id('eo_sanction_pending');
+    expect(state('eo_sanction_pending'))
+      .toEqual({ status: 'pending_approval', sanction: 'pending', sender, decider: null, reasoned: 0 });
+    expect(state('eo_sanction_refused'))
+      .toEqual({ status: 'draft', sanction: 'rejected', sender, decider: id('admin_t2'), reasoned: 1 });
+    const itemStatus = (slug: string) => db.prepare(
+      `SELECT status FROM work_queue_items WHERE task_type = 'sanction_request' AND entity_id = ?`,
+    ).all(`event-test-persona-${slug}`);
+    expect(itemStatus('eo_sanction_pending')).toEqual([{ status: 'open' }]);
+    expect(itemStatus('eo_sanction_refused')).toEqual([{ status: 'resolved' }]);
+    expect(one<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM news_items WHERE entity_id IN ('event-test-persona-eo_sanction_pending', 'event-test-persona-eo_sanction_refused')`,
+    ).n, 'an event that is not public has no news').toBe(0);
+  });
+
   // Defect caught: a refresh after the journeys rolls back on a row a journey
   // left behind, leaving every persona stuck in its acted-on state; or a
   // tester's expulsion of the discipline persona keeps its address barred.
@@ -208,6 +231,10 @@ describe('persona journeys', () => {
     refreshAllPersonas(db, { barredEmailHash: hash });
     const second = await runPersonaJourneys();
     expect(second.failed).toEqual([]);
+    // A leftover item from the first run would show the request twice.
+    expect(one<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM work_queue_items WHERE entity_type = 'event' AND entity_id GLOB 'event-test-persona-*'`,
+    ).n).toBe(2);
     expect(one<{ purged: string | null }>(
       `SELECT personal_data_purged_at AS purged FROM members WHERE id = ?`, id('purged_member'),
     ).purged).not.toBeNull();

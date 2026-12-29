@@ -223,6 +223,27 @@ describe('the full club field set', () => {
     expect(clubRow(clubId).city).toBe('Testville');
     expect(clubRow(clubId).region).toBe('California');
   });
+
+  // Defect caught: a place name of any length is stored and breaks every page
+  // that shows the club, or a club already holding a long one cannot be edited.
+  it('a city or province over 100 characters is refused, and a longer stored one stays as it is', async () => {
+    const { clubId, clubKey, leaderId, name } = seedClubWithLeader({ country: 'Germany', region: null });
+    const save = (over: Record<string, string>) => request(createApp())
+      .post(`/clubs/${clubKey}/content/edit`)
+      .set('Cookie', cookieFor(leaderId))
+      .type('form')
+      .send(fullForm(name, { country: 'Germany', region: '', ...over }));
+    expect((await save({ city: 'X'.repeat(101) })).status).toBe(422);
+    expect((await save({ region: 'Y'.repeat(101) })).status).toBe(422);
+    expect(clubRow(clubId)).toMatchObject({ city: 'Testville', region: null });
+    expect((await save({ city: 'X'.repeat(100) })).status).toBe(303);
+    expect(clubRow(clubId).city).toBe('X'.repeat(100));
+
+    const stored = 'Z'.repeat(120);
+    db.prepare('UPDATE clubs SET city = ? WHERE id = ?').run(stored, clubId);
+    expect((await save({ city: stored, description: 'New words.' })).status).toBe(303);
+    expect(clubRow(clubId)).toMatchObject({ city: stored, description: 'New words.' });
+  });
 });
 
 describe('renaming a club', () => {

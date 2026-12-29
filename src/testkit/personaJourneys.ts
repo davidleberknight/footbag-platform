@@ -6,14 +6,15 @@
  *
  * The seed writes rows directly. A few states are reached only through an
  * act: an account's personal data is erased, a member registers for an event
- * or files a request, the daily Active Player pass sends its reminders and
+ * or files a request, an organizer asks for sanction and an administrator
+ * refuses it, the daily Active Player pass sends its reminders and
  * processes expiries. A seed that wrote those rows by hand would skip the
  * checks, notices and audit rows the real entries write, so this module calls
  * the entries the controllers and the scheduler call, at the real current
  * time, in the shape the financeDemoJourney header describes.
  *
  * What each journey leaves is persona-owned (the persona's member row, its
- * registrations, requests, outbox and audit rows), so
+ * registrations, requests, its event's queue items, outbox and audit rows), so
  * the persona refresh tears it down with the persona; no pointer row is
  * needed. A registry job run here does what the scheduler's next due tick
  * would, over every member, and its run row stays as a real run.
@@ -109,6 +110,32 @@ async function runOne(spec: PersonaSpec): Promise<void> {
       amateurIds: [],
       paidAtEvent: walkUp.paidAtEvent,
     });
+  }
+
+  if (post.requestsSanction) {
+    // An organizer sends the request form for the draft, and an administrator
+    // refuses it from the work-queue item it raised when the persona says so.
+    const { sentByPersona, feeJustification, refused } = post.requestsSanction;
+    const sent = eventService.submitSanctionRequest(memberIdOf(sentByPersona ?? spec.slug), personaEventKey(spec.slug), {
+      attest: true,
+      deviates: 'no', deviations: '',
+      prizeMoney: 'no', prizeTotal: '', prizeCurrency: '',
+      entryFeeIncludes: 'Court time and a tournament t-shirt',
+      frequency: 'annual', yearsHeld: '2024, 2025',
+      expectedPlayers: '40', expectedSpectators: '60',
+      permits: 'yes', insurance: 'yes',
+      justification: feeJustification,
+    });
+    if (sent.branch !== 'submitted') throw new Error(`the sanction request was not sent (${sent.branch})`);
+    if (refused) {
+      const item = db.prepare(
+        `SELECT id FROM work_queue_items WHERE task_type = 'sanction_request' AND entity_id = ? AND status = 'open'`,
+      ).get(personaEventId(spec.slug)) as { id: string };
+      const decided = eventService.rejectSanction({
+        queueItemId: item.id, adminMemberId: memberIdOf(refused.byPersona), reason: refused.reason,
+      });
+      if (decided.status !== 'rejected') throw new Error(`the sanction request was not refused (${decided.status})`);
+    }
   }
 }
 

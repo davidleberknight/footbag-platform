@@ -41,11 +41,16 @@ import { CreateInvalidationCommand, type CloudFrontClient } from '@aws-sdk/clien
 
 import { insertMember, createTestSessionJwt, completeOnboarding, insertSystemConfig } from '../fixtures/factories';
 import { DAMAGED_IMAGE_MESSAGE } from '../../src/lib/imageProcessing';
+import { STORAGE_FAILURE_LOG, whileStorageRefuses } from '../fixtures/failingMediaStorage';
+import { expectLoggedError } from '../setup-env';
 
 // imageProcessingAdapter imports config from env.ts, which freezes its
 // singleton on first import. Defer those module loads to beforeAll so that
 // the FOOTBAG_DB_PATH override above lands first.
 let resetImageProcessingAdapterForTests: () => void;
+// The adapter the suite installs. A case that swaps in another puts this one
+// back, never the getter's, which only forwards to whatever is installed.
+let imageAdapter: import('../../src/adapters/imageProcessingAdapter').ImageProcessingAdapter;
 // The refusal sentences, read from the services that own them for the same reason.
 let AVATAR_TOO_LARGE_MESSAGE: string;
 let AVATAR_NOT_A_PICTURE_MESSAGE: string;
@@ -140,9 +145,10 @@ beforeAll(async () => {
       throw err;
     }
   };
-  adapterMod.setImageProcessingAdapterForTests(
-    adapterMod.createHttpImageAdapter({ internalSecret: 'test-internal-event-secret', baseUrl: 'http://test-injected', fetchImpl: fakeFetch }),
-  );
+  imageAdapter = adapterMod.createHttpImageAdapter({
+    internalSecret: 'test-internal-event-secret', baseUrl: 'http://test-injected', fetchImpl: fakeFetch,
+  });
+  adapterMod.setImageProcessingAdapterForTests(imageAdapter);
 });
 
 afterAll(() => {
@@ -704,6 +710,37 @@ describe('the one Save on Edit Profile', () => {
       expect(avatarSection(res.text), name).toContain(`${PHOTO_REFUSED_PREFIX} ${message}`);
       expectTypedBack(res.text);
       expect(ownState(), name).toEqual(before);
+    }
+  });
+
+  // Defect caught: photo storage that is down costs the member everything they
+  // typed, or any other outage is blamed on the photo.
+  it('keeps the filled-in form when photo storage does not answer, and answers any other outage as one', async () => {
+    const app = createApp();
+    const { PHOTO_SERVICE_UNAVAILABLE } = await import('../../src/services/memberService');
+    const before = ownState();
+    expectLoggedError(STORAGE_FAILURE_LOG);
+    const { result, stored, left } = await whileStorageRefuses(async () =>
+      saveWithPicture(app, await picture(5, 5, 5), 'storage-down.jpg', { fields: TYPED }));
+    expect(result.status).toBe(422);
+    expect(avatarSection(result.text)).toContain(PHOTO_SERVICE_UNAVAILABLE);
+    expectTypedBack(result.text);
+    expect(stored).toHaveLength(1);
+    expect(left).toEqual([]);
+    expect(ownState()).toEqual(before);
+
+    const { ServiceUnavailableError } = await import('../../src/services/serviceErrors');
+    const adapterMod = await import('../../src/adapters/imageProcessingAdapter');
+    adapterMod.setImageProcessingAdapterForTests({
+      ...imageAdapter,
+      processAvatar: async () => { throw new ServiceUnavailableError('the database is busy'); },
+    });
+    try {
+      const other = await saveWithPicture(app, await picture(6, 6, 6), 'other-outage.jpg', { fields: TYPED });
+      expect(other.status).toBe(503);
+      expect(ownState()).toEqual(before);
+    } finally {
+      adapterMod.setImageProcessingAdapterForTests(imageAdapter);
     }
   });
 

@@ -22,6 +22,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
+import { isoDaysFromNow } from '../fixtures/clock';
 import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 import {
   createMemberAtTier,
@@ -444,9 +445,42 @@ describe('the administrator\'s decision', () => {
     expect((await post(admin, `/admin/work-queue/${itemId}/sanction/approve`, { note: '' }, true)).status).toBe(303);
     const before = counts(event.id);
     expect((await post(admin, `/admin/work-queue/${itemId}/sanction/approve`, { note: '' }, true)).status).toBe(303);
-    expect((await post(admin2, `/admin/work-queue/${itemId}/sanction/reject`, { reason: 'Too late.' }, true)).status).toBe(303);
+    // The other administrator is shown the closed item, how it was settled on it.
+    const later = await post(admin2, `/admin/work-queue/${itemId}/sanction/reject`, { reason: 'Too late.' }, true);
+    expect(later.status).toBe(404);
+    expect(later.text).toContain('Admin sx-admin');
     expect(counts(event.id)).toEqual(before);
     expect(eventRow(event.id).sanction_status).toBe('approved');
+  });
+
+  // Defect caught: a sanctioned event loses its sanction, or its public page,
+  // when the organizer who asked for it steps down or their tier lapses.
+  it('keeps the sanction after its submitter leaves the event, and after their tier lapses', async () => {
+    const leaver = makeMember('sx-leaver', 'tier2');
+    const left = seedEvent('Submitter Left Open', [leaver, oscar]);
+    const lapser = makeMember('sx-later-lapse', 'tier2');
+    const lapsed = seedEvent('Submitter Lapsed Open', [lapser]);
+    for (const [who, event] of [[leaver, left], [lapser, lapsed]] as const) {
+      expect((await post(who, `${event.base}/sanction`, requestForm())).status).toBe(303);
+      expect((await post(admin, `/admin/work-queue/${openItem(event.id)}/sanction/approve`, { note: '' }, true)).status).toBe(303);
+    }
+    expect((await post(leaver, `${left.base}/step-down`, { confirmed: '1' })).status).toBe(303);
+    expect(withDb((db) => db.prepare('SELECT member_id FROM event_organizers WHERE event_id = ?').pluck().all(left.id))).toEqual([oscar]);
+    withDb((db) => insertMemberTierGrant(db, {
+      member_id: lapser, old_tier_status: 'tier2', new_tier_status: 'tier1',
+      new_underlying_tier_status: 'tier1', reason_code: 'purchase.tier1',
+    }));
+    // A change saved by whoever still runs it reads the sanction again.
+    for (const [who, event] of [[oscar, left], [lapser, lapsed]] as const) {
+      const saved = await post(who, `${event.base}/divisions`, {
+        game_id: 'game_footbag_net', custom_name: '', custom_discipline: '', team_type: 'doubles', gender: 'open', division_class: 'open', offers_prize_money: '0',
+      });
+      expect(saved.status).toBe(303);
+      expect(eventRow(event.id)).toMatchObject({ status: 'reg_open', sanction_status: 'approved' });
+      const page = await request(createApp()).get(event.base);
+      expect(page.status).toBe(200);
+      expect(page.text).toContain('IFPA-sanctioned');
+    }
   });
 
   // Defect caught: an administrator approves the request for an event they
@@ -527,6 +561,79 @@ describe('the administrator\'s decision', () => {
     // Only the changed answer is listed, with the one the Board turned down.
     expect(JSON.parse(audits(event.id, 'event.sanction_requested')[1].metadata_json).changes)
       .toEqual({ sanction_expected_players: { before: 40, after: 55 } });
+  });
+
+  // Defect caught: an administrator holding the page of a request that was sent
+  // back decides the newer request from it, leaving the newer request's own item
+  // open and recording the decision against the closed one.
+  it.each([
+    ['approve', { note: '' }],
+    ['reject', { reason: 'Seen on an old page' }],
+  ] as Array<[string, Record<string, string>]>)('changes nothing when asked to %s from the item of an earlier request', async (action, body) => {
+    const event = seedEvent(`Resent ${action} Open`, [olive]);
+    await post(olive, `${event.base}/sanction`, requestForm());
+    const earlier = openItem(event.id);
+    expect((await post(admin, `/admin/work-queue/${earlier}/sanction/reject`, { reason: 'Name the venue' }, true)).status).toBe(303);
+    expect((await post(olive, `${event.base}/sanction`, requestForm({ expected_players: '55' }))).status).toBe(303);
+    const waiting = openItem(event.id);
+    expect(waiting).not.toBe(earlier);
+
+    const before = counts(event.id);
+    // The earlier request's own closed page answers, with the reason it was sent back.
+    const res = await post(admin2, `/admin/work-queue/${earlier}/sanction/${action}`, body, true);
+    expect(res.status).toBe(404);
+    expect(res.text).toContain('Name the venue');
+    expect(eventRow(event.id)).toMatchObject({ status: 'pending_approval', sanction_status: 'pending' });
+    expect(openItem(event.id)).toBe(waiting);
+    expect(counts(event.id)).toEqual(before);
+
+    // The positive control: the waiting request's own item takes the decision.
+    expect((await post(admin2, `/admin/work-queue/${waiting}/sanction/${action}`, body, true)).status).toBe(303);
+    expect(eventRow(event.id).sanction_status).toBe(action === 'approve' ? 'approved' : 'rejected');
+  });
+
+  // Defect caught: an administrator opening a settled request learns that it was
+  // approved or rejected and never why, though the decision had a reason.
+  it('keeps the reason of each decision on the closed item', async () => {
+    const closedPage = async (title: string, action: string, body: Record<string, string>): Promise<string> => {
+      const event = seedEvent(title, [olive]);
+      await post(olive, `${event.base}/sanction`, requestForm());
+      const itemId = openItem(event.id);
+      expect((await post(admin, `/admin/work-queue/${itemId}/sanction/${action}`, body, true)).status).toBe(303);
+      const page = await get(admin2, `/admin/work-queue/${itemId}`, true);
+      expect(page.status).toBe(200);
+      return page.text;
+    };
+    expect(await closedPage('Reasoned Yes Open', 'approve', { note: 'Permit seen by the secretary.' })).toContain('Permit seen by the secretary.');
+    expect(await closedPage('Reasoned No Open', 'reject', { reason: 'The hall is booked twice.' })).toContain('The hall is booked twice.');
+    expect(await closedPage('Unreasoned Yes Open', 'approve', { note: '' })).not.toContain('<dt>Reason</dt>');
+  });
+
+  // Defect caught: an administrator decides a request without seeing what the
+  // event page will say, because the item leaves out answers the organizer gave.
+  it('shows the description, times, deadline and registration options on the item', async () => {
+    const event = seedEvent('Every Answer Open', [olive]);
+    const deadline = isoDaysFromNow(50).slice(0, 10);
+    withDb((db) => db.prepare(
+      `UPDATE events SET description = ?, start_time = '09:15', end_time = '18:45', time_zone = 'Europe/Helsinki',
+              registration_deadline = ?, is_tshirt_size_collected = 1, is_attendee_registration_open = 0 WHERE id = ?`,
+    ).run('Two courts by the river.', deadline, event.id));
+    await post(olive, `${event.base}/sanction`, requestForm());
+    const item = await get(admin, `/admin/work-queue/${openItem(event.id)}`, true);
+    const facts: Record<string, string> = Object.fromEntries(
+      [...item.text.matchAll(/<dt>([^<]*)<\/dt>\s*<dd[^>]*>([^<]*)<\/dd>/g)].map((m) => [m[1], m[2]]),
+    );
+    expect(facts['Description']).toBe('Two courts by the river.');
+    expect(facts['Start time']).toContain('9:15 am');
+    expect(facts['End time']).toContain('6:45 pm');
+    expect(facts['Registration deadline']).toMatch(new RegExp(`\\b${Number(deadline.slice(8))}\\b.*${deadline.slice(0, 4)}`));
+    // The two options are named by the words the event form asks them in.
+    const form = await get(olive, `${event.base}/manage`);
+    const labelled = (word: RegExp) => Object.keys(facts).find((label) => word.test(label)) ?? 'missing from the item';
+    expect(form.text).toContain(labelled(/t-shirt/i));
+    expect(form.text).toContain(labelled(/spectators register/i));
+    expect(facts[labelled(/t-shirt/i)]).toBe('Yes');
+    expect(facts[labelled(/spectators register/i)]).toBe('No');
   });
 
   // Defect caught: a member who is not an administrator decides a request.
@@ -627,6 +734,57 @@ describe('a Board-awarded World Championships', () => {
     expect(res.text).not.toContain('Women&#x27;s in Singles Footbag Net');
     expect(eventRow(event.id)).toMatchObject({ status: 'draft', sanction_status: 'none' });
     expect(counts(event.id)).toEqual(before);
+  });
+
+  // Defect caught: a refusal empties the Board decision the administrator typed,
+  // or shows it on another event's card, so it has to be typed again.
+  it('gives a refused citation back on the card it was typed on, and takes it once corrected', async () => {
+    const event = seedEvent('Retyped Worlds', [olive], { divisions: [{ gender: 'open', cls: 'open' }, { gender: 'women', cls: 'open' }] });
+    const other = seedEvent('Untouched Worlds', [olive]);
+    const award = `/admin/events/${event.id}/sanction-award`;
+    const card = (html: string, id: string): string => {
+      const at = html.indexOf(`action="/admin/events/${id}/sanction-award"`);
+      expect(at).toBeGreaterThan(-1);
+      return html.slice(html.lastIndexOf('<div class="card">', at), html.indexOf('</form>', at));
+    };
+    const typed = 'Board vote of 2026-03-01, item 4';
+
+    for (const citation of [typed, `${'x'.repeat(501)}`]) {
+      const refused = await post(admin, award, { citation }, true);
+      expect(refused.status).toBe(422);
+      expect(card(refused.text, event.id)).toContain(`>${citation}</textarea>`);
+      expect(card(refused.text, event.id)).toContain('form-error-banner');
+      expect(card(refused.text, other.id)).toContain('></textarea>');
+      expect(card(refused.text, other.id)).not.toContain('form-error-banner');
+    }
+
+    withDb((db) => insertDiscipline(db, event.id, {
+      name: 'Intermediate', discipline_category: 'net', game_id: 'game_footbag_net', team_type: 'singles',
+      gender_eligibility: 'open', division_class: 'intermediate', offers_prize_money: 0, sort_order: 3,
+    }));
+    expect((await post(admin, award, { citation: typed }, true)).status).toBe(303);
+    expect(eventRow(event.id)).toMatchObject({ sanction_status: 'approved', sanction_decision_reason: typed });
+  });
+
+  // Defect caught: the administrator of an event canceled meanwhile is sent to
+  // the work queue for a sanction request that does not exist.
+  it('refuses an event canceled meanwhile, not sending the administrator to the queue', async () => {
+    const canceled = seedEvent('Canceled Worlds', [olive]);
+    const waiting = seedEvent('Waiting Worlds', [olive]);
+    await post(olive, `${canceled.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' });
+    await post(olive, `${waiting.base}/sanction`, requestForm());
+    const refusal = async (id: string): Promise<string> => {
+      const res = await post(admin, `/admin/events/${id}/sanction-award`, { citation: 'Board vote' }, true);
+      expect(res.status).toBe(422);
+      return /class="form-error-banner"[^>]*>([\s\S]*?)<\//.exec(res.text)?.[1] ?? '';
+    };
+    // An event with a request waiting is decided in the queue, and says so.
+    const sentToQueue = await refusal(waiting.id);
+    const toldCanceled = await refusal(canceled.id);
+    expect(sentToQueue).not.toBe('');
+    expect(toldCanceled).not.toBe('');
+    expect(toldCanceled).not.toBe(sentToQueue);
+    expect(eventRow(canceled.id)).toMatchObject({ status: 'canceled', sanction_status: 'none' });
   });
 
   // Defect caught: a member who is not an administrator records an award.

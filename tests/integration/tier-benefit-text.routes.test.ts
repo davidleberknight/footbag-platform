@@ -122,14 +122,15 @@ describe('the gallery list keeps the read and states the benefit in the controls
     expect(res.text).not.toContain(`href="/members/${T0_SLUG}/media/upload"`);
   });
 
-  it('keeps the gallery readable while dropping its edit and delete controls', async () => {
+  it('keeps the gallery readable and deletable while dropping its edit control', async () => {
     const res = await request(createApp())
       .get(`/members/${T0_SLUG}/galleries`)
       .set('Cookie', cookieFor(T0_ID));
     expect(res.text).toContain('Kept After Lapse');
     expect(res.text).toContain(`/media/${t0GalleryId}`);
     expect(res.text).not.toContain(`/galleries/${t0GalleryId}/edit`);
-    expect(res.text).not.toContain(`/galleries/${t0GalleryId}/delete`);
+    // An owner may take down their own gallery whatever their tier.
+    expect(res.text).toContain(`action="/members/${T0_SLUG}/galleries/${t0GalleryId}/delete"`);
   });
 
   it('drops the first-upload control from the no-media teaching block', async () => {

@@ -105,7 +105,7 @@ const TRICKS = `SELECT ft.slug FROM snapshot.freestyle_tricks ft WHERE ${publicT
 
 /** News the site writes or an administrator posts. A blog or Community post is a member's. */
 const OFFICIAL_NEWS = `is_public = 1 AND published_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now')
-  AND news_type IN ('event_published', 'event_results', 'club_created', 'club_archived',
+  AND news_type IN ('event_published', 'event_results', 'event_canceled', 'club_created', 'club_archived',
     'member_honor', 'vote_results', 'announcement', 'system')
   AND (entity_type IS NULL OR entity_type <> 'event' OR entity_id IN (${EVENTS}))`;
 
@@ -292,6 +292,10 @@ export const PUBLIC_SNAPSHOT_REGISTER: Readonly<Record<string, SnapshotEntry>> =
       // Any other entity is a member or a vote, neither of which is here.
       entity_type: `CASE WHEN entity_type IN ('event', 'club') THEN entity_type END`,
       entity_id: `CASE WHEN entity_type IN ('event', 'club') THEN entity_id END`,
+      // Read from the type: only these are created for an event or a club, and
+      // an item's present link does not say what it was created for.
+      source_entity_id: `CASE WHEN news_type IN ('event_published', 'event_results', 'event_canceled',
+        'club_created', 'club_archived') THEN source_entity_id END`,
     },
   },
 

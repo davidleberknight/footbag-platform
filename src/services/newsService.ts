@@ -5,15 +5,23 @@
  *
  * Owns:
  *   - Automatic items. A flow that publishes something newsworthy (an event
- *     going public, its results' first publication) emits one item through
+ *     going public, its results' first publication, a public sanctioned
+ *     event's cancellation) emits one item through
  *     `emitAutomaticItem`, inside that flow's own transaction. One source
  *     entity yields at most one automatic item of each type, however often
  *     its flow runs: a repeat leaves the first item standing and returns it.
+ *     The item keeps the entity it was created for (`source_entity_id`) apart
+ *     from the entity it links to, which an administrator may change, so a
+ *     moved item neither lets its own entity post again nor blocks another's.
  *   - The wording of the automatic event items (`eventItemText`, kept pure in
  *     its own module so the persona seed words a seeded event's item the same
- *     way): a free event's opening, a sanction grant, and the first results.
+ *     way): a free event's opening, a sanction grant, the first results, and a
+ *     cancellation.
  *     Each names the event, its dates and its location, the organizer's words
- *     escaped so the body renders them exactly as typed.
+ *     escaped so the body renders them exactly as typed. When one of those
+ *     facts changes, `rewordEventItems` rewrites the event's items to match,
+ *     leaving any title or body an administrator has changed, and the item's
+ *     address and publication date, as they are.
  *   - Removal of an entity's items with it: deleting an event deletes every
  *     item about it.
  *   - The authored-item rules: a title of at most 200 characters, in letters
@@ -41,25 +49,31 @@
  *         the event: its dates as the card's date, its registration status
  *         beside the label until its results are complete, its location and host club
  *         on the meta line, and its description as the excerpt when it has
- *         one; the card carries no hashtag. The year navigation links only to
+ *         one and no person wrote the item's text: an announcement, or an
+ *         automatic item whose body an administrator changed, gives the
+ *         opening of that text; the card carries no hashtag. An item about a
+ *         canceled event shows its publication date and its own words, and
+ *         nothing of the event. The year navigation links only to
  *         years holding items, the current year by its landing address.
  *       - `/news/{date}_{title}`, one item's page in the detail-page order: an event
  *         item's cover, the label and date, an event item's
  *         media line, the body, the link to the event or the club, and the
- *         back link to the item's year.
+ *         back link to the item's year. An item about a canceled event has no
+ *         cover, media line or event link, since the event has no public page.
  *       - The home page band: the three newest items, as the year pages'
  *         cards, excerpt and cover included.
- *     An item's own page about an event carries that event's hashtag, linked
- *     to its gallery only while media carries it, and the event's honoured
- *     cover; a
+ *     An item's own page about an event that is not canceled carries that
+ *     event's hashtag, linked to its gallery only while media carries it, and
+ *     the event's honoured cover; a
  *     news item has no hashtag or cover of its own. An item about a club
  *     links to the club only while the club's page is public; an archived
  *     club leaves the item standing without the link.
  *
  * Visibility invariant: a hidden item, an item whose publication time has not
  *   arrived, and an item about an event that is not publicly visible appear on
- *   no public surface; such an item's own page is not found. One filter in the
- *   statement layer applies it to every public read.
+ *   no public surface; such an item's own page is not found. The one exception
+ *   is the news that an event is canceled, shown while the event is. One filter
+ *   in the statement layer applies it to every public read.
  *
  * Does not own:
  *   - When an item is due. The flow that emits it decides; this service only
@@ -73,11 +87,13 @@
  *     authored-item rules here.
  *
  * Required patterns:
- *   - `emitAutomaticItem` and `deleteItemsForEntity` are synchronous and open
- *     no transaction of their own, so they run inside the caller's: an item
- *     never outlives a rolled-back change, and a change never lands without
- *     its item.
- *   - An automatic item records no author: it speaks for the platform.
+ *   - `emitAutomaticItem`, `rewordEventItems` and `deleteItemsForEntity` are
+ *     synchronous and open no transaction of their own, so they run inside the
+ *     caller's: an item never outlives a rolled-back change, and a change never
+ *     lands without its item.
+ *   - An automatic item is created with no author: it speaks for the platform.
+ *     It records the administrator who changes its body, which no page shows;
+ *     what makes an item automatic is its type, never a missing author.
  *   - Authored text is cleaned with the shared write-time sanitizer before it
  *     is validated: the title as a single line, the body as Markdown, which
  *     keeps its indentation. The body is stored as written and rendered only
@@ -87,7 +103,8 @@
  *     quotes the words that do not. An automatic item is exempt: it carries its
  *     event's own name.
  *
- * Persistence: `news_items` (insert and delete; the public reads), reading the
+ * Persistence: `news_items` (insert, the title and body of an automatic event
+ *   item, and delete; the public reads), reading the
  *   item's event through `events` and `tags`, and its club through
  *   `clubs_open` and `tags`.
  * Side effects: none of its own; the calling flow writes the audit row for
@@ -102,6 +119,7 @@ import type { PageViewModel } from '../types/page';
 import { coverPhotoImage, eventCoverPhotos, type CoverPhotoImage, type CoverPhotoView } from './entityCoverPhoto';
 import { personLocation } from './countryUtils';
 import { eventDateRange, eventStatusBadge, getAdjacentArchiveYears } from './eventListing';
+import { eventItemText, type EventNewsFacts, type EventNewsKind } from './eventNewsText';
 import { mediaService } from './mediaService';
 import { eventNameOfTag, newsAddress } from './newsAddress';
 import { NotFoundError, ValidationError } from './serviceErrors';
@@ -111,6 +129,7 @@ import { titleAddressRefusal } from './typedTokenRules';
 export type NewsType =
   | 'event_published'
   | 'event_results'
+  | 'event_canceled'
   | 'club_created'
   | 'club_archived'
   | 'member_honor'
@@ -122,6 +141,16 @@ export type NewsType =
 
 /** The types only the platform's own flows create, one per source entity. */
 export type AutomaticNewsType = Exclude<NewsType, 'announcement' | 'community_post' | 'blog_post'>;
+
+type EventAutomaticNewsType = 'event_published' | 'event_results' | 'event_canceled';
+
+/** The wordings an event item of each type can have been created with. An event
+ *  is published once, by its opening or by its sanction. */
+const EVENT_ITEM_KINDS: Record<EventAutomaticNewsType, readonly EventNewsKind[]> = {
+  event_published: ['opened', 'sanctioned'],
+  event_results: ['results'],
+  event_canceled: ['canceled'],
+};
 
 /** An item's label. Blog marks a blog post on the administrators' pages; no
  *  news surface shows a blog post. */
@@ -175,6 +204,7 @@ export interface NewsItemRow {
 export interface PublicNewsItemRow extends NewsItemRow {
   entity_type: string | null;
   entity_id: string | null;
+  author_member_id: string | null;
   event_id: string | null;
   event_title: string | null;
   event_description: string | null;
@@ -268,6 +298,24 @@ export function newsLabelFor(newsType: NewsType): NewsLabel {
   return 'News';
 }
 
+/** An item the platform's own flow created. Its type says so; an author does
+ *  not, since an administrator who changes its body is recorded as one. */
+export function isAutomaticNews(newsType: NewsType): newsType is AutomaticNewsType {
+  return newsType !== 'announcement' && !isMemberPost(newsType);
+}
+
+/** Whether a person wrote the item's text: an announcement, or an automatic
+ *  item whose body an administrator changed. */
+function isPersonWritten(row: PublicNewsItemRow): boolean {
+  return row.news_type === 'announcement' || row.author_member_id !== null;
+}
+
+/** Whether an item shows its event's own facts. A canceled event has no public
+ *  page, so an item about one shows only its own date and words. */
+function showsItsEvent(row: PublicNewsItemRow): boolean {
+  return row.event_id !== null && row.event_status !== 'canceled';
+}
+
 /** A member's post, Community or blog: the member's words, never edited. */
 export function isMemberPost(newsType: NewsType): boolean {
   return newsType === 'community_post' || newsType === 'blog_post';
@@ -303,7 +351,8 @@ function eventHrefFromTag(tagNormalized: string): string {
  * the event rather than the post: the event's dates in place of the publication
  * date, its status beside the label until its results are complete, its
  * location and host club on the meta line, and its description as the excerpt
- * when it has one. The hashtag is left to the event's own page.
+ * when it has one, unless a person wrote the item's text. The hashtag is left
+ * to the event's own page. An item about a canceled event is a plain entry.
  */
 export function toNewsDatedItem(
   row: PublicNewsItemRow,
@@ -315,7 +364,7 @@ export function toNewsDatedItem(
   let date = newsDateText(row.published_at);
   let status: DatedItemView['status'] = null;
   let excerpt = bodyExcerpt === '' ? null : bodyExcerpt;
-  if (row.event_id && row.event_start_date && row.event_end_date && row.event_status) {
+  if (showsItsEvent(row) && row.event_start_date && row.event_end_date && row.event_status) {
     date = eventDateRange(row.event_start_date, row.event_end_date);
     if (row.event_status !== 'completed') {
       status = eventStatusBadge({
@@ -337,7 +386,7 @@ export function toNewsDatedItem(
     if (location) meta.push({ text: location.text });
     if (row.event_host_club) meta.push({ text: row.event_host_club });
     const description = row.event_description?.trim() ?? '';
-    if (description !== '') excerpt = description;
+    if (description !== '' && !isPersonWritten(row)) excerpt = description;
   }
   return {
     date,
@@ -353,7 +402,7 @@ export function toNewsDatedItem(
 
 /** Every row as a list entry, the event items' covers looked up in one read. */
 function toNewsDatedItems(rows: PublicNewsItemRow[], nowIso: string): DatedItemView[] {
-  const eventIds = rows.flatMap((r) => (r.event_id ? [r.event_id] : []));
+  const eventIds = rows.flatMap((r) => (r.event_id && showsItsEvent(r) ? [r.event_id] : []));
   const covers = eventIds.length > 0 ? eventCoverPhotos(eventIds) : new Map<string, CoverPhotoView>();
   return rows.map((row) => toNewsDatedItem(row, {
     thumbUrl: row.event_id ? covers.get(row.event_id)?.thumbUrl ?? null : null,
@@ -377,19 +426,40 @@ export const newsService = {
     const result = newsItems.insertAutomatic.run(
       id, input.nowIso, input.actorId, input.nowIso, input.actorId,
       input.publishedAt, input.newsType, input.title, input.body,
-      input.entityType, input.entityId,
+      input.entityType, input.entityId, input.entityId,
       newItemAddress({
         newsType: input.newsType, publishedAt: input.publishedAt, name: addressName, authorMemberId: null,
       }),
     );
     if (result.changes === 1) return { status: 'created', newsItemId: id };
-    const existing = newsItems.findAutomatic.get(
-      input.newsType, input.entityType, input.entityId,
-    ) as { id: string } | undefined;
+    const existing = newsItems.findAutomatic.get(input.newsType, input.entityId) as { id: string } | undefined;
     if (!existing) {
       throw new Error('automatic news insert was skipped but no item holds its place');
     }
     return { status: 'already_held', newsItemId: existing.id };
+  },
+
+  /**
+   * Rewords an event's automatic items after its facts change, inside the
+   * caller's transaction. A title and a body are judged separately, and each is
+   * rewritten only while it still reads exactly as the facts before the change
+   * worded it, so an administrator's own words stay.
+   */
+  rewordEventItems(input: {
+    eventId: string; before: EventNewsFacts; after: EventNewsFacts; actorId: string; nowIso: string;
+  }): void {
+    const rows = newsItems.listAutomaticForEvent.all(input.eventId) as Array<{
+      id: string; news_type: EventAutomaticNewsType; title: string; body: string;
+    }>;
+    for (const row of rows) {
+      const wordings = EVENT_ITEM_KINDS[row.news_type].map((kind) => ({
+        before: eventItemText(kind, input.before), after: eventItemText(kind, input.after),
+      }));
+      const title = wordings.find((w) => w.before.title === row.title)?.after.title ?? row.title;
+      const body = wordings.find((w) => w.before.body === row.body)?.after.body ?? row.body;
+      if (title === row.title && body === row.body) continue;
+      newsItems.updateWords.run(title, body, input.nowIso, input.actorId, row.id);
+    }
   },
 
   /** Deletes every item about one entity. Runs inside the caller's transaction. */
@@ -537,7 +607,8 @@ export const newsService = {
   /**
    * One item's own page, in the detail-page order: an event item's cover, the
    * item's facts, an event item's media line, the body, the link to the event,
-   * and the link back to the item's year.
+   * and the link back to the item's year. An item about a canceled event has
+   * no cover, media line or event link.
    */
   getNewsItemPage(addressSlug: string, nowIso: string): PageViewModel<NewsItemContent> {
     return runSqliteRead('getNewsItemPage', () => {
@@ -549,7 +620,7 @@ export const newsService = {
 
       let event: NewsItemContent['event'] = null;
       let cover: CoverPhotoView | null = null;
-      if (row.event_id && row.event_tag_normalized && row.event_tag_display) {
+      if (row.event_id && showsItsEvent(row) && row.event_tag_normalized && row.event_tag_display) {
         const galleryHref = mediaService.getEntityGalleryHref(row.event_tag_normalized);
         event = {
           href: eventHrefFromTag(row.event_tag_normalized),

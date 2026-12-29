@@ -91,6 +91,23 @@ describe('GET /community-standards', () => {
   });
 });
 
+describe('a member without the media flag reporting a photo', () => {
+  // Defect caught: the page or the form names a topic the member cannot find in
+  // the list, so someone with no flag on a photo has nowhere to report it.
+  it('is given, on the page and beside the form\'s topics, the topic\'s name as the form lists it', async () => {
+    const form = await request(createApp())
+      .get('/members/cs_member_1/contact-admin')
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: MEMBER_ID, role: 'member' })}`);
+    expect(form.status).toBe(200);
+    const topic = /<option value="community_standards"[^>]*>([^<]+)<\/option>/.exec(form.text)?.[1];
+    expect(topic, 'the form offers no content report topic').toBeTruthy();
+    const words = (html: string): string => html.replace(/&quot;/g, '"');
+    expect(words(sectionHtml((await page('/community-standards')).text, 'reporting'))).toContain(`"${topic}"`);
+    const topics = form.text.indexOf('name="category"');
+    expect(words(form.text.slice(topics, form.text.indexOf('name="message"', topics)))).toContain(`"${topic}"`);
+  });
+});
+
 describe('GET /legal links to the Community Standards', () => {
   it('links the Terms, the copyright notice and the email promise to anchors the page has', async () => {
     const legal = await page('/legal');

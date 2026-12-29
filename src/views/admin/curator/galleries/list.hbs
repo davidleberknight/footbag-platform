@@ -21,11 +21,11 @@
     <a href="{{content.newGalleryHref}}" class="btn btn-primary">Create New Gallery</a>
   </p>
 
-  {{#if content.savedFlag}}
+  {{#if content.savedMessage}}
     {{#if content.savedFoldLine}}
-      {{#> outcome-notice tone='ok'}}<p>Saved.</p><p>{{content.savedFoldLine}}</p>{{/outcome-notice}}
+      {{#> outcome-notice tone='ok'}}<p>{{content.savedMessage}}</p><p>{{content.savedFoldLine}}</p>{{/outcome-notice}}
     {{else}}
-      {{> outcome-notice text="Saved." tone='ok'}}
+      {{> outcome-notice text=content.savedMessage tone='ok'}}
     {{/if}}
   {{/if}}
 

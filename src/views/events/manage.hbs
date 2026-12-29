@@ -140,7 +140,7 @@
               {{#if ../content.canChange}}
               <td>
                 {{#if this.isLocked}}
-                  <span class="text-muted">Has confirmed registrations</span>
+                  <span class="text-muted">Has confirmed registrations. To change it, use Contact IFPA Admin on your profile.</span>
                 {{else}}
                   <a href="{{siteHref this.editHref}}" class="btn btn-outline btn-sm">Change Competition</a>
                   <form method="POST" action="{{this.removeAction}}" class="inline-form">
@@ -210,7 +210,7 @@
                 {{/each}}
               </optgroup>
             {{/each}}
-            <option value="custom">A game not on this list</option>
+            <option value="custom" {{#if content.isCustomGame}}selected{{/if}}>A game not on this list</option>
           </select>
         </div>
         <div class="form-field">

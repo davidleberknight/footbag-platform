@@ -70,6 +70,14 @@ export class ServiceUnavailableError extends ServiceError {
   }
 }
 
+/**
+ * Photo or video storage did not take an uploaded file, so nothing was saved.
+ * Whoever raises it has already logged the cause and removed what it stored. A
+ * page with a filled-in form can catch it and keep the form; anywhere else it
+ * answers as the outage its parent class is.
+ */
+export class PhotoStorageUnavailableError extends ServiceUnavailableError {}
+
 export class ConflictError extends ServiceError {
   constructor(message: string, details?: Record<string, unknown>) {
     super('conflict', message, details);

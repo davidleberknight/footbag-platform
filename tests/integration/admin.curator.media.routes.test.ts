@@ -44,7 +44,10 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import sharp from 'sharp';
 
-import { insertMember, createTestSessionJwt, insertCuratorUrlReference, insertMediaSource, insertSystemConfig, youTubeIdFor } from '../fixtures/factories';
+import {
+  insertMember, createTestSessionJwt, insertCuratorUrlReference, insertMediaFlag, insertMediaItem, insertMediaSource,
+  insertSystemConfig, insertWorkQueueItem, youTubeIdFor,
+} from '../fixtures/factories';
 import { rowPin, theOnlyRow } from '../fixtures/rowPinning';
 import { defaultSubmitButton } from '../fixtures/defaultSubmitButton';
 
@@ -474,6 +477,26 @@ describe('POST /admin/curator/media/:id/delete', () => {
     expect(res.status).toBe(404);
   });
 
+  // Defect caught: a member's reported photo is destroyed from the curator's
+  // page, with no reason, no decision and no email to anyone.
+  it('admin + a member\'s own item -> 404, the item and its open report untouched', async () => {
+    const db = new BetterSqlite3(dbPath);
+    const mediaId = insertMediaItem(db, { uploader_member_id: MEMBER_ID, caption: 'A member\'s photo' });
+    insertMediaFlag(db, { media_id: mediaId, reporter_member_id: ADMIN_ID, reason_code: 'spam' });
+    const card = insertWorkQueueItem(db, { task_type: 'media_flag_review', entity_type: 'media_item', entity_id: mediaId, status: 'open' });
+    db.close();
+    const res = await request(createApp())
+      .post(`/admin/curator/media/${mediaId}/delete`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ confirmed: '1' });
+    expect(res.status).toBe(404);
+    const after = new BetterSqlite3(dbPath, { readonly: true });
+    expect(after.prepare('SELECT caption FROM media_items WHERE id = ?').get(mediaId)).toEqual({ caption: 'A member\'s photo' });
+    expect(after.prepare('SELECT status FROM work_queue_items WHERE id = ?').get(card)).toEqual({ status: 'open' });
+    after.close();
+  });
+
   // An item the async upload produced is pointed at by its finished upload job.
   // Deleting the item must keep the job's history and clear its link, never
   // refuse the delete: a refusal leaves every async-uploaded video undeletable.
@@ -610,6 +633,38 @@ describe('admin curator media routes — sidecar-backed (URL reference)', () => 
     expect(res.text).toContain('value="12"');
   });
 
+  // Defect caught: a video saved with its hashtags cleared is accepted, or is
+  // refused in the words of the file check; or one that never had any can no
+  // longer be opened to be given one.
+  it('refuses a video saved with no hashtag, on that field, while one that has none still opens and takes one', async () => {
+    const { CURATED_VIDEO_HASHTAG_EDIT_MESSAGE } = await import('../../src/services/curatorMediaService');
+    const slug = `untage_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const { mediaId, sidecarPath } = seedSidecarRow(slug);
+    const seedDb = new BetterSqlite3(dbPath);
+    seedDb.prepare('DELETE FROM media_tags WHERE media_id = ?').run(mediaId);
+    seedDb.close();
+    const fileBefore = fs.readFileSync(sidecarPath, 'utf-8');
+    const save = (tags: string) => request(createApp())
+      .post(`/admin/curator/media/${mediaId}/edit`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ caption: 'typed caption', tags, sourceId: 'src_route', startSeconds: '', endSeconds: '', externalUrl: '' });
+
+    const opened = await request(createApp()).get(`/admin/curator/media/${mediaId}/edit`).set('Cookie', adminCookie());
+    expect(opened.status).toBe(200);
+    expect(opened.text).toMatch(/id="curator-edit-tags"[^>]*value=""/);
+
+    const refused = await save('');
+    expect(refused.status).toBe(422);
+    const field = /id="curator-edit-tags"[\s\S]*?<p class="form-field-error" role="alert">([^<]*)</.exec(refused.text);
+    expect(field?.[1]).toBe(CURATED_VIDEO_HASHTAG_EDIT_MESSAGE);
+    expect(refused.text).toContain('value="typed caption"');
+    expect(refused.text).not.toContain('non-empty array');
+    expect(fs.readFileSync(sidecarPath, 'utf-8')).toBe(fileBefore);
+
+    expect((await save('#untagged_now_tagged')).status).toBe(303);
+  });
+
   // Defect caught: a clip edited to end before it starts is a server error after
   // the file on disk has already taken the refused range.
   it('refuses an edit whose clip does not end after it starts, leaving the item and its file alone', async () => {
@@ -633,6 +688,56 @@ describe('admin curator media routes — sidecar-backed (URL reference)', () => 
     } finally {
       db.close();
     }
+  });
+
+  // Defect caught: a Vimeo thumbnail the pages refuse to load is saved, so the
+  // video shows a broken picture; or the refused form throws the typed address
+  // away, or draws it as the current thumbnail.
+  it('refuses a Vimeo thumbnail the pages cannot show, hands the address back and leaves the item and its file alone', async () => {
+    const stored = 'https://i.vimeocdn.com/video/kept_640.jpg';
+    const seedDb = new BetterSqlite3(dbPath);
+    const { mediaId, sidecarPath } = insertCuratorUrlReference(seedDb, {
+      uploaderMemberId: SYSTEM_ID, curatedRoot, category: 'freestyle_tricks', primarySlug: 'vimeo_thumb',
+      videoUrl: 'https://vimeo.com/700700701', videoPlatform: 'vimeo', videoId: '700700701',
+      caption: 'Vimeo item', thumbnailUrl: stored, sourceId: 'src_route', tags: ['#freestyle'],
+    });
+    seedDb.close();
+    const fileBefore = fs.readFileSync(sidecarPath, 'utf-8');
+    const { VIMEO_THUMBNAIL_MESSAGE } = await import('../../src/lib/curatorUrlSidecar');
+    const row = () => {
+      const db = new BetterSqlite3(dbPath, { readonly: true });
+      try { return db.prepare('SELECT caption, thumbnail_url FROM media_items WHERE id = ?').get(mediaId); } finally { db.close(); }
+    };
+    const save = (thumbnailUrl: string, extra: Record<string, string> = {}) => request(createApp())
+      .post(`/admin/curator/media/${mediaId}/edit`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ caption: 'Edited item', tags: '#freestyle', sourceId: 'src_route', thumbnailUrl, startSeconds: '', endSeconds: '', externalUrl: '', ...extra });
+    const field = (html: string) => {
+      const at = html.search(/<input[^>]*name="thumbnailUrl"/);
+      return html.slice(at, html.indexOf('</div>', at));
+    };
+
+    for (const typed of ['', 'http://i.vimeocdn.com/video/plain_640.jpg', 'https://example.com/poster.jpg']) {
+      const res = await save(typed);
+      expect(res.status, typed).toBe(422);
+      expect(field(res.text), typed).toContain(`value="${typed}"`);
+      expect(field(res.text), typed).toContain(VIMEO_THUMBNAIL_MESSAGE);
+      expect(res.text, typed).toContain(`src="${stored}"`);
+      if (typed) expect(res.text).not.toContain(`src="${typed}"`);
+      expect(row()).toEqual({ caption: 'Vimeo item', thumbnail_url: stored });
+      expect(fs.readFileSync(sidecarPath, 'utf-8')).toBe(fileBefore);
+    }
+
+    const good = 'https://i.vimeocdn.com/video/new_640.jpg';
+    // Looking up a player to credit saves nothing and keeps the typed address.
+    const searched = await save(good, { pick: 'search:player', pick_q: 'Regular' });
+    expect(searched.status).toBe(200);
+    expect(field(searched.text)).toContain(`value="${good}"`);
+    expect(row()).toEqual({ caption: 'Vimeo item', thumbnail_url: stored });
+
+    expect((await save(good)).status).toBe(303);
+    expect(row()).toEqual({ caption: 'Edited item', thumbnail_url: good });
   });
 
   function clipPost(mediaId: string, startSeconds: string, endSeconds: string) {

@@ -58,13 +58,13 @@
 
 <div class="form-field">
   <label for="city">City</label>
-  <input type="text" id="city" name="city" value="{{values.city}}" {{#unless cityOptional}}required{{/unless}} />
+  <input type="text" id="city" name="city" value="{{values.city}}" maxlength="100" {{#unless cityOptional}}required{{/unless}} />
   {{#if fieldErrors.city}}<p class="form-field-error" role="alert">{{fieldErrors.city}}</p>{{/if}}
 </div>
 
 <div class="form-field">
   <label for="region">State or province <span class="text-muted">(optional)</span></label>
-  <input type="text" id="region" name="region" value="{{values.region}}" />
+  <input type="text" id="region" name="region" value="{{values.region}}" maxlength="100" />
   {{#if fieldErrors.region}}<p class="form-field-error" role="alert">{{fieldErrors.region}}</p>{{/if}}
 </div>
 
@@ -118,7 +118,7 @@
       {{#if fieldErrors.spectator_fee}}<p class="form-field-error" role="alert">{{fieldErrors.spectator_fee}}</p>{{/if}}
     </div>
     {{#unless canEditFees}}
-      <small class="form-hint">Fees are fixed once the sanction request is submitted.</small>
+      <small class="form-hint">Fees are fixed once the sanction request is submitted. To have one corrected, use Contact IFPA Admin on your profile.</small>
     {{/unless}}
   </fieldset>
 {{/if}}

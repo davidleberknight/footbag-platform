@@ -32,7 +32,8 @@
  *     served address belongs to one upload and its bytes never change; the
  *     same media id is the `?v=` cache-bust version.
  *   - Storage puts happen BEFORE the transaction opens; a failed put means
- *     the DB never changes. If the transaction fails, the just-stored objects
+ *     the DB never changes, whatever was already stored is removed, and
+ *     PhotoStorageUnavailableError is raised. If the transaction fails, the just-stored objects
  *     are deleted (best effort, a failed delete logged at error, because
  *     nothing tries it again) and the transaction's error propagates.
  *   - A caller's own synchronous write (`alongside`) runs inside the same
@@ -45,10 +46,11 @@
  *
  * Persistence:
  *   media_items, media_tags, tags, audit_entries, members.avatar_media_id,
- *   and whatever the caller's `alongside` write touches.
+ *   work_queue_items, and whatever the caller's `alongside` write touches.
  *
  * Side effects:
  *   - audit_entries append (media.member_uploaded, mediaType avatar)
+ *   - work-queue close of the replaced picture's open report, emailing nobody
  *   - storage adapter puts (thumb + display)
  *   - storage adapter deletes with edge-cache clear (the replaced avatar's
  *     objects; the new objects when the transaction fails)
@@ -65,6 +67,8 @@ import { MediaStorageAdapter, getMediaStorageAdapter } from '../adapters/mediaSt
 import { ImageProcessingAdapter, getImageProcessingAdapter } from '../adapters/imageProcessingAdapter';
 import { RateLimitedError, ValidationError } from './serviceErrors';
 import { rejectImageAsValidation } from './imageRejection';
+import { closeReportsOfDeletedMediaInTx } from './deletedMediaReports';
+import { storeUploadedFiles } from './uploadStorage';
 import { hit as rateLimitHit } from './rateLimitService';
 import { readIntConfig } from './configReader';
 import { runSqliteRead } from './sqliteRetry';
@@ -159,8 +163,10 @@ export function createAvatarService(deps: AvatarServiceDeps) {
       const thumbKey = `${memberId}/detached/${mediaId}-thumb.jpg`;
       const displayKey = `${memberId}/detached/${mediaId}-display.jpg`;
 
-      await storage.put(thumbKey, processed.thumb);
-      await storage.put(displayKey, processed.display);
+      await storeUploadedFiles(storage, [
+        { key: thumbKey, data: processed.thumb },
+        { key: displayKey, data: processed.display },
+      ]);
 
       const now = new Date().toISOString();
 
@@ -177,6 +183,7 @@ export function createAvatarService(deps: AvatarServiceDeps) {
           ) as ExistingAvatarRow | undefined;
 
           if (existing) {
+            closeReportsOfDeletedMediaInTx(existing.id, { actorId: memberId, administratorId: null }, now);
             media.deleteMediaItem.run(existing.id);
             replacedKeys = [existing.s3_key_thumb, existing.s3_key_display];
           }

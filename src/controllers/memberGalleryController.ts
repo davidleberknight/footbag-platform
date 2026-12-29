@@ -7,15 +7,16 @@
  * Authz model:
  *   - `requireAuth` middleware redirects unauthenticated requests to /login.
  *   - `requireTier1Benefits` middleware returns 403 for under-tiered
- *     members on every write route and on a gallery's edit form, so a member
- *     the write would refuse never reaches the form. The list itself stays
- *     open and carries the benefit text where its controls would be.
+ *     members on a gallery's edit form and its save, so a member the save would
+ *     refuse never reaches the form. The list stays open and carries the
+ *     benefit text where its share control would be, and the delete stays
+ *     open: an owner can take down their own gallery at any tier.
  *   - This controller asserts `req.user.slug === req.params.memberKey`;
  *     a mismatch returns 404 (anti-enumeration; matches the existing
  *     memberController convention so a probe for another member's
  *     gallery surface looks identical to a missing route).
- *   - The service layer (curatorMediaService) re-asserts both the tier
- *     check and ownership on every mutating call (defense-in-depth).
+ *   - The service layer (curatorMediaService) re-asserts ownership on every
+ *     mutating call, and the tier check on an edit (defense-in-depth).
  *     A ForbiddenError surfaced from the service is mapped to a 403
  *     render by the central error middleware in app.ts.
  */
@@ -80,6 +81,7 @@ function renderListWithError(
   res.status(status).render('members/galleries/list', getMemberGalleryListErrorPage(buildSvc(), {
     memberKey: req.params.memberKey,
     memberId: req.user!.userId,
+    memberSlug: req.user!.slug,
     errorMessage,
   }));
 }

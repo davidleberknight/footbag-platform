@@ -80,14 +80,14 @@
         </div>
         <div class="form-field">
           <label for="club_city">City</label>
-          <input id="club_city" name="city" required value="{{content.club.editForm.values.city}}" />
+          <input id="club_city" name="city" maxlength="100" required value="{{content.club.editForm.values.city}}" />
           {{#if content.club.editForm.errors.city}}
           <p class="form-field-error" role="alert">{{content.club.editForm.errors.city}}</p>
           {{/if}}
         </div>
         <div class="form-field">
           <label for="club_region">Region / State</label>
-          <input id="club_region" name="region" value="{{content.club.editForm.values.region}}" />
+          <input id="club_region" name="region" maxlength="100" value="{{content.club.editForm.values.region}}" />
           {{#if content.club.editForm.errors.region}}
           <p class="form-field-error" role="alert">{{content.club.editForm.errors.region}}</p>
           {{/if}}

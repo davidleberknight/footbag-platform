@@ -607,6 +607,25 @@ describe('POST /admin/curator/upload/sign', () => {
     }
   });
 
+  // Defect caught: a video that names nothing it shows is signed, uploaded and
+  // encoded before anyone asks for a hashtag.
+  it('refuses a video with no hashtag, naming the hashtags field, and queues no job', async () => {
+    const { CURATED_VIDEO_HASHTAG_MESSAGE } = await import('../../src/services/curatorMediaService');
+    const res = await request(createApp())
+      .post('/admin/curator/upload/sign')
+      .set('Cookie', adminACookie())
+      .send(validBody({ tags: '' }));
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      error: CURATED_VIDEO_HASHTAG_MESSAGE,
+      fieldErrors: { tags: CURATED_VIDEO_HASHTAG_MESSAGE },
+    });
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const jobs = (db.prepare('SELECT COUNT(*) AS c FROM media_jobs').get() as { c: number }).c;
+    db.close();
+    expect(jobs).toBe(0);
+  });
+
   it('non-positive size -> 400', async () => {
     const app = createApp();
     const res = await request(app)
@@ -692,7 +711,7 @@ describe('POST /admin/curator/upload/finalize', () => {
         posterContentType: 'image/jpeg',
         posterSizeBytes: 1024,
         caption: 'fin',
-        tags: '',
+        tags: '#finalize_demo',
       });
     expect(res.status).toBe(200);
     const jobId = res.body.jobId as string;

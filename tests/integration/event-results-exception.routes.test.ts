@@ -284,6 +284,27 @@ describe('an administrator deciding it', () => {
     expect(again.text).toContain(`value="${ev.doubles}"`);
   });
 
+  // Defect caught: a declined request's closed item says it was declined and
+  // never why, or shows the request's internal id as the reason; or another
+  // administrator deciding from an old page is sent away with no answer.
+  it('shows the reason on the closed item, and answers a later decision with that page', async () => {
+    const ev = seedEvent({ endDaysAgo: 25 });
+    await post(olive, `${ev.base}/results/exception`, { discipline_id: ev.doubles, reason: 'Combined on the day.' });
+    const itemId = queueItemFor(ev.id);
+    const exceptionId = one<{ id: string }>('SELECT id FROM event_results_exceptions WHERE event_id = ?', ev.id).id;
+    const declineReason = 'Two teams finished, so send their placings.';
+    expect((await post(admin, `/admin/work-queue/${itemId}/results-exception/decline`, { reason: declineReason }, true)).status).toBe(303);
+    const other = withDb((db) => insertMember(db, { id: 'rx-admin-late', slug: 'rx_admin_late', display_name: 'Admin Late', login_email: 'rx-admin-late@example.com', is_admin: 1 }));
+    const late = await post(other, `/admin/work-queue/${itemId}/results-exception/grant`, {}, true);
+    expect(late.status).toBe(404);
+    for (const html of [late.text, (await get(other, `/admin/work-queue/${itemId}`, true)).text]) {
+      expect(html).toContain(declineReason);
+      expect(html).toContain('Admin Ann');
+      expect(html).not.toContain(exceptionId);
+    }
+    expect(one<{ status: string }>('SELECT status FROM event_results_exceptions WHERE id = ?', exceptionId).status).toBe('declined');
+  });
+
   // Defect caught: an administrator who organizes the event decides their own
   // request, or a member who is not an administrator reaches the decision.
   it('refuses an administrator who organizes the event, and a non-administrator', async () => {
@@ -296,6 +317,103 @@ describe('an administrator deciding it', () => {
     expect(one<{ status: string }>('SELECT status FROM event_results_exceptions WHERE event_id = ?', ev.id).status).toBe('requested');
     // The positive control: an administrator who does not organize it may.
     expect((await post(admin, `/admin/work-queue/${itemId}/results-exception/grant`, {}, true)).status).toBe(303);
+  });
+});
+
+describe('a request whose competition or event goes away', () => {
+  /**
+   * A sanctioned event over but not completed, so its organizers can still
+   * change it, with a request waiting for each of its two divisions.
+   */
+  async function twoWaiting() {
+    const ev = seedEvent();
+    withDb((db) => {
+      db.prepare("UPDATE events SET status = 'closed' WHERE id = ?").run(ev.id);
+      db.prepare('DELETE FROM event_result_entries WHERE event_id = ?').run(ev.id);
+      db.prepare('DELETE FROM event_results_uploads WHERE event_id = ?').run(ev.id);
+    });
+    const ask = async (division: string): Promise<string> => {
+      expect((await post(olive, `${ev.base}/results/exception`, { discipline_id: division, reason: 'Nobody entered.' })).status).toBe(303);
+      return one<{ id: string }>(`SELECT q.id FROM work_queue_items q JOIN event_results_exceptions x ON x.id = q.reason_text
+        WHERE q.task_type = 'results_exception_request' AND x.discipline_id = ?`, division).id;
+    };
+    return { ev, singlesItem: await ask(ev.singles), doublesItem: await ask(ev.doubles) };
+  }
+  const itemRow = (id: string) => one<{ status: string; resolved_by_member_id: string | null; reason_text: string }>(
+    'SELECT status, resolved_by_member_id, reason_text FROM work_queue_items WHERE id = ?', id);
+  const decided = () => ({
+    audits: count("SELECT COUNT(*) c FROM audit_entries WHERE action_type IN ('event.results_exception_granted', 'event.results_exception_declined')"),
+    mail: count("SELECT COUNT(*) c FROM outbox_emails WHERE template_key LIKE 'event_results_exception_%'"),
+    granted: count("SELECT COUNT(*) c FROM event_results_exceptions WHERE status <> 'requested'"),
+  });
+
+  // Defect caught: a request whose competition was removed stays in the queue,
+  // where no administrator can decide or close it; or removing one competition
+  // also closes the request still waiting on another.
+  it.each([
+    ['an organizer', () => olive, (ev: Seeded) => `${ev.base}/divisions/${ev.doubles}/remove`, { confirmed: '1' }, false],
+    ['an administrator', () => admin, (ev: Seeded) => `/admin/events/${ev.id}/divisions/${ev.doubles}/remove/confirm`, { reason: 'Never ran' }, true],
+  ] as Array<[string, () => string, (ev: Seeded) => string, Record<string, string>, boolean]>)(
+    'closes only the removed competition\'s item when %s removes it', async (_who, actor, path, body, isAdmin) => {
+      const { ev, singlesItem, doublesItem } = await twoWaiting();
+      expect((await post(actor(), path(ev), body, isAdmin)).status).toBe(303);
+      expect(count('SELECT COUNT(*) c FROM event_disciplines WHERE id = ?', ev.doubles)).toBe(0);
+      const closed = itemRow(doublesItem);
+      expect(closed.status).not.toBe('open');
+      expect(closed.resolved_by_member_id).toBe(actor());
+      // The member's own words never land on the closed item.
+      expect(closed.reason_text).not.toContain('Nobody entered.');
+      expect(itemRow(singlesItem).status).toBe('open');
+      // The positive control: the other competition's request is still decided.
+      expect((await post(admin, `/admin/work-queue/${singlesItem}/results-exception/grant`, {}, true)).status).toBe(303);
+      expect(one<{ status: string }>('SELECT status FROM event_results_exceptions WHERE discipline_id = ?', ev.singles).status).toBe('granted');
+    });
+
+  // Defect caught: once a competition is removed, nothing on record says which
+  // request went with it; or the organizer's own reason is copied into a log
+  // that is never erased.
+  it('names the request deleted with a competition in the audit entry, by id alone', async () => {
+    const { ev } = await twoWaiting();
+    const requestId = one<{ id: string }>('SELECT id FROM event_results_exceptions WHERE discipline_id = ?', ev.doubles).id;
+    const remove = (division: string) => post(olive, `${ev.base}/divisions/${division}/remove`, { confirmed: '1' });
+    expect((await remove(ev.doubles)).status).toBe(303);
+    const removal = (division: string) => one<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'event.division_removed' AND json_extract(metadata_json, '$.division_id') = ?", division,
+    ).metadata_json;
+    expect(removal(ev.doubles)).toContain(requestId);
+    expect(removal(ev.doubles)).not.toContain('Nobody entered.');
+    // A competition nobody asked about names no request.
+    const plain = withDb((db) => insertDiscipline(db, ev.id, { name: `Mixed Doubles ${seq}`, sort_order: 3 }));
+    expect((await remove(plain)).status).toBe(303);
+    expect(JSON.parse(removal(plain))).toMatchObject({ results_exception_id: null });
+  });
+
+  // Defect caught: an event deleted or canceled leaves its requests in the
+  // queue; or an administrator still holding the page grants one, recording a
+  // decision and emailing the organizers about an event that is over.
+  it.each(['delete', 'cancel'])('closes every item and takes no decision from an old page: %s', async (action) => {
+    const { ev, singlesItem, doublesItem } = await twoWaiting();
+    expect((await post(olive, `${ev.base}/${action}`, { confirmed: '1', reason: 'It never ran' })).status).toBe(303);
+    expect(count("SELECT COUNT(*) c FROM events WHERE id = ? AND status = 'closed'", ev.id)).toBe(0);
+    for (const item of [singlesItem, doublesItem]) {
+      expect(itemRow(item).status).not.toBe('open');
+      expect(itemRow(item).resolved_by_member_id).toBe(olive);
+    }
+    const before = decided();
+    const granted = await post(admin, `/admin/work-queue/${singlesItem}/results-exception/grant`, {}, true);
+    const declined = await post(admin, `/admin/work-queue/${doublesItem}/results-exception/decline`, { reason: 'Seen on an old page' }, true);
+    expect(decided()).toEqual(before);
+    // Each is answered by its own closed item, saying who closed it.
+    for (const res of [granted, declined]) {
+      expect(res.status).toBe(404);
+      expect(res.text).toContain('<dt>Closed By</dt>');
+      expect(res.text).toContain('Member rx-olive');
+    }
+    // Nobody decided the request, so its closed item records no decision.
+    for (const item of [singlesItem, doublesItem]) {
+      expect(withDb((db) => db.prepare('SELECT decision_label FROM work_queue_items WHERE id = ?').get(item)))
+        .toEqual({ decision_label: null });
+    }
   });
 });
 

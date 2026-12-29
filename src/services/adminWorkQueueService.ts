@@ -2847,10 +2847,11 @@ export const adminWorkQueueService = {
         facts.push({ label: 'Decision', value: decisionLabelFor(raw.taskType, found.decision_label) });
       }
       // A decided results exception keeps its request's id here rather than a
-      // reason, and an id tells a reader nothing.
-      if (raw.reasonText && raw.taskType !== RESULTS_EXCEPTION_TASK_TYPE) {
-        facts.push({ label: 'Reason', value: raw.reasonText, keepsLines: true });
-      }
+      // reason, so its reason is read from the request.
+      const reason = raw.taskType === RESULTS_EXCEPTION_TASK_TYPE
+        ? eventService.resultsExceptionDeclineReason(raw.reasonText)
+        : raw.reasonText;
+      if (reason) facts.push({ label: 'Reason', value: reason, keepsLines: true });
       return {
         seo: { title, noindex: true, canonicalPath: `${LIST_PATH}/${encodeURIComponent(queueItemId)}` },
         page: {

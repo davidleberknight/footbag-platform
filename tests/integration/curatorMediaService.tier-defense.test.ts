@@ -1,14 +1,15 @@
 /**
  * Defense-in-depth verification for curatorMediaService.
  *
- * The route layer applies requireTier1Benefits middleware on the four
- * member-write POST routes. The service layer adds the same
- * predicate at every member-write entry point, so a programmatic call
+ * The route layer applies requireTier1Benefits middleware on the routes
+ * where a member shares or edits media. The service layer adds the same
+ * predicate at each of those entry points, so a programmatic call
  * that bypasses the route gate (admin curator route, future caller,
- * unit test that directly invokes the service) still cannot mutate
- * member-owned media without Tier 1+ benefits.
+ * unit test that directly invokes the service) still cannot add or change
+ * member-owned media without Tier 1+ benefits. Deleting one's own needs
+ * only ownership, which the service checks on every delete.
  *
- * Each test calls a service method directly with a Tier 0 / no-AP
+ * Each tier test calls a service method directly with a Tier 0 / no-AP
  * actor and asserts ForbiddenError. The tier check fires before any
  * other validation, so minimal/empty input is fine — the assertion
  * is on the gate decision, not the downstream behavior.
@@ -100,13 +101,20 @@ describe('curatorMediaService defense-in-depth: Tier 0 actor blocked', () => {
     })).rejects.toBeInstanceOf(ForbiddenError);
   });
 
-  it('deleteGallery throws ForbiddenError for a Tier 0 no-AP actor', async () => {
+  // Deleting what one owns takes no benefits, so a Tier 0 actor is answered by
+  // the ownership lookup, not refused for their tier.
+  it('deleteGallery and deleteMemberMedia reach the ownership lookup for a Tier 0 no-AP actor', async () => {
     const svc = buildSvc();
     await expect(svc.deleteGallery({
       actorMemberId: TIER0_ID,
       actorIsAdmin: false,
-      galleryId: 'gallery_does_not_matter',
-    })).rejects.toBeInstanceOf(ForbiddenError);
+      galleryId: 'gallery_does_not_exist',
+    })).rejects.toBeInstanceOf(NotFoundError);
+    await expect(svc.deleteMemberMedia({
+      memberId: TIER0_ID,
+      actorIsAdmin: false,
+      mediaId: 'media_does_not_exist',
+    })).rejects.toBeInstanceOf(NotFoundError);
   });
 
   it('uploadPhotoForMember throws ForbiddenError for a Tier 0 no-AP member', async () => {

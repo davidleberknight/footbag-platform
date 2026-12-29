@@ -1608,6 +1608,66 @@ export const CANONICAL_PERSONAS: PersonaSpec[] = [
       },
     ],
   },
+  {
+    slug: 'eo_sanction_pending',
+    displayName: 'Petra Pending',
+    tier: 'tier2',
+    dimension: 'Event roles (authorization)',
+    purpose: 'Organizes an event whose IFPA sanction request is waiting for a decision, so it is not public yet and its fees are fixed. She also co-organizes eo_sanction_refused\'s event and sent the request that was refused.',
+    testingUsage: 'Open Events I Organize on /members/eo_sanction_pending: Cascade Footbag Open shows its sanction as pending, and its Manage page shows the fees as fixed. As admin_t2, open its Sanction Request item on /admin/work-queue: it carries every answer she gave and the event\'s own details; approve it, or reject it with a reason, and /dev/outbox holds the decision email. As any other member the event\'s address is not found until it is approved.',
+    profile: { city: 'Seattle', region: 'WA' },
+    stories: ['EO_Request_Sanction', 'A_Approve_Sanctioned_Event', 'A_Manage_Work_Queue'],
+    coverageNotes: ['sanction request pending', 'fees fixed once requested', 'open sanction item on the work queue'],
+    postSeed: {
+      requestsSanction: { feeJustification: 'The fee covers two days of gym rental, net hire and the players\' t-shirts.' },
+    },
+    organizesEvent: {
+      title: 'Cascade Footbag Open',
+      city: 'Seattle', region: 'WA', country: 'United States',
+      description: 'Two days of singles net in the Green Lake gym, with open, women\'s and intermediate competitions.',
+      startInDays: 90, days: 2, deadlineDaysBefore: 7,
+      draftWithFees: { competitorCents: 2500, spectatorCents: 500 },
+      competitions: [
+        { name: 'Open Singles Footbag Net', category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'open', skill: 'open' },
+        { name: "Women's Singles Footbag Net", category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'women', skill: 'open' },
+        { name: 'Intermediate Singles Footbag Net', category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'open', skill: 'intermediate' },
+      ],
+    },
+  },
+  {
+    slug: 'eo_sanction_refused',
+    displayName: 'Rufus Refused',
+    tier: 'tier1',
+    dimension: 'Event roles (authorization)',
+    purpose: 'Organizes a draft event whose IFPA sanction request was refused. His Tier 2 co-organizer eo_sanction_pending sent the request; he holds Tier 1, so he can edit the event but cannot send the request again himself.',
+    testingUsage: 'Open Events I Organize on /members/eo_sanction_refused, then Manage on Gem State Footbag Classic: the Sanction section says the request was rejected, gives the reason, and says requesting sanction takes Tier 2 or Tier 3, with no Request Sanction button. The details, fees and competitions can be edited again. As eo_sanction_pending, the same page offers Request Sanction with the earlier answers filled in. As admin_t2, the closed item on /admin/work-queue shows the reason.',
+    profile: { city: 'Boise', region: 'ID' },
+    stories: ['EO_Request_Sanction', 'EO_Edit_Event', 'EO_Manage_CoOrganizers'],
+    coverageNotes: [
+      'sanction request refused with a reason', 'event back to draft for revision',
+      'organizer below Tier 2 with a Tier 2 co-organizer',
+    ],
+    postSeed: {
+      requestsSanction: {
+        sentByPersona: 'eo_sanction_pending',
+        feeJustification: 'The fee covers the park permit and the nets.',
+        refused: { byPersona: 'admin_t2', reason: 'Please add an Intermediate Doubles Net competition and say who holds the park permit.' },
+      },
+    },
+    organizesEvent: {
+      title: 'Gem State Footbag Classic',
+      city: 'Boise', region: 'ID', country: 'United States',
+      description: 'A one-day singles net tournament on the lawn at Julia Davis Park.',
+      startInDays: 100, days: 1, deadlineDaysBefore: 7,
+      draftWithFees: { competitorCents: 1500, spectatorCents: 300 },
+      coOrganizer: 'eo_sanction_pending',
+      competitions: [
+        { name: 'Open Singles Footbag Net', category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'open', skill: 'open' },
+        { name: "Women's Singles Footbag Net", category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'women', skill: 'open' },
+        { name: 'Intermediate Singles Footbag Net', category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'open', skill: 'intermediate' },
+      ],
+    },
+  },
 
   // ── Group roles (authorization) — BLOCKED: groups not built ──────────────
   {

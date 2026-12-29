@@ -16,8 +16,8 @@
  *   - One item's admin page (`/admin/news/:newsId`): a News item's edit form,
  *     with the same preview, or a member's Community post or blog post shown
  *     as written, since its words are the member's and are never edited; and the hide, restore and
- *     delete controls. An automatic item may be edited, but stays linked to
- *     the event it was created for.
+ *     delete controls. An automatic item is edited like any other, the event
+ *     or club it links to included; what it was created for never changes.
  *   - Hiding an item, which takes it off every public news surface; restoring a
  *     hidden item; and deleting an item permanently, through a confirm page.
  *     Hiding or deleting a member's post takes a mandatory reason, which the
@@ -42,7 +42,14 @@
  *     the log.
  *   - Hiding an item already hidden, or restoring one already public, changes
  *     nothing and writes nothing; the item's page shows the state it holds.
- *   - A written item records its administrator as its author.
+ *   - A written item records its administrator as its author, and an automatic
+ *     item the administrator who last changed its body. A change of title, date
+ *     or link, a hide and a restore record none. No page shows the author.
+ *   - An automatic item is exempt from the rule on a title's letters and keeps
+ *     its address, both of which follow its event's own name.
+ *   - The hashtag field saved as it was shown keeps the item's link as it is,
+ *     so a link to something with no hashtag is not lost by saving. So does the
+ *     publication time, which the form shows to the minute.
  *
  * Persistence: `news_items` (insert, update, delete, the admin reads), reading
  *   an item's event through `events` and its club through `clubs_all`, and the
@@ -61,7 +68,7 @@ const MEMBER_POST_REVIEW_TASK_TYPE = 'member_post_review';
 import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
 import { normalizeTagToken } from './mediaService';
-import { isMemberPost, newItemAddress, newsLabelFor, newsService, type NewsType, type ValidAuthoredNews } from './newsService';
+import { isAutomaticNews, isMemberPost, newItemAddress, newsLabelFor, newsService, type NewsType, type ValidAuthoredNews } from './newsService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import { resolvePage, shapePagination, type Pagination } from '../lib/pagination';
@@ -151,8 +158,6 @@ export interface AdminNewsEditContent {
   isEditable: boolean;
   formAction: string;
   fields: AdminNewsFields;
-  /** An automatic item keeps the link to the event it was created for. */
-  hashtagLocked: boolean;
   fieldErrors: Record<string, string>;
   errorList: string[];
   saved: boolean;
@@ -228,10 +233,6 @@ function sourceLabel(newsType: NewsType): string {
   return 'Automatic';
 }
 
-function isAutomatic(newsType: NewsType): boolean {
-  return newsType !== 'announcement' && !isMemberPost(newsType);
-}
-
 function hashtagOf(row: AdminNewsRow): string {
   return row.event_tag_display ?? row.club_tag_display ?? '';
 }
@@ -242,14 +243,22 @@ function loadItem(id: string): AdminNewsRow {
   return row;
 }
 
-/** The event or club a typed hashtag names, or none for an empty field. */
+/**
+ * The event or club a typed hashtag names, or none for an empty field. The
+ * item's own hashtag, or the empty field of an item whose entity has none,
+ * keeps its link as stored.
+ */
 function resolveHashtag(
   raw: string | undefined,
+  item: AdminNewsRow | null,
   fieldErrors: Record<string, string>,
 ): { entityType: string | null; entityId: string | null } {
   const typed = (raw ?? '').trim();
-  if (typed === '') return { entityType: null, entityId: null };
   const tag = normalizeTagToken(typed);
+  const shown = item ? hashtagOf(item) : '';
+  const unchanged = typed === shown || (tag !== '' && tag === normalizeTagToken(shown));
+  if (item && unchanged) return { entityType: item.entity_type, entityId: item.entity_id };
+  if (typed === '') return { entityType: null, entityId: null };
   const found = tag === ''
     ? undefined
     : newsItems.entityByHashtag.get(tag, tag) as { entity_type: string; entity_id: string } | undefined;
@@ -266,29 +275,30 @@ interface ValidNewsForm extends ValidAuthoredNews {
 }
 
 /**
- * Cleans and checks the form, the hashtag included unless it is locked,
+ * Cleans and checks the form of a new item, or of the stored one being edited,
  * gathering every field error into one refusal.
  */
-function validateForm(
-  input: AdminNewsInput,
-  nowIso: string,
-  locked: { entityType: string | null; entityId: string | null } | null,
-): ValidNewsForm {
+function validateForm(input: AdminNewsInput, nowIso: string, item: AdminNewsRow | null): ValidNewsForm {
   const fieldErrors: Record<string, string> = {};
   let authored: ValidAuthoredNews | null = null;
   try {
-    authored = newsService.validateAuthoredInput(
-      { title: input.title, body: input.body, publishedAt: input.publishedAt, automatic: locked !== null }, nowIso,
-    );
+    authored = newsService.validateAuthoredInput({
+      title: input.title, body: input.body, publishedAt: input.publishedAt,
+      automatic: item !== null && isAutomaticNews(item.news_type),
+    }, nowIso);
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
     Object.assign(fieldErrors, err.fieldErrors ?? {});
   }
-  const entity = locked ?? resolveHashtag(input.hashtag, fieldErrors);
+  const entity = resolveHashtag(input.hashtag, item, fieldErrors);
   if (authored === null || Object.keys(fieldErrors).length > 0) {
     throw new ValidationError('Some fields need attention.', { fieldErrors });
   }
-  return { ...authored, ...entity };
+  // The form shows the stored time to the minute, so the same minute sent back
+  // is no change. A blank field asks for now.
+  const sameTime = item !== null && (input.publishedAt ?? '').trim() !== ''
+    && timeField(authored.publishedAt) === timeField(item.published_at);
+  return { ...authored, ...(sameTime ? { publishedAt: item.published_at } : {}), ...entity };
 }
 
 /** A member's post is theirs, so taking it down needs a reason to tell them. */
@@ -413,7 +423,6 @@ export const adminNewsService = {
         fields: {
           title: sub.title ?? '', body: sub.body ?? '', hashtag: sub.hashtag ?? '', publishedAt: sub.publishedAt ?? '',
         },
-        hashtagLocked: false,
         fieldErrors,
         errorList: Object.values(fieldErrors),
         saved: false,
@@ -435,7 +444,6 @@ export const adminNewsService = {
     if (!row) return null;
     const isCommunity = isMemberPost(row.news_type);
     const sub = opts.submitted;
-    const locked = isAutomatic(row.news_type);
     const fieldErrors = opts.fieldErrors ?? {};
     return {
       seo: { title: 'News', noindex: true },
@@ -451,10 +459,9 @@ export const adminNewsService = {
         fields: {
           title: sub ? (sub.title ?? '') : row.title,
           body: sub ? (sub.body ?? '') : row.body,
-          hashtag: sub && !locked ? (sub.hashtag ?? '') : hashtagOf(row),
+          hashtag: sub ? (sub.hashtag ?? '') : hashtagOf(row),
           publishedAt: sub ? (sub.publishedAt ?? '') : timeField(row.published_at),
         },
-        hashtagLocked: locked,
         fieldErrors,
         errorList: Object.values(fieldErrors),
         saved: opts.saved === true,
@@ -504,8 +511,7 @@ export const adminNewsService = {
   previewItemEdit(id: string, input: AdminNewsInput, nowIso: string): AdminNewsPreview {
     const row = loadItem(id);
     if (isMemberPost(row.news_type)) throw new NotFoundError('A member\'s post is not edited.');
-    const locked = isAutomatic(row.news_type) ? { entityType: row.entity_type, entityId: row.entity_id } : null;
-    return previewOf(validateForm(input, nowIso, locked), row.news_type);
+    return previewOf(validateForm(input, nowIso, row), row.news_type);
   },
 
   /** Writes a News item in IFPA's voice, its administrator recorded as author. */
@@ -534,13 +540,15 @@ export const adminNewsService = {
 
   /**
    * Saves an edit to a News item, recording each changed field before and
-   * after. A Community post is never edited; an automatic item keeps its link.
+   * after. A Community post is never edited. An automatic item records the
+   * administrator who changes its body.
    */
   updateItem(id: string, input: AdminNewsInput, actorMemberId: string, nowIso: string): AdminNewsWriteResult {
     const row = loadItem(id);
     if (isMemberPost(row.news_type)) throw new NotFoundError('A member\'s post is not edited.');
-    const locked = isAutomatic(row.news_type) ? { entityType: row.entity_type, entityId: row.entity_id } : null;
-    const v = validateForm(input, nowIso, locked);
+    const automatic = isAutomaticNews(row.news_type);
+    const v = validateForm(input, nowIso, row);
+    const authorMemberId = automatic && v.body !== row.body ? actorMemberId : row.author_member_id;
 
     const changes: Record<string, { before: string | null; after: string | null }> = {};
     const mark = (field: string, before: string | null, after: string | null) => {
@@ -552,19 +560,24 @@ export const adminNewsService = {
     mark('entityType', row.entity_type, v.entityType);
     mark('entityId', row.entity_id, v.entityId);
     if (Object.keys(changes).length === 0) return { status: 'unchanged' };
+    // Keyed by field, not inside `changes`: a member's audit history finds an
+    // entry only where their id is the value of a key that holds member ids.
+    const authorChange = authorMemberId === row.author_member_id ? {} : {
+      before: { authorMemberId: row.author_member_id }, after: { authorMemberId },
+    };
 
     transaction(() => {
       // An item still to be published follows its new date and title; one that has
       // been public keeps its address, so links already shared go on working. So
       // does an automatic item, whose address is its event's and not its title's.
-      const address = row.published_at > nowIso && locked === null
+      const address = row.published_at > nowIso && !automatic
         ? newItemAddress({
           newsType: row.news_type, publishedAt: v.publishedAt, name: v.title,
           authorMemberId: row.author_member_id, exceptId: id,
         })
         : row.address_slug;
       newsItems.updateContent.run(
-        v.title, v.body, v.publishedAt, v.entityType, v.entityId, address, nowIso, actorMemberId, id,
+        v.title, v.body, v.publishedAt, v.entityType, v.entityId, authorMemberId, address, nowIso, actorMemberId, id,
       );
       appendAuditEntry({
         actionType: 'news.item.updated',
@@ -572,7 +585,7 @@ export const adminNewsService = {
         actorMemberId,
         entityType: 'news_item',
         entityId: id,
-        metadata: { newsType: row.news_type, changes },
+        metadata: { newsType: row.news_type, changes, ...authorChange },
       });
     });
     return { status: 'updated' };

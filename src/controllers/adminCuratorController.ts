@@ -35,7 +35,7 @@ import {
 import { NotFoundError, RateLimitedError, ValidationError } from '../services/serviceErrors';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
-import { getDefaultMediaModerationService } from '../services/mediaModerationService';
+import { getDefaultMediaModerationService, MODERATED_PARTS } from '../services/mediaModerationService';
 import { outcomeNotice } from '../lib/outcomeNotice';
 import { redirectWithOutcome } from '../lib/actionOutcome';
 import { renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound } from '../lib/controllerErrors';
@@ -52,12 +52,17 @@ import { hashtagDiscoveryService } from '../services/hashtagDiscoveryService';
 import { parsePickIntent } from '../services/memberPicker';
 import { readMultipart, type ParsedMultipart } from '../lib/multipartForm';
 
+// An administrator taking one thing off a member's item. The caption form names
+// nothing in `remove`; the hashtag and link forms each name theirs.
+const itemModerationForm = z.object({
+  remove: z.enum(MODERATED_PARTS).default('caption'),
+  hashtag: formText('Hashtag to remove'),
+  reason: formText('Reason'),
+});
+
 // The media edit form. The URL-reference fields appear only on a reference
 // row's edit page, so their absence (leave the field alone) differs from a
 // blank value (clear it).
-// The one edit an administrator makes to a member's item: clearing its caption.
-const captionClearForm = z.object({ reason: formText('Reason') });
-
 const curatorMediaEditForm = z.object({
   caption: formText('Caption'),
   tags: formText('Hashtags'),
@@ -373,7 +378,7 @@ export const adminCuratorController = {
     try {
       const mediaId = req.params.id;
       // One address reaches both: an item a member uploaded is moderated here
-      // (its caption cleared), and the platform's own item is curated below.
+      // (its caption, a hashtag or its link taken off), and the platform's own item is curated below.
       let outcome = null;
       const flash = readFlash(req);
       if (flash?.kind === FLASH_KIND.MEDIA_CAPTION_OUTCOME) {
@@ -405,25 +410,25 @@ export const adminCuratorController = {
       const adminMemberId = req.user!.userId;
       const moderationSvc = getDefaultMediaModerationService();
       if (moderationSvc.getCaptionModerationPage(mediaId)) {
-        const clearForm = parseFormBody(captionClearForm, req.body);
+        const removal = parseFormBody(itemModerationForm, req.body);
         try {
-          if (!clearForm.ok) throw new ValidationError(clearForm.message);
-          const result = moderationSvc.clearCaption({
-            mediaId, adminMemberId, reason: clearForm.data.reason,
-          });
+          if (!removal.ok) throw new ValidationError(removal.message);
+          const result = moderationSvc.removeFromMemberItem({ mediaId, adminMemberId, ...removal.data });
           redirectWithOutcome(req, res, {
             flash: FLASH_KIND.MEDIA_CAPTION_OUTCOME,
             to: `/admin/curator/media/${mediaId}/edit`,
-            ending: result.status === 'cleared' ? 'advance' : 'already_held',
-            text: result.status === 'cleared'
-              ? 'The caption has been cleared, the text is recorded in the audit log, and the member has been emailed your reason.'
-              : 'The caption was already empty, so nothing changed.',
+            ending: result.changed ? 'advance' : 'already_held',
+            text: result.text,
           });
         } catch (err) {
+          if (err instanceof NotFoundError) {
+            renderNotFound(res);
+            return;
+          }
           const refused = err instanceof ValidationError
             ? moderationSvc.getCaptionModerationPage(mediaId, {
               errorMessage: err.message,
-              reason: clearForm.ok ? clearForm.data.reason : '',
+              refused: removal.ok ? removal.data : undefined,
             })
             : null;
           if (refused) {
@@ -445,6 +450,7 @@ export const adminCuratorController = {
           caption: typed.caption ?? '',
           tagsString: typed.tags ?? '',
           sourceId: typed.sourceId,
+          thumbnailField: typed.thumbnailUrl,
           startSeconds: typed.startSeconds,
           endSeconds: typed.endSeconds,
           externalUrl: typed.externalUrl,
@@ -472,6 +478,7 @@ export const adminCuratorController = {
           caption: form.caption,
           tagsString: form.tags,
           sourceId: form.sourceId,
+          thumbnailField: form.thumbnailUrl,
           startSeconds: form.startSeconds,
           endSeconds: form.endSeconds,
           externalUrl: form.externalUrl,
@@ -524,14 +531,12 @@ export const adminCuratorController = {
   /** GET /admin/curator/galleries — list FH-owned named galleries. */
   getGalleryList(req: Request, res: Response, next: NextFunction): void {
     try {
-      const saved = takeMediaSaved(req, res);
-      const savedFlag = saved?.kind ?? null;
-      const savedFolded = saved?.folded ?? [];
+      const saved = savedFlagAndFolds(takeMediaSaved(req, res));
       const svc = buildSvc();
       const confirmDeleteId = typeof req.query.confirmDelete === 'string' ? req.query.confirmDelete : null;
       res.render(
         'admin/curator/galleries/list',
-        getCuratorGalleryListPage(svc, { confirmDeleteId, savedFlag: savedFlag !== null, savedFolded }),
+        getCuratorGalleryListPage(svc, { confirmDeleteId, ...saved }),
       );
     } catch (err) {
       next(err);
@@ -729,8 +734,8 @@ export const adminCuratorController = {
    * directly to S3 (bypassing nginx and CloudFront for the body) and finally
    * POSTs /finalize with the jobId. The service checks the claimed files,
    * creates the media_jobs row in 'pending_upload' state and signs the URLs;
-   * a refusal answers 400 with its reason, or 429 once the curator's hourly
-   * limit is spent.
+   * a refusal answers 400 with its reason and any field it belongs under, or
+   * 429 once the curator's hourly limit is spent.
    */
   async postSignUpload(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
@@ -758,7 +763,7 @@ export const adminCuratorController = {
         galleryPreview: text('galleryPreview'),
       });
       if (result.status === 'invalid') {
-        res.status(400).json({ error: result.error });
+        res.status(400).json({ error: result.error, fieldErrors: result.fieldErrors });
         return;
       }
       const { jobId, videoUrl, posterUrl, expiresAtIso } = result;

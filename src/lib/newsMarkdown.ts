@@ -44,6 +44,28 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"' };
+
+function characterOf(codePoint: number): string {
+  const isCharacter = codePoint > 0 && codePoint <= 0x10ffff && !(codePoint >= 0xd800 && codePoint <= 0xdfff);
+  return isCharacter ? String.fromCodePoint(codePoint) : '\uFFFD';
+}
+
+/**
+ * The words in a text, code or image token, whose text marked has already
+ * HTML-escaped. One pass, so an entity the author typed inside code comes back
+ * as typed. The result is plain text: it is escaped again wherever it is drawn.
+ */
+function unescapeTokenText(text: string): string {
+  return text.replace(
+    /&(?:(amp|lt|gt|quot)|#(\d+)|#[xX]([\da-fA-F]+));/g,
+    (_entity: string, name?: string, decimal?: string, hex?: string) => {
+      if (name !== undefined) return NAMED_ENTITIES[name];
+      return characterOf(decimal !== undefined ? parseInt(decimal, 10) : parseInt(hex ?? '', 16));
+    },
+  );
+}
+
 // An absolute web address, or a path on this site. A second slash or a
 // backslash after the first would make a protocol-relative address.
 const ALLOWED_HREF = /^(?:https?:\/\/[^\s]+|\/(?![\/\\])[^\s]*)$/i;
@@ -79,7 +101,7 @@ function buildRenderer(memberAuthored: boolean): Marked {
         return `<a href="${escapeHtml(target)}" rel="${rel}">${inner}</a>`;
       },
       image({ text }: Tokens.Image): string {
-        return escapeHtml(text);
+        return escapeHtml(unescapeTokenText(text));
       },
       heading({ tokens, depth }: Tokens.Heading): string {
         const level = Math.max(depth, 2);
@@ -139,12 +161,17 @@ function tokenText(token: Token): string {
     case 'list':
       return (token as Tokens.List).items.map(tokenText).join(' ');
     case 'image':
-      return (token as Tokens.Image).text;
+      return unescapeTokenText((token as Tokens.Image).text);
+    case 'codespan':
+      return unescapeTokenText((token as Tokens.Codespan).text);
     default: {
       const children = (token as { tokens?: Token[] }).tokens;
       if (children && children.length > 0) return children.map(tokenText).join('');
       const text = (token as { text?: string }).text;
-      return typeof text === 'string' ? text : '';
+      if (typeof text !== 'string') return '';
+      // Raw HTML and a code block keep the text as typed; only running text
+      // arrives escaped.
+      return token.type === 'text' ? unescapeTokenText(text) : text;
     }
   }
 }

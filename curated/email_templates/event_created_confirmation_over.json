@@ -1,0 +1,7 @@
+{
+  "templateKey": "event_created_confirmation_over",
+  "subjectTemplate": "{eventTitle} has been created on footbag.org",
+  "bodyTemplate": "{eventTitle} ({eventDates}) has been created. Its last day has passed, so it is not listed under Upcoming Events.\n\nManage it from the Events I Organize section of your profile.\n\n-- IFPA platform",
+  "piiClassification": "internal",
+  "isEnabled": true
+}

@@ -72,7 +72,7 @@ export interface LegalContent {
 const LAST_UPDATED = '2026-12-28';
 
 const COMMUNITY_STANDARDS_PATH = '/community-standards';
-const COMMUNITY_STANDARDS_LAST_UPDATED = '2026-11-16';
+const COMMUNITY_STANDARDS_LAST_UPDATED = '2026-12-29';
 
 const PRIVACY_SECTION: LegalSection = {
   id: 'privacy',
@@ -392,7 +392,7 @@ const COMMUNITY_STANDARDS_SECTIONS: LegalSection[] = [
     paragraphs: [
       {
         body: [
-          { text: 'Members: use the flag on any photo or video. For anything else, use the contact form and choose "Content that breaks the community standards". Visitors: email ' },
+          { text: 'Members: use "Report This Item" on any photo or video. If you do not see it, or for anything else, use the contact form and choose "Content that breaks the Community Standards". Visitors: email ' },
           { text: 'admin@footbag.org', email: 'admin@footbag.org' },
           { text: '. Tell us the page address, what is wrong and why. Copyright owners can send a notice as the ' },
           { text: 'Legal page', path: '/legal#copyright' },

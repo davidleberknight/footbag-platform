@@ -11,8 +11,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { Browser, decode, theForm, type Page } from '../fixtures/formBrowser';
-import { insertMember } from '../fixtures/factories';
+import { Browser, decode, formsOn, theForm, type Page } from '../fixtures/formBrowser';
+import { insertMediaItem, insertMember, insertMemberTierGrant } from '../fixtures/factories';
 import { rowPin, theOnlyRow } from '../fixtures/rowPinning';
 
 const { dbPath } = setTestEnv('4994');
@@ -74,6 +74,7 @@ const admin = () => new Browser(app).signedInAs(ADMIN, 'admin');
 const hrefsOn = (page: Page) => [...page.html.matchAll(/href="([^"]*)"/g)].map((m) => decode(m[1]));
 const linksTo = (page: Page, href: string) => hrefsOn(page).includes(href);
 const textOf = (page: Page) => decode(page.html);
+const offersForm = (page: Page, action: string) => formsOn(page.html).some((f) => f.action === action);
 const wasAccepted = (page: Page) => /class="form-success-banner"/.test(page.html);
 const wasRefused = (page: Page) => /class="form-error-banner"/.test(page.html);
 
@@ -298,6 +299,38 @@ describe('what a member sends to the administrators is answered', () => {
     expect(wordsOf(replies[0])).not.toContain('flamingo');
     expect(mailTo(offender), 'the outcome goes to the reporter alone').toHaveLength(later);
     expectLedgerWithout(['flamingo', note, reporter.email, offender.email]);
+  });
+
+  // Defect caught: a free member, whose page of a photo has no report control,
+  // is told of no other way to report it, or the report never reaches the
+  // administrator who can take the photo down.
+  it('reports a photo that offers them no report control, by the topic the Community Standards name', async () => {
+    const free = person('free', 'Ingrid Halvorsen');
+    const paying = person('paying', 'Tomas Vik');
+    const uploader = person('uploader', 'Sigrid Dahl');
+    insertMemberTierGrant(db, { member_id: paying.id, new_tier_status: 'tier1' });
+    insertMemberTierGrant(db, { member_id: uploader.id, new_tier_status: 'tier1' });
+    const photo = insertMediaItem(db, { uploader_member_id: uploader.id, caption: 'A pelican', tags: [`#by_${uploader.slug}`] });
+    const photoPath = `/media/item/${photo}`;
+    const reportPath = `${photoPath}/flag`;
+
+    expect(offersForm(await as(paying).visit(photoPath), reportPath)).toBe(true);
+    const browser = as(free);
+    const seen = await browser.visit(photoPath);
+    expect(seen.status).toBe(200);
+    expect(offersForm(seen, reportPath)).toBe(false);
+
+    const standards = await follow(browser, seen, '/community-standards');
+    const form = await follow(browser, await browser.visit(`/members/${free.slug}`), contactPath(free));
+    const message = `The photo at ${photoPath} shows my pelican without permission`;
+    const { page: sent, label } = await writeToAdmins(browser, form, free, 'community_standards', message);
+    expect(textOf(standards), 'the page names the topic as the form does').toContain(`"${label}"`);
+    expect([sent.status, wasAccepted(sent)]).toEqual([200, true]);
+
+    const item = itemFrom('content_report', free);
+    expect(item).toMatchObject({ status: 'open', detail_text: message });
+    expect(textOf(await openFromArea(admin(), 'moderation', item.id))).toContain(message);
+    expectLedgerWithout(['pelican without permission']);
   });
 
   // Defect caught: the text copied into a public bug report names the member

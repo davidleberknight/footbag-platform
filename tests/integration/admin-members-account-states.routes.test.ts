@@ -18,7 +18,7 @@ import request from '../fixtures/supertestWithOrigin';
 import { isoDaysAgo, isoDaysFromNow } from '../fixtures/clock';
 import {
   insertMember, insertErasureLog, insertHistoricalPerson, insertLegacyMember, insertEvent, insertRegistration,
-  insertMemberAnnouncement, insertWorkQueueItem, insertClub, insertClubLeader, insertMembershipDisciplineDecision,
+  insertMediaFlag, insertMediaItem, insertMemberAnnouncement, insertWorkQueueItem, insertClub, insertClubLeader, insertMembershipDisciplineDecision,
   createMemberAtTier, createTier0WithActivePlayer, createTier3WithUnderlying, createTestSessionJwt,
 } from '../fixtures/factories';
 
@@ -359,21 +359,36 @@ describe('what a deletion leaves behind', () => {
     'SELECT reason_text AS n FROM work_queue_items WHERE id = ?',
   ).get(id) as { n: string }).n;
 
+  /** A photo of theirs that is reported, and the card its report raised. */
+  const reportedPhoto = (id: string) => {
+    const photo = insertMediaItem(db, { uploader_member_id: id });
+    insertMediaFlag(db, { media_id: photo, reporter_member_id: ADMIN_ID, reason_code: 'spam' });
+    return insertWorkQueueItem(db, { task_type: 'media_flag_review', entity_type: 'media_item', entity_id: photo });
+  };
+  const closedBy = (card: string) => db.prepare(
+    'SELECT status, resolved_by_member_id AS administrator FROM work_queue_items WHERE id = ?',
+  ).get(card);
+
   // Defect caught: a queue item and a withdrawn registration say the member
-  // deleted their own account when an administrator or the board did.
+  // deleted their own account when an administrator or the board did, or a
+  // report closed with the account names the reported member as who settled it.
   it('names who really deleted the account on closed items and withdrawn registrations', async () => {
     const byAdmin = insertMember(db, { id: 'mas_del_admin', slug: 'mas_del_admin', login_email: 'mas-del-admin@example.com' });
     const left = upcoming(byAdmin);
+    const cardOfRemoved = reportedPhoto(byAdmin);
     await confirm(await review(byAdmin, 'delete', { reason: 'Fake name.' }), byAdmin, 'delete');
     expect(registrationOf(left.registration)).toEqual({ updated_by: ADMIN_ID, cancel_reason: 'Account deleted by an administrator' });
     expect(resolutionOf(left.item)).toBe('Closed: an administrator deleted the account; the announcement was not sent.');
+    expect(closedBy(cardOfRemoved)).toEqual({ status: 'resolved', administrator: ADMIN_ID });
 
     const own = insertMember(db, { id: 'mas_del_own', slug: 'mas_del_own', login_email: 'mas-del-own@example.com' });
     const theirs = upcoming(own);
+    const cardOfLeaver = reportedPhoto(own);
     const { getDefaultAccountDeletionService } = await import('../../src/services/accountDeletionService');
     expect((await getDefaultAccountDeletionService().requestAccountDeletion({ memberId: own })).status).toBe('deleted');
     expect(registrationOf(theirs.registration)).toEqual({ updated_by: own, cancel_reason: 'Account deleted' });
     expect(resolutionOf(theirs.item)).toBe('Closed: the member deleted their account; the announcement was not sent.');
+    expect(closedBy(cardOfLeaver)).toEqual({ status: 'resolved', administrator: null });
   });
 
   // Defect caught: a director who leaves the platform, or is put out of it,

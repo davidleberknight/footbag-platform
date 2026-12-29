@@ -60,6 +60,7 @@ import {
   insertEvent,
   insertTag,
 } from '../fixtures/factories';
+import { flashCookieOf } from '../fixtures/flashCookie';
 import { rowPin, theOnlyRow } from '../fixtures/rowPinning';
 import { isoDaysAgo } from '../fixtures/clock';
 
@@ -987,6 +988,22 @@ describe('POST /members/:memberKey/galleries/:id/delete', () => {
     expect(findGalleryIdByName('Doomed')).toBeUndefined();
   });
 
+  // Defect caught: a member who just deleted a gallery is told it was saved.
+  it('says the gallery was deleted',async () => {
+    await createGalleryViaApi('Doomed Aloud');
+    const id = findGalleryIdByName('Doomed Aloud')!;
+    const banner = async (cookie: string): Promise<string> => {
+      const res = await request(createApp()).get(`/members/${OWNER_SLUG}/galleries`)
+        .set('Cookie', [ownerCookie(), cookie]);
+      return /class="form-success-banner"[^>]*>([\s\S]*?)<\/div>/.exec(res.text)?.[1].replace(/<[^>]*>/g, '').trim() ?? '';
+    };
+    const deleted = await request(createApp())
+      .post(`/members/${OWNER_SLUG}/galleries/${id}/delete`)
+      .set('Cookie', ownerCookie()).type('form').send({ confirmed: '1' });
+    expect(deleted.status).toBe(303);
+    expect(await banner(flashCookieOf(deleted)!)).toBe('Deleted.');
+  });
+
   it('returns 404 for an unknown gallery id', async () => {
     const res = await request(createApp())
       .post(`/members/${OWNER_SLUG}/galleries/gallery_does_not_exist_zz/delete`)
@@ -1329,6 +1346,50 @@ describe('POST /members/:memberKey/galleries — submitted twice', () => {
     expect(auditCount('media.member_gallery_updated', id)).toBe(1);
   });
 
+  // Defect caught: renaming a gallery to a name the member already uses is a
+  // server error page that loses the edit, or a refusal that costs the member
+  // one of their hourly saves.
+  it('refuses a rename to a name the member already uses, keeping what was typed and spending no slot', async () => {
+    const seedDb = new BetterSqlite3(TEST_DB_PATH);
+    seedDb.pragma('foreign_keys = ON');
+    const taken = insertMemberGallery(seedDb, { owner_member_id: OWNER_ID, name: 'Taken Name' });
+    const id = insertMemberGallery(seedDb, { owner_member_id: OWNER_ID, name: 'Free Name' });
+    // Another member's gallery of the same name is no obstacle to this one.
+    insertMemberGallery(seedDb, { owner_member_id: OTHER_ID, name: 'Shared Name' });
+    seedDb.close();
+    const names = () => {
+      const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+      try {
+        return (db.prepare('SELECT id, name, description FROM member_galleries WHERE id IN (?, ?) ORDER BY name')
+          .all(taken, id) as Array<{ id: string; name: string; description: string }>);
+      } finally { db.close(); }
+    };
+    const before = names();
+    const rename = (name: string) => request(createApp())
+      .post(`/members/${OWNER_SLUG}/galleries/${id}/edit`)
+      .set('Cookie', ownerCookie())
+      .type('form')
+      .send({ name, description: 'Typed before the refusal', sortOrder: 'caption_asc', criteriaTags: '#renamed', excludeTags: '' });
+
+    // More refusals than the limit of two in force, so one that counted would
+    // turn into a rate-limit answer here or on the saves below.
+    for (let i = 0; i < 3; i += 1) {
+      const refused = await rename('Taken Name');
+      expect(refused.status, `refusal ${i + 1}`).toBe(422);
+      const at = refused.text.indexOf('id="gallery-name"');
+      const field = refused.text.slice(at, refused.text.indexOf('</div>', at));
+      expect(field).toContain('value="Taken Name"');
+      expect(field).toContain('form-field-error');
+      expect(refused.text).toContain('Typed before the refusal');
+      expect(refused.text).toContain('>#renamed</textarea>');
+    }
+    expect(names()).toEqual(before);
+
+    expect((await rename('Shared Name')).status).toBe(303);
+    expect((await rename('Free Again')).status).toBe(303);
+    expect((await rename('Past The Limit')).status).toBe(429);
+  });
+
   // Defect caught: an administrator creating a gallery of their own on their
   // member page is treated as an administrator acting on someone else's, so
   // their double click is refused as "already exists" instead of answered.
@@ -1485,10 +1546,8 @@ describe('the member Personal Gallery is protected from rename and deletion', ()
     expect(readGallery(PERSONAL)).toBeDefined();
   });
 
-  // The regression the rename guard exists for. The gallery's row id is
-  // rebuilt from the fixed name on every upload, so a renamed row would still
-  // hold the id the next upload claims, and that upload would fail on the
-  // primary key with no retry and no catch.
+  // The upload finds this gallery by its fixed name, so one renamed away would
+  // no longer be found and a second would be made beside it.
   it('leaves the next upload working after a rename attempt', async () => {
     const stamp = Date.now();
     const firstFile = `personal-regression-first-${stamp}.jpg`;
@@ -1531,10 +1590,9 @@ describe('the member Personal Gallery is protected from rename and deletion', ()
   });
 
   // The protection above keys on the stored default flag, so it only holds
-  // while the Personal Gallery is the one row standing on that name and on the
-  // row id derived from it. A gallery of the member's own that takes either is
-  // adopted by the upload path in its place, or collides with the id that path
-  // claims, so the name is reserved on create and on rename.
+  // while the Personal Gallery is the one row standing on that name. A gallery
+  // of the member's own that takes the name is adopted by the upload path in
+  // its place, so the name is reserved on create and on rename.
   it('refuses to create a gallery on the reserved name, leaving the next upload to materialize the real one', async () => {
     const refused = await createGalleryViaApi(PERSONAL);
     expect(refused.status).toBe(422);
@@ -1548,9 +1606,8 @@ describe('the member Personal Gallery is protected from rename and deletion', ()
     expect(readCriteriaTags(materialized!.id)).toEqual([`#by_${OWNER_SLUG}`]);
   });
 
-  // The sharper half: a name that differs only in case or punctuation passes
-  // the name comparison but derives the same row id, which the materializing
-  // insert has no retry and no catch for.
+  // A name that differs only in case or punctuation makes the same address, so
+  // two of the member's galleries would answer to one name.
   it('refuses a name that only derives the same row id', async () => {
     const refused = await createGalleryViaApi('personal gallery!');
     expect(refused.status).toBe(422);

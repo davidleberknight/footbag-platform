@@ -1,10 +1,10 @@
 /**
  * Integration tests for the requireTier1Benefits gate on the member-owned
  * gallery writes: creating one by naming hashtags on the Share Media form,
- * and the two gallery POST routes:
+ * and editing one. Deleting one's own gallery carries no tier gate:
  *   POST /members/:memberKey/media/upload
  *   POST /members/:memberKey/galleries/:id/edit
- *   POST /members/:memberKey/galleries/:id/delete
+ *   POST /members/:memberKey/galleries/:id/delete (owner at any tier)
  *
  * Scope: prove the gate is mounted, fires before the controller's
  * owner check, and matches the hasTier1Benefits truth table end-to-end.
@@ -25,6 +25,8 @@ import {
   completeOnboarding,
   insertMemberTierGrant,
   insertActivePlayerGrant,
+  insertMemberGallery,
+  insertSystemConfig,
   createTestSessionJwt,
 } from '../fixtures/factories';
 
@@ -175,19 +177,72 @@ describe('POST /members/:memberKey/galleries/:id/edit — tier gate', () => {
   });
 });
 
-describe('POST /members/:memberKey/galleries/:id/delete — tier gate', () => {
-  it('tier0 no-AP owner → 403', async () => {
-    const res = await request(createApp())
-      .post(`/members/tg_t0_noap/galleries/gallery_does_not_exist/delete`)
-      .set('Cookie', cookieFor('mtg-t0-noap'));
-    expect(res.status).toBe(403);
+describe('POST /members/:memberKey/galleries/:id/delete — open to the owner at any tier', () => {
+  const galleryRow = (id: string) => {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    try { return db.prepare('SELECT id FROM member_galleries WHERE id = ?').get(id); } finally { db.close(); }
+  };
+  const seedGallery = (id: string, owner: string, name: string) => {
+    const db = new BetterSqlite3(dbPath);
+    try { insertMemberGallery(db, { id, owner_member_id: owner, name, created_by: owner }); } finally { db.close(); }
+  };
+  const del = (slug: string, id: string, as: string) => request(createApp())
+    .post(`/members/${slug}/galleries/${id}/delete`)
+    .set('Cookie', cookieFor(as)).type('form').send({ confirmed: '1' });
+
+  // Defect caught: a member whose benefits ended sees a gallery they cannot
+  // remove, or loses the notice that says why the other controls are gone.
+  it('a tier0 no-AP owner is offered Delete without Edit, and the delete works, twice over', async () => {
+    seedGallery('gallery_tg_kept', 'mtg-t0-noap', 'Kept Set');
+    seedGallery('gallery_tg_gone', 'mtg-t0-noap', 'Gone Set');
+    const list = async (query = '') => (await request(createApp())
+      .get(`/members/tg_t0_noap/galleries${query}`).set('Cookie', cookieFor('mtg-t0-noap'))).text;
+    const before = await list();
+    expect(before).toContain('action="/members/tg_t0_noap/galleries/gallery_tg_gone/delete"');
+    expect(before).not.toContain('/galleries/gallery_tg_gone/edit"');
+    expect(before).toContain('Sharing media is a Tier 1 benefit.');
+    // The step a browser without the script goes through.
+    expect(await list('?confirmDelete=gallery_tg_gone')).toContain('name="confirmed"');
+
+    for (const attempt of ['first', 'repeat']) {
+      const res = await del('tg_t0_noap', 'gallery_tg_gone', 'mtg-t0-noap');
+      expect(res.status, attempt).toBe(303);
+      expect(res.headers.location, attempt).toBe('/members/tg_t0_noap/galleries');
+    }
+    expect(galleryRow('gallery_tg_gone')).toBeUndefined();
+    expect(galleryRow('gallery_tg_kept')).toBeDefined();
   });
 
-  it('tier1 owner → not 403', async () => {
-    const res = await request(createApp())
-      .post(`/members/tg_t1/galleries/gallery_does_not_exist/delete`)
-      .set('Cookie', cookieFor('mtg-t1'));
-    expect(res.status).not.toBe(403);
+  it("a tier0 no-AP member gets 404 for another member's gallery, which stays", async () => {
+    seedGallery('gallery_tg_others', 'mtg-t1', 'Not Yours');
+    for (const slug of ['tg_t0_noap', 'tg_t1']) {
+      expect((await del(slug, 'gallery_tg_others', 'mtg-t0-noap')).status, slug).toBe(404);
+    }
+    expect(galleryRow('gallery_tg_others')).toBeDefined();
+  });
+
+  // Defect caught: after a delete refused for coming too fast, the list shows a
+  // member without benefits the Edit and Share controls that would refuse them.
+  it('a rate-limited delete returns the list with its notice and without Edit', async () => {
+    const rl = await import('../../src/services/rateLimitService');
+    rl.resetRateLimitForTests();
+    seedGallery('gallery_tg_rl1', 'mtg-t0-noap', 'Limit One');
+    const db = new BetterSqlite3(dbPath);
+    insertSystemConfig(db, { config_key: 'gallery_write_rate_limit_per_hour', value_json: '1', effective_start_at: '2026-01-02T00:00:00.000Z' });
+    db.close();
+    try {
+      expect((await del('tg_t0_noap', 'gallery_tg_rl1', 'mtg-t0-noap')).status).toBe(303);
+      const refused = await del('tg_t0_noap', 'gallery_tg_kept', 'mtg-t0-noap');
+      expect(refused.status).toBe(429);
+      expect(refused.text).toContain('class="form-error-banner"');
+      expect(refused.text).toContain('Sharing media is a Tier 1 benefit.');
+      expect(refused.text).toContain('action="/members/tg_t0_noap/galleries/gallery_tg_kept/delete"');
+      expect(refused.text).not.toContain('/galleries/gallery_tg_kept/edit"');
+      expect(refused.text).not.toContain('href="/members/tg_t0_noap/media/upload"');
+      expect(galleryRow('gallery_tg_kept')).toBeDefined();
+    } finally {
+      rl.resetRateLimitForTests();
+    }
   });
 });
 

@@ -9,7 +9,7 @@ import { AVATAR_MAX_BYTES, AVATAR_TOO_LARGE_MESSAGE } from '../services/avatarSe
 import { identityAccessService } from '../services/identityAccessService';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
 import { clearSessionCookie, issueSessionCookie } from '../lib/sessionCookie';
-import { ConflictError, ProfilePhotoRefusedError, RateLimitedError, ServiceUnavailableError, ValidationError, NotFoundError } from '../services/serviceErrors';
+import { ConflictError, PhotoStorageUnavailableError, ProfilePhotoRefusedError, RateLimitedError, ServiceUnavailableError, ValidationError, NotFoundError } from '../services/serviceErrors';
 import { paymentService } from '../services/paymentService';
 import { PageViewModel } from '../types/page';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
@@ -150,8 +150,11 @@ async function saveProfileEdit(req: Request, res: Response, form: PhotoForm): Pr
     }
     // The site itself is working, so the member keeps the page they filled in;
     // the error line is what raises the operator alarm.
-    if (err instanceof ImageProcessingError) {
-      logger.error('avatar upload: image worker unavailable', { error: err.message, status: err.status });
+    // Photo storage that did not answer has already written its own error line.
+    if (err instanceof ImageProcessingError || err instanceof PhotoStorageUnavailableError) {
+      if (err instanceof ImageProcessingError) {
+        logger.error('avatar upload: image worker unavailable', { error: err.message, status: err.status });
+      }
       res.status(422).render(
         'members/profile-edit',
         memberService.getProfileEditPage(memberKey, { avatarError: PHOTO_SERVICE_UNAVAILABLE, submitted: input }),

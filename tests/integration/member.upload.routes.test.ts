@@ -35,6 +35,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import sharp from 'sharp';
 import { PHOTO_TOO_TALL_MESSAGE, PHOTO_TOO_WIDE_MESSAGE } from '../../src/lib/imageProcessing';
 import { notAPictureMessage } from '../../src/lib/photoRefusalText';
+import { verifyExternalVideoUrl } from '../../src/lib/videoUrlVerifier';
 
 import {
   insertMember,
@@ -42,7 +43,10 @@ import {
   insertMemberTierGrant,
   createTestSessionJwt,
   insertSystemConfig,
+  insertMemberGallery,
 } from '../fixtures/factories';
+import { STORAGE_FAILURE_LOG, whileStorageRefuses } from '../fixtures/failingMediaStorage';
+import { expectLoggedError } from '../setup-env';
 
 const OWNER_ID    = 'member-mu-owner-001';
 const OWNER_SLUG  = 'mu_owner';
@@ -74,6 +78,9 @@ async function makeJpeg(background = { r: 200, g: 80, b: 80 }): Promise<Buffer> 
 // Calls the suite's video-URL verifier stub has answered, so a case can show
 // the platform was or was not asked again.
 let videoVerifierCalls = 0;
+// While set, the real link check runs against a platform that refuses the
+// connection.
+let platformDown = false;
 
 function ownerPhotoRows(sourceFilename: string): Array<{ id: string }> {
   const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
@@ -180,6 +187,11 @@ beforeAll(async () => {
   const svcMod = await import('../../src/services/curatorMediaService');
   svcMod.setVideoUrlVerifierForTests(async (url, platform) => {
     videoVerifierCalls += 1;
+    if (platformDown) {
+      return verifyExternalVideoUrl(url, platform, {
+        fetchImpl: async () => { throw new Error('connection refused'); },
+      });
+    }
     if (url.includes('private') || url.includes('removed')) {
       return { ok: false, status: 404 };
     }
@@ -356,6 +368,57 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
     } finally {
       db.close();
     }
+  });
+
+  // Defect caught: a member whose gallery address is already held, by someone
+  // who used the same profile address before them, can never share anything.
+  it('gives the Personal Gallery the next free address when another member holds the usual one', async () => {
+    const usual = `gallery_${OWNER_SLUG}_personal_gallery`;
+    const seedDb = new BetterSqlite3(TEST_DB_PATH);
+    seedDb.pragma('foreign_keys = ON');
+    insertMemberGallery(seedDb, { id: usual, owner_member_id: OTHER_ID, name: 'Personal Gallery', is_default: 1, created_by: OTHER_ID });
+    seedDb.close();
+    const share = async (r: number, filename: string) => request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'photo')
+      .attach('photoFiles', await makeJpeg({ r, g: 12, b: 12 }), filename);
+    try {
+      for (const [r, filename] of [[70, 'shared-address-1.jpg'], [90, 'shared-address-2.jpg']] as const) {
+        const res = await share(r, filename);
+        expect(res.status, filename).toBe(303);
+        expect(res.headers.location).toBe(`/media/${usual}_2/${mediaIdByFilename(filename)}`);
+      }
+      const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+      try {
+        expect(db.prepare('SELECT id, owner_member_id, is_default FROM member_galleries WHERE name = ? ORDER BY id').all('Personal Gallery'))
+          .toEqual([
+            { id: usual, owner_member_id: OTHER_ID, is_default: 1 },
+            { id: `${usual}_2`, owner_member_id: OWNER_ID, is_default: 1 },
+          ]);
+      } finally { db.close(); }
+    } finally {
+      const db = new BetterSqlite3(TEST_DB_PATH);
+      db.pragma('foreign_keys = ON');
+      db.prepare('DELETE FROM member_galleries WHERE id = ?').run(usual);
+      db.close();
+    }
+  });
+
+  // Defect caught: photo storage that is down is reported as a fault of the
+  // site itself, or leaves half a photo stored with nothing pointing at it.
+  it('answers as an outage when photo storage does not answer, keeping nothing', async () => {
+    expectLoggedError(STORAGE_FAILURE_LOG);
+    const jpeg = await makeJpeg({ r: 33, g: 44, b: 55 });
+    const { result, stored, left } = await whileStorageRefuses(async () => request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'photo')
+      .attach('photoFiles', jpeg, 'storage-down.jpg'));
+    expect(result.status).toBe(503);
+    expect(ownerPhotoRows('storage-down.jpg')).toHaveLength(0);
+    expect(stored).toHaveLength(1);
+    expect(left).toEqual([]);
   });
 
   it('second upload does not duplicate Personal Gallery', async () => {
@@ -1610,6 +1673,44 @@ describe('POST /members/:memberKey/media/upload (video)', () => {
       .field('videoUrl', 'https://www.youtube.com/watch?v=removed1234');
     expect(res.status).toBe(422);
     expect(res.text).toContain('not available');
+    const { VIDEO_SITE_UNREACHABLE_MESSAGE } = await import('../../src/services/curatorMediaService');
+    expect(res.text).not.toContain(VIDEO_SITE_UNREACHABLE_MESSAGE.replaceAll("'", '&#x27;'));
+  });
+
+  // Defect caught: a video platform that is down shows an error page and loses
+  // what the member typed, or tells them their working video is not available,
+  // or leaves the gallery they named behind without the video.
+  it.each([
+    ['with no gallery named', ''],
+    ['with a new gallery named', 'Platform Down Set'],
+  ])('a platform that does not answer keeps the filled-in form and writes nothing, %s', async (_case, galleryName) => {
+    const svc = await import('../../src/services/curatorMediaService');
+    const preview = svc.previewNewMemberGallery(OWNER_SLUG, galleryName || 'unused', ['#platform_down'], () => false);
+    platformDown = true;
+    try {
+      const res = await request(createApp())
+        .post(`/members/${OWNER_SLUG}/media/upload`)
+        .set('Cookie', ownerCookie())
+        .field('mediaType', 'video')
+        .field('videoUrl', 'https://vimeo.com/444555666')
+        .field('videoCaption', 'Typed before the outage')
+        .field('tags', '#platform_down')
+        .field('galleryName', galleryName)
+        .field('galleryPreview', galleryName && !('refusal' in preview) ? svc.newGalleryPreviewToken(preview) : '');
+      expect(res.status).toBe(422);
+      expect(res.text).toContain(svc.VIDEO_SITE_UNREACHABLE_MESSAGE.replaceAll("'", '&#x27;'));
+      expect(res.text).not.toContain('oEmbed');
+      expect(res.text).toMatch(/id="share-video-url"[^>]*value="https:\/\/vimeo\.com\/444555666"/);
+      expect(res.text).toContain('Typed before the outage');
+      expect(res.text).toContain('value="#platform_down"');
+    } finally {
+      platformDown = false;
+    }
+    expect(ownerVideoRows('444555666')).toHaveLength(0);
+    const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM member_galleries WHERE owner_member_id = ?').get(OWNER_ID)).toEqual({ n: 0 });
+    } finally { db.close(); }
   });
 
   // Defect caught: the platform is no longer chosen, so a link it cannot be

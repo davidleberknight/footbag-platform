@@ -77,6 +77,15 @@ test.beforeAll(() => {
   const sanctionTag = insertTag(db, { standard_type: 'event', tag_normalized: `#${REACH_ROWS.sanctionDraftKey}`, tag_display: `#${REACH_ROWS.sanctionDraftKey}` });
   insertEvent(db, { id: REACH_ROWS.sanctionDraftId, hashtag_tag_id: sanctionTag, title: 'Rendered Style Sanction Draft', status: 'draft' });
   insertEventOrganizer(db, REACH_ROWS.sanctionDraftId, 'member_persona_admin_t2');
+  // A request waiting for its decision, so its open review item shows every fact.
+  const pendingTag = insertTag(db, { standard_type: 'event', tag_normalized: `#${REACH_ROWS.sanctionPendingKey}`, tag_display: `#${REACH_ROWS.sanctionPendingKey}` });
+  insertEvent(db, {
+    id: REACH_ROWS.sanctionPendingId, hashtag_tag_id: pendingTag, title: 'Rendered Style Sanction Pending',
+    status: 'pending_approval', sanction_status: 'pending', sanction_requested_by_member_id: member,
+    description: 'Two days of singles and doubles net, with freestyle circles in the evening and a players\' dinner on the last night.',
+  });
+  insertEventOrganizer(db, REACH_ROWS.sanctionPendingId, member);
+  insertWorkQueueItem(db, { id: REACH_ROWS.sanctionItemId, task_type: 'sanction_request', entity_type: 'event', entity_id: REACH_ROWS.sanctionPendingId, created_by: member });
   // A sanctioned event that ended last week with two divisions and no results,
   // so the member organizer may open the exception request form.
   const exceptionTag = insertTag(db, { standard_type: 'event', tag_normalized: `#${REACH_ROWS.exceptionEventKey}`, tag_display: `#${REACH_ROWS.exceptionEventKey}` });

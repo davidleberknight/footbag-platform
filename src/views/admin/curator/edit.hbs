@@ -101,7 +101,7 @@
           {{#if content.media.showThumbnailField}}
             <div class="form-field">
               <label for="curator-edit-thumbnail-url">Thumbnail URL</label>
-              <input type="url" id="curator-edit-thumbnail-url" name="thumbnailUrl" value="{{content.media.thumbnailUrl}}">
+              <input type="url" id="curator-edit-thumbnail-url" name="thumbnailUrl" value="{{content.media.thumbnailField}}">
               {{#if content.fieldErrors.thumbnailUrl}}
                 <p class="form-field-error" role="alert">{{content.fieldErrors.thumbnailUrl}}</p>
               {{/if}}

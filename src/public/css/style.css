@@ -2280,8 +2280,10 @@ p.badge { display: block; width: fit-content; }
 .club-detail-meta {
   display: grid;
   /* minmax(0, ...) lets the value column shrink below its longest word, so a
-     long club web address wraps instead of widening the page past a phone. */
-  grid-template-columns: max-content minmax(0, 1fr);
+     long club web address wraps instead of widening the page past a phone. The
+     label column fits its longest label up to half the width, then wraps, so a
+     label written as a sentence still leaves the value room. */
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
   gap: var(--space-sm) var(--space-xl);
   font-size: 1rem;
   margin-bottom: var(--space-xl);

@@ -78,7 +78,7 @@ publicRouter.post('/clubs/:key/mark-inactive',  requireMember, clubController.po
 publicRouter.post('/clubs/:key/reactivate',     requireMember, clubController.postReactivate);
 publicRouter.post('/clubs/:key/content/edit',    requireMember, clubController.postContentEdit);
 publicRouter.post('/clubs/:key/cover-photo',        requireMember, requireTier1Benefits('media'), clubController.postCoverPhoto);
-publicRouter.post('/clubs/:key/cover-photo/remove', requireMember, requireTier1Benefits('media'), clubController.postRemoveCoverPhoto);
+publicRouter.post('/clubs/:key/cover-photo/remove', requireMember, clubController.postRemoveCoverPhoto);
 publicRouter.get('/tags/suggest',       tagSuggestController.suggest);
 publicRouter.get('/media',              mediaController.hub);
 // IMPORTANT: /media/browse is a literal sub-route and MUST be registered
@@ -204,7 +204,7 @@ publicRouter.get('/events/:eventKey',    eventController.event);
 publicRouter.get('/events/:eventKey/manage',                         requireMember, eventController.getManage);
 publicRouter.post('/events/:eventKey/edit',                          requireMember, eventController.postEdit);
 publicRouter.post('/events/:eventKey/cover-photo',                   requireMember, requireTier1Benefits('media'), eventController.postCoverPhoto);
-publicRouter.post('/events/:eventKey/cover-photo/remove',            requireMember, requireTier1Benefits('media'), eventController.postRemoveCoverPhoto);
+publicRouter.post('/events/:eventKey/cover-photo/remove',            requireMember, eventController.postRemoveCoverPhoto);
 publicRouter.post('/events/:eventKey/divisions',                     requireMember, eventController.postDivision);
 publicRouter.post('/events/:eventKey/divisions/:divisionId/remove',  requireMember, eventController.postRemoveDivision);
 publicRouter.post('/events/:eventKey/organizers',                    requireMember, eventController.postAddOrganizer);
@@ -323,18 +323,18 @@ publicRouter.post('/members/:memberKey/questions/:messageId/answer',
 // Owner-only named-gallery management: list, edit and delete. A gallery is
 // created on the Share Media form below, by naming a set of hashtags. The
 // literal `edit`/`delete` sub-paths sit at a deeper level than `:id` so are
-// unambiguous. Once past the tier gate, a non-owner gets the 404
-// (anti-enumeration). The tier gate reads only the viewer's own tier, so it
-// answers the same way whoever owns the address and reveals nothing about
+// unambiguous. A non-owner gets the 404 (anti-enumeration), on the edit routes
+// once past the tier gate. The tier gate reads only the viewer's own tier, so
+// it answers the same way whoever owns the address and reveals nothing about
 // which members exist.
-// The list stays open to every owner: a member whose benefits lapsed keeps the
-// read of what they own, and it is the page that tells them what they no longer
-// hold. Every form behind it carries the gate, so no member is handed a form
-// that will refuse the submission.
+// The list and the delete stay open to every owner: a member whose benefits
+// lapsed keeps the read of what they own and can take it down, and it is the
+// list that tells them what they no longer hold. The edit form carries the
+// gate, so no member is handed a form that will refuse the submission.
 publicRouter.get('/members/:memberKey/galleries',                requireMember, memberGalleryController.getList);
 publicRouter.get('/members/:memberKey/galleries/:id/edit',       requireMember, requireTier1Benefits('media'), memberGalleryController.getEdit);
 publicRouter.post('/members/:memberKey/galleries/:id/edit',      requireMember, requireTier1Benefits('media'), memberGalleryController.postUpdate);
-publicRouter.post('/members/:memberKey/galleries/:id/delete',    requireMember, requireTier1Benefits('media'), memberGalleryController.postDelete);
+publicRouter.post('/members/:memberKey/galleries/:id/delete',    requireMember, memberGalleryController.postDelete);
 
 // Owner-only Share Media form: photos or a video link, one set of hashtags,
 // and optionally a gallery named from them. Same anti-enumeration 404 pattern
@@ -357,8 +357,10 @@ const refuseUploadAsMediaId: RequestHandler = (req, res, next) => {
 };
 publicRouter.get('/members/:memberKey/media/:mediaId/edit',  requireMember, requireTier1Benefits('media'), refuseUploadAsMediaId, memberMediaEditController.getEdit);
 publicRouter.post('/members/:memberKey/media/:mediaId/edit', requireMember, requireTier1Benefits('media'), refuseUploadAsMediaId, memberMediaEditController.postUpdate);
-publicRouter.get('/members/:memberKey/media/:mediaId/delete',  requireMember, requireTier1Benefits('media'), refuseUploadAsMediaId, memberMediaEditController.getDeleteConfirm);
-publicRouter.post('/members/:memberKey/media/:mediaId/delete', requireMember, requireTier1Benefits('media'), refuseUploadAsMediaId, memberMediaEditController.postDelete);
+// Deleting needs only ownership, which the controller and service check: a
+// member whose benefits lapsed can still take their own item down.
+publicRouter.get('/members/:memberKey/media/:mediaId/delete',  requireMember, refuseUploadAsMediaId, memberMediaEditController.getDeleteConfirm);
+publicRouter.post('/members/:memberKey/media/:mediaId/delete', requireMember, refuseUploadAsMediaId, memberMediaEditController.postDelete);
 
 publicRouter.get('/legal',      legalController.index);
 publicRouter.get('/community-standards', legalController.communityStandards);

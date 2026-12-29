@@ -44,7 +44,7 @@ function signBody(name: string) {
     posterContentType: 'image/jpeg',
     posterSizeBytes: 1024,
     caption: '',
-    tags: '',
+    tags: '#sign_demo',
   };
 }
 

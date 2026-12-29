@@ -7,8 +7,11 @@
  * no item names its author or links a member. An event item describes its
  * event: the event's dates, its registration status while upcoming, its place
  * and host club, its description, and its cover as a thumbnail, with no
- * hashtag; the item's own page carries the hashtag. A hidden item, one whose publication time has not come,
- * and one about an event that is not publicly visible appear nowhere. The
+ * hashtag; the item's own page carries the hashtag. Once an administrator has
+ * written the text of an event item, the excerpt is that text. The news that an
+ * event is canceled shows its own date and words and nothing of the event. A
+ * hidden item, one whose publication time has not come,
+ * and any other item about an event that is not publicly visible appear nowhere. The
  * current year shows an empty state when it has no items; any other year with
  * no items, a malformed year and a future year are not found; the current
  * year's own year address redirects to /news. The year navigation links only
@@ -90,8 +93,24 @@ beforeAll(async () => {
   insertNewsItem(db, { id: 'news_canceled', published_at: '2026-06-18T09:00:00.000Z', news_type: 'event_published', title: 'Canceled E', entity_type: 'event', entity_id: canceledEventId });
   insertNewsItem(db, { id: 'news_hidden', published_at: '2026-06-19T09:00:00.000Z', title: 'Hidden F', is_public: 0 });
   insertNewsItem(db, { id: 'news_future', published_at: '2026-08-01T09:00:00.000Z', title: 'Future G' });
-  insertNewsItem(db, { id: 'news_2024', published_at: '2024-03-01T09:00:00.000Z', title: 'Older I' });
+  insertNewsItem(db, { id: 'news_2024', published_at: '2024-03-01T09:00:00.000Z', title: 'Older I', body: 'Don\'t miss "Jam" & fun, 1 < 2.' });
   insertNewsItem(db, { id: 'news_2022', published_at: '2022-05-01T09:00:00.000Z', title: 'Oldest J' });
+  // A canceled event with everything an event item could show: a cover, a
+  // gallery, a host club, a description.
+  const lostTag = insertTag(db, { tag_normalized: '#event_2022_news_lost', standard_type: 'event' });
+  const lostCover = insertMediaItem(db, { uploader_member_id: AUTHOR, moderation_status: 'active', is_avatar: 0 });
+  attachMediaTag(db, lostCover, lostTag);
+  const lostEventId = insertEvent(db, {
+    title: 'Lost Open', hashtag_tag_id: lostTag, start_date: '2022-08-10', end_date: '2022-08-12', status: 'canceled',
+    cover_media_id: lostCover, description: 'A description of the lost event.', city: 'Denver', region: 'CO',
+    host_club_id: hostClubId, sanction_status: 'approved',
+  });
+  insertNewsItem(db, { id: 'news_lost_open', published_at: '2022-04-01T09:00:00.000Z', news_type: 'event_published', title: 'Lost Open Opens', entity_type: 'event', entity_id: lostEventId });
+  insertNewsItem(db, { id: 'news_lost_post', published_at: '2022-04-02T09:00:00.000Z', news_type: 'announcement', title: 'Lost Open Hotels', author_member_id: AUTHOR, entity_type: 'event', entity_id: lostEventId });
+  insertNewsItem(db, { id: 'news_lost', published_at: '2022-06-20T09:00:00.000Z', news_type: 'event_canceled', title: 'Lost Open is canceled', body: 'Lost Open is off.', entity_type: 'event', entity_id: lostEventId });
+  // Two items about public events, whose text a person wrote.
+  insertNewsItem(db, { id: 'news_edited', published_at: '2022-07-01T09:00:00.000Z', news_type: 'event_published', title: 'Edited Event Item', body: 'An administrator rewrote this.', author_member_id: AUTHOR, entity_type: 'event', entity_id: heldEventId, address_slug: '2022_07_01_edited' });
+  insertNewsItem(db, { id: 'news_written', published_at: '2022-07-02T09:00:00.000Z', news_type: 'announcement', title: 'Written About Event', body: 'Hotels near the site are open.', entity_type: 'event', entity_id: eventId, address_slug: '2022_07_02_written' });
   insertNewsItem(db, { id: 'news_2023_hidden', published_at: '2023-05-01T09:00:00.000Z', title: 'Hidden K', is_public: 0 });
   db.close();
 
@@ -120,6 +139,17 @@ function cardFor(html: string, id: string): string {
   expect(card, `card for ${id}`).toBeDefined();
   return card!;
 }
+
+describe('ordinary punctuation in a post', () => {
+  // Defect caught: the page escapes text that was escaped already, so a reader
+  // of the list or of a shared link sees "Don&#39;t" for "Don't".
+  it('is escaped once in the list\'s excerpt and in the shared link\'s description', async () => {
+    const escapedOnce = /Don&#(?:39|x27);t miss &quot;Jam&quot; &amp; fun, 1 &lt; 2\./;
+    expect(cardFor((await page('/news/year/2024')).text, '2024_03_01_older_i')).toMatch(escapedOnce);
+    const head = (await page('/news/2024_03_01_older_i')).text.split('</head>')[0];
+    expect(/<meta name="description" content="([^"]*)"/.exec(head)?.[1]).toMatch(escapedOnce);
+  });
+});
 
 describe('the news landing page', () => {
   it('lists the current year\'s public items newest first, each card linking to its page', async () => {
@@ -192,6 +222,49 @@ describe('the news landing page', () => {
     expect(r).toContain('<span>3 May 2026</span>');
     expect(r).not.toMatch(/badge-(reg_open|closed|completed)/);
     expect(cardFor(res.text, '2026_06_20_announcement_a')).not.toContain('hashtag');
+  });
+
+  // Defect caught: an administrator's correction or announcement about an event
+  // never shows in the list, which goes on quoting the event's description.
+  it('takes the excerpt from the text a person wrote about an event, still beside the event\'s facts', async () => {
+    const res = await page('/news/year/2022');
+    for (const [address, text, eventDates] of [
+      ['2022_07_01_edited', 'An administrator rewrote this.', '3 May 2026'],
+      ['2022_07_02_written', 'Hotels near the site are open.', '10–12 September 2026'],
+    ]) {
+      const card = cardFor(res.text, address);
+      expect(card, address).toContain(`<p class="card-description">${text}</p>`);
+      expect(card, address).toContain(`<span>${eventDates}</span>`);
+      // The administrator is recorded, never shown.
+      expect(card, address).not.toContain('Pat Kicker');
+    }
+    expect((await page('/news/2022_07_01_edited')).text).not.toContain('Pat Kicker');
+    // An item nobody has edited still shows the event's own description.
+    expect(cardFor((await page('/news')).text, '2026_06_15_news_open')).toContain('Three days of freestyle by the river.');
+  });
+
+  // Defect caught: the news that an event is off dates itself by the event,
+  // offers its registration, gallery or page, or stands beside its old items.
+  it('shows the news of a canceled event with its own date and words, and nothing of the event', async () => {
+    const list = await page('/news/year/2022');
+    const card = cardFor(list.text, '2022_06_20_news_lost');
+    expect(card).toContain('<p class="card-meta"><span>20 June 2022</span><span class="badge badge-muted">News</span></p>');
+    expect(card.match(/class="card-meta"/g)).toHaveLength(1);
+    expect(card).toContain('<p class="card-description">Lost Open is off.</p>');
+    expect(card).not.toContain('card-thumb');
+
+    const own = await page('/news/2022_06_20_news_lost');
+    expect(own.status).toBe(200);
+    expect(own.text).toContain('<span>20 June 2022</span>');
+    expect(own.text).toContain('<p>Lost Open is off.</p>');
+    for (const absent of ['id="news-cover-photo"', 'id="news-media"', 'id="news-event-link"', 'event_2022_news_lost', 'A description of the lost event.']) {
+      expect(own.text, absent).not.toContain(absent);
+    }
+
+    for (const hidden of ['2022_04_01_news_lost', '2022_04_02_news_lost']) {
+      expect(list.text, hidden).not.toContain(`/news/${hidden}"`);
+      expect((await page(`/news/${hidden}`)).status, hidden).toBe(404);
+    }
   });
 
   it('draws the entries as clickable cards in a card grid', async () => {

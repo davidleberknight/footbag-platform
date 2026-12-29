@@ -152,11 +152,14 @@
   <fieldset class="form-fieldset">
     <legend>Details</legend>
     <div class="form-field">
-      <label for="share-tags">Hashtags for everything in this share (optional):</label>
+      <label for="share-tags">Hashtags for everything in this share {{#if c.curator}}(a video needs at least one){{else}}(optional){{/if}}:</label>
       <input id="share-tags" type="text" name="tags" value="{{c.formValues.tags}}"
              placeholder="#freestyle #trick" data-tag-chips data-tag-entry data-share-tags data-hashtag-kind="tags">
       {{#if c.fieldErrors.tags}}
       <p class="form-field-error" role="alert">{{c.fieldErrors.tags}}</p>
+      {{/if}}
+      {{#if c.curator}}
+      <p class="form-field-error" role="alert" data-async-tags-error hidden></p>
       {{/if}}
       <p class="form-hint">Added automatically: <span class="hashtag">{{c.automaticTag}}</span></p>
       <small class="form-hint">Start each hashtag with <code>#</code>. What you type until you press Enter, or type the next <code>#</code>, is one hashtag, so footbag chin lone becomes <code>#footbag_chin_lone</code>. Event and club hashtags follow set patterns: events use <code>#event_&lt;year&gt;_&lt;event_name&gt;</code>, for example <code>#event_2026_worlds_japan</code>; clubs use <code>#club_&lt;location_or_name&gt;</code>, for example <code>#club_tokyo</code>.</small>

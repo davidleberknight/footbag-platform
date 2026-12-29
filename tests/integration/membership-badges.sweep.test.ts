@@ -87,6 +87,7 @@ const PRINTS_NO_STANDING: Record<string, string> = {
   'events/index.hbs': 'tells the viewer which tier creating an event asks for',
   'events/manage.hbs': 'states the tier a sanction request asks for',
   'ifpa/index.hbs': 'explains the membership tiers to everyone',
+  'partials/cover-photo-section.hbs': 'tells the viewer what adding a cover photo takes',
   'partials/tier-explainer.hbs': 'explains the membership tiers to everyone',
   'members/galleries/list.hbs': 'tells the viewer which benefits a gallery needs',
   'members/posts/list.hbs': 'tells the viewer which tier writing a post needs',
