@@ -195,7 +195,7 @@ export async function processAvatar(data: Buffer): Promise<ProcessedImage> {
     throw new Error('Unable to read image dimensions');
   }
   if (width < MIN_INPUT_EDGE || height < MIN_INPUT_EDGE) {
-    throw new ImageRejectedError(`Image is too small; please upload at least ${MIN_INPUT_EDGE} by ${MIN_INPUT_EDGE} pixels`);
+    throw new ImageRejectedError(`Image is too small; please upload at least ${MIN_INPUT_EDGE} by ${MIN_INPUT_EDGE} pixels.`);
   }
   if (Math.max(width / height, height / width) > MAX_ASPECT_RATIO) {
     throw new ImageRejectedError(TOO_LONG_AND_THIN_MESSAGE);
@@ -244,7 +244,7 @@ export async function processPhoto(data: Buffer): Promise<ProcessedImage> {
     throw new Error('Unable to read image dimensions');
   }
   if (width < MIN_INPUT_EDGE || height < MIN_INPUT_EDGE) {
-    throw new ImageRejectedError(`Image is too small; please upload at least ${MIN_INPUT_EDGE} by ${MIN_INPUT_EDGE} pixels`);
+    throw new ImageRejectedError(`Image is too small; please upload at least ${MIN_INPUT_EDGE} by ${MIN_INPUT_EDGE} pixels.`);
   }
   if (Math.max(width / height, height / width) > MAX_ASPECT_RATIO) {
     throw new ImageRejectedError(TOO_LONG_AND_THIN_MESSAGE);

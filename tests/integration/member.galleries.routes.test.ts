@@ -37,6 +37,9 @@ process.env.NODE_ENV        = 'test';
 process.env.LOG_LEVEL       = 'error';
 process.env.PUBLIC_BASE_URL = 'http://localhost:3097';
 process.env.SESSION_SECRET  = 'member-galleries-routes-test-secret';
+// Links have an order to change only where a gallery may hold more than one,
+// and the form offers one unless this says otherwise.
+process.env.GALLERY_MAX_EXTERNAL_LINKS = '2';
 
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 let createApp: typeof import('../../src/app').createApp;
@@ -248,7 +251,37 @@ describe('GET /members/:memberKey/galleries', () => {
     expect(res.text).toContain('Trip Photos');
     expect(res.text).toContain('Demo Reel');
     expect(res.text).toMatch(/href="\/members\/mg_owner\/galleries\/gallery_mg_owner_[a-z0-9_]+\/edit"/);
-    expect(res.text).toMatch(/action="\/members\/mg_owner\/galleries\/gallery_mg_owner_[a-z0-9_]+\/delete"/);
+    expect(res.text).toMatch(/href="\/members\/mg_owner\/galleries\/gallery_mg_owner_[a-z0-9_]+\/delete"/);
+    // One click on the list never deletes anything.
+    expect(res.text).not.toMatch(/<form[^>]*\/delete"/);
+  });
+
+  // Defect caught: a member with nothing shared is told to add #curated to an
+  // upload, and the form refuses it; or leaving it out shortens the list.
+  it('teaches only hashtags a member can add, still eight of them, while Browse Media keeps #curated', async () => {
+    const topics = Array.from({ length: 9 }, (_, i) => `#mg_topic_${i + 1}`);
+    const { hashtagDiscoveryService } = await import('../../src/services/hashtagDiscoveryService');
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    const ids = ['media_mg_teach_1', 'media_mg_teach_2', 'media_mg_teach_3'];
+    try {
+      // #curated is the most used, as it is on the real site; the ninth topic is the least.
+      insertMediaItem(db, { id: ids[0], uploader_member_id: SYSTEM_ID, tags: ['#curated', ...topics] });
+      insertMediaItem(db, { id: ids[1], uploader_member_id: SYSTEM_ID, tags: ['#curated', ...topics.slice(0, 8)] });
+      insertMediaItem(db, { id: ids[2], uploader_member_id: SYSTEM_ID, tags: ['#curated'] });
+      hashtagDiscoveryService.rebuildTagStats();
+      const chips = (html: string) => [...html.matchAll(/class="tag-chip"[^>]*>(#[^<]+)</g)].map((m) => m[1]);
+
+      const list = await request(createApp()).get(`/members/${OWNER_SLUG}/galleries`).set('Cookie', ownerCookie());
+      const taught = list.text.slice(list.text.indexOf('class="teaching-empty-state"'));
+      expect(chips(taught).sort()).toEqual(topics.slice(0, 8));
+
+      const browse = await request(createApp()).get('/media/browse');
+      expect(chips(browse.text)).toContain('#curated');
+    } finally {
+      for (const id of ids) db.prepare('DELETE FROM media_items WHERE id = ?').run(id);
+      db.close();
+      hashtagDiscoveryService.rebuildTagStats();
+    }
   });
 
   // Defect caught: a member reads the stored sort code ("upload_desc") where the
@@ -456,13 +489,54 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
     const db = new BetterSqlite3(TEST_DB_PATH);
     try {
       const audit = db.prepare(
-        `SELECT actor_type, actor_member_id, entity_type FROM audit_entries
+        `SELECT actor_type, actor_member_id, entity_type, metadata_json FROM audit_entries
          WHERE entity_id = ? AND action_type = 'media.member_gallery_updated'`,
       ).get(memberGalleryAuditId(id)) as Record<string, unknown> | undefined;
       expect(audit).toBeDefined();
       expect(audit!.actor_type).toBe('member');
       expect(audit!.actor_member_id).toBe(OWNER_ID);
       expect(audit!.entity_type).toBe('gallery');
+      // Defect caught: the log says a gallery changed and not what about it, or
+      // keeps the member's own words after an erasure.
+      expect((JSON.parse(audit!.metadata_json as string) as { fields: string[] }).fields.sort())
+        .toEqual(['criteriaTags', 'description', 'sortOrder']);
+      expect(audit!.metadata_json).not.toMatch(/changed|caption_asc|auditupd/);
+    } finally { db.close(); }
+  });
+
+  // Defect caught: links put in another order are a change the gallery shows,
+  // and the log records a save that names nothing; or a save that changed
+  // nothing is recorded as one.
+  it('names the links when only their order changed, and records no unchanged save', async () => {
+    await createGalleryViaApi('Audit Link Order', '#auditlinks');
+    const id = findGalleryIdByName('Audit Link Order')!;
+    const save = async (first: string, second: string) => {
+      const res = await request(createApp())
+        .post(`/members/${OWNER_SLUG}/galleries/${id}/edit`)
+        .set('Cookie', ownerCookie())
+        .type('form')
+        .send({
+          name: 'Audit Link Order', description: '', sortOrder: 'upload_desc', criteriaTags: '#auditlinks', excludeTags: '',
+          externalLinkLabel0: first, externalLinkUrl0: `https://example.com/${first}`,
+          externalLinkLabel1: second, externalLinkUrl1: `https://example.com/${second}`,
+        });
+      expect(res.status).toBe(303);
+    };
+    await save('one', 'two');
+    await save('two', 'one');
+    await save('two', 'one');
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    try {
+      // Both links were kept and changed places, or no order was ever changed.
+      const labels = db.prepare(
+        'SELECT label FROM gallery_external_links WHERE gallery_id = ? ORDER BY sort_order',
+      ).all(id) as Array<{ label: string }>;
+      expect(labels.map((l) => l.label)).toEqual(['two', 'one']);
+      const rows = db.prepare(
+        "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'media.member_gallery_updated'",
+      ).all(memberGalleryAuditId(id)) as Array<{ metadata_json: string }>;
+      expect(rows.map((r) => (JSON.parse(r.metadata_json) as { fields: string[] }).fields))
+        .toEqual([['externalLinks'], ['externalLinks']]);
     } finally { db.close(); }
   });
 
@@ -772,6 +846,8 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
       const mail = db.prepare('SELECT body_text FROM outbox_emails WHERE idempotency_key = ?')
         .get(`gallery_moderated_member:${audits[0]!.id}:${OWNER_ID}`) as { body_text: string };
       expect(mail.body_text).toContain('Reordered Quietly');
+      // Defect caught: the member is not told the decision can be appealed.
+      expect(mail.body_text).toMatch(/\bappeal within 30 days\b/);
       expect(mail.body_text).not.toMatch(/Administrator's note|null|undefined|\{/);
     } finally { db.close(); }
   });
@@ -1201,6 +1277,84 @@ describe('/admin/curator/galleries/:id/edit on a member\'s gallery', () => {
     await createGalleryViaApi('Clearable Name');
     const named = await page(findGalleryIdByName('Clearable Name')!);
     expect(tickBoxes(named.text).map((b) => b.name)).toContain('clearName');
+  });
+});
+
+// ── GET /members/:memberKey/galleries/:id/delete ───────────────────────────
+
+describe('GET /members/:memberKey/galleries/:id/delete', () => {
+  const page = (slug: string, id: string, cookie: string) => request(createApp())
+    .get(`/members/${slug}/galleries/${id}/delete`).set('Cookie', cookie);
+
+  // Defect caught: a member deletes a gallery without being shown which one, or
+  // the page's own form does not delete it, or opening the page does.
+  it('names the gallery and how much it shows, and deletes it only when its form is sent', async () => {
+    await createGalleryViaApi('Confirmed Away', '#confirmdel');
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    const itemId = insertMediaItem(db, { uploader_member_id: OWNER_ID });
+    for (const tag of [`#by_${OWNER_SLUG}`, '#confirmdel']) {
+      attachMediaTag(db, itemId, (db.prepare('SELECT id FROM tags WHERE tag_normalized = ?').get(tag) as { id: string }).id);
+    }
+    db.close();
+    try {
+      const id = findGalleryIdByName('Confirmed Away')!;
+      const href = `/members/${OWNER_SLUG}/galleries/${id}/delete`;
+      const res = await page(OWNER_SLUG, id, ownerCookie());
+      expect(res.status).toBe(200);
+      const facts = [...res.text.matchAll(/<dt>([^<]*)<\/dt>\s*<dd>([^<]*)<\/dd>/g)].map((m) => [m[1], m[2]]);
+      expect(facts).toEqual([['Name', 'Confirmed Away'], ['Items', '1']]);
+      expect(res.text).toMatch(/class="notice notice-warn" role="alert"/);
+      expect(res.text).toContain(`href="/members/${OWNER_SLUG}/galleries"`);
+      expect(findGalleryIdByName('Confirmed Away')).toBe(id);
+
+      const form = new RegExp(`<form method="POST" action="${href}"[^>]*>([\\s\\S]*?)</form>`).exec(res.text)![1];
+      const fields = Object.fromEntries(
+        [...form.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)"/g)].map((m) => [m[1], m[2]]),
+      );
+      const sent = await request(createApp()).post(href).set('Cookie', ownerCookie()).type('form').send(fields);
+      expect(sent.status).toBe(303);
+      expect(findGalleryIdByName('Confirmed Away')).toBeUndefined();
+    } finally {
+      const cleanup = new BetterSqlite3(TEST_DB_PATH);
+      cleanup.prepare('DELETE FROM media_items WHERE id = ?').run(itemId);
+      cleanup.close();
+    }
+  });
+
+  // Defect caught: a stale form that skipped the page deletes with no caution read.
+  it('is where a delete sent without its confirmation lands', async () => {
+    await createGalleryViaApi('Unconfirmed');
+    const href = `/members/${OWNER_SLUG}/galleries/${findGalleryIdByName('Unconfirmed')!}/delete`;
+    const res = await request(createApp()).post(href).set('Cookie', ownerCookie()).type('form').send({});
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(href);
+    expect(findGalleryIdByName('Unconfirmed')).toBeDefined();
+  });
+
+  // Defect caught: the page tells one member about another's gallery, or offers
+  // a delete that would then be refused.
+  it('is not found for another member\'s gallery, an unknown one or the Personal Gallery', async () => {
+    await createGalleryViaApi('Not For Others');
+    const id = findGalleryIdByName('Not For Others')!;
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    const personalId = insertMemberGallery(db, {
+      id: 'gallery_mg_other_default', owner_member_id: OTHER_ID, name: 'Personal Gallery', is_default: 1,
+    });
+    db.close();
+    try {
+      expect((await page(OWNER_SLUG, id, ownerCookie())).status).toBe(200);
+      expect((await page(OTHER_SLUG, id, otherCookie())).status).toBe(404);
+      expect((await page(OWNER_SLUG, id, otherCookie())).status).toBe(404);
+      expect((await page(OWNER_SLUG, 'gallery_does_not_exist_zz', ownerCookie())).status).toBe(404);
+      expect((await page(OTHER_SLUG, personalId, otherCookie())).status).toBe(404);
+    } finally {
+      const cleanup = new BetterSqlite3(TEST_DB_PATH);
+      cleanup.prepare('DELETE FROM member_galleries WHERE id = ?').run(personalId);
+      cleanup.close();
+    }
+    const visitor = await request(createApp()).get(`/members/${OWNER_SLUG}/galleries/${id}/delete`);
+    expect(visitor.status).toBe(302);
+    expect(visitor.headers.location).toMatch(/\/login/);
   });
 });
 

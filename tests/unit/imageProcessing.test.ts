@@ -46,12 +46,14 @@ describe('image processing decode guard', () => {
     await expect(processAvatar(await solidPng(5000, 4900))).rejects.toThrow(/megapixels/i);
   });
 
+  // The refusals of one submit are joined into one line, so a message with no
+  // full stop runs into the next photo's name.
   it('processPhoto rejects an image smaller than the minimum edge', async () => {
-    await expect(processPhoto(await solidPng(150, 150))).rejects.toThrow(/too small/i);
+    await expect(processPhoto(await solidPng(150, 150))).rejects.toThrow(/too small.*\.$/i);
   });
 
   it('processAvatar rejects an image smaller than the minimum edge', async () => {
-    await expect(processAvatar(await solidPng(150, 150))).rejects.toThrow(/too small/i);
+    await expect(processAvatar(await solidPng(150, 150))).rejects.toThrow(/too small.*\.$/i);
   });
 
   it('processPhoto rejects an image whose aspect ratio is too extreme', async () => {

@@ -57,7 +57,10 @@
  *     `?exclude=` / `?sort=` context rebuilds the ordered set so prev/next walk
  *     it; with no resolvable context (or an item no longer in the set) it
  *     renders a single item with no pager and a `?back=` return link. Both
- *     item-detail pages link the item's external URL once it is validated.
+ *     item-detail pages link the item's external URL once it is validated, and
+ *     both carry their own address in the report form, so a report returns to
+ *     the place the item was opened from. `getRefusedReportPage` draws that
+ *     same page again for a refused report, with the form open.
  *   - Item-detail prev/next wrap modulo the ordered set (next past the end
  *     returns to the first item, previous before the start to the last); a
  *     one-item set hides the pager. Every list surface (named gallery, browse,
@@ -120,8 +123,9 @@
  *   - Browse results and a named gallery render one shared set header
  *     (`content.setHeader`), because they are the same query model with
  *     different seeds. A set whose only include criterion is one member's
- *     uploader tag, with nothing excluded, is that member's own gallery and is
- *     headed by their display name instead of a tag query; an unresolvable
+ *     uploader tag, with nothing excluded, is headed by that member's display
+ *     name instead of a tag query, on browse and on their Personal Gallery; a
+ *     gallery somebody named keeps its own name whatever it holds. An unresolvable
  *     `#by_*` (deleted or purged member) falls back to the query header rather
  *     than naming anyone. Otherwise the header's `byMember` chip lifts from any
  *     `#by_<slug>` criterion, linked to that member's public gallery, so the
@@ -206,11 +210,13 @@ import {
   resolvePage as resolveSharedPage,
   shapePagination as shapeSharedPagination,
 } from '../lib/pagination';
-import { UPLOADER_TAG_PREFIX, foldedTagsLine, getDefaultCuratorMediaService } from './curatorMediaService';
+import {
+  UPLOADER_TAG_PREFIX, foldedTagsLine, getDefaultCuratorMediaService, parseTagList,
+} from './curatorMediaService';
 import type { ShareOutcome } from '../lib/flashCookie';
 import { PLAYER_TAG_PREFIX, slugifyForTag, typedTag } from './slugify';
 import { personHref } from './personLink';
-import { buildMediaFlagBlock, type MediaFlagBlockViewModel } from './mediaModerationService';
+import { buildMediaFlagBlock, type MediaFlagBlockViewModel, type RefusedReport } from './mediaModerationService';
 import { PageViewModel } from '../types/page';
 import { VideoMedia, expandVideoFromMediaItem } from './videoMedia';
 import { isLinkOnlyPlatform, videoPlatformLabel } from '../lib/videoPlatforms';
@@ -500,7 +506,8 @@ export interface SetHeaderView {
  * member's uploader tag and nothing is excluded. Three routes reach that set
  * (`?tag=by_<slug>`, `?context=by_<slug>`, and the auto-created personal
  * gallery at its own id), and all three read as that person rather than as a
- * tag query.
+ * tag query. A gallery somebody named can hold the same set, and keeps the name
+ * they gave it (`keepsOwnTitle`).
  *
  * The display name is public, so it heads the page for every viewer; the link
  * to the member profile is added for a member viewer, and for everyone when the
@@ -515,6 +522,7 @@ export interface SetHeaderView {
  */
 function shapeSetHeader(args: {
   fallbackTitle: string;
+  keepsOwnTitle: boolean;
   includeTagDisplays: string[];
   chips: { byMember: TagChip | null; criteriaTags: TagChip[]; excludeTags: TagChip[] };
   totalItems: number;
@@ -530,7 +538,7 @@ function shapeSetHeader(args: {
     ? onlyInclude.slice(UPLOADER_TAG_PREFIX.length) : null;
   const memberName = slug ? memberNamesBySlug.get(slug) : undefined;
 
-  if (memberName && chips.excludeTags.length === 0) {
+  if (memberName && chips.excludeTags.length === 0 && !args.keepsOwnTitle) {
     const badges = slug ? memberBadgesBySlug.get(slug) : undefined;
     return {
       title: memberName,
@@ -1316,7 +1324,7 @@ type GalleryContext =
       excludeNormalized: string[];
       sort: GallerySortOrder;
     }
-  | { kind: 'single'; backHref: string; backLabel: string };
+  | { kind: 'single'; backHref: string; backLabel: string; pageHref: string };
 
 function sanitizeSort(raw: unknown): GallerySortOrder {
   return raw === 'upload_asc' || raw === 'caption_asc' ? raw : 'upload_desc';
@@ -1354,6 +1362,7 @@ interface ResolvedItemSet {
   prevId: string;                      // wraps from the first item to the last
   nextId: string;                      // wraps from the last item to the first
   encodeItemHref: (id: string) => string;
+  pageHref: string;                    // this item's page, with the place it was opened from
   backHref: string;
   backLabel: string;
   // The collection the item is being viewed within: the named gallery's name,
@@ -1378,7 +1387,7 @@ function loadPublicItem(mediaId: string): PublicItemRow {
 // The one-item fallback: the item shows on its own with no pager. Used by the
 // single context, and when a query context cannot locate the item in its set
 // (it no longer carries the criteria).
-function singleItemSet(mediaId: string, backHref: string, backLabel: string): ResolvedItemSet {
+function singleItemSet(mediaId: string, backHref: string, backLabel: string, pageHref: string): ResolvedItemSet {
   const row = loadPublicItem(mediaId);
   return {
     row,
@@ -1387,6 +1396,7 @@ function singleItemSet(mediaId: string, backHref: string, backLabel: string): Re
     prevId: mediaId,
     nextId: mediaId,
     encodeItemHref: (id) => `/media/item/${encodeURIComponent(id)}`,
+    pageHref,
     backHref,
     backLabel,
     collectionTitle: null,
@@ -1395,7 +1405,7 @@ function singleItemSet(mediaId: string, backHref: string, backLabel: string): Re
 
 function resolveItemSet(ctx: GalleryContext, mediaId: string): ResolvedItemSet {
   if (ctx.kind === 'single') {
-    return singleItemSet(mediaId, ctx.backHref, ctx.backLabel);
+    return singleItemSet(mediaId, ctx.backHref, ctx.backLabel, ctx.pageHref);
   }
 
   if (ctx.kind === 'named') {
@@ -1416,10 +1426,12 @@ function resolveItemSet(ctx: GalleryContext, mediaId: string): ResolvedItemSet {
       throw new NotFoundError(`item ${mediaId} not found in gallery ${ctx.galleryId}`);
     }
     const gid = encodeURIComponent(gallery.id);
+    const encodeItemHref = (id: string) => `/media/${gid}/${encodeURIComponent(id)}`;
     return {
       row: loadPublicItem(mediaId),
       ...place,
-      encodeItemHref: (id) => `/media/${gid}/${encodeURIComponent(id)}`,
+      encodeItemHref,
+      pageHref: encodeItemHref(mediaId),
       backHref: `/media/${gid}`,
       backLabel: 'Back to Gallery',
       collectionTitle: gallery.name,
@@ -1431,20 +1443,54 @@ function resolveItemSet(ctx: GalleryContext, mediaId: string): ResolvedItemSet {
   const browseBack = buildFilterPath('/media/browse', contextNormalized, includeNormalized, excludeNormalized);
   const { groups, excludeTagIds } = resolveTagQuery(contextNormalized, includeNormalized, excludeNormalized);
   const place = queryTagGroupItemNeighbours(groups, sort, excludeTagIds, mediaId);
+  const ctxQuery = buildItemContextQueryString(contextNormalized, includeNormalized, excludeNormalized, sort);
+  const encodeItemHref = (id: string) => `/media/item/${encodeURIComponent(id)}?${ctxQuery}`;
   if (!place) {
     // The query matches nothing, or the item no longer carries what it asks for:
     // the tile was just rendered, so never dead-end; show it on its own, back to
     // results.
-    return singleItemSet(mediaId, browseBack, 'Back to Results');
+    return singleItemSet(mediaId, browseBack, 'Back to Results', encodeItemHref(mediaId));
   }
-  const ctxQuery = buildItemContextQueryString(contextNormalized, includeNormalized, excludeNormalized, sort);
   return {
     row: loadPublicItem(mediaId),
     ...place,
-    encodeItemHref: (id) => `/media/item/${encodeURIComponent(id)}?${ctxQuery}`,
+    encodeItemHref,
+    pageHref: encodeItemHref(mediaId),
     backHref: browseBack,
     backLabel: 'Back to Results',
     collectionTitle: null,
+  };
+}
+
+// The place an item page's own address says it was opened from: a gallery, or a
+// hashtag query or return link. Null for anything that is not a page of this item.
+function itemPlaceFromHref(
+  href: unknown, mediaId: string,
+): { kind: 'named'; galleryId: string } | { kind: 'item'; args: MediaItemArgs } | null {
+  if (!isSafePath(href)) return null;
+  let segments: string[];
+  let query: URLSearchParams;
+  try {
+    const url = new URL(href, config.publicBaseUrl);
+    segments = url.pathname.split('/').slice(1).map(decodeURIComponent);
+    query = url.searchParams;
+  } catch {
+    return null;
+  }
+  const [section, place, id] = segments;
+  if (segments.length !== 3 || section !== 'media' || id !== mediaId) return null;
+  if (place !== 'item') return { kind: 'named', galleryId: place };
+  const tags = (name: string) => query.getAll(name).flatMap(parseTagList);
+  return {
+    kind: 'item',
+    args: {
+      mediaId,
+      rawContext: tags('context'),
+      rawTags: tags('tag'),
+      rawExcludes: tags('exclude'),
+      rawSort: query.get('sort') ?? undefined,
+      rawBack: query.get('back') ?? undefined,
+    },
   };
 }
 
@@ -1520,6 +1566,7 @@ function buildItemPage(
   mediaId: string,
   viewer: ViewerContext,
   outcome: ShareOutcome | null = null,
+  refusedReport: RefusedReport | null = null,
 ): PageViewModel<MediaItemContent> {
   const set = resolveItemSet(ctx, mediaId);
   const row = set.row;
@@ -1616,7 +1663,9 @@ function buildItemPage(
       position: showPager ? { current: set.position, total: set.total } : null,
       prevHref: showPager ? set.encodeItemHref(set.prevId) : null,
       nextHref: showPager ? set.encodeItemHref(set.nextId) : null,
-      flag: buildMediaFlagBlock({ mediaId, viewerMemberId, isOwnItem }),
+      flag: buildMediaFlagBlock({
+        mediaId, viewerMemberId, isOwnItem, returnHref: set.pageHref, refused: refusedReport,
+      }),
       ownerEditHref,
       ownerDeleteHref,
       notices,
@@ -1907,7 +1956,7 @@ export const mediaService = {
   ): PageViewModel<NamedGalleryContent> {
     return runSqliteRead('mediaService.getNamedGalleryPage', () => {
       const gallery = media.getNamedGalleryById.get(galleryId) as
-        | NamedGalleryWithOwnerRow
+        | (NamedGalleryWithOwnerRow & { is_default: number })
         | undefined;
       if (!gallery) {
         throw new NotFoundError(`gallery ${galleryId} not found`);
@@ -2061,6 +2110,7 @@ export const mediaService = {
 
       const setHeader = shapeSetHeader({
         fallbackTitle: `Named Gallery: ${gallery.name}`,
+        keepsOwnTitle: gallery.is_default !== 1,
         includeTagDisplays: tagRows.map((r) => r.tag_display),
         chips,
         totalItems: total,
@@ -2123,9 +2173,31 @@ export const mediaService = {
     mediaId: string,
     viewer: ViewerContext = { authenticated: false },
     outcome: ShareOutcome | null = null,
+    refusedReport: RefusedReport | null = null,
   ): PageViewModel<MediaItemContent> {
     return runSqliteRead('mediaService.getNamedGalleryItemPage', () =>
-      buildItemPage({ kind: 'named', galleryId }, mediaId, viewer, outcome));
+      buildItemPage({ kind: 'named', galleryId }, mediaId, viewer, outcome, refusedReport));
+  },
+
+  // The item page a refused report was sent from, with the report form open. An
+  // address that is not a page of this item, or names a gallery the item has
+  // left, gets the item on its own.
+  getRefusedReportPage(
+    returnTo: unknown,
+    mediaId: string,
+    viewer: ViewerContext,
+    refused: RefusedReport,
+  ): PageViewModel<MediaItemContent> {
+    const place = itemPlaceFromHref(returnTo, mediaId);
+    if (place?.kind === 'named') {
+      try {
+        return mediaService.getNamedGalleryItemPage(place.galleryId, mediaId, viewer, null, refused);
+      } catch (err) {
+        if (!(err instanceof NotFoundError)) throw err;
+      }
+    }
+    const args = place?.kind === 'item' ? place.args : { mediaId, rawTags: [], rawExcludes: [], rawSort: undefined, rawBack: undefined };
+    return mediaService.getMediaItemPage(args, viewer, null, refused);
   },
 
   // Standalone item viewer reached from any tag-query surface. The tag context
@@ -2135,6 +2207,7 @@ export const mediaService = {
     args: MediaItemArgs,
     viewer: ViewerContext = { authenticated: false },
     outcome: ShareOutcome | null = null,
+    refusedReport: RefusedReport | null = null,
   ): PageViewModel<MediaItemContent> {
     return runSqliteRead('mediaService.getMediaItemPage', () => {
       const context = uniqStrings((args.rawContext ?? []).map(normalizeTagToken).filter(notEmpty))
@@ -2153,13 +2226,18 @@ export const mediaService = {
       if (include.length === 0 && context.length === 0) {
         const back = isSafePath(args.rawBack) ? args.rawBack : '/media/browse';
         const label = isSafePath(args.rawBack) ? 'Back' : 'Browse media';
-        return buildItemPage({ kind: 'single', backHref: back, backLabel: label }, args.mediaId, viewer, outcome);
+        const pageHref = `/media/item/${encodeURIComponent(args.mediaId)}`
+          + (isSafePath(args.rawBack) ? `?back=${encodeURIComponent(args.rawBack)}` : '');
+        return buildItemPage(
+          { kind: 'single', backHref: back, backLabel: label, pageHref }, args.mediaId, viewer, outcome, refusedReport,
+        );
       }
       return buildItemPage(
         { kind: 'query', contextNormalized: context, includeNormalized: include, excludeNormalized: exclude, sort },
         args.mediaId,
         viewer,
         outcome,
+        refusedReport,
       );
     });
   },
@@ -2320,6 +2398,7 @@ export const mediaService = {
 
       const setHeader = shapeSetHeader({
         fallbackTitle: 'Browse Media',
+        keepsOwnTitle: false,
         includeTagDisplays: [...contextRows, ...includeRows].map((r) => r.tag_display),
         chips: heroChips,
         totalItems: total,

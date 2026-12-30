@@ -3948,7 +3948,7 @@ Rationale:
 
 - Exact matches are fixed in code: a hand-kept list for URLs that outside references cite, and a fixed map from each legacy event id to its event. Section redirects are a short table of legacy path prefixes, and hold no prefix that would capture a live page. Legacy member URLs always answer the not-found page, the same for every address, so none reveals whether an account exists.
 
-- The archive holds pages, jpg images, mp4 video, PDF documents and the stylesheets and fonts they use, and no code of any kind (no script, applet, macro-enabled document or server directive), so the mirror is fully static. The capture is identical to what is served: nothing is captured but withheld. A legacy file worth keeping but not serving is held privately under IFPA custody, and the rest is dropped.
+- The archive holds pages, jpg and gif images, mp4 video, PDF documents and the stylesheets and fonts they use, and no code of any kind (no script, applet, macro-enabled document or server directive), so the mirror is fully static. The capture is identical to what is served: nothing is captured but withheld. A legacy file worth keeping but not serving is held privately under IFPA custody, and the rest is dropped.
 
 - The archive preserves both live footbag.org content hosts as one served site: the main site at the archive root and the WordPress championship-microsite host under a reserved `sites/` path prefix, so no legacy hostname survives in served HTML and all links resolve within the single archive host.
 

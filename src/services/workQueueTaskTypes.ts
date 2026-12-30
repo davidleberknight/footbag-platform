@@ -712,7 +712,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
 
   media_flag_review: {
     label:            'Flagged Media',
-    kind:             'housekeeping',
+    kind:             'waiting',
     alertTemplate:    null,
     brief: {
       what: 'Members flagged a photo or video as breaking the Community Standards.',

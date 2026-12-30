@@ -9,6 +9,7 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember, insertClub, insertMemberClubAffiliation, createTestSessionJwt } from '../fixtures/factories';
+import { flashCookieOf } from '../fixtures/flashCookie';
 
 const { dbPath } = setTestEnv('3202');
 
@@ -36,6 +37,25 @@ afterAll(() => {
 });
 
 const adminCookie = () => `__Host-footbag_session=${createTestSessionJwt({ memberId: ADMIN_ID, role: 'admin' })}`;
+
+/** Press Contact Members and open the page it redirects to, as a browser does. */
+async function noticeAfterContact(clubId: string): Promise<string> {
+  const res = await request(createApp())
+    .post(`/admin/club-cleanup/${clubId}/contact-members`)
+    .set('Cookie', adminCookie())
+    .type('form')
+    .send({});
+  expect(res.status).toBe(303);
+  const shown = await request(createApp())
+    .get(res.headers.location)
+    .set('Cookie', [adminCookie(), flashCookieOf(res)].filter(Boolean).join('; '));
+  expect(shown.status).toBe(200);
+  return shown.text;
+}
+
+const contactRows = (clubId: string): number => (db.prepare(
+  `SELECT COUNT(*) AS n FROM audit_entries WHERE action_type = 'admin.club_cleanup.contact_members' AND entity_id = ?`,
+).get(clubId) as { n: number }).n;
 
 describe('POST /admin/club-cleanup/:clubId/contact-members', () => {
   it('emails the club\'s current members and audit-logs the send; the club stays leaderless', async () => {
@@ -198,6 +218,48 @@ describe('POST /admin/club-cleanup/:clubId/contact-members', () => {
         WHERE action_type = 'admin.club_cleanup.contact_members' AND entity_id = ?`,
     ).get(clubId) as { metadata_json: string };
     expect(JSON.parse(audit.metadata_json).recipient_count).toBe(2);
+  });
+
+  // Defect caught: the administrator lands back on the queue with no word of
+  // whether anyone was emailed, or a second press reports that nobody was.
+  it('says how many members were emailed, for several and for one, and a repeat press says the same', async () => {
+    const seeded: Array<[string, number, string]> = [
+      ['Told Two Club', 2, '2 members of Told Two Club were emailed an invitation to co-lead.'],
+      ['Told One Club', 1, '1 member of Told One Club was emailed an invitation to co-lead.'],
+    ];
+    for (const [name, size, sentence] of seeded) {
+      const clubId = insertClub(db, { id: `ccm-club-told-${size}`, name });
+      for (let i = 0; i < size; i++) {
+        const id = `ccm-told-${size}-${i}`;
+        insertMember(db, { id, slug: id.replace(/-/g, '_'), login_email: `${id}@example.com` });
+        insertMemberClubAffiliation(db, id, clubId);
+      }
+      for (const press of ['first', 'second']) {
+        expect(await noticeAfterContact(clubId), `${name}, ${press} press`)
+          .toContain(`<div class="form-success-banner" role="status">${sentence}</div>`);
+      }
+      expect(contactRows(clubId), name).toBe(1);
+    }
+  });
+
+  // Defect caught: an invitation that reached nobody is reported as sent, or
+  // says nothing, and the audit log records a mailing that never happened.
+  it('says nobody was emailed, and records nothing, when no member can be reached', async () => {
+    const empty = insertClub(db, { id: 'ccm-club-empty', name: 'Nobody Here Club' });
+    const unreachable = insertClub(db, { id: 'ccm-club-unreachable', name: 'Nobody Reached Club' });
+    insertMember(db, {
+      id: 'ccm-unreachable-mem', slug: 'ccm_unreachable_mem', login_email: 'ccm-unreachable-mem@example.com',
+      email_status: 'bounced',
+    });
+    insertMemberClubAffiliation(db, 'ccm-unreachable-mem', unreachable);
+
+    for (const [clubId, name] of [[empty, 'Nobody Here Club'], [unreachable, 'Nobody Reached Club']]) {
+      expect(await noticeAfterContact(clubId), name).toContain(
+        `<p class="form-notice" role="status">Nobody was emailed, because ${name} has no member the site can email. `
+        + 'Choose Add a Co-leader, or Park to set the club aside.</p>',
+      );
+      expect(contactRows(clubId), name).toBe(0);
+    }
   });
 
   it('a non-admin cannot trigger the action', async () => {

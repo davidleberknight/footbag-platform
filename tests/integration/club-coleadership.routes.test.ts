@@ -319,6 +319,60 @@ describe('club page leadership block', () => {
     expect(res.status).toBe(404);
     expect(outboxTotal()).toBe(outboxBefore);
   });
+
+  // Defect caught: a member the page already knows is invited to step up "if
+  // you are a member", one who cannot volunteer is told they can, or one
+  // outside the club is made a member of it by a button that does not say so.
+  it('invites only a member who can volunteer to step up, and says volunteering joins only one outside the club', async () => {
+    const leaderless = seedClub();
+    const led = seedClub();
+    const leader = tier1Actor(`su-leader-${_n}`, `su_leader_${_n}`);
+    insertClubLeader(db, { club_id: led.clubId, member_id: leader });
+    insertMemberClubAffiliation(db, leader, led.clubId);
+
+    const inside = tier1Actor(`su-inside-${_n}`, `su_inside_${_n}`);
+    insertMemberClubAffiliation(db, inside, leaderless.clubId);
+    const outside = tier1Actor(`su-outside-${_n}`, `su_outside_${_n}`);
+    // Their email is hidden, so they agree to show it first; they can still volunteer.
+    const hidden = createMemberAtTier(db, { id: `su-hidden-${_n}`, slug: `su_hidden_${_n}`, tier: 'tier1' });
+    completeOnboarding(db, hidden);
+    // Co-leads three clubs already, the most a member can.
+    const capped = tier1Actor(`su-capped-${_n}`, `su_capped_${_n}`);
+    for (const i of [0, 1, 2]) {
+      const other = seedClub();
+      insertMemberClubAffiliation(db, capped, other.clubId, { is_primary: i === 0 ? 1 : 0 });
+      insertClubLeader(db, { club_id: other.clubId, member_id: capped });
+    }
+
+    const block = async (memberId: string, clubKey: string): Promise<string> => {
+      const page = await request(createApp()).get(`/clubs/${clubKey}`).set('Cookie', cookieFor(memberId));
+      expect(page.status).toBe(200);
+      return page.text.split('<h2>Leadership</h2>')[1]?.split('</section>')[0] ?? '';
+    };
+    const stepUp = '<p>This club has no co-leader yet. You can step up.</p>';
+    const joins = 'Volunteering also joins you to this club.';
+
+    const insideBlock = await block(inside, leaderless.clubKey);
+    expect(insideBlock).toContain(stepUp);
+    expect(insideBlock).toContain(`action="/clubs/${leaderless.clubKey}/volunteer"`);
+    expect(insideBlock).not.toContain(joins);
+
+    for (const memberId of [outside, hidden]) {
+      const outsideBlock = await block(memberId, leaderless.clubKey);
+      expect(outsideBlock, memberId).toContain(stepUp);
+      expect(outsideBlock, memberId).toContain(joins);
+      expect(outsideBlock.indexOf(joins), memberId)
+        .toBeLessThan(outsideBlock.indexOf('Volunteer to Co-lead This Club'));
+    }
+
+    const cappedBlock = await block(capped, leaderless.clubKey);
+    expect(cappedBlock).toContain('<p>This club has no co-leader yet.</p>');
+    expect(cappedBlock).not.toContain(joins);
+
+    const ledBlock = await block(outside, led.clubKey);
+    expect(ledBlock).toContain(joins);
+    expect(ledBlock).not.toContain('This club has no co-leader yet.');
+  });
 });
 
 describe('POST /clubs/:key/mark-inactive', () => {

@@ -456,6 +456,7 @@ export function createApp(): express.Express {
         section: 'archive',
         label: 'Archive',
         isActive: false,
+        isExternal: isExternalHref(archiveLandingHref),
       });
     }
     res.locals.isAuthenticated = req.isAuthenticated;

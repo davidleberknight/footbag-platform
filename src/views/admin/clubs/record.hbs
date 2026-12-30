@@ -17,7 +17,7 @@
     {{#each content.stateLabels}}<span class="badge badge-tier">{{this}}</span>{{/each}}
   </div>
 
-  <p><a href="{{content.publicHref}}">View the Public Club Page</a></p>
+  {{#if content.publicHref}}<p><a href="{{content.publicHref}}">View the Public Club Page</a></p>{{/if}}
   <p><a href="{{content.auditHistoryHref}}">This Club's History in the Audit Log</a></p>
 
   <section>
@@ -86,7 +86,7 @@
 
     <details class="admin-action-disclosure"{{#if content.form.hashtagOpen}} open{{/if}}>
       <summary>Correct the Club's Hashtag</summary>
-      <p class="fs-sm">The hashtag is the club's address as well as its hashtag, so the club's page moves with it and every photo already carrying the hashtag follows. The old address stops working and nothing redirects from it, so any link already shared will lead nowhere.</p>
+      <p class="fs-sm">The hashtag is also the address of the club's page, so the page moves with it and every photo already carrying the hashtag follows. The old address stops working and nothing redirects from it, so any link already shared will lead nowhere.</p>
       <form method="POST" action="{{content.hashtagAction}}" class="form-block">
         <div class="form-field">
           <label for="hashtag_slug">Hashtag, without the {{content.hashtagPrefix}} in front of it</label>

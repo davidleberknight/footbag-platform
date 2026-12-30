@@ -149,6 +149,7 @@ export const REACH: readonly Reach[] = [
   { template: 'members/questions', viewer: 'member', url: '/members/t1_paid/questions', why: 'linked only while a question is waiting' },
   { template: 'members/report-problem', viewer: 'member', url: '/report-problem', why: 'the footer link carries the page it was clicked on, and the walk skips those links' },
   { template: 'members/galleries/edit', viewer: 'member', url: `/members/t1_paid/galleries/${R.memberGalleryId}/edit`, why: 'the walk does not follow the gallery list into each edit form' },
+  { template: 'members/galleries/delete-confirm', viewer: 'member', url: `/members/t1_paid/galleries/${R.memberGalleryId}/delete`, why: 'the walk does not follow the gallery list into each delete page' },
   { template: 'members/media/edit', viewer: 'member', url: `/members/t1_paid/media/${R.memberMediaId}/edit`, why: 'linked from an item page the walk reaches as another viewer' },
   { template: 'members/posts/edit', viewer: 'admin', url: `/members/admin_t2/posts/${R.memberPostId}/edit`, why: 'only a post\'s author holding the tier to write reaches it, and the walk\'s member viewer holds Tier 1' },
   { template: 'members/media/delete-confirm', viewer: 'member', url: `/members/t1_paid/media/${R.memberMediaId}/delete`, why: 'linked from an item page the walk reaches as another viewer' },

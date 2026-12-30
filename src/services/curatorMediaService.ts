@@ -5,7 +5,8 @@
  *   - Admin upload, edit, delete, and list of curator photos and videos on behalf
  *     of the system member account
  *   - Member-self media lifecycle: photo upload, video URL submission,
- *     per-item edit, and permanent delete behind a confirm page (owner-scoped
+ *     per-item edit, and permanent delete behind a confirm page, as a gallery's
+ *     delete is (owner-scoped
  *     row loads; auto-applied `#by_<slug>` uploader marker). Sharing and
  *     editing need Tier 1 benefits; deleting one's own item or gallery needs
  *     only ownership
@@ -25,8 +26,9 @@
  *     this file return a typed `PageViewModel`, so a controller parses the
  *     request, chooses the status code, and renders what it is handed. The
  *     hrefs a page displays are composed there, and a controller never augments
- *     what a builder returned. The member delete confirm page is the one
- *     builder on the service object itself, because it reads the item row
+ *     what a builder returned. The confirm page before a member deletes a media
+ *     item is the one builder on the service object itself, because it reads
+ *     the item row; the one before they delete a gallery is with the others
  *
  * Does not own:
  *   - Public gallery/browse page shaping (MediaGalleryService) or the
@@ -1124,7 +1126,7 @@ const GALLERY_FIELD_PHRASE: Record<string, string> = {
   sortOrder:     'the order its items appear in',
   criteriaTags:  'which hashtags decide what the gallery shows',
   excludeTags:   'which hashtags it leaves out',
-  externalLinks: 'the links beside it',
+  externalLinks: "the gallery's external links",
   coverMediaId:  'its cover photo',
 };
 
@@ -3598,11 +3600,8 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
 
       // The tag sets and the external links are rewritten delete-then-insert,
       // so their prior values have to be read before the rewrite runs or they
-      // are gone by the time anything could record them. A member's edit of
-      // their own gallery records no values, so it skips the reads.
-      const changed = isModeration || existing.is_system === 1
-        ? galleryChangesFor(galleryId, existing, validated)
-        : [];
+      // are gone by the time anything could record them.
+      const changed = galleryChangesFor(galleryId, existing, validated);
 
       let moderationAuditId = '';
       // The save file names the cover by its source filename, the curated
@@ -3690,7 +3689,15 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
               isSystem: existing.is_system === 1,
               ...(existing.is_system === 1 ? {
                 changes: Object.fromEntries(changed.map((c) => [c.field, { before: c.before, after: c.after }])),
-              } : {}),
+              } : {
+                // Which settings changed, never their values: the words, links
+                // and hashtags are the member's own, and the log outlives an
+                // erasure. Links put in another order are a change to them.
+                fields: [
+                  ...changed.map((c) => c.field),
+                  ...(!sameLinkOrder && !changed.some((c) => c.field === 'externalLinks') ? ['externalLinks'] : []),
+                ],
+              }),
             },
           });
         }
@@ -5224,16 +5231,15 @@ function sharePhotoLimitRefusal(photos: SharedPhotoFile[]): string | null {
 /**
  * A submit's photos split into those within the size per photo and those
  * refused, each refused one named while the rest go on. The reader drops a
- * part past the size per photo without its name, which `limitExceeded` says.
+ * part past the size per photo and passes on its name alone.
  */
 function splitSharedPhotos(
   photos: SharedPhotoFile[],
-  limitExceeded: boolean,
+  oversizedNames: string[],
   maxPhotoBytes: number,
 ): { goodPhotos: SharedPhotoFile[]; rejected: { filename: string; reason: string }[] } {
-  const rejected: { filename: string; reason: string }[] = [];
+  const rejected = oversizedNames.map((filename) => ({ filename, reason: photoTooLargeMessage(maxPhotoBytes) }));
   const goodPhotos: SharedPhotoFile[] = [];
-  if (limitExceeded) rejected.push({ filename: '', reason: photoTooLargeMessage(maxPhotoBytes) });
   for (const photo of photos) {
     if (photo.buffer.length > maxPhotoBytes) {
       rejected.push({ filename: photo.filename, reason: photoTooLargeMessage(maxPhotoBytes) });
@@ -5256,8 +5262,8 @@ export interface ShareMemberMediaInput {
   externalUrl: string;
   galleryName: string;
   galleryPreview: string;
-  /** Some photo crossed the size per photo and the reader dropped it. */
-  limitExceeded: boolean;
+  /** The names of the photos the reader dropped for crossing the size per photo. */
+  oversizedNames: string[];
 }
 
 export interface SharedGallery {
@@ -5396,14 +5402,14 @@ export async function shareMemberMedia(
 
   // A photo dropped for its size was still chosen, and is named as refused.
   const hasMedia = isPhoto
-    ? input.photos.length > 0 || input.limitExceeded
+    ? input.photos.length > 0 || input.oversizedNames.length > 0
     : videoUrl.length > 0;
   if (!hasMedia && !galleryName) {
     return refuse(isPhoto ? 'Choose at least one photo, or name a gallery.' : VIDEO_LINK_REFUSAL, isPhoto ? 'photoFiles' : 'videoUrl');
   }
 
   const { rejected, goodPhotos } = isPhoto
-    ? splitSharedPhotos(input.photos, input.limitExceeded, photoMaxBytes(input.actorIsAdmin))
+    ? splitSharedPhotos(input.photos, input.oversizedNames, photoMaxBytes(input.actorIsAdmin))
     : { rejected: [], goodPhotos: [] };
   const reasonsLine = () => rejected.map((r) => (r.filename ? `${r.filename}: ${r.reason}` : r.reason)).join(' ');
 
@@ -5670,8 +5676,8 @@ export interface ShareCuratorMediaInput {
   gallerySort: string;
   galleryExcludeTags: string;
   galleryPreview: string;
-  /** Some file crossed the size the reader holds a part to, and it dropped it. */
-  limitExceeded: boolean;
+  /** The names of the files the reader dropped for crossing the size it holds a part to. */
+  oversizedNames: string[];
 }
 
 export type ShareCuratorMediaResult =
@@ -5890,7 +5896,7 @@ export async function shareCuratorMedia(
   const plan = planned.status === 'planned' ? planned.plan : null;
 
   const hasMedia = isPhoto
-    ? input.photos.length > 0 || input.limitExceeded
+    ? input.photos.length > 0 || input.oversizedNames.length > 0
     : mediaType === 'url_reference' ? videoUrl.length > 0 : input.videoFile !== null;
   if (!hasMedia && !plan) {
     if (isPhoto) return refuse('Choose at least one photo, or name a gallery.', 'photoFiles');
@@ -5918,7 +5924,7 @@ export async function shareCuratorMedia(
   }
 
   const { rejected, goodPhotos } = isPhoto
-    ? splitSharedPhotos(input.photos, input.limitExceeded, photoMaxBytes(true))
+    ? splitSharedPhotos(input.photos, input.oversizedNames, photoMaxBytes(true))
     : { rejected: [], goodPhotos: [] };
 
   // 2. A named gallery's address and hashtags are shown before they are saved.
@@ -7354,8 +7360,8 @@ export interface MemberGalleryListRow extends CuratorGallerySummary {
   /** The sort order in the edit form's words. */
   sortOrderLabel: string;
   editHref: string;
+  /** The page that names what goes before the gallery is deleted. */
   deleteHref: string;
-  isConfirmDelete: boolean;
   /** The cover photo's thumbnail; null when the gallery shows no photo. */
   coverThumbUrl: string | null;
 }
@@ -7390,7 +7396,6 @@ function memberGalleryRows(
   svc: CuratorMediaService,
   summaries: CuratorGallerySummary[],
   memberKey: string,
-  confirmDeleteId: string | null,
 ): MemberGalleryListRow[] {
   const covers = svc.listGalleryCoverThumbs(summaries.map((g) => g.id));
   return summaries.map((g) => ({
@@ -7398,11 +7403,45 @@ function memberGalleryRows(
     ...g,
     sortOrderLabel: GALLERY_SORT_LABELS[g.sortOrder] ?? g.sortOrder,
     editHref: `/members/${memberKey}/galleries/${g.id}/edit`,
-    deleteHref: `/members/${memberKey}/galleries/${g.id}/delete`,
-    // The default gallery cannot be deleted, so it never offers the
-    // confirmation step even when its id arrives in the query.
-    isConfirmDelete: confirmDeleteId !== null && g.id === confirmDeleteId && !g.isDefault,
+    deleteHref: memberGalleryDeleteHref(memberKey, g.id),
   }));
+}
+
+/** The page that confirms a member's gallery delete, and the address its form posts to. */
+export function memberGalleryDeleteHref(memberKey: string, galleryId: string): string {
+  return `/members/${memberKey}/galleries/${encodeURIComponent(galleryId)}/delete`;
+}
+
+export interface MemberGalleryDeleteConfirmContent {
+  summary: { label: string; value: string }[];
+  deleteHref: string;
+  cancelHref: string;
+}
+
+/**
+ * The step before a member deletes one of their own galleries. The delete is
+ * permanent, so the page names the gallery and how much it shows first. Null
+ * for a gallery the member does not own and for the Personal Gallery, which the
+ * delete itself refuses. Open at any tier, as the delete is.
+ */
+export function getMemberGalleryDeleteConfirmPage(
+  svc: CuratorMediaService,
+  input: { memberKey: string; memberId: string; galleryId: string },
+): PageViewModel<MemberGalleryDeleteConfirmContent> | null {
+  const gallery = svc.listGalleriesForOwner(input.memberId).find((g) => g.id === input.galleryId);
+  if (!gallery || gallery.isDefault) return null;
+  return {
+    seo: { title: 'Delete Gallery' },
+    page: { sectionKey: 'members', pageKey: 'member_gallery_delete_confirm', title: 'Delete Gallery' },
+    content: {
+      summary: [
+        { label: 'Name', value: gallery.name },
+        { label: 'Items', value: String(gallery.itemCount) },
+      ],
+      deleteHref: memberGalleryDeleteHref(input.memberKey, gallery.id),
+      cancelHref: memberGalleriesHref(input.memberKey),
+    },
+  };
 }
 
 /**
@@ -7428,7 +7467,6 @@ export function getMemberGalleryListPage(
     memberKey: string;
     memberId: string;
     memberSlug: string;
-    confirmDeleteId: string | null;
     savedFlag: 'create' | 'edit' | 'delete' | 'upload' | null;
     /** Typed tags the save stored folded, named in the saved message. */
     savedFolded?: { typed: string; stored: string }[];
@@ -7443,7 +7481,7 @@ export function getMemberGalleryListPage(
     : buildTierBenefitNotice(input.memberSlug, 'media');
   const teaching = summaries.length > 0 ? null : {
     exampleItems: input.readCommunityExamples(TEACHING_EXAMPLE_LIMIT, listHref),
-    popularTags: hashtagDiscoveryService.getPopularTagsCommunityFirst(TEACHING_TAG_LIMIT),
+    popularTags: hashtagDiscoveryService.getPopularTagsToAdd(TEACHING_TAG_LIMIT),
     stats: hashtagDiscoveryService.getCommunityHashtagSummary(),
   };
 
@@ -7451,7 +7489,7 @@ export function getMemberGalleryListPage(
     seo: { title: 'My Galleries' },
     page: { sectionKey: 'members', pageKey: 'member_galleries_list', title: 'My Galleries' },
     content: {
-      galleries: memberGalleryRows(svc, summaries, memberKey, input.confirmDeleteId),
+      galleries: memberGalleryRows(svc, summaries, memberKey),
       listHref,
       intro: MEMBER_GALLERY_LIST_INTRO,
       uploadMediaHref: benefitNotice ? null : `/members/${memberKey}/media/upload`,
@@ -7491,7 +7529,7 @@ export function getMemberGalleryListErrorPage(
     seo: { title: 'My Galleries' },
     page: { sectionKey: 'members', pageKey: 'member_galleries_list', title: 'My Galleries' },
     content: {
-      galleries: memberGalleryRows(svc, svc.listGalleriesForOwner(input.memberId), memberKey, null),
+      galleries: memberGalleryRows(svc, svc.listGalleriesForOwner(input.memberId), memberKey),
       listHref,
       intro: MEMBER_GALLERY_LIST_INTRO,
       uploadMediaHref: benefitNotice ? null : `/members/${memberKey}/media/upload`,

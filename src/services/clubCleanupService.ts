@@ -127,7 +127,8 @@
  * Side effects: audit_entries append; outbox_emails enqueue (the
  * contact-members and ask-the-co-leaders actions only), best-effort inside
  * the contact's own transaction with its audit row, which records how many it
- * reached.
+ * reached and is written only when it reached somebody. Each returns the
+ * sentence that tells the administrator how many people were emailed.
  *
  * Service shape: singleton object (no external adapters).
  */
@@ -160,6 +161,7 @@ import { clubService, clubReportRecentCutoff, type ClubRecordRef } from './clubS
 import { listPossibleDuplicatePairs, type DuplicatePair, type DuplicateSide } from './clubDuplicates';
 import { emailService } from './emailService';
 import { PageViewModel } from '../types/page';
+import type { ActionEnding } from '../lib/actionOutcome';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 import { canonicalCountryName, subdivisionsForCountry } from './countryUtils';
 
@@ -591,9 +593,9 @@ export interface CleanupQueueItem {
   coLeadersAskedOn?: string | null;
   // Opportunity items (the "Needs Leader" list) are a tolerated state, not
   // remediation work: they render as a separate low-priority section and offer
-  // no demote or dismiss action, because demotion stays driven only by the
-  // crowdsourced inactivity signals and a standing opportunity is not something
-  // to dismiss. Archive is offered, for the club an admin has confirmed junk;
+  // no demote or dismiss action, because the rules never demote a club just for
+  // having no co-leader and a standing opportunity is not something to dismiss.
+  // Archive is offered, for the club an admin has confirmed junk;
   // it is refused while the club still has a member or co-leader, so lacking a
   // co-leader can never on its own retire a club.
   isOpportunity?: boolean;
@@ -1933,6 +1935,17 @@ function resolveClub(
 
 }
 
+/**
+ * How a mailing to a club's people ended, and the sentence that reports it. One
+ * that reached nobody changed nothing, so it ends as `already_held` does, in
+ * the informational tone.
+ */
+interface ClubMailingOutcome {
+  recipientCount: number;
+  ending: Exclude<ActionEnding, 'refused'>;
+  text: string;
+}
+
 // Contact-members action on a leaderless club: email the club's current
 // members the volunteer-to-co-lead invitation. This does not resolve the queue
 // item (the club stays leaderless until a member steps up); the item simply
@@ -1944,14 +1957,27 @@ function resolveClub(
 // again; the audit row comes last because it records how many the contact
 // reached, and carries the contact's id. The same administrator pressing again
 // within the repeat window is the same contact submitted twice: it sends
-// nothing and reports the count the first one recorded.
+// nothing and reports the count the first one recorded. A contact that reached
+// nobody contacted nobody, so it leaves no audit row.
 function contactMembersToVolunteer(
   adminMemberId: string,
   clubId: string,
-): { recipientCount: number } {
+): ClubMailingOutcome {
   const club = clubsDb.findById.get(clubId) as
     | { club_id: string; name: string; status: string } | undefined;
   if (!club) throw new NotFoundError('Club not found.');
+  const outcome = (recipientCount: number, ending: 'advance' | 'own_repeat'): ClubMailingOutcome =>
+    recipientCount === 0
+      ? {
+        recipientCount, ending: 'already_held',
+        text: `Nobody was emailed, because ${club.name} has no member the site can email. `
+          + 'Choose Add a Co-leader, or Park to set the club aside.',
+      }
+      : {
+        recipientCount, ending,
+        text: `${recipientCount} ${recipientCount === 1 ? 'member' : 'members'} of ${club.name} `
+          + `${recipientCount === 1 ? 'was' : 'were'} emailed an invitation to co-lead.`,
+      };
 
   return transaction(() => {
     const earlier = findOwnLatestAudit(
@@ -1960,7 +1986,7 @@ function contactMembersToVolunteer(
     if (earlier
       && Date.now() - Date.parse(earlier.occurred_at) < REPEAT_REQUEST_SECONDS * 1000) {
       const recorded = JSON.parse(earlier.metadata_json) as { recipient_count?: number };
-      return { recipientCount: recorded.recipient_count ?? 0 };
+      return outcome(recorded.recipient_count ?? 0, 'own_repeat');
     }
 
     const members = clubLeaders.listCurrentMemberContactsForClub.all(clubId) as Array<{
@@ -1982,16 +2008,18 @@ function contactMembersToVolunteer(
       });
       if (sent) recipientCount++;
     }
-    appendAuditEntry({
-      actionType: 'admin.club_cleanup.contact_members',
-      actorType: 'admin',
-      actorMemberId: adminMemberId,
-      entityType: 'club',
-      entityId: clubId,
-      reasonText: null,
-      metadata: { contact_id: contactId, recipient_count: recipientCount, club_name: club.name },
-    });
-    return { recipientCount };
+    if (recipientCount > 0) {
+      appendAuditEntry({
+        actionType: 'admin.club_cleanup.contact_members',
+        actorType: 'admin',
+        actorMemberId: adminMemberId,
+        entityType: 'club',
+        entityId: clubId,
+        reasonText: null,
+        metadata: { contact_id: contactId, recipient_count: recipientCount, club_name: club.name },
+      });
+    }
+    return outcome(recipientCount, 'advance');
   });
 }
 
@@ -2002,21 +2030,34 @@ function contactMembersToVolunteer(
 // of life arrives or the admin resolves it, and shows when the co-leaders were
 // asked. Emails and audit row commit together, the audit row last because it
 // records how many were reached; the same admin pressing again within the
-// repeat window is the same ask submitted twice and sends nothing.
+// repeat window is the same ask submitted twice, sends nothing and reports the
+// first count. An ask that reached nobody leaves no audit row, so the item
+// never says the co-leaders were asked when none was.
 function contactCoLeadersToConfirm(
   adminMemberId: string,
   clubId: string,
-): { recipientCount: number } {
+): ClubMailingOutcome {
   const club = clubsDb.findById.get(clubId) as
     | { club_id: string; name: string; status: string } | undefined;
   if (!club || club.status === 'archived') throw new NotFoundError('Club not found.');
+  const outcome = (recipientCount: number, ending: 'advance' | 'own_repeat'): ClubMailingOutcome =>
+    recipientCount === 0
+      ? {
+        recipientCount, ending: 'already_held',
+        text: `Nobody was emailed, because ${club.name} has no co-leader the site can email.`,
+      }
+      : {
+        recipientCount, ending,
+        text: `${recipientCount} ${recipientCount === 1 ? 'co-leader' : 'co-leaders'} of ${club.name} `
+          + `${recipientCount === 1 ? 'was' : 'were'} asked to sign in and edit the club.`,
+      };
 
   return transaction(() => {
     const earlier = findOwnLatestAudit(adminMemberId, CONTACT_COLEADERS_ACTION, 'club', clubId);
     if (earlier
       && Date.now() - Date.parse(earlier.occurred_at) < REPEAT_REQUEST_SECONDS * 1000) {
       const recorded = JSON.parse(earlier.metadata_json) as { recipient_count?: number };
-      return { recipientCount: recorded.recipient_count ?? 0 };
+      return outcome(recorded.recipient_count ?? 0, 'own_repeat');
     }
 
     const leaders = clubLeaders.listCurrentLeadersForClubPage.all(clubId) as Array<{
@@ -2034,16 +2075,18 @@ function contactCoLeadersToConfirm(
       });
       if (sent) recipientCount++;
     }
-    appendAuditEntry({
-      actionType: CONTACT_COLEADERS_ACTION,
-      actorType: 'admin',
-      actorMemberId: adminMemberId,
-      entityType: 'club',
-      entityId: clubId,
-      reasonText: null,
-      metadata: { contact_id: contactId, recipient_count: recipientCount, club_name: club.name },
-    });
-    return { recipientCount };
+    if (recipientCount > 0) {
+      appendAuditEntry({
+        actionType: CONTACT_COLEADERS_ACTION,
+        actorType: 'admin',
+        actorMemberId: adminMemberId,
+        entityType: 'club',
+        entityId: clubId,
+        reasonText: null,
+        metadata: { contact_id: contactId, recipient_count: recipientCount, club_name: club.name },
+      });
+    }
+    return outcome(recipientCount, 'advance');
   });
 }
 

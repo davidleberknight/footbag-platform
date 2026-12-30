@@ -69,6 +69,21 @@ describe('Main nav: members-only archive item', () => {
     expect(archiveLinks(res.text)).toBe(2);
   });
 
+  it('draws every archive link as one that leaves the site', async () => {
+    // Defect: the archive replaces the page a member was on, with no sign
+    // beforehand that the link leaves the site.
+    for (const [path, expected] of [['/', 3], ['/rules', 2]] as const) {
+      const res = await request(createApp()).get(path).set('Cookie', member.cookieHeader);
+      const anchors = res.text.match(/<a [^>]*href="https:\/\/archive\.example\.test"[\s\S]*?<\/a>/g) ?? [];
+      expect(anchors, path).toHaveLength(expected);
+      for (const anchor of anchors) {
+        expect(anchor, path).toContain('target="_blank"');
+        expect(anchor, path).toContain('title="https://archive.example.test"');
+        expect(anchor, path).toContain('external-link-icon');
+      }
+    }
+  });
+
   it('never shows the archive item to a visitor', async () => {
     // Defect: a visitor is offered a link to an archive that only refuses them.
     const res = await request(createApp()).get('/rules');

@@ -443,6 +443,28 @@ describe('divisions', () => {
     });
   });
 
+  // Defect caught: a removed competition cannot be put back as it was, because
+  // the log does not say who was entered with whom or as an Amateur.
+  it('records the partner and the Amateur choice of each entry a removal takes', async () => {
+    const event = seedEvent('Removed Pairs Open', [olive]);
+    const { division, reg } = withDb((db) => {
+      const division = insertDiscipline(db, event.id, {
+        name: 'Open Doubles Net', discipline_category: 'net', game_id: 'game_footbag_net', team_type: 'doubles',
+        gender_eligibility: 'open', division_class: 'open', offers_prize_money: 1,
+      });
+      const reg = insertRegistration(db, event.id, outsider, { status: 'pending' });
+      insertRegistrationDisciplineSelection(db, reg, division, { partner_member_id: otto, enters_as_amateur: 1 });
+      return { division, reg };
+    });
+    expect((await post(olive, `/events/${event.key}/divisions/${division}/remove`, { confirmed: '1' })).status).toBe(303);
+    expect(divisions(event.id)).toEqual([]);
+    const rows = auditRows(event.id, 'event.division_removed');
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0].metadata_json).entries).toEqual([
+      { registration_id: reg, member_id: outsider, status: 'pending', partner_member_id: otto, enters_as_amateur: 1 },
+    ]);
+  });
+
   // Defect caught: a division someone has a confirmed entry in is renamed or
   // deleted under them.
   it('no longer changes or removes a division with a confirmed registration', async () => {

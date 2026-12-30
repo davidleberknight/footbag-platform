@@ -55,6 +55,18 @@ describe('archive links in login-redirect mode', () => {
     );
     expect(res.text).not.toContain(`archive.example.test/members/profile/${IMPORTED_ID}/`);
   });
+
+  it('keeps the header, footer and home-card links to the hop ordinary links', async () => {
+    // Defect: the hop is a page of this site, so drawn as an external link it
+    // is dropped and the member has no way into the archive.
+    const res = await request(createApp()).get('/').set('Cookie', owner.cookieHeader);
+    const anchors = res.text.match(/<a [^>]*href="\/archive"[\s\S]*?<\/a>/g) ?? [];
+    expect(anchors).toHaveLength(3);
+    for (const anchor of anchors) {
+      expect(anchor).not.toContain('target=');
+      expect(anchor).not.toContain('external-link');
+    }
+  });
 });
 
 describe('GET /archive?to= — the hop into a specific archive page', () => {

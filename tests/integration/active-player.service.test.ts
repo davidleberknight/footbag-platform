@@ -211,6 +211,17 @@ function buildRegistration(eventId: string, memberId: string): string {
   return regId;
 }
 
+/** A period that ran out and that the daily expiry check has closed. */
+function lapsePeriod(memberId: string): void {
+  const db = new BetterSqlite3(dbPath);
+  insertActivePlayerGrant(db, {
+    member_id: memberId, created_at: isoDaysFromNow(-800), change_type: 'grant',
+    new_active_player_expires_at: isoDaysFromNow(-70),
+  });
+  db.close();
+  expect(aps.applyExpiry(memberId)).toEqual({ ok: true, expired: true });
+}
+
 describe('getStatus', () => {
   it('returns inactive defaults for a member with no AP rows', () => {
     const id = freshMember();
@@ -359,11 +370,27 @@ describe('applyAttendance', () => {
     const auditBefore = allAuditCount(id);
     const result = aps.applyAttendance(ORGANIZER, id, r2, '2026-06-03');
 
-    expect(result).toEqual({ status: 'noop', reason: 'no_shorten' });
+    // 730 days after 2027-06-03, crossing 29 February 2028.
+    expect(result).toEqual({ status: 'noop', reason: 'no_shorten', expiresAt: '2029-06-02T00:00:00.000Z' });
     expect(apGrants(id)).toHaveLength(1);
     // An act that changed nothing leaves no audit row, or the log fills with
     // non-events an administrator has to read past.
     expect(allAuditCount(id)).toBe(auditBefore);
+  });
+
+  // Defect caught: the ledger and the audit log say a period was lengthened
+  // when the member held none and a new one was opened.
+  it('after an expired period: opens a new one, recorded as a grant', () => {
+    const id = freshMember();
+    lapsePeriod(id);
+    const regId = buildRegistration(buildEvent().eventId, id);
+
+    const result = aps.applyAttendance(ORGANIZER, id, regId, isoDaysFromNow(-1).slice(0, 10));
+
+    expect(result).toMatchObject({ status: 'granted', oldExpiresAt: null });
+    expect(apGrants(id).map((r) => r.change_type)).toEqual(['grant', 'expire', 'grant']);
+    expect(auditCount(id, 'active_player.grant')).toBe(1);
+    expect(auditCount(id, 'active_player.extend')).toBe(0);
   });
 
   it('per-registration idempotency: second call for same registrationId is a no-op', () => {
@@ -449,6 +476,30 @@ describe('applyVouch', () => {
     expect(vouches[0].reason_text).toBe('looks great');
     // AP grant row's related_vouch_id matches the vouch row id.
     expect(grants[0].related_vouch_id).toBe(vouches[0].id);
+  });
+
+  // Defect caught: a vouch that opens a new period after an expiry is recorded,
+  // and told to the voucher, as lengthening one; or a vouch that does lengthen a
+  // running period stops being recorded as that.
+  it('is a grant after an expired period, also on a repeat, and an extension of a running one', () => {
+    const voucher = buildVoucher('tier2');
+    const lapsed = freshMember();
+    lapsePeriod(lapsed);
+
+    expect(aps.applyVouch(voucher, lapsed, 'back again').status).toBe('granted');
+    expect(aps.applyVouch(voucher, lapsed, 'back again')).toEqual({ status: 'own_repeat', first: 'granted' });
+    expect(apGrants(lapsed).map((r) => r.change_type)).toEqual(['grant', 'expire', 'grant']);
+    expect([auditCount(lapsed, 'active_player.grant'), auditCount(lapsed, 'active_player.extend')]).toEqual([1, 0]);
+
+    const running = freshMember();
+    const db = new BetterSqlite3(dbPath);
+    insertActivePlayerGrant(db, {
+      member_id: running, created_at: isoDaysFromNow(-700), change_type: 'grant', new_active_player_expires_at: NEAR_FUTURE_AP,
+    });
+    db.close();
+    expect(aps.applyVouch(voucher, running, 'still at it').status).toBe('extended');
+    expect(apGrants(running).map((r) => r.change_type)).toEqual(['grant', 'extend']);
+    expect([auditCount(running, 'active_player.grant'), auditCount(running, 'active_player.extend')]).toEqual([0, 1]);
   });
 
   it('Tier 3 voucher is allowed', () => {

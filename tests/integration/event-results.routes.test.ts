@@ -26,6 +26,7 @@ import {
   completeOnboarding,
   createTestSessionJwt,
   insertMember,
+  insertActivePlayerGrant,
   insertEvent,
   insertEventOrganizer,
   insertDiscipline,
@@ -480,6 +481,28 @@ describe('attendance', () => {
 
     expect((await post(eve, `${ev.base}/attendance`, { registration: [benReg] })).status).toBe(404);
     expect(one<{ attended_at: string | null }>('SELECT attended_at FROM registrations WHERE id = ?', benReg).attended_at).toBeNull();
+  });
+
+  // Defect caught: the audit row of a mark that left a longer Active Player
+  // period alone reads as if the member held none.
+  it('records the expiry a longer standing keeps as both old and new, and none for a Tier 1 member', async () => {
+    const ev = seedEvent();
+    const longer = makeMember('er-longer', 'Lou Longer', 'tier0');
+    const heldTo = isoDaysFromNow(2000);
+    withDb((db) => insertActivePlayerGrant(db, { member_id: longer, new_active_player_expires_at: heldTo }));
+    const regs = [register(ev, longer), register(ev, ben)];
+
+    expect((await post(olive, `${ev.base}/attendance`, { registration: regs })).status).toBe(303);
+
+    const logged = withDb((db) => db.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.attendance_marked'",
+    ).all(ev.id) as Array<{ metadata_json: string }>).map((r) => JSON.parse(r.metadata_json) as Record<string, unknown>);
+    expect(logged).toHaveLength(2);
+    expect(logged.find((m) => m.member_id === longer)).toMatchObject({
+      active_player: 'no_shorten', old_expires_at: heldTo, new_expires_at: heldTo,
+    });
+    expect(logged.find((m) => m.member_id === ben)).toMatchObject({ old_expires_at: null, new_expires_at: null });
+    expect(mailTo('event_attendance_active_player', longer)).toBe(0);
   });
 
   // Defect caught: an administrator's unmarking silently takes back the Active

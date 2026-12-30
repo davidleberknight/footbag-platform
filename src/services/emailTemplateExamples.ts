@@ -95,6 +95,7 @@ export const EMAIL_TEMPLATE_EXAMPLES: Readonly<Record<string, string>> = {
   verifyUrl: `${SITE}/verify/example`,
   voucherName: 'Alex Example',
   whatChanged: 'your city',
+  whatRemoved: 'the caption',
 };
 
 /** A template's text with every merge field replaced by its example value. */

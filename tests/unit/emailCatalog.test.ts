@@ -168,6 +168,12 @@ const CATALOG: CatalogEntry[] = [
     { params: { memberName: 'M', itemDescription: 'i', displayDecision: 'Removed', note: 'n', wasReported: false, isAvatar: false },
       variant: 'media_removed_member' },
   ] },
+  // mediaModerationService — what an uploader is told when an administrator
+  // takes one thing off an item and leaves the rest of it alone.
+  { template: 'media_item_part_removed', services: ['mediaModerationService'], samples: [
+    { params: { memberName: 'M', whatRemoved: 'the caption', itemDescription: 'i', note: 'n' },
+      variant: 'media_item_part_removed' },
+  ] },
   // identityAccessService — the reply for the one contact category answered by
   // applying a link rather than by writing back.
   { template: 'link_help_request_resolution', services: ['identityAccessService'], samples: [

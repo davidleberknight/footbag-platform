@@ -1133,6 +1133,36 @@ describe('POST /members/:memberKey/media/upload (Share Media: several photos, a 
     expect(landed.text).toMatch(/class="form-error-banner"[^]*beach\.gif/);
   });
 
+  // Defect caught: a member sharing several photos is told one of them was too
+  // large and not which, because the reader dropped its name with its bytes.
+  it('names each photo past the size limit, beside the good ones it shares', async () => {
+    setConfig('photo_upload_max_file_mb', '1', '2026-05-18T12:00:00.000Z');
+    try {
+      const big = Buffer.concat([await makeJpeg({ r: 9, g: 9, b: 9 }), Buffer.alloc(1100 * 1024)]);
+      const share = (agent: ReturnType<typeof request.agent>) => agent
+        .post(`/members/${OWNER_SLUG}/media/upload`)
+        .set('Cookie', ownerCookie())
+        .field('mediaType', 'photo')
+        .attach('photoFiles', big, 'named-big.jpg');
+      const agent = request.agent(createApp());
+      const res = await share(agent)
+        .attach('photoFiles', await makeJpeg({ r: 10, g: 9, b: 9 }), 'named-good.jpg')
+        .attach('photoFiles', big, 'named-big-two.jpg');
+      expect(res.status).toBe(303);
+      expect(ownerPhotoRows('named-good.jpg')).toHaveLength(1);
+      const landed = await agent.get(res.headers.location).set('Cookie', ownerCookie());
+      expect(landed.text).toMatch(/class="form-error-banner"[^]*named-big\.jpg[^]*named-big-two\.jpg/);
+      expect(ownerPhotoRows('named-big.jpg')).toHaveLength(0);
+
+      // With nothing good beside it, the form comes back naming it too.
+      const alone = await share(request.agent(createApp()));
+      expect(alone.status).toBe(422);
+      expect(alone.text).toContain('named-big.jpg');
+    } finally {
+      setConfig('photo_upload_max_file_mb', '25', '2026-05-18T12:00:01.000Z');
+    }
+  });
+
   // Defect caught: the configured photos-per-submit setting limits nothing,
   // or a change to it does not reach the next submit.
   it('refuses more photos than the configured count, writing nothing, and follows a changed setting', async () => {

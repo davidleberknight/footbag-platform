@@ -100,6 +100,17 @@ describe('GET /admin/club-cleanup', () => {
     expect(res.text).not.toContain('value="dismiss"');
   });
 
+  // Defect caught: the queue tells an administrator that only members' reports
+  // make a club inactive, though the rules also act on clubs nobody reported.
+  it('says of clubs with no co-leader only that the rules never act on that alone', async () => {
+    const res = await request(createApp())
+      .get('/admin/club-cleanup?category=leaderless_active')
+      .set('Cookie', adminCookie());
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('The rules never make a club inactive just because it has no co-leader.');
+    expect(res.text).not.toContain('driven only by member-reported inactivity signals');
+  });
+
   it('names the members whose latest answer was negative on the queue item', async () => {
     const app = createApp();
     const res = await request(app)

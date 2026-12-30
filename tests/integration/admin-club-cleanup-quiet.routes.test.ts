@@ -16,6 +16,7 @@ import {
   insertMember, insertClub, insertClubLeader, insertMemberClubAffiliation,
   insertEvent, insertAuditEntry, insertClubViabilitySignal, createTestSessionJwt,
 } from '../fixtures/factories';
+import { flashCookieOf } from '../fixtures/flashCookie';
 
 const { dbPath } = setTestEnv('3262');
 
@@ -243,6 +244,66 @@ describe('POST /admin/club-cleanup/:clubId/contact-coleaders', () => {
       `SELECT metadata_json FROM audit_entries WHERE action_type = 'admin.club_cleanup.contact_coleaders' AND entity_id = ?`,
     ).get(clubId) as { metadata_json: string };
     expect(JSON.parse(audit.metadata_json).recipient_count).toBe(1);
+  });
+
+  /** Press Ask the Co-leaders and open the page it redirects to, as a browser does. */
+  async function noticeAfterAsk(clubId: string): Promise<string> {
+    const res = await request(createApp()).post(askForm(clubId)).set('Cookie', adminCookie()).type('form').send({});
+    expect(res.status).toBe(303);
+    const shown = await request(createApp())
+      .get(res.headers.location)
+      .set('Cookie', [adminCookie(), flashCookieOf(res)].filter(Boolean).join('; '));
+    expect(shown.status).toBe(200);
+    return shown.text;
+  }
+
+  // Defect caught: the administrator lands back on the queue with no word of
+  // whether any co-leader was asked, or a second press reports that none was.
+  it('says how many co-leaders were asked, for one and for several, and a repeat press says the same', async () => {
+    const one = seedLedClub('toldone');
+    const two = seedLedClub('toldtwo');
+    insertClubLeader(db, { club_id: two.clubId, member_id: two.memberId });
+    vi.setSystemTime(at(731));
+    for (const [clubId, sentence] of [
+      [one.clubId, '1 co-leader of Quiet Club toldone was asked to sign in and edit the club.'],
+      [two.clubId, '2 co-leaders of Quiet Club toldtwo were asked to sign in and edit the club.'],
+    ]) {
+      for (const press of ['first', 'second']) {
+        expect(await noticeAfterAsk(clubId), `${clubId}, ${press} press`)
+          .toContain(`<div class="form-success-banner" role="status">${sentence}</div>`);
+      }
+    }
+  });
+
+  // Defect caught: an ask that reached nobody is recorded, so the queue tells
+  // every administrator the co-leaders were asked when none of them was.
+  it('says nobody was emailed, records nothing and leaves the item unasked when no co-leader can be reached', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at(0));
+    const clubId = insertClub(db, { id: 'qc-club-unreachable', name: 'Quiet Club unreachable' });
+    const leaderId = insertMember(db, {
+      id: 'qc-leader-unreachable', slug: 'qc_leader_unreachable', login_email: 'qc-leader-unreachable@example.com',
+      email_status: 'bounced',
+    });
+    insertMemberClubAffiliation(db, leaderId, clubId);
+    insertClubLeader(db, { club_id: clubId, member_id: leaderId });
+    const asked = seedLedClub('reachable');
+    vi.setSystemTime(at(731));
+
+    expect(await noticeAfterAsk(clubId)).toContain(
+      '<p class="form-notice" role="status">Nobody was emailed, because Quiet Club unreachable has no co-leader the site can email.</p>',
+    );
+    await noticeAfterAsk(asked.clubId);
+    expect(db.prepare(
+      `SELECT entity_id FROM audit_entries
+        WHERE action_type = 'admin.club_cleanup.contact_coleaders' AND entity_id IN (?, ?)`,
+    ).all(clubId, asked.clubId)).toEqual([{ entity_id: asked.clubId }]);
+
+    const rows = (await queueHtmlAt(732)).split('<tr>');
+    const rowOf = (id: string): string => rows.find((r) => r.includes(askForm(id))) ?? '';
+    expect(rowOf(asked.clubId)).toContain('co-leaders asked on');
+    expect(rowOf(clubId)).toContain('Quiet Club unreachable');
+    expect(rowOf(clubId)).not.toContain('co-leaders asked on');
   });
 
   // Defect caught: the co-leader's answer, an edit to the club, does not clear

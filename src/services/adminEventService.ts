@@ -248,6 +248,11 @@ function confirmPage(title: string, content: AdminEventConfirmContent): PageView
 }
 
 export const adminEventService = {
+  /** The words for a page that says the event's organizers are emailed: the first when it has any, else the second. */
+  organizerMailWords(eventId: string, whenOrganized: string, whenNone: string): string {
+    return eventOrganizers.listForEvent.all(eventId).length > 0 ? whenOrganized : whenNone;
+  },
+
   /** Find any event, whatever its status, by part of its title or hashtag, or its id. */
   getEventLookupPage(query: string): PageViewModel<AdminEventLookupContent> {
     const q = query.trim();
@@ -319,7 +324,9 @@ export const adminEventService = {
           why: 'An event\'s organizers keep their own event; this covers what they cannot reach, such as a competition with confirmed entries, the sanction itself, or an event nobody is left to run.',
           how: 'Open a correction, change what is wrong, give a reason if you wish, and review it before it is written.',
           headsUp: [
-            'Every correction is recorded with each value before and after, and the event\'s organizers are emailed with any reason you give.',
+            organizers.length > 0
+              ? 'Every correction is recorded with each value before and after, and the event\'s organizers are emailed with any reason you give.'
+              : 'Every correction is recorded with each value before and after.',
             'Canceling the event or a registration emails the people it affects, with your reason.',
             'Payments are not changed here: refunds go through the Treasurer.',
           ],

@@ -33,6 +33,9 @@ export interface ParsedMultipart {
   // Every file part that arrived whole, by field name, in arrival order.
   files: Record<string, MultipartFile[]>;
   limitExceeded: boolean;
+  // The name of every file part dropped for its size, in arrival order, so a
+  // refusal can say which file it was. Empty text for a part sent without one.
+  oversizedNames: string[];
   // A part named as a file field that arrived as a non-empty text value: bytes
   // sent without a filename header, which busboy parses as a field.
   droppedNamelessFile: boolean;
@@ -77,6 +80,7 @@ export function readMultipart(
   const files = Object.create(null) as Record<string, MultipartFile[]>;
   const partsSeen = Object.create(null) as Record<string, number>;
   let limitExceeded = false;
+  const oversizedNames: string[] = [];
   let droppedNamelessFile = false;
   let stopped = false;
 
@@ -141,6 +145,7 @@ export function readMultipart(
     }
     const position = partsSeen[name] ?? 0;
     partsSeen[name] = position + 1;
+    const filename = typeof info?.filename === 'string' ? info.filename : '';
     const chunks: Buffer[] = [];
     let truncated = false;
     stream.on('data', (chunk: Buffer) => {
@@ -149,6 +154,7 @@ export function readMultipart(
     stream.on('limit', () => {
       truncated = true;
       limitExceeded = true;
+      oversizedNames.push(filename);
       if (limitReached && !stopped) {
         stopped = true;
         req.unpipe(busboy);
@@ -164,7 +170,7 @@ export function readMultipart(
       if (truncated) return;
       (files[name] ??= []).push({
         buffer: Buffer.concat(chunks),
-        filename: typeof info?.filename === 'string' ? info.filename : '',
+        filename,
         position,
       });
     });
@@ -172,7 +178,7 @@ export function readMultipart(
 
   busboy.on('finish', () => {
     if (stopped) return;
-    done({ fields, body, files, limitExceeded, droppedNamelessFile });
+    done({ fields, body, files, limitExceeded, oversizedNames, droppedNamelessFile });
   });
   busboy.on('error', (err: unknown) => {
     if (stopped) return;

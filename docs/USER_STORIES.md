@@ -1025,10 +1025,11 @@ Success Criteria:
 - Legacy archive access is a member capability: it is granted at main-site login, or at the next session refresh, to a member, never to a prospective member, and expires with the main-site session. The session duration is Administrator-configurable (default: 24 hours, keyed by `jwt_expiry_hours`). No separate archive login exists; the archive edge checks the access the main site granted at sign-in.
 - A visitor without valid archive access, whether never signed in, still a prospective member, or with an expired session, sees an access-denied page explaining the archive is for members, with a link to log in on the main site; after logging in, a member can return to the archive; a prospective member can once onboarding is finished.
 - The legacy archive is read-only, static HTML content (no DB or JavaScript).
-- The archive preserves the historical structure and content of the old footbag.org site as closely as practical (pages, articles, event reports, and media that were mirrored). Notably however, all videos (many of which had old, obsolete video formats) have been converted to .mp4 format, and all images have been converted to .jpg.
+- The archive preserves the historical structure and content of the old footbag.org site as closely as practical (pages, articles, event reports, and media that were mirrored). Notably however, all videos (many of which had old, obsolete video formats) have been converted to .mp4 format, and all images have been converted to .jpg or .gif.
 - Archive search is not provided and no new content is added to the archive (it is strictly historical).
 - From the member's perspective, the main site is the primary place for new content and participation; the archive is explicitly presented as historical reference only.
-- A member whose account is linked to an old footbag.org account sees, on their own profile and only there, a link to their old member profile page in the archive and, where the archive holds one, to their old gallery page. No page links to another person's old archive page.
+- A member whose account is linked to an old footbag.org account sees, on their own profile and only there, a link to their old member profile page in the archive. No page links to another person's old archive page.
+- << V2 SCOPE >> Where the archive holds one, the member's own profile also links to their old gallery page.
 - A platform page may link a specific archive page where the old content helps a member; every archive link is labelled as for signed-in members.
 - Security note: Archive access does not perform the passwordVersion check used by the main site (this check requires a database query unavailable at the CloudFront edge). A password change does not immediately revoke archive access; archive access expires naturally when the JWT expires (up to jwt_expiry_hours, default 24 hours). This is an accepted operational trade-off.
 
@@ -1409,7 +1410,7 @@ Success Criteria:
 - Event registration with participant tracking.
 - Registration confirmation email sent to member.
 - System confirms registration and sends reminder email one week before event.
-- After tournament, member profile will automatically link to event results page (for every event they have participated in that posted results).
+- After the tournament, the member's profile automatically links to the event's page, for every event where they have a published result.
 - Registration includes a required selection of registration type: Competitor or Spectator (if the organizer has enabled both; otherwise the single available type is implied).
 - If Competitor: member selects one or more of the competition categories and divisions the organizer offers.
 - Only members compete. If a selected competition category is doubles/team: the partner is a member, found by searching members by name and chosen from the results; the member never types a member ID or profile address.
@@ -1503,13 +1504,13 @@ Success Criteria:
 
 Access: Members can view their full event details, including their own registration status and member-only information.
 
-Story: As a member, I see my own registered events in two sections: upcoming events and past events with results.
+Story: As a member, I see my own events in two sections: the upcoming events I am registered for, and the past events where I have a result.
 
 Success Criteria:
 
 - Upcoming Events section shows events where member is registered AND endDate on or after today AND status in (reg_open, closed).
-- Past Events with Results section shows events where member participated AND the event has published results records.
-- Each entry shows event title, date, location, status or placement.
+- The Competitive Results section shows the past events where the member has a published result.
+- Each upcoming entry shows event title, date, location and registration status; each past one shows event title, year, location, competitions and placements.
 - One-click access to event details, results, and media galleries.
 - For events the member is registered for, the event detail view displays the member’s registration type and selected competition categories and divisions/partner info (if applicable).
 - On any event detail page, an authenticated member sees who else is registered: display name, registration type, the competition categories and divisions each competitor entered, and partner or team information where the entry is a doubles or team entry. Only confirmed registrations are listed. Entering a competition is a public act within the community, so registrants appear on this list without an opt-out; the list carries no contact details.
@@ -1841,7 +1842,7 @@ Success Criteria:
 - Club and Event galleries aggregate both content types by hashtag matching.
 - Video tiles render as click-to-play facades with lazy-loaded thumbnails, so a gallery can mix any number of videos without a performance penalty.
 - Gallery creation and rename controls are rendered for members with Tier 1 benefits. A Tier 0 member without current Active Player status sees the benefit text in their place rather than the controls, and can still delete a named gallery they own (`M_Delete_Own_Media`).
-- An administrator who changes a gallery a member owns emails that member, naming the gallery, what changed, and any reason the administrator gave, and nothing else.
+- An administrator who changes a gallery a member owns emails that member, naming the gallery, what changed, any reason the administrator gave, and how to appeal, and nothing else.
 
 ### M_Delete_Own_Media
 
@@ -2255,7 +2256,7 @@ Success Criteria:
 - Payment status visible if event has fees.
 - Participant list and exports include registration type (Competitor/Spectator), selected competition categories and divisions (if competitor), and partner/team fields (if applicable).
 
-Impact: For events officially registered through the IFPA website (including sanctioned events), the participant list supports marking confirmed participants as "Attended" after the event ends. Organizers can mark individual participants or use bulk-select to mark multiple participants at once. All attendance marks and any resulting Active Player grants or extensions are audit-logged with: actor member ID, affected member ID, event ID, old Active Player expiry, new Active Player expiry, timestamp, reason "official_event_attendance".
+Impact: For events officially registered through the IFPA website (including sanctioned events), the participant list supports marking confirmed participants as "Attended" from the event's last day. Organizers can mark individual participants or use bulk-select to mark multiple participants at once. All attendance marks and any resulting Active Player grants or extensions are audit-logged with: actor member ID, affected member ID, event ID, old Active Player expiry, new Active Player expiry, timestamp, reason "official_event_attendance".
 
 When a participant is marked Attended:
 
@@ -2838,7 +2839,7 @@ Success Criteria:
 - A co-leader can step down at any time via the member dashboard. Stepping down removes only the co-leader role, not club membership; if they were the last co-leader, the club becomes leaderless (a tolerated state per the Club Lifecycle section).
 - A co-leader cannot remove or modify another co-leader; that is an admin action (A_Reassign_Club_Leader).
 - All co-leader actions (step down, admin removal) are audit-logged, and the acting co-leader sees a clear success message.
-- All co-leaders are displayed on the club detail page (names only on the public page). Each co-leader's contact email is visible to authenticated members; the co-leader agreed to that before taking the role, and the email cannot be hidden while the role is held. A co-leader's WhatsApp shows to authenticated members only if that co-leader opts in.
+- All co-leaders are displayed on the club detail page to authenticated members only; a visitor sees no names. Each co-leader's contact email is visible to authenticated members; the co-leader agreed to that before taking the role, and the email cannot be hidden while the role is held. A co-leader's WhatsApp shows to authenticated members only if that co-leader opts in.
 - After any co-leader change, a club with at least one co-leader is reachable through that co-leader's contact; a club with zero co-leaders is leaderless (tolerated per the Club Lifecycle section) and surfaces on the single low-priority "could use a leader" admin list under the "Needs Leader" label.
 
 ### V_Volunteer_To_CoLead
@@ -3360,7 +3361,7 @@ Success Criteria:
 - All actions append to immutable audit log with actor, any reason given, and affected mediaId.
 - An administrator cannot decide or clear a report against an item they uploaded; the platform refuses and says another administrator must review it. An administrator who reports an item and then decides it is taking the designed moderation path, because the bar is on being the subject, not on having touched the item.
 - System emails uploader with decision, naming the item by its kind, caption and upload date, and the 30-day appeal to an administrator who did not make the decision (`V_View_Community_Standards`).
-- Each member who reported the item is emailed the outcome, removed or no action, without the administrator's reason, which is addressed to the uploader. Clearing the last open report on an item sends its reporter the same no-action email; clearing one while others are open sends none.
+- Each member who reported the item is emailed the outcome, removed or no action, without the administrator's reason, which is addressed to the uploader. Clearing the last open report on an item sends its reporter the same no-action email; clearing one while others are open sends none then, and its reporter is emailed the outcome with the others.
 - Administrators can set or unset any flags to maintain consistency; all changes audit-logged.
 - Moderation reaches a member's named gallery, not only individual items: an admin can act on a member-owned gallery through the same admin gallery URL that manages Footbag Hacky's own. The gallery's name and description are the member's own words, so an admin clears an abusive one rather than rewriting it under their name; the item ordering and the criteria and exclude hashtag sets are structure rather than words, and an admin may set them. An admin may remove an external link from the gallery, but not add or change one. This is moderation of a member's media, not curation; curation is an admin adding or editing Footbag Hacky's own media as the system member, specified in A_Upload_Curated_Media and A_Manage_Curated_Gallery. Deleting a member-owned gallery is not a moderation action and returns 404 there; removing a member's media is done per item through the takedown decision above. Every such act takes a reason, mandatory when it clears a name or description and optional otherwise, and appends an audit row naming the acting admin, the affected gallery, any reason given, and each changed value before and after.
 - Moderation reaches a member's media item the same way: through the admin media edit URL that manages Footbag Hacky's own items, an admin clears an item's caption, which is the member's own words, rather than rewriting it, and can remove its external link or any hashtag on it except the automatic uploader hashtag, leaving the item up. The act takes a mandatory reason, appends an audit row naming the acting admin, the item, and each changed value before and after, and emails the member.

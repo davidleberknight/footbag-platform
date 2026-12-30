@@ -166,7 +166,11 @@ function renderEntryForm(
   res.status(statusForPage(res, vm, status)).render('admin/events/entry', vm);
 }
 
-const CORRECTED_TEXT ='The event is corrected. Every changed value is in its audit history, and its organizers have been emailed.';
+function correctedText(eventId: string): string {
+  return adminEventService.organizerMailWords(eventId,
+    'The event is corrected. Every changed value is in its audit history, and its organizers have been emailed.',
+    'The event is corrected. Every changed value is in its audit history.');
+}
 const UNCHANGED_TEXT = 'That is what the event already held, so nothing changed.';
 
 export const adminEventController = {
@@ -213,7 +217,9 @@ export const adminEventController = {
             title: 'Confirm: Correct the Event',
             correction,
             reason: form.reason,
-            summary: 'Every value is held to the rules the organizers\' own form applies. The event\'s organizers are emailed what changed and any reason you give.',
+            summary: adminEventService.organizerMailWords(eventId,
+              'Every value is held to the rules the organizers\' own form applies. The event\'s organizers are emailed what changed and any reason you give.',
+              'Every value is held to the rules the organizers\' own form applies. The event has no organizer to email.'),
             hiddenFields: detailsHiddenFields(values, form.sanction_state, form.reason),
             confirmAction: `${recordHref(eventId)}/details/confirm`,
             confirmLabel: 'Yes, Correct the Event',
@@ -221,7 +227,7 @@ export const adminEventController = {
           return;
         }
         flashTo(req, res, eventId, correction.outcome === 'corrected' ? 'advance' : 'already_held',
-          correction.outcome === 'corrected' ? CORRECTED_TEXT : UNCHANGED_TEXT);
+          correction.outcome === 'corrected' ? correctedText(eventId) : UNCHANGED_TEXT);
       } catch (err) {
         renderRefused(req, res, next, eventId, err, submitted);
       }
@@ -241,7 +247,9 @@ export const adminEventController = {
             title: 'Confirm: Clear the Event Description',
             correction,
             reason: form.reason,
-            summary: 'The description is removed from the event page. Its organizers are emailed that it was cleared, with your reason, and can write a new one.',
+            summary: adminEventService.organizerMailWords(eventId,
+              'The description is removed from the event page. Its organizers are emailed that it was cleared, with your reason, and can write a new one.',
+              'The description is removed from the event page. The event has no organizer to email.'),
             hiddenFields: [{ name: 'reason', value: form.reason }],
             confirmAction: `${recordHref(eventId)}/description/clear/confirm`,
             confirmLabel: 'Yes, Clear the Description',
@@ -250,7 +258,8 @@ export const adminEventController = {
         }
         flashTo(req, res, eventId, correction.outcome === 'corrected' ? 'advance' : 'already_held',
           correction.outcome === 'corrected'
-            ? 'The description is cleared, and the event\'s organizers have been emailed.'
+            ? adminEventService.organizerMailWords(eventId,
+              'The description is cleared, and the event\'s organizers have been emailed.', 'The description is cleared.')
             : 'The event has no description, so nothing changed.');
       } catch (err) {
         renderRefused(req, res, next, eventId, err);
@@ -275,9 +284,10 @@ export const adminEventController = {
             title: attended ? 'Confirm: Mark Attended' : 'Confirm: Remove the Attendance Mark',
             correction,
             reason: form.reason,
-            summary: attended
-              ? 'The registration is marked attended. A Tier 0 member is given or extended Active Player status for this event, and is emailed if it changes. The organizers are emailed with any reason you give.'
-              : 'The attendance mark is removed. Any Active Player status the mark gave stays: correct it on the member\'s record if it should not stand. The organizers are emailed with any reason you give.',
+            summary: (attended
+              ? 'The registration is marked attended. A Tier 0 member is given or extended Active Player status for this event, and is emailed if it changes.'
+              : 'The attendance mark is removed. Any Active Player status the mark gave stays: correct it on the member\'s record if it should not stand.')
+              + adminEventService.organizerMailWords(eventId, ' The organizers are emailed with any reason you give.', ''),
             hiddenFields: [{ name: 'attended', value: form.attended }, { name: 'reason', value: form.reason }],
             confirmAction: `${recordHref(eventId)}/registrations/${encodeURIComponent(registrationId)}/attendance/confirm`,
             confirmLabel: attended ? 'Yes, Mark Attended' : 'Yes, Remove the Mark',
@@ -286,7 +296,8 @@ export const adminEventController = {
         }
         flashTo(req, res, eventId, correction.outcome === 'corrected' ? 'advance' : 'already_held',
           correction.outcome === 'corrected'
-            ? 'The attendance is corrected, and the event\'s organizers have been emailed.'
+            ? adminEventService.organizerMailWords(eventId,
+              'The attendance is corrected, and the event\'s organizers have been emailed.', 'The attendance is corrected.')
             : 'The attendance already reads that way, so nothing changed.');
       } catch (err) {
         renderRefused(req, res, next, eventId, err);
@@ -331,7 +342,9 @@ export const adminEventController = {
             title: 'Confirm: Correct the Competition',
             correction,
             reason: form.reason,
-            summary: 'Every entry in the competition stays in it. The event\'s organizers are emailed what changed and any reason you give.',
+            summary: adminEventService.organizerMailWords(eventId,
+              'Every entry in the competition stays in it. The event\'s organizers are emailed what changed and any reason you give.',
+              'Every entry in the competition stays in it. The event has no organizer to email.'),
             hiddenFields: [
               { name: 'team_type', value: form.team_type },
               { name: 'gender', value: form.gender },
@@ -345,7 +358,7 @@ export const adminEventController = {
           return;
         }
         flashTo(req, res, eventId, correction.outcome === 'corrected' ? 'advance' : 'already_held',
-          correction.outcome === 'corrected' ? CORRECTED_TEXT : UNCHANGED_TEXT);
+          correction.outcome === 'corrected' ? correctedText(eventId) : UNCHANGED_TEXT);
       } catch (err) {
         renderRefusedDivision(req, res, next, eventId, err, submitted);
       }
@@ -366,7 +379,8 @@ export const adminEventController = {
             title: 'Confirm: Remove the Competition',
             correction,
             reason: form.reason,
-            summary: 'The competition and every entry in it are removed. A registration keeps its other entries. The event\'s organizers are emailed with any reason you give.',
+            summary: 'The competition and every entry in it are removed. A registration keeps its other entries.'
+              + adminEventService.organizerMailWords(eventId, ' The event\'s organizers are emailed with any reason you give.', ''),
             hiddenFields: [{ name: 'reason', value: form.reason }],
             confirmAction: `${recordHref(eventId)}/divisions/${encodeURIComponent(divisionId)}/remove/confirm`,
             confirmLabel: 'Yes, Remove the Competition',
@@ -375,7 +389,8 @@ export const adminEventController = {
         }
         flashTo(req, res, eventId, correction.outcome === 'corrected' ? 'advance' : 'already_held',
           correction.outcome === 'corrected'
-            ? 'The competition is removed, and the event\'s organizers have been emailed.'
+            ? adminEventService.organizerMailWords(eventId,
+              'The competition is removed, and the event\'s organizers have been emailed.', 'The competition is removed.')
             : 'That competition is no longer on this event.');
       } catch (err) {
         renderRefused(req, res, next, eventId, err);
@@ -396,7 +411,7 @@ export const adminEventController = {
         res.render('admin/events/confirm', adminEventService.cancellationConfirmPage({
           eventId,
           title: `Confirm: Cancel ${result.eventTitle}`,
-          caution: `Cancel ${result.eventTitle}? This notifies all ${count} registered participant${count === 1 ? '' : 's'} and its organizers, and cannot be undone.`
+          caution: `Cancel ${result.eventTitle}? This notifies all ${count} registered participant${count === 1 ? '' : 's'}${adminEventService.organizerMailWords(eventId, ' and its organizers', '')}, and cannot be undone.`
             + (result.hasPaid ? ' Canceling does not refund anyone by itself: refunds are arranged by the IFPA Treasurer outside the platform.' : ''),
           reason: parsed.data.reason,
           confirmAction: `${recordHref(eventId)}/cancel`,
@@ -404,9 +419,11 @@ export const adminEventController = {
         }));
         return;
       }
+      const canceledText = `${result.eventTitle} is canceled, and everyone registered ${
+        adminEventService.organizerMailWords(eventId, 'and its organizers have', 'has')} been emailed.`;
       const endings: Record<typeof result.branch, [ActionEnding, string]> = {
-        canceled: ['advance', `${result.eventTitle} is canceled, and everyone registered and its organizers have been emailed.`],
-        own_repeat: ['own_repeat', `${result.eventTitle} is canceled, and everyone registered and its organizers have been emailed.`],
+        canceled: ['advance', canceledText],
+        own_repeat: ['own_repeat', canceledText],
         already_held: ['already_held', 'This event is already canceled.'],
       };
       const [ending, text] = endings[result.branch];

@@ -184,6 +184,7 @@ export const ROUTE_STORIES: Readonly<Record<string, RouteStory>> = {
   'GET /members/:memberKey/galleries': { stories: ['M_Organize_Media_Galleries'] },
   'GET /members/:memberKey/galleries/:id/edit': { stories: ['M_Organize_Media_Galleries'] },
   'POST /members/:memberKey/galleries/:id/edit': { stories: ['M_Organize_Media_Galleries'] },
+  'GET /members/:memberKey/galleries/:id/delete': { stories: ['M_Delete_Own_Media'] },
   'POST /members/:memberKey/galleries/:id/delete': { stories: ['M_Delete_Own_Media'] },
   'GET /members/:memberKey/media/upload': { stories: ['M_Upload_Photo', 'M_Submit_Video'] },
   'POST /members/:memberKey/media/upload': { stories: ['M_Upload_Photo', 'M_Submit_Video'] },

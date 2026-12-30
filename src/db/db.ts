@@ -209,6 +209,13 @@ function rosterMemberIdSql(alias: string): string {
     (SELECT rm.id FROM members_onboarded AS rm WHERE rm.legacy_member_id = ${alias}.legacy_member_id))`;
 }
 
+// The imported rows a club's roster shows as one member's. Params: (clubId, memberId).
+const ROSTER_ROWS_FOR_MEMBER_AT_CLUB_SQL = `resolution_status IN ('confirmed_current', 'promoted', 'pending')
+       AND legacy_club_candidate_id IN (
+         SELECT id FROM legacy_club_candidates WHERE mapped_club_id = ?
+       )
+       AND ${rosterMemberIdSql('legacy_person_club_affiliations')} = ?`;
+
 // The imported roster row aliased `alias` does not stand for someone who has
 // died or deleted their account; a row nobody holds passes. It reads the members
 // table because members_onboarded hides a deleted account, which would make its
@@ -1745,11 +1752,17 @@ export const legacyPersonClubAffiliations = {
            updated_at        = ?,
            updated_by        = ?,
            version           = version + 1
-     WHERE resolution_status IN ('confirmed_current', 'promoted', 'pending')
-       AND legacy_club_candidate_id IN (
-         SELECT id FROM legacy_club_candidates WHERE mapped_club_id = ?
-       )
-       AND ${rosterMemberIdSql('legacy_person_club_affiliations')} = ?
+     WHERE ${ROSTER_ROWS_FOR_MEMBER_AT_CLUB_SQL}
+  `); },
+
+  // The rows the retirement above is about to change, each with the status it
+  // loses, so the audit entry can say what a mistaken departure would have to
+  // put back. Read it first, in the same transaction.
+  get listRosterRowsForMemberAtClub() { return db.prepare(`
+    SELECT id, resolution_status AS status_before
+      FROM legacy_person_club_affiliations
+     WHERE ${ROSTER_ROWS_FOR_MEMBER_AT_CLUB_SQL}
+     ORDER BY id
   `); },
 };
 
@@ -1984,8 +1997,10 @@ export const clubLeaders = {
     SELECT id, name, status FROM clubs WHERE id = ?
   `); },
 
+  // Every leadership row, a departed co-leader's included, with what became of
+  // the account, since the row outlives it.
   get listLeadersWithNames() { return db.prepare(`
-    SELECT l.member_id, l.role, l.added_at, m.display_name, m.slug
+    SELECT l.member_id, l.role, l.added_at, m.display_name, m.slug, m.is_deceased, m.deleted_at
     FROM club_leaders l
     JOIN members m ON m.id = l.member_id
     WHERE l.club_id = ? AND ${notPendingSql('m')}
@@ -8307,11 +8322,23 @@ export const mediaFlags = {
     WHERE id = ?
   `); },
 
-  // The members whose reports on an item are still open, read just before a
-  // decision closes them, so each one can be told the outcome.
-  get listOpenReporterIdsForMedia() { return db.prepare(`
-    SELECT DISTINCT reporter_member_id FROM media_flags
-    WHERE media_id = ? AND status = 'open'
+  // The members owed the outcome of an item's case, read just before the case
+  // closes: those whose reports are still open, and those whose report was
+  // cleared since the item's open queue row was raised, who were not told then.
+  // A report cleared before that row belongs to a case that ended and was
+  // answered at the time.
+  get listReporterIdsOwedOutcome() { return db.prepare(`
+    SELECT DISTINCT f.reporter_member_id FROM media_flags f
+    WHERE f.media_id = ?
+      AND (f.status = 'open'
+           OR (f.resolution_label = 'cleared'
+               AND EXISTS (
+                 SELECT 1 FROM work_queue_items w
+                 WHERE w.task_type = 'media_flag_review'
+                   AND w.entity_type = 'media_item'
+                   AND w.entity_id = f.media_id
+                   AND w.status = 'open'
+                   AND f.resolved_at >= w.opened_at)))
   `); },
 
   get countOpenFlagsForMedia() { return db.prepare(`
@@ -8331,6 +8358,7 @@ export const mediaFlags = {
            -- the flag itself stays in the queue.
            ${notPendingSql('r')} AS reporter_is_nameable,
            mi.media_type, mi.caption, mi.s3_key_thumb, mi.thumbnail_url,
+           mi.video_platform, mi.video_id,
            mi.moderation_status,
            u.id           AS uploader_member_id,
            u.display_name AS uploader_display_name,
@@ -14157,7 +14185,7 @@ export const eventRegistrations = {
   // takes the partners off. Listed first, so the preview and the audit row can
   // name them.
   get listSelectionsForDivision() { return db.prepare(`
-    SELECT rds.id, rds.registration_id, r.member_id, r.status, rds.partner_member_id
+    SELECT rds.id, rds.registration_id, r.member_id, r.status, rds.partner_member_id, rds.enters_as_amateur
     FROM registration_discipline_selections AS rds
     INNER JOIN registrations AS r ON r.id = rds.registration_id
     WHERE rds.discipline_id = ?

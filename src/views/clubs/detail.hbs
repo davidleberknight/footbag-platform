@@ -175,9 +175,10 @@
     <section class="mt-4">
       <div class="section-heading"><h2>Leadership</h2></div>
       {{#if content.club.isLeaderless}}
-        <p>This club has no co-leader yet. If you are a member, you can step up.</p>
+        <p>This club has no co-leader yet.{{#if content.club.viewerCanVolunteer}} You can step up.{{/if}}</p>
       {{/if}}
       {{#if content.club.viewerCanVolunteer}}
+        {{#if content.club.volunteerAlsoJoins}}<p>Volunteering also joins you to this club.</p>{{/if}}
         <form method="POST" action="{{content.club.volunteerHref}}">
           {{#if content.club.volunteerConsent}}{{> contact-consent content.club.volunteerConsent}}{{/if}}
           <button type="submit" class="btn btn-primary">Volunteer to Co-lead This Club</button>

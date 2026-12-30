@@ -11,7 +11,9 @@
  *     community-popular tags alone. Both tiers come from
  *     recorded usage, so every suggested tag carries media; when neither tier
  *     has anything the list is empty and the caller shows nothing rather than a
- *     tag that leads to an empty gallery
+ *     tag that leads to an empty gallery. Where a page tells a member which
+ *     hashtags to add, the ones only the platform applies are left out
+ *     (`getPopularTagsToAdd`)
  *   - Standard tags with media (club/event tags that have tagged content)
  *   - The hashtag index blocks the /media/browse landing renders: Popular Tags
  *     (the two-tier composition, at the landing's wider limit) and All Tags
@@ -310,6 +312,15 @@ export const hashtagDiscoveryService = {
     });
   },
 
+  // The same two tiers for a page that tells a member which hashtags to add, so
+  // the ones only the platform applies are left out. Of those the tiers hold
+  // `#curated` alone, so one extra row read keeps the list its full length.
+  getPopularTagsToAdd(limit: number): TagChipShape[] {
+    return hashtagDiscoveryService.getPopularTagsCommunityFirst(limit + 1)
+      .filter((c) => memberCanApply(c.normalized))
+      .slice(0, limit);
+  },
+
   // Aggregated hashtag statistics for the teaching empty state, over the tags
   // at least two members share: a tag only the curator uses is not one the
   // community does. The count is capped at the read limit; a teaching surface
@@ -477,12 +488,7 @@ export const hashtagDiscoveryService = {
       const eventRows = ownRecentEventTagRows(memberId, now);
       const ownEvents = new Set(eventRows.map((r) => r.tag_normalized));
       const recentRows = recentEventTagRows(now).filter((r) => !ownEvents.has(r.tag_normalized));
-      // The same two tiers the browse page offers: community usage first, then
-      // curator-published hashtags. One extra is read so dropping `#curated`
-      // still leaves a full list.
-      const popular = hashtagDiscoveryService.getPopularTagsCommunityFirst(MEMBER_POPULAR_LIMIT + 1)
-        .filter((c) => memberCanApply(c.normalized))
-        .slice(0, MEMBER_POPULAR_LIMIT);
+      const popular = hashtagDiscoveryService.getPopularTagsToAdd(MEMBER_POPULAR_LIMIT);
       const ownPlayerTag = playerTagForMemberSlug(memberSlug);
       return {
         playerTags: [rowToChip({ tag_normalized: ownPlayerTag, tag_display: ownPlayerTag })],

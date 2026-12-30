@@ -4,10 +4,11 @@
  * report open on it.
  *
  * A reporter is told the outcome, removed or left up, and nothing else: the
- * administrator's reason is addressed to the uploader. Only the members whose
- * reports the decision closes are told, so a reporter whose report was already
- * cleared hears nothing more. Clearing one report while others are open tells
- * nobody; clearing the last tells its reporter the item stays up. An
+ * administrator's reason is addressed to the uploader. Clearing one report
+ * while others are open tells nobody then, and that reporter is told with the
+ * others when the case ends. A case runs from the report that put the item on
+ * the queue to the decision, or to the clearing of its last open report, so a
+ * reporter from an earlier case hears nothing of a later one. An
  * administrator who reported the item and then decided it is not mailed about
  * their own decision. A decision repeated on an item already settled tells
  * nobody a second time.
@@ -22,6 +23,7 @@ import {
   completeOnboarding,
   insertMediaItem,
   insertMediaFlag,
+  insertMemberTierGrant,
   createTestSessionJwt,
 } from '../fixtures/factories';
 
@@ -35,7 +37,7 @@ const ADMIN_ID = 'ro_admin';
 const UPLOADER_ID = 'ro_uploader';
 const REPORTER_A = 'ro_reporter_a';
 const REPORTER_B = 'ro_reporter_b';
-// Reported the item earlier, and that report was already cleared.
+// Reported the item in an earlier case, and that report was cleared then.
 const CLEARED_REPORTER = 'ro_reporter_cleared';
 
 const ITEM_REMOVED = 'media_ro_removed';
@@ -87,6 +89,7 @@ beforeAll(async () => {
   insertMember(db, { id: REPORTER_B, slug: 'ro_reporter_b', display_name: 'RO Reporter B', login_email: 'ro-b@example.com' });
   insertMember(db, { id: CLEARED_REPORTER, slug: 'ro_reporter_c', display_name: 'RO Reporter C', login_email: 'ro-c@example.com' });
   for (const id of [ADMIN_ID, UPLOADER_ID, REPORTER_A, REPORTER_B, CLEARED_REPORTER]) completeOnboarding(db, id);
+  for (const id of [REPORTER_A, REPORTER_B]) insertMemberTierGrant(db, { member_id: id, new_tier_status: 'tier1' });
 
   for (const id of [ITEM_REMOVED, ITEM_KEPT]) {
     insertMediaItem(db, { id, uploader_member_id: UPLOADER_ID, caption: `Caption ${id}`, tags: ['#by_ro_uploader'] });
@@ -131,7 +134,7 @@ describe('a Remove decision tells each reporter the item was removed', () => {
     expect(outcomeMail(ADMIN_ID)).toHaveLength(0);
   });
 
-  it('does not mail a reporter whose report was already cleared', () => {
+  it('does not mail a reporter whose report was cleared in an earlier case', () => {
     expect(outcomeMail(CLEARED_REPORTER)).toHaveLength(0);
   });
 
@@ -166,6 +169,97 @@ describe('a No Action decision tells each reporter the item stays up', () => {
     await decide(ITEM_KEPT, 'no-action', KEEP_REASON);
     expect([REPORTER_A, REPORTER_B].map((r) => outcomeMail(r).length)).toEqual(before);
     expect(decisionAuditId(ITEM_KEPT, 'media.flag_resolved')).toHaveLength(1);
+  });
+});
+
+describe('a member whose report was cleared while others were open is told with the others', () => {
+  const memberCookie = (memberId: string) =>
+    `__Host-footbag_session=${createTestSessionJwt({ memberId, role: 'member' })}`;
+
+  /** An item reported through its own page, by each member in turn. */
+  async function reported(id: string, reporters: string[]): Promise<void> {
+    const db = new BetterSqlite3(dbPath);
+    insertMediaItem(db, { id, uploader_member_id: UPLOADER_ID, caption: `Caption ${id}`, tags: ['#by_ro_uploader'] });
+    db.close();
+    for (const reporter of reporters) await report(id, reporter);
+  }
+  async function report(id: string, reporter: string): Promise<void> {
+    const res = await request(createApp()).post(`/media/item/${id}/flag`)
+      .set('Cookie', memberCookie(reporter)).type('form').send({ reason_code: 'spam' });
+    expect(res.status).toBe(303);
+  }
+  async function clear(id: string, reporter: string): Promise<void> {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const flag = db.prepare('SELECT id FROM media_flags WHERE media_id = ? AND reporter_member_id = ?')
+      .get(id, reporter) as { id: string };
+    db.close();
+    const res = await request(createApp()).post(`/admin/media-flags/flags/${flag.id}/clear`)
+      .set('Cookie', admin()).type('form').send({});
+    expect(res.status).toBe(303);
+  }
+  /** What each member was mailed since the last call, as the outcome the mail names. */
+  function mailedSince(): (reporter: string) => string[] {
+    const seen = new Map([REPORTER_A, REPORTER_B, ADMIN_ID].map((r) => [r, new Set(outcomeMail(r).map((m) => m.idempotency_key))]));
+    return (reporter) => outcomeMail(reporter)
+      .filter((m) => !seen.get(reporter)!.has(m.idempotency_key))
+      .map((m) => (m.body_text.includes('removed it.') ? 'removed' : 'left up'));
+  }
+
+  // Defect caught: a member whose report was cleared first never learns what
+  // became of the item, whichever way it was decided.
+  it.each([['delete', 'removed'], ['no-action', 'left up']] as const)(
+    'tells both reporters once when the item is then decided by %s',
+    async (decision, outcome) => {
+      const id = `media_ro_case_${decision}`;
+      await reported(id, [REPORTER_A, REPORTER_B]);
+      const mailed = mailedSince();
+      await clear(id, REPORTER_A);
+      expect([mailed(REPORTER_A), mailed(REPORTER_B)]).toEqual([[], []]);
+      expect((await decide(id, decision, REMOVE_REASON)).status).toBe(303);
+      expect([mailed(REPORTER_A), mailed(REPORTER_B)]).toEqual([[outcome], [outcome]]);
+    },
+  );
+
+  it('tells both once when the last report is cleared, and neither of a later case it had no part in', async () => {
+    const id = 'media_ro_case_cleared';
+    await reported(id, [REPORTER_A, REPORTER_B]);
+    let mailed = mailedSince();
+    await clear(id, REPORTER_A);
+    await clear(id, REPORTER_B);
+    expect([mailed(REPORTER_A), mailed(REPORTER_B)]).toEqual([['left up'], ['left up']]);
+
+    // A new report opens a new case; the two above have already been answered.
+    mailed = mailedSince();
+    const res = await request(createApp()).post(`/admin/media-flags/${id}/flag`)
+      .set('Cookie', admin()).type('form').send({ reason_code: 'spam' });
+    expect(res.status).toBe(303);
+    expect((await decide(id, 'delete', REMOVE_REASON)).status).toBe(303);
+    expect([mailed(REPORTER_A), mailed(REPORTER_B), mailed(ADMIN_ID)]).toEqual([[], [], []]);
+  });
+
+  // Defect caught: a new reporter's case mails the member whose case ended first.
+  it('tells only the new reporter when an item is reported again after its case ended', async () => {
+    const id = 'media_ro_case_again';
+    await reported(id, [REPORTER_A]);
+    await clear(id, REPORTER_A);
+    const mailed = mailedSince();
+    await report(id, REPORTER_B);
+    expect((await decide(id, 'no-action', KEEP_REASON)).status).toBe(303);
+    expect([mailed(REPORTER_A), mailed(REPORTER_B)]).toEqual([[], ['left up']]);
+  });
+
+  // Defect caught: an administrator is mailed about their own decision because
+  // they had reported the item and cleared that report first.
+  it('does not mail the deciding administrator, whose own report was cleared earlier', async () => {
+    const id = 'media_ro_case_admin';
+    await reported(id, [REPORTER_A]);
+    const res = await request(createApp()).post(`/admin/media-flags/${id}/flag`)
+      .set('Cookie', admin()).type('form').send({ reason_code: 'spam' });
+    expect(res.status).toBe(303);
+    await clear(id, ADMIN_ID);
+    const mailed = mailedSince();
+    expect((await decide(id, 'delete', REMOVE_REASON)).status).toBe(303);
+    expect([mailed(REPORTER_A), mailed(ADMIN_ID)]).toEqual([['removed'], []]);
   });
 });
 

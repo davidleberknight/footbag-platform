@@ -172,6 +172,42 @@ describe.each(STATES)('a club whose one member and co-leader is $state', ({ coun
   });
 });
 
+describe('the co-leaders an administrator can remove, on the leadership page', () => {
+  // Defect caught: the page counts no co-leader and then names one, with
+  // nothing to say why that person does not count; or it says a living
+  // co-leader is gone.
+  it('marks one who died or deleted their account, once, and nobody else', async () => {
+    const clubId = club();
+    const expected: Record<string, string[]> = {};
+    const seed = (member: MemberState, badges: string[]): void => {
+      const who = person(member);
+      belongsAndLeads(who.id, clubId);
+      expected[who.name] = badges;
+    };
+    const badgesFor: Record<string, string[]> = {
+      living: ['Co-leader'],
+      restricted: ['Co-leader'],
+      deceased: ['Co-leader', 'Deceased'],
+      'deceased with contact details scrubbed': ['Co-leader', 'Deceased'],
+      'deleted and in the grace period': ['Co-leader', 'Deleted'],
+      'deleted and erased': ['Co-leader', 'Deleted'],
+    };
+    for (const { state, member } of STATES) if (badgesFor[state]) seed(member, badgesFor[state]);
+    seed({ is_deceased: 1, deceased_at: PAST, deleted_at: PAST }, ['Co-leader', 'Deceased']);
+
+    const page = await request(createApp()).get(`/admin/clubs/${clubId}/leadership`).set('Cookie', cookie());
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('Current Leadership (2/5)');
+    const list = page.text.slice(0, page.text.indexOf('id="assign-coleader-form"'));
+    const shown = Object.fromEntries(
+      [...list.matchAll(/<div class="card-title">([^<]*?) ?(<span[\s\S]*?)<\/div>/g)].map((m) => [
+        m[1].trim(), [...m[2].matchAll(/<span class="badge">([^<]*)<\/span>/g)].map((b) => b[1]),
+      ]),
+    );
+    expect(shown).toEqual(expected);
+  });
+});
+
 describe('a departed co-leader of a club combined into one that is full', () => {
   // Defect caught: the record that somebody once led the club is deleted, or
   // the person is reported as having stepped down.

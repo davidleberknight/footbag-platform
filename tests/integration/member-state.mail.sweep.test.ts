@@ -366,6 +366,7 @@ const POLICY: Record<EmailTemplateKey, Route> = {
   news_post_hidden:                       { via: 'act' },
   news_post_deleted:                      { via: 'act' },
   media_moderation_decision:             { via: 'act' },
+  media_item_part_removed:                { via: 'act' },
   media_report_outcome_reporter:          { via: 'act' },
   media_report_received_reporter:         { via: 'act' },
   website_problem_report_received:        { via: 'act' },

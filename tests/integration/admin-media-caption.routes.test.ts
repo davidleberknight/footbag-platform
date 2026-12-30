@@ -78,7 +78,7 @@ function moderations(mediaId: string): Array<{
 function noticesTo(memberId: string): Array<{ idempotency_key: string; body_text: string }> {
   return db((conn) => conn.prepare(
     "SELECT idempotency_key, body_text FROM outbox_emails"
-    + " WHERE recipient_member_id = ? AND template_key = 'member_record_corrected'",
+    + " WHERE recipient_member_id = ? AND template_key = 'media_item_part_removed'",
   ).all(memberId)) as Array<{ idempotency_key: string; body_text: string }>;
 }
 
@@ -212,8 +212,16 @@ describe('the clear empties the caption, records it, and tells the member', () =
     const [audit] = moderations(ITEM);
     const mail = noticesTo(UPLOADER_ID);
     expect(mail).toHaveLength(1);
-    expect(mail[0].idempotency_key).toBe(`member_record_corrected:${audit.id}:${UPLOADER_ID}`);
+    expect(mail[0].idempotency_key).toBe(`media_item_part_removed:${audit.id}:${UPLOADER_ID}`);
     expect(mail[0].body_text).toContain(REASON);
+  });
+
+  // Defect caught: a member with many uploads is told something was taken off
+  // "one of" them and cannot tell which, or sends their appeal nowhere.
+  it('names the item by the caption it had, and says how long there is to appeal', () => {
+    const [mail] = noticesTo(UPLOADER_ID);
+    expect(mail.body_text).toContain(`your photo captioned "${CAPTION}", uploaded on `);
+    expect(mail.body_text).toMatch(/\bappeal within 30 days\b/);
   });
 
   it('writes nothing more when the clear is submitted again', async () => {
@@ -228,6 +236,8 @@ describe('the clear empties the caption, records it, and tells the member', () =
 const TAG_REASON = 'That hashtag insults another member.';
 const LINK_REASON = 'The link leads to a shop.';
 const LINK = 'https://example.com/hidden-shop';
+/** How an email names ITEM_TAGGED, up to the date. */
+const ITEM_TAGGED_NAMED = 'your photo captioned "A tagged clip", uploaded on ';
 
 const tagsOf = (mediaId: string) => (db((conn) => conn.prepare(
   'SELECT tag_display FROM media_tags WHERE media_id = ? ORDER BY tag_display COLLATE NOCASE',
@@ -332,8 +342,9 @@ describe('taking one hashtag or the link off a member\'s item', () => {
 
     const mail = noticesCarrying(TAG_REASON);
     expect(mail).toHaveLength(1);
-    expect(mail[0].idempotency_key).toBe(`member_record_corrected:${rows[0].id}:${UPLOADER_ID}`);
+    expect(mail[0].idempotency_key).toBe(`media_item_part_removed:${rows[0].id}:${UPLOADER_ID}`);
     expect(mail[0].body_text).toContain('#CC_Mean_Words');
+    expect(mail[0].body_text).toContain(ITEM_TAGGED_NAMED);
 
     // Two items carried the removed hashtag, one still does; the other
     // hashtag's count is as it was.
@@ -360,7 +371,8 @@ describe('taking one hashtag or the link off a member\'s item', () => {
     const mail = noticesCarrying(LINK_REASON);
     expect(mail).toHaveLength(1);
     // The member is told it was the link, not something else of theirs.
-    const besidesTheReason = mail[0].body_text.replace(LINK_REASON, '');
+    expect(mail[0].body_text).toContain(ITEM_TAGGED_NAMED);
+    const besidesTheReason = mail[0].body_text.replace(LINK_REASON, '').replace(ITEM_TAGGED_NAMED, '');
     expect(besidesTheReason).toMatch(/\blink\b/);
     expect(besidesTheReason).not.toMatch(/caption|hashtag/i);
     // The item stays up, without its link, and keeps its words and hashtags.
@@ -384,6 +396,8 @@ describe('taking one hashtag or the link off a member\'s item', () => {
     expect(tagsOf(ITEM_DOWN)).toEqual(['#by_cc_uploader', '#cc_down']);
     expect((await clear(ITEM_DOWN, { reason: REASON })).status).toBe(303);
     expect(captionOf(ITEM_DOWN)).toBeNull();
+    const mail = noticesTo(UPLOADER_ID).filter((m) => m.body_text.includes('captioned "Taken down words"'));
+    expect(mail).toHaveLength(1);
   });
 
   // Defect caught: a form naming something else is read as a caption clear.

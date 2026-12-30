@@ -20,7 +20,7 @@
     {{/unless}}
     {{#each content.club.leaders}}
       <div class="card">
-        <div class="card-title">{{displayName}} <span class="badge">{{roleLabel}}</span></div>
+        <div class="card-title">{{displayName}} <span class="badge">{{roleLabel}}</span>{{#if departedLabel}} <span class="badge">{{departedLabel}}</span>{{/if}}</div>
         <form method="POST" action="/admin/clubs/{{../content.club.clubId}}/leadership/demote" class="form-block">
           <input type="hidden" name="member_id" value="{{memberId}}" />
           <div class="form-field">

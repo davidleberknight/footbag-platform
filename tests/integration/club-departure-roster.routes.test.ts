@@ -96,6 +96,33 @@ const retiredCount = (action: string, memberId: string): unknown => db.prepare(
     WHERE action_type = ? AND (actor_member_id = ? OR json_extract(metadata_json, '$.member_id') = ?)`,
 ).pluck().get(action, memberId, memberId);
 
+/** What the departure's audit entry says of each old row it retired; undefined when it lists none. */
+const retiredRows = (action: string, memberId: string): unknown => (JSON.parse(db.prepare(
+  `SELECT metadata_json FROM audit_entries
+    WHERE action_type = ? AND (actor_member_id = ? OR json_extract(metadata_json, '$.member_id') = ?)`,
+).pluck().get(action, memberId, memberId) as string) as Record<string, unknown>)['legacy_rows_retired'];
+
+/** The same person's row from a second old club record that also became this club. */
+function secondRow(s: { clubId: string; name: string }): string {
+  const candidate = insertLegacyClubCandidate(db, {
+    legacy_club_key: `dep_second_${n}`, display_name: `Departure Club Again ${n}`, country: 'New Zealand',
+    classification: 'pre_populate', mapped_club_id: s.clubId,
+  });
+  return insertLegacyPersonClubAffiliation(db, {
+    id: `dep-second-${n}`, legacy_member_id: `LM-DEP-${n}`, legacy_club_candidate_id: candidate, display_name: s.name,
+  });
+}
+
+/** Both rows retired, and the entry says what each one held, whichever comes first. */
+function expectBothRecorded(action: string, memberId: string, rowId: string, secondId: string): void {
+  expect([statusOf(rowId), statusOf(secondId)]).toEqual(['former_only', 'former_only']);
+  expect(retiredCount(action, memberId)).toBe(2);
+  const listed = retiredRows(action, memberId) as Array<{ id: string; status_before: string }>;
+  expect(listed).toHaveLength(2);
+  expect(Object.fromEntries(listed.map((r) => [r.id, r.status_before])))
+    .toEqual({ [rowId]: 'confirmed_current', [secondId]: 'pending' });
+}
+
 describe('a member who leaves a club', () => {
   // Defect caught: the member's name comes back to the roster as an unconfirmed
   // old name the moment the live row that hid it is gone.
@@ -113,6 +140,9 @@ describe('a member who leaves a club', () => {
     expect(statusOf(s.rowId)).toBe('former_only');
     expect(statusOf(s.otherRowId)).toBe('pending');
     expect(retiredCount('club.member_left', s.memberId)).toBe(1);
+    // Every earlier status becomes the same one, so the entry is the only place
+    // that still says what a mistaken departure would have to put back.
+    expect(retiredRows('club.member_left', s.memberId)).toEqual([{ id: s.rowId, status_before: status }]);
   });
 
   // Defect caught: leaving one club strikes the member's old name from every
@@ -131,6 +161,19 @@ describe('a member who leaves a club', () => {
     expect(left.status).toBe(303);
     expect(statusOf(elsewhereRow)).toBe('pending');
     expect(statusOf(s.rowId)).toBe('needs_review');
+    expect(retiredCount('club.member_left', s.memberId)).toBe(0);
+    expect(retiredRows('club.member_left', s.memberId)).toBeUndefined();
+  });
+
+  // Defect caught: a member two old records named here has only one of them in
+  // the log, so a mistaken departure can be only half put back.
+  it('has every old row it retired recorded, each with its own earlier status', async () => {
+    const s = seed('account', 'confirmed_current');
+    const second = secondRow(s);
+    const left = await request(createApp())
+      .post(`/clubs/${s.key}/leave`).set('Cookie', cookieFor(s.memberId)).type('form').send({ confirmed: '1' });
+    expect(left.status).toBe(303);
+    expectBothRecorded('club.member_left', s.memberId, s.rowId, second);
   });
 });
 
@@ -152,6 +195,16 @@ describe('a co-leader an administrator removes from the club entirely', () => {
     expect(after).toContain(s.other);
     expect(statusOf(s.rowId)).toBe('former_only');
     expect(retiredCount('club.admin_leader_demoted', s.memberId)).toBe(1);
+    expect(retiredRows('club.admin_leader_demoted', s.memberId)).toEqual([{ id: s.rowId, status_before: status }]);
+  });
+
+  // Defect caught: a mistaken removal can be only half put back, because the
+  // log names one of the two old rows it retired.
+  it('has every old row it retired recorded, each with its own earlier status', async () => {
+    const s = seed('account', 'confirmed_current', { coLeads: true });
+    const second = secondRow(s);
+    expect((await demote(s.clubId, s.memberId, 'remove_affiliation')).status).toBe(303);
+    expectBothRecorded('club.admin_leader_demoted', s.memberId, s.rowId, second);
   });
 
   // Defect caught: a co-leader returned to ordinary member loses the old row too.
@@ -159,6 +212,7 @@ describe('a co-leader an administrator removes from the club entirely', () => {
     const s = seed('account', 'confirmed_current', { coLeads: true });
     expect((await demote(s.clubId, s.memberId, 'to_member')).status).toBe(303);
     expect(statusOf(s.rowId)).toBe('confirmed_current');
+    expect(retiredRows('club.admin_leader_demoted', s.memberId)).toBeUndefined();
     expect(await roster(s.key)).toContain(s.name);
   });
 });

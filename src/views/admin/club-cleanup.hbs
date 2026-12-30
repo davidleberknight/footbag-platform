@@ -109,7 +109,7 @@
         <details class="cleanup-group">
           <summary>{{this.label}} ({{this.count}})</summary>
           {{#if this.isOpportunity}}
-            <p class="fs-sm mt-2">These clubs could use a leader. Leaderless is a tolerated state, not a problem: nothing here needs remediation, and a club leaves this list by itself the moment anyone becomes a co-leader. Making a club inactive is driven only by member-reported inactivity signals, never by this list.</p>
+            <p class="fs-sm mt-2">These clubs could use a leader. Leaderless is a tolerated state, not a problem: nothing here needs remediation, and a club leaves this list by itself the moment anyone becomes a co-leader. The rules never make a club inactive just because it has no co-leader.</p>
           {{/if}}
           <form method="POST" action="/admin/club-cleanup/bulk-resolve" class="cleanup-action-form mt-2">
             <input type="hidden" name="group" value="{{this.predicate}}" />

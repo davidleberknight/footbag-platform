@@ -2604,7 +2604,6 @@ describe('the member gallery list page contract', () => {
       memberKey: slug,
       memberId,
       memberSlug: slug,
-      confirmDeleteId: null,
       savedFlag: null,
       readCommunityExamples: () => [],
     });
@@ -2637,7 +2636,7 @@ describe('the member gallery list page contract', () => {
     expect(page.content.uploadMediaHref).toBe('/members/gal_page_t1/media/upload');
   });
 
-  it('puts one named gallery into the delete-confirmation state, and no other', () => {
+  it('confirms the delete of the one gallery asked for, at the address its list row leads to', () => {
     const memberId = 'member-gal-page-confirm';
     const target = 'gallery_m_confirm_one';
     const bystander = 'gallery_m_confirm_two';
@@ -2655,24 +2654,27 @@ describe('the member gallery list page contract', () => {
       storage: makeStubStorage(),
       imageProcessor: makeStubImageProcessor(),
     });
-    const page = svcModule.getMemberGalleryListPage(svc, {
+    const list = svcModule.getMemberGalleryListPage(svc, {
       memberKey: 'gal_page_confirm',
       memberId,
       memberSlug: 'gal_page_confirm',
-      confirmDeleteId: target,
       savedFlag: null,
       readCommunityExamples: () => [],
     });
+    const confirm = svcModule.getMemberGalleryDeleteConfirmPage(svc, {
+      memberKey: 'gal_page_confirm', memberId, galleryId: target,
+    })!;
 
-    const confirming = page.content.galleries.filter((g) => g.isConfirmDelete);
-    expect(confirming.map((g) => g.id)).toEqual([target]);
-    expect(page.content.galleries.find((g) => g.id === bystander)!.deleteHref)
-      .toBe(`/members/gal_page_confirm/galleries/${bystander}/delete`);
+    expect(confirm.content.summary.map((f) => f.value)).toEqual(['Alpha', '0']);
+    expect(confirm.content.deleteHref).toBe(`/members/gal_page_confirm/galleries/${target}/delete`);
+    expect(Object.fromEntries(list.content.galleries.map((g) => [g.id, g.deleteHref]))).toEqual({
+      [target]: `/members/gal_page_confirm/galleries/${target}/delete`,
+      [bystander]: `/members/gal_page_confirm/galleries/${bystander}/delete`,
+    });
   });
 
   it('refuses the confirmation to the gallery that was created for the member', () => {
-    // The Personal Gallery cannot be deleted, so it never offers the step that
-    // leads there, whatever arrives in the query.
+    // The Personal Gallery cannot be deleted, so there is no page to confirm it.
     const memberId = 'member-gal-page-default';
     const defaultId = 'gallery_m_default_one';
     seedMember(memberId, 'gal_page_default', 'tier1');
@@ -2688,18 +2690,10 @@ describe('the member gallery list page contract', () => {
       storage: makeStubStorage(),
       imageProcessor: makeStubImageProcessor(),
     });
-    const page = svcModule.getMemberGalleryListPage(svc, {
-      memberKey: 'gal_page_default',
-      memberId,
-      memberSlug: 'gal_page_default',
-      confirmDeleteId: defaultId,
-      savedFlag: null,
-      readCommunityExamples: () => [],
-    });
-
-    const row = page.content.galleries.find((g) => g.id === defaultId)!;
-    expect(row.isDefault).toBe(true);
-    expect(row.isConfirmDelete).toBe(false);
+    expect(svc.listGalleriesForOwner(memberId).map((g) => [g.id, g.isDefault])).toEqual([[defaultId, true]]);
+    expect(svcModule.getMemberGalleryDeleteConfirmPage(svc, {
+      memberKey: 'gal_page_default', memberId, galleryId: defaultId,
+    })).toBeNull();
   });
 
   it('teaches only the member who has uploaded nothing', () => {
@@ -2723,7 +2717,6 @@ describe('the member gallery list page contract', () => {
         memberKey: slug,
         memberId,
         memberSlug: slug,
-        confirmDeleteId: null,
         savedFlag: null,
         readCommunityExamples: (limit, backHref) => {
           calls.push(`${limit}:${backHref}`);

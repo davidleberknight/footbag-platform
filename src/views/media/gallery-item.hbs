@@ -102,22 +102,27 @@
           {{#if content.flag.alreadyFlagged}}
             <p class="card-meta">{{content.flag.alreadyFlaggedMessage}}</p>
           {{else}}
-            <details class="media-report">
+            {{! A refused report comes back open, with focus on the field to put
+                right, which on a phone sits below the item. }}
+            <details class="media-report"{{#if content.flag.isOpen}} open{{/if}}>
               <summary>Report This Item</summary>
               <form method="POST" action="{{content.flag.actionHref}}" class="form-block">
+                <input type="hidden" name="return_to" value="{{content.flag.returnHref}}" />
                 <div class="form-field">
                   <label for="report-reason">Why are you reporting it?</label>
-                  <select id="report-reason" name="reason_code" required>
-                    <option value="" disabled selected>Choose a reason&hellip;</option>
+                  <select id="report-reason" name="reason_code" required{{#if content.flag.reasonError}} aria-describedby="report-reason-error" autofocus{{/if}}>
+                    <option value="" disabled{{#unless content.flag.hasChosenReason}} selected{{/unless}}>Choose a reason&hellip;</option>
                     {{#each content.flag.reasons}}
-                      <option value="{{value}}">{{label}}</option>
+                      <option value="{{value}}"{{#if selected}} selected{{/if}}>{{label}}</option>
                     {{/each}}
                   </select>
+                  {{#if content.flag.reasonError}}<p id="report-reason-error" class="form-field-error" role="alert">{{content.flag.reasonError}}</p>{{/if}}
                   <p class="form-hint">Each reason is a rule of the <a href="{{siteHref content.flag.standardsHref}}">Community Standards</a>.</p>
                 </div>
                 <div class="form-field">
-                  <label for="report-detail">Anything else we should know? (optional)</label>
-                  <textarea id="report-detail" name="reason_text" rows="3" maxlength="{{content.flag.detailMaxLength}}"></textarea>
+                  <label for="report-detail">Anything else we should know? (needed for "Something else", otherwise optional)</label>
+                  <textarea id="report-detail" name="reason_text" rows="3" maxlength="{{content.flag.detailMaxLength}}"{{#if content.flag.detailError}} aria-describedby="report-detail-error" autofocus{{/if}}>{{content.flag.detail}}</textarea>
+                  {{#if content.flag.detailError}}<p id="report-detail-error" class="form-field-error" role="alert">{{content.flag.detailError}}</p>{{/if}}
                 </div>
                 <p class="card-meta">The item stays visible until an administrator reviews it.</p>
                 {{> volunteer-admin-notice}}

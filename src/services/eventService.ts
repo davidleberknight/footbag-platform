@@ -3147,6 +3147,19 @@ function divisionRemovalReason(raw: string, entries: Array<{ status: string }>):
   return entries.some((e) => e.status !== 'canceled') ? requireReason(raw) : reasonIfGiven(raw);
 }
 
+interface RemovedEntryRow {
+  registration_id: string; member_id: string; status: string;
+  partner_member_id: string | null; enters_as_amateur: number;
+}
+
+/** One entry a removed division took with it, whole, so the audit row alone can put it back. */
+function removedEntryForAudit(e: RemovedEntryRow): RemovedEntryRow {
+  return {
+    registration_id: e.registration_id, member_id: e.member_id, status: e.status,
+    partner_member_id: e.partner_member_id, enters_as_amateur: e.enters_as_amateur,
+  };
+}
+
 const PAID_AT_EVENT = 'Paid at the event';
 
 const NOT_PAID = 'Not paid';
@@ -5369,9 +5382,8 @@ export class EventService {
     }
     if (!confirmed) return { branch: 'needs_confirmation', eventTitle: event.title, divisionName: division.name };
     transaction(() => {
-      const entries = (eventRegistrations.listSelectionsForDivision.all(division.id) as Array<{
-        registration_id: string; member_id: string; status: string;
-      }>).filter((e) => e.status !== 'confirmed');
+      const entries = (eventRegistrations.listSelectionsForDivision.all(division.id) as RemovedEntryRow[])
+        .filter((e) => e.status !== 'confirmed');
       const exceptionId = this.closeResultsExceptionItemInTx(division.id, event.id, actorMemberId, new Date().toISOString());
       eventRegistrations.deleteUnconfirmedSelectionsForDivision.run(division.id);
       eventWrites.deleteDivision.run(division.id, event.id);
@@ -5386,7 +5398,7 @@ export class EventService {
           // The id alone: the organizer's reason is theirs and never logged.
           results_exception_id: exceptionId,
           changes: auditChangesBetween(division, null, DIVISION_COLUMNS).forAudit(),
-          entries: entries.map((e) => ({ registration_id: e.registration_id, member_id: e.member_id, status: e.status })),
+          entries: entries.map(removedEntryForAudit),
         },
       });
     });
@@ -8187,6 +8199,8 @@ export class EventService {
     if (eventRegistrations.markAttended.run(now, actorId, now, actorId, row.id, event.id).changes !== 1) return null;
     const grant = applyAttendanceInTx({ type: actorType, id: actorId }, row.member_id, row.id, event.end_date);
     const changed = grant.status === 'granted' || grant.status === 'extended';
+    // A longer standing left alone is the expiry both before and after.
+    const kept = grant.status === 'noop' && grant.reason === 'no_shorten' ? grant.expiresAt : null;
     const auditId = appendAuditEntry({
       actionType,
       actorType,
@@ -8199,8 +8213,8 @@ export class EventService {
         member_id: row.member_id,
         reason_code: 'official_event_attendance',
         active_player: grant.status === 'noop' ? grant.reason : grant.status,
-        old_expires_at: changed ? grant.oldExpiresAt : null,
-        new_expires_at: changed ? grant.expiresAt : null,
+        old_expires_at: changed ? grant.oldExpiresAt : kept,
+        new_expires_at: changed ? grant.expiresAt : kept,
         ...(actionType === 'event.attendance_corrected'
           ? { changes: { attended: { before: null, after: now } } }
           : {}),
@@ -8454,9 +8468,7 @@ export class EventService {
     // The entries and the reason they call for, read together: the write reads
     // them inside its transaction, so an entry made meanwhile still needs one.
     const readEntries = () => {
-      const entries = eventRegistrations.listSelectionsForDivision.all(division.id) as Array<{
-        id: string; registration_id: string; member_id: string; status: string;
-      }>;
+      const entries = eventRegistrations.listSelectionsForDivision.all(division.id) as RemovedEntryRow[];
       changes.note('division_entries', entries.length, 0);
       return { entries, reason: divisionRemovalReason(rawReason, entries) };
     };
@@ -8481,7 +8493,7 @@ export class EventService {
           removed: true,
           results_exception_id: exceptionId,
           changes: { ...changes.forAudit(), ...auditChangesBetween(division, null, DIVISION_COLUMNS).forAudit() },
-          entries: entries.map((e) => ({ registration_id: e.registration_id, member_id: e.member_id, status: e.status })),
+          entries: entries.map(removedEntryForAudit),
         },
       });
       this.notifyOrganizersOfCorrectionInTx(event, `the competition ${division.name}, which has been removed`, reason, auditId);

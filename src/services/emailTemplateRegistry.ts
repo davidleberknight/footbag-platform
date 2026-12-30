@@ -192,6 +192,7 @@ export const TEMPLATE_VARIANTS = {
   media_moderation_decision:       v('confidential', ['memberName', 'itemDescription', 'displayDecision', 'adminNote']),
   avatar_removed_member:           v('confidential', ['memberName', 'note']),
   media_removed_member:            v('confidential', ['memberName', 'itemDescription', 'note']),
+  media_item_part_removed:         v('confidential', ['memberName', 'whatRemoved', 'itemDescription', 'note']),
   member_record_corrected:         v('confidential', ['memberName', 'whatChanged', 'adminNote']),
   claim_undone_by_admin:           v('confidential', ['memberName', 'tierName', 'honorsNote', 'note']),
   club_record_corrected:           v('confidential', ['leaderName', 'clubName', 'whatChanged', 'adminNote']),
@@ -814,6 +815,18 @@ const SHAPERS = {
       merge: { memberName: p.memberName, itemDescription: p.itemDescription, note },
     };
   },
+  // An administrator took the caption, a hashtag or the link off an item and
+  // left the rest. The item is named by the caption it had, because a cleared
+  // one would leave the member unable to tell which item this was about.
+  media_item_part_removed: (
+    p: { memberName: string; whatRemoved: string; itemDescription: string; note: string },
+  ): ShapedEmail => ({
+    variant: 'media_item_part_removed',
+    merge: {
+      memberName: p.memberName, whatRemoved: p.whatRemoved,
+      itemDescription: p.itemDescription, note: p.note,
+    },
+  }),
   // The identity-link category is answered by applying a link rather than by
   // writing back, so it resolves through its own queue and needs its own reply.
   // Without it a member is promised an answer on submission and hears nothing,

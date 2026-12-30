@@ -117,7 +117,7 @@ export const memberMediaUploadController = {
         externalUrl: fields.externalUrl ?? '',
         galleryName: fields.galleryName ?? '',
         galleryPreview: fields.galleryPreview ?? '',
-        limitExceeded: parsed.limitExceeded,
+        oversizedNames: parsed.oversizedNames,
       });
 
       switch (result.status) {

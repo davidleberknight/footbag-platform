@@ -360,10 +360,12 @@ export function getStatus(memberId: string): ActivePlayerStatus {
  * Mark a Tier 0 member as Active Player from event attendance.
  *
  * Tier 1+ members no-op and nothing is written; attendance does not extend their
- * already-Tier-1+ benefits. Tier 0 members get a `grant` (no prior AP rows)
- * or `extend` (prior rows exist) with the no-shorten rule: the new expiry
- * must be strictly later than the latest row's new_active_player_expires_at,
- * else the new row is suppressed.
+ * already-Tier-1+ benefits. Tier 0 members get an `extend` when their latest
+ * row still holds an expiry, else a `grant`: a period that expired or was ended
+ * is not lengthened, a new one opens. The no-shorten rule applies: the new
+ * expiry must be strictly later than the latest row's
+ * new_active_player_expires_at, else the new row is suppressed and the expiry
+ * that stands is returned.
  *
  * Per-registration idempotency is enforced by
  * ux_active_player_grants_registration_once. A second call for the same
@@ -387,7 +389,9 @@ export interface GrantActor {
 /** What one attendance did to a member's Active Player standing. */
 export type AttendanceResult =
   | { status: 'granted' | 'extended'; expiresAt: string; oldExpiresAt: string | null }
-  | { status: 'noop'; reason: 'tier1_plus_no_op' | 'no_shorten' | 'already_processed' };
+  /** `expiresAt` is the later expiry the member keeps. */
+  | { status: 'noop'; reason: 'no_shorten'; expiresAt: string }
+  | { status: 'noop'; reason: 'tier1_plus_no_op' | 'already_processed' };
 
 /**
  * The same attendance grant for a caller that already holds an open
@@ -432,14 +436,14 @@ export function applyAttendanceInTx(
   const now = new Date().toISOString();
   const latest = readLatestGrant(memberId);
 
-  const isExtend = !!latest;
   const oldExpires = latest?.new_active_player_expires_at ?? null;
+  const isExtend = oldExpires !== null;
 
   // No-shorten rule: never write an AP row whose new_expires_at is earlier
   // than the latest row's. Returns noop without erroring (caller can retry
   // a later attendance later).
   if (oldExpires && newExpiresAt <= oldExpires) {
-    return { status: 'noop', reason: 'no_shorten' };
+    return { status: 'noop', reason: 'no_shorten', expiresAt: oldExpires };
   }
 
   const id = newGrantId();
@@ -655,7 +659,7 @@ export function applyVouch(
       newExpiresAt,
     );
 
-    const isExtend = !!latest;
+    const isExtend = oldExpires !== null;
     const grantId = newGrantId();
     grantIdForEmail = grantId;
     insertGrant({

@@ -258,6 +258,31 @@ describe('the club record opens on what the club holds', () => {
     expect(res.text).toContain('<span class="hashtag-prefix">#club_france_</span>');
   });
 
+  // Defect caught: the record of an archived club, which has no public page,
+  // links to one that answers not found; or an inactive club, whose page still
+  // opens, loses its link.
+  it('links to the public page only when the club has one', async () => {
+    insertClub(conn, {
+      id: 'club-test-ac-inactive',
+      hashtag_tag_id: insertTag(conn, {
+        tag_normalized: '#club_new_zealand_ac_inactive', tag_display: '#club_new_zealand_ac_inactive', standard_type: 'club',
+      }),
+      name: 'Ac Inactive Footbag', city: 'Picton', country: 'New Zealand', status: 'inactive',
+    });
+    for (const [id, key, hasPage] of [
+      [CLUB_ID, clubTag().slice(1), true],
+      ['club-test-ac-inactive', 'club_new_zealand_ac_inactive', true],
+      [GONE_ID, 'club_new_zealand_ac_archived', false],
+    ] as const) {
+      const publicPage = await request(createApp()).get(`/clubs/${key}`);
+      expect(publicPage.status, id).toBe(hasPage ? 200 : 404);
+      const record = await request(createApp()).get(`/admin/clubs/${id}`).set('Cookie', adminCookie());
+      expect(record.status, id).toBe(200);
+      expect(record.text.includes(`href="/clubs/${key}"`), id).toBe(hasPage);
+      expect(record.text.includes('View the Public Club Page'), id).toBe(hasPage);
+    }
+  });
+
   it('is a 404 for a club id that resolves to nothing', async () => {
     const res = await request(createApp())
       .get('/admin/clubs/club-test-nobody').set('Cookie', adminCookie());
@@ -339,6 +364,18 @@ describe('the details preview writes nothing and reports what would move', () =>
     expect(collision.text).toContain('already exists in New Zealand');
     expect(collision.text).toContain('View Wellington Footbag');
     expect(clubRow().name).toBe('Aukland Footbag');
+
+    // A real state of the wrong country: told only to type a name such as the
+    // one they typed, the administrator never learns the country decided it.
+    const wrongCountry = await request(createApp())
+      .post(`/admin/clubs/${CLUB_ID}/content`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send(submission({ country: 'Canada', region: 'Colorado' }));
+    expect(wrongCountry.status).toBe(422);
+    expect(wrongCountry.text).toContain(escapeHtml(
+      "Enter the full state or province name for the club's country, such as Colorado for the USA or Ontario for Canada.",
+    ));
   });
 
   // Defect caught: an administrator moves a club into a city that already has one
@@ -495,6 +532,40 @@ describe('a correction to a club nobody leads', () => {
     expect(reported.unled).not.toBe('');
     expect(reported.unled).not.toContain('have been told');
   });
+
+  // Defect caught: either review page promises an email to the co-leaders of a
+  // club that has none, or stops promising it where there is somebody to tell.
+  it('promises the co-leaders an email on neither review page, where a led club gets it on both', async () => {
+    const promise = escapeHtml("The club's co-leaders are emailed any reason you give.");
+    const living = insertMember(conn, {
+      id: 'ac_promised_leader', slug: 'ac-promised-leader', login_email: 'ac-promised-leader@example.com',
+    });
+    // Somebody who has died keeps their row, and is not told anything.
+    const departed = insertMember(conn, {
+      id: 'ac_departed_leader', slug: 'ac-departed-leader', login_email: 'ac-departed-leader@example.com', is_deceased: 1,
+    });
+    const leaders: Record<string, string | null> = { promised: living, vacant: null, departed };
+    for (const [key, leaderId] of Object.entries(leaders)) {
+      const clubId = `club-test-ac-${key}`;
+      insertClub(conn, {
+        id: clubId, name: `Club ${key}`, city: 'Timaru', country: 'New Zealand',
+        hashtag_tag_id: insertTag(conn, {
+          tag_normalized: `#club_new_zealand_ac_${key}`, tag_display: `#club_new_zealand_ac_${key}`, standard_type: 'club',
+        }),
+      });
+      if (leaderId) insertClubLeader(conn, { id: `cl-test-ac-${key}`, club_id: clubId, member_id: leaderId });
+      const review = (form: string, body: Record<string, string>) => request(createApp())
+        .post(`/admin/clubs/${clubId}/${form}`).set('Cookie', adminCookie()).type('form').send(body);
+      for (const page of [
+        await review('content', submission({ name: `Club ${key}`, city: 'Gore' })),
+        await review('hashtag', { hashtag_slug: `ac_${key}_moved`, reason: '' }),
+      ]) {
+        expect(page.status, key).toBe(200);
+        expect(page.text, key).toContain('/confirm"');
+        expect(page.text.includes(promise), key).toBe(key === 'promised');
+      }
+    }
+  });
 });
 
 describe('a confirmed details correction', () => {
@@ -625,6 +696,14 @@ describe('the hashtag is the club address, so moving it is its own act', () => {
     expect(res.text).toContain('#club_new_zealand_auckland_footbag');
     expect(res.text).toContain('cannot be undone');
     expect(clubTag()).toBe('#club_new_zealand_ac_main');
+
+    // Broken, the form or its review page does not say that the club's page
+    // moves with the hashtag, and the administrator breaks shared links unwarned.
+    const moves = "The hashtag is also the address of the club's page, so the page moves with it "
+      + 'and every photo already carrying the hashtag follows.';
+    expect(res.text).toContain(escapeHtml(moves));
+    const record = await request(createApp()).get(`/admin/clubs/${CLUB_ID}`).set('Cookie', adminCookie());
+    expect(record.text).toContain(moves);
   });
 
   it('refuses a hashtag that is not one, and one another tag already holds', async () => {

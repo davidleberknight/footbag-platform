@@ -91,8 +91,8 @@
  * Side effects:
  *   - audit_entries append: `media.flagged`, `media.deleted`, `media.flag_resolved`,
  *     `media.flag_cleared`, `media.member_item_moderated`
- *   - outbox enqueue of the member's record-corrected mail when a caption,
- *     hashtag or link is taken off their item
+ *   - outbox enqueue of a mail to the member when a caption, hashtag or link is
+ *     taken off their item, naming the item and how to appeal
  *   - work-queue insert of `media_flag_review`, and its close on a decision; a
  *     reported item deleted outright has it closed by the path that deletes it
  *   - work-queue insert of `media_takedown_storage_removal` on a failed object
@@ -100,10 +100,13 @@
  *     deleted outright
  *   - outbox enqueue of a receipt to a member who files a report
  *   - outbox enqueue of the uploader's decision mail, naming the item
- *   - outbox enqueue of the outcome (removed, or left up) to each member whose
- *     report the decision closes, never carrying the administrator's reason;
- *     an administrator who reported and then decided the item is not mailed.
- *     Clearing the last open report on an item tells its reporter it stays up
+ *   - outbox enqueue of the outcome (removed, or left up) to each member who
+ *     reported the item in the case that ends, never carrying the
+ *     administrator's reason; the administrator who ends it is not mailed. A
+ *     case runs from the report that raised the item's open queue card to the
+ *     decision, or to the clearing of the last open report, which tells them
+ *     the item stays up. A report cleared while others are open is answered
+ *     then, with the others, and one from an earlier case never again
  *   - object-storage delete on a Delete decision
  *
  * Service shape: factory `createMediaModerationService(deps)`, which takes the
@@ -127,6 +130,7 @@ import { emailService } from './emailService';
 import { hashtagDiscoveryService } from './hashtagDiscoveryService';
 import { workQueueService } from './workQueueService';
 import { formatDateDisplay } from './dateFormat';
+import { youTubeThumbnailUrl } from './videoMedia';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView, OutcomeTone } from '../lib/outcomeNotice';
 
@@ -369,6 +373,8 @@ interface OpenFlagRow {
   caption: string | null;
   s3_key_thumb: string | null;
   thumbnail_url: string | null;
+  video_platform: string | null;
+  video_id: string | null;
   moderation_status: string;
   uploader_member_id: string;
   uploader_display_name: string;
@@ -392,13 +398,13 @@ function isFlagReasonCode(value: unknown): value is FlagReasonCode {
 }
 
 /** The detail a reporter may add: optional, capped, and required on 'other'. */
-// Cleans submitted text, refusing damaged input in the same details shape as
-// this service's other refusals, so the form shows it beside the same field.
+// Cleans submitted text, refusing damaged input as a message for its field, so
+// the form shows it beside that field.
 function cleanModerationText(raw: unknown, shape: TextShape, field: string): string {
   if (typeof raw !== 'string') return '';
   const result = sanitizeUserText(raw, shape);
   if (result.status === 'invalid_encoding') {
-    throw new ValidationError(INVALID_TEXT_ENCODING_MESSAGE, { [field]: INVALID_TEXT_ENCODING_MESSAGE });
+    throw new ValidationError(INVALID_TEXT_ENCODING_MESSAGE, { fieldErrors: { [field]: INVALID_TEXT_ENCODING_MESSAGE } });
   }
   return result.text;
 }
@@ -407,16 +413,14 @@ function validateDetail(raw: unknown, reasonCode: FlagReasonCode): string | null
   const text = cleanModerationText(raw, 'multi_line', 'reasonText');
   if (text.length === 0) {
     if (reasonCode === 'other') {
-      throw new ValidationError('Tell us what is wrong with this item.', {
-        reasonText: 'Tell us what is wrong with this item.',
-      });
+      const message = 'Your report was not sent. Say what is wrong with this item, then press Send Report.';
+      throw new ValidationError(message, { fieldErrors: { reasonText: message } });
     }
     return null;
   }
   if (text.length > FLAG_DETAIL_MAX_LEN) {
-    throw new ValidationError(`Keep the description under ${FLAG_DETAIL_MAX_LEN} characters.`, {
-      reasonText: `Keep the description under ${FLAG_DETAIL_MAX_LEN} characters.`,
-    });
+    const message = `Keep the description under ${FLAG_DETAIL_MAX_LEN} characters.`;
+    throw new ValidationError(message, { fieldErrors: { reasonText: message } });
   }
   return text;
 }
@@ -490,10 +494,26 @@ function loadItemForModeration(mediaId: string): ModerationRow {
   return row;
 }
 
+/** A report the service refused: what was sent, and the message for each field. */
+export interface RefusedReport {
+  reasonCode: string;
+  reasonText: string;
+  fieldErrors: Record<string, string>;
+}
+
 /** The reporting control the public item page renders, or nothing. */
 export interface MediaFlagBlockViewModel {
   actionHref: string;
-  reasons: readonly { value: FlagReasonCode; label: string }[];
+  /** The page the form is on, which it goes back to. */
+  returnHref: string;
+  /** True on a refused report, which comes back with the form showing. */
+  isOpen: boolean;
+  reasons: { value: FlagReasonCode; label: string; selected: boolean }[];
+  /** False when no listed reason is chosen, so the prompt shows instead. */
+  hasChosenReason: boolean;
+  reasonError: string | null;
+  detail: string;
+  detailError: string | null;
   /** The Community Standards the reasons are drawn from. */
   standardsHref: string;
   detailMaxLength: number;
@@ -507,27 +527,39 @@ export interface MediaFlagBlockViewModel {
  * Nothing renders for a visitor who is not signed in, for a member without Tier
  * 1 benefits, or on a member's own item, which they can simply delete. The
  * flagging story states the benefit gate and, unlike its sibling media stories,
- * asks for no benefit text in the control's place, so none is shown.
+ * asks for no benefit text in the control's place, so none is shown. A member
+ * who already reported it reads whether that report still waits for a review.
  */
 export function buildMediaFlagBlock(input: {
   mediaId: string;
   viewerMemberId: string | null;
   isOwnItem: boolean;
+  returnHref: string;
+  refused: RefusedReport | null;
 }): MediaFlagBlockViewModel | null {
   if (!input.viewerMemberId || input.isOwnItem) return null;
   if (!hasTier1Benefits(input.viewerMemberId)) return null;
 
   const existing = runSqliteRead('findFlagByMediaAndReporter', () =>
     mediaFlags.findFlagByMediaAndReporter.get(input.mediaId, input.viewerMemberId),
-  ) as { id: string } | undefined;
+  ) as { id: string; status: string } | undefined;
+  const { refused } = input;
 
   return {
     actionHref: `/media/item/${input.mediaId}/flag`,
-    reasons: FLAG_REASONS,
+    returnHref: input.returnHref,
+    isOpen: refused !== null,
+    reasons: FLAG_REASONS.map((r) => ({ ...r, selected: r.value === refused?.reasonCode })),
+    hasChosenReason: isFlagReasonCode(refused?.reasonCode),
+    reasonError: refused?.fieldErrors['reasonCode'] ?? null,
+    detail: refused?.reasonText ?? '',
+    detailError: refused?.fieldErrors['reasonText'] ?? null,
     standardsHref: '/community-standards',
     detailMaxLength: FLAG_DETAIL_MAX_LEN,
     alreadyFlagged: existing != null,
-    alreadyFlaggedMessage: 'You reported this item. An administrator will review it.',
+    alreadyFlaggedMessage: existing?.status === 'resolved'
+      ? 'You reported this item. An administrator has reviewed it.'
+      : 'You reported this item. An administrator will review it.',
   };
 }
 
@@ -553,7 +585,7 @@ export interface RemovalResult {
 // announce itself.
 function recordRemovalInTx(
   act: RemovalAct,
-  removed: { before: Record<string, unknown>; after: Record<string, unknown>; whatChanged: string },
+  removed: { before: Record<string, unknown>; after: Record<string, unknown>; whatRemoved: string },
 ): void {
   const auditId = appendAuditEntry({
     actionType:    'media.member_item_moderated',
@@ -569,11 +601,13 @@ function recordRemovalInTx(
     },
   });
   emailService.sendActNotice({
-    template: 'member_record_corrected',
+    template: 'media_item_part_removed',
     params: {
-      memberName:  act.row.uploader_display_name,
-      whatChanged: removed.whatChanged,
-      note:        act.reason,
+      memberName:      act.row.uploader_display_name,
+      whatRemoved:     removed.whatRemoved,
+      // Read before the removal, so a cleared caption still names the item.
+      itemDescription: describeItemForUploader(act.row),
+      note:            act.reason,
     },
     memberId: act.row.uploader_member_id,
     actId:    auditId,
@@ -587,7 +621,7 @@ function clearCaption(act: RemovalAct): RemovalResult {
     recordRemovalInTx(act, {
       before: { caption: act.row.caption ?? '' },
       after:  { caption: '' },
-      whatChanged: 'the caption on one of your media items',
+      whatRemoved: 'the caption',
     });
     return true;
   });
@@ -610,7 +644,7 @@ function removeLink(act: RemovalAct): RemovalResult {
     recordRemovalInTx(act, {
       before: { externalUrl },
       after:  { externalUrl: null },
-      whatChanged: 'the link on one of your media items',
+      whatRemoved: 'the external link',
     });
     return true;
   });
@@ -648,7 +682,7 @@ function removeHashtag(act: RemovalAct, posted: unknown): RemovalResult {
     recordRemovalInTx(act, {
       before: { tags: before.map((t) => t.tag_display) },
       after:  { tags: kept.map((t) => t.tag_display) },
-      whatChanged: `the hashtag ${target.tag_display} on one of your media items`,
+      whatRemoved: `the hashtag ${target.tag_display}`,
     });
     return target;
   });
@@ -681,9 +715,10 @@ function memberItemLink(row: ModerationRow): string | null {
 export function createMediaModerationService(deps: MediaModerationServiceDeps) {
   const { storage } = deps;
 
-  function thumbHrefFor(row: { s3_key_thumb: string | null; thumbnail_url: string | null }): string | null {
+  function thumbHrefFor(row: OpenFlagRow): string | null {
     if (row.s3_key_thumb) return storage.constructURL(row.s3_key_thumb);
-    return row.thumbnail_url;
+    if (row.thumbnail_url) return row.thumbnail_url;
+    return row.video_platform === 'youtube' && row.video_id ? youTubeThumbnailUrl(row.video_id) : null;
   }
 
   /** The storage objects a takedown removes. A URL reference hosts no bytes. */
@@ -798,7 +833,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
     reasonText: unknown;
   }): FlagResult {
     if (!isFlagReasonCode(input.reasonCode)) {
-      throw new ValidationError('Choose a reason.', { reasonCode: 'Choose a reason.' });
+      throw new ValidationError('Choose a reason.', { fieldErrors: { reasonCode: 'Choose a reason.' } });
     }
     const reasonCode = input.reasonCode;
     const detail = validateDetail(input.reasonText, reasonCode);
@@ -900,6 +935,26 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
     return { status: 'recorded', flagId };
   }
 
+  function reportersOwedOutcome(mediaId: string): string[] {
+    return (mediaFlags.listReporterIdsOwedOutcome.all(mediaId) as
+      Array<{ reporter_member_id: string }>).map((r) => r.reporter_member_id);
+  }
+
+  // Each member who reported the item learns the outcome and nothing else: the
+  // reason is addressed to the uploader. An administrator who reported the item
+  // and then ended the case already knows.
+  function tellReporters(reporterIds: string[], adminMemberId: string, removed: boolean, auditId: string): void {
+    for (const reporterId of reporterIds) {
+      if (reporterId === adminMemberId) continue;
+      emailService.sendActNotice({
+        template: 'media_report_outcome_reporter',
+        params:   { removed },
+        memberId: reporterId,
+        actId:    auditId,
+      });
+    }
+  }
+
   function settleFlagsAndQueue(input: {
     row: ModerationRow;
     adminMemberId: string;
@@ -941,9 +996,8 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
         }
       }
 
-      // Read before the flags close: these are the members owed the outcome.
-      const reporterIds = (mediaFlags.listOpenReporterIdsForMedia.all(input.row.id) as
-        Array<{ reporter_member_id: string }>).map((r) => r.reporter_member_id);
+      // Read before the flags and the card close, which is what ends the case.
+      const reporterIds = reportersOwedOutcome(input.row.id);
       const flagRes = mediaFlags.resolveOpenFlagsForMedia.run(
         input.nowIso, input.adminMemberId, input.resolutionLabel, input.reason,
         input.nowIso, input.adminMemberId, input.row.id,
@@ -981,18 +1035,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       uploaderNotified = input.resolutionLabel === 'deleted'
         ? notifyUploader(input.row, 'Removed', input.reason, auditId, flagRes.changes > 0)
         : notifyUploader(input.row, 'No action taken', input.reason, auditId, true);
-      // Each member who reported the item learns the outcome and nothing else:
-      // the reason is addressed to the uploader. An administrator who reported
-      // the item and then decided it already knows.
-      for (const reporterId of reporterIds) {
-        if (reporterId === input.adminMemberId) continue;
-        emailService.sendActNotice({
-          template: 'media_report_outcome_reporter',
-          params: { removed: input.resolutionLabel === 'deleted' },
-          memberId: reporterId,
-          actId: auditId,
-        });
-      }
+      tellReporters(reporterIds, input.adminMemberId, input.resolutionLabel === 'deleted', auditId);
       settled = true;
     });
     return { settled, uploaderNotified };
@@ -1033,7 +1076,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
 
     /** An administrator withdraws one report without deciding the item. The
      *  reason is optional and stays internal. Clearing the last open report
-     *  ends the case, so its reporter is told the item stays up. */
+     *  ends the case, so everyone who reported in it is told the item stays up. */
     clearFlag(input: { flagId: string; adminMemberId: string; reason: unknown }): ClearFlagResult {
       const reason = optionalDecisionReason(input.reason);
       const flag = runSqliteRead('findFlagById', () =>
@@ -1058,6 +1101,9 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
         // on that item goes. Otherwise the queue would lose an item still
         // carrying live reports.
         const remaining = mediaFlags.countOpenFlagsForMedia.get(flag.media_id) as { n: number };
+        // Read before the card closes, which is what ends the case. This report
+        // is owed an answer even on an item that has no card.
+        const reporterIds = [...new Set([flag.reporter_member_id, ...reportersOwedOutcome(flag.media_id)])];
         if (remaining.n === 0) {
           workQueue.resolveOpenByEntity.run(
             nowIso, input.adminMemberId, 'cleared', reason,
@@ -1075,16 +1121,9 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
           reasonText: reason,
           metadata:   { flagId: input.flagId },
         });
-        // An administrator clearing their own report already knows, and an item
-        // that is not up cannot be said to stay up.
-        if (remaining.n === 0 && row.moderation_status === 'active'
-          && flag.reporter_member_id !== input.adminMemberId) {
-          emailService.sendActNotice({
-            template: 'media_report_outcome_reporter',
-            params:   { removed: false },
-            memberId: flag.reporter_member_id,
-            actId:    auditId,
-          });
+        // An item that is not up cannot be said to stay up.
+        if (remaining.n === 0 && row.moderation_status === 'active') {
+          tellReporters(reporterIds, input.adminMemberId, false, auditId);
         }
         cleared = true;
       });
@@ -1355,7 +1394,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
               'Removing an item deletes its files for good.',
               'The reason for removing an item, or any reason you give for closing it with no action, is sent to the uploader.',
               'Any reason you give for clearing a single report stays internal.',
-              'Clearing the last open report on an item emails the member who made it that the item stays up.',
+              'Clearing the last open report on an item emails its reporters that the item stays up.',
               'You cannot decide a report on your own upload.',
             ],
           },

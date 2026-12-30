@@ -73,7 +73,7 @@
     {{#if content.clearDescriptionAction}}
       <details class="admin-action-disclosure">
         <summary>Clear the Description</summary>
-        <p class="fs-sm">Removes the whole description from the event page. The organizers are emailed and can write a new one.</p>
+        <p class="fs-sm">Removes the whole description from the event page.{{#if content.hasOrganizers}} The organizers are emailed and can write a new one.{{/if}}</p>
         <form method="POST" action="{{content.clearDescriptionAction}}" class="form-block">
           <div class="form-field">
             <label for="clear_reason">Reason (required)</label>
@@ -151,7 +151,7 @@
   {{#if content.cancelEventAction}}
     <section>
       <div class="section-heading"><h2>Cancel This Event</h2></div>
-      <p>Canceling emails everyone registered and the organizers with your reason, takes the event off the public pages, and keeps its record. It cannot be undone.</p>
+      <p>Canceling emails everyone registered{{#if content.hasOrganizers}} and the organizers{{/if}} with your reason, takes the event off the public pages, and keeps its record. It cannot be undone.</p>
       <form method="POST" action="{{content.cancelEventAction}}" class="form-block">
         <div class="form-field">
           <label for="cancel_reason">Reason, sent to everyone registered (required)</label>

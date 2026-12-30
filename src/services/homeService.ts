@@ -3,6 +3,7 @@ import { SeoMeta } from '../types/page';
 import type { DatedItemView } from '../types/datedItem';
 import { VideoMedia } from './videoMedia';
 import { archiveLinkService } from './archiveLinkService';
+import { isExternalHref } from '../lib/externalLinkMarkup';
 import { FORUM_URL } from '../lib/forumUrl';
 
 interface HomeHero {
@@ -156,6 +157,7 @@ export const homeService = {
               {
                 label: 'Legacy Archive',
                 href: archiveLandingHref,
+                isExternal: isExternalHref(archiveLandingHref),
                 description:
                   'The preserved original footbag.org site. Historical reference, for signed-in members.',
               },

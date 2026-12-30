@@ -79,7 +79,7 @@ beforeAll(async () => {
   insertWorkQueueTopicOwner(db, { topic: 'membership', owner_member_id: COLLEAGUE });
   insertWorkQueueTopicOwner(db, { topic: 'platform', owner_member_id: FORMER });
 
-  // Housekeeping: finance's two, platform's one, the flagged media and the shared item.
+  // Housekeeping: finance's two, platform's one and the shared item.
   ID.finA = insertWorkQueueItem(db, { task_type: 'reconciliation_discrepancy', entity_type: 'reconciliation_issue', entity_id: 'ri-1' });
   ID.finB = insertWorkQueueItem(db, { task_type: 'payout_failed', entity_type: 'stripe_payout', entity_id: 'po-1' });
   ID.plat = insertWorkQueueItem(db, { task_type: 'media_takedown_storage_removal', entity_type: 'media_item', entity_id: 'mi-1' });
@@ -87,7 +87,7 @@ beforeAll(async () => {
   // breaks the community standards. Neither has an owner set.
   ID.flag = insertWorkQueueItem(db, { task_type: 'media_flag_review', entity_type: 'media_item', entity_id: 'mi-2' });
   ID.shared = insertWorkQueueItem(db, { task_type: 'needs_organizer', entity_type: 'event', entity_id: 'ev-1' });
-  // Someone Is Waiting: a contact request and a content report.
+  // Someone Is Waiting: the flagged media above, a contact request and a content report.
   ID.mem = insertWorkQueueItem(db, { task_type: 'member_contact_request', entity_type: 'member', entity_id: MEMBER, created_by: MEMBER });
   ID.report = insertWorkQueueItem(db, { task_type: 'content_report', entity_type: 'member', entity_id: MEMBER, created_by: MEMBER });
   ID.parked = insertWorkQueueItem(db, {
@@ -198,8 +198,9 @@ describe('narrowing the list by area', () => {
     expect(listedItems(await page('/admin/work-queue?kind=housekeeping&topic=finance'))).toEqual(['finA', 'finB']);
     // A former administrator's area still has its items; only the owner lapsed.
     expect(listedItems(await page('/admin/work-queue?kind=housekeeping&topic=platform'))).toEqual(['plat']);
-    expect(listedItems(await page('/admin/work-queue?kind=housekeeping&topic=moderation'))).toEqual(['flag']);
-    expect(listedItems(await page('/admin/work-queue?kind=waiting&topic=moderation'))).toEqual(['report']);
+    // A member who reported an item waits for a decision, whichever form they used.
+    expect(listedItems(await page('/admin/work-queue?kind=housekeeping&topic=moderation'))).toEqual([]);
+    expect(listedItems(await page('/admin/work-queue?kind=waiting&topic=moderation'))).toEqual(['flag', 'report']);
     expect(listedItems(await page('/admin/work-queue?kind=waiting&topic=membership'))).toEqual(['mem']);
     expect(listedItems(await page('/admin/work-queue?kind=housekeeping&topic=shared'))).toEqual(['shared']);
     expect(listedItems(await page('/admin/work-queue?kind=housekeeping&topic=membership'))).toEqual([]);
@@ -210,7 +211,7 @@ describe('narrowing the list by area', () => {
   it('shows every area for an area value it does not offer', async () => {
     for (const query of ['?kind=housekeeping&topic=freestyle', '?kind=housekeeping&topic=not_an_area']) {
       const html = await page(`/admin/work-queue${query}`);
-      expect(listedItems(html), query).toEqual(['finA', 'finB', 'flag', 'plat', 'shared']);
+      expect(listedItems(html), query).toEqual(['finA', 'finB', 'plat', 'shared']);
       expect(areaChips(html).filter((c) => c.current).map((c) => c.href), query)
         .toEqual(['/admin/work-queue?kind=housekeeping']);
     }

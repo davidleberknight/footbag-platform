@@ -334,7 +334,8 @@ publicRouter.post('/members/:memberKey/questions/:messageId/answer',
 publicRouter.get('/members/:memberKey/galleries',                requireMember, memberGalleryController.getList);
 publicRouter.get('/members/:memberKey/galleries/:id/edit',       requireMember, requireTier1Benefits('media'), memberGalleryController.getEdit);
 publicRouter.post('/members/:memberKey/galleries/:id/edit',      requireMember, requireTier1Benefits('media'), memberGalleryController.postUpdate);
-publicRouter.post('/members/:memberKey/galleries/:id/delete',    requireMember, memberGalleryController.postDelete);
+publicRouter.get('/members/:memberKey/galleries/:id/delete',     requireMember, memberGalleryController.getDeleteConfirm);
+publicRouter.post('/members/:memberKey/galleries/:id/delete',   requireMember, memberGalleryController.postDelete);
 
 // Owner-only Share Media form: photos or a video link, one set of hashtags,
 // and optionally a gallery named from them. Same anti-enumeration 404 pattern

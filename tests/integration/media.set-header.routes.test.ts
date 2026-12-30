@@ -7,7 +7,8 @@
  * that person: their display name heads the page and a plain line beneath says
  * what the set is and how much is in it. Three routes reach that same set
  * (`?tag=by_<slug>`, `?context=by_<slug>`, and the auto-created personal
- * gallery at its own id) and all three must present it identically.
+ * gallery at its own id) and all three must present it identically. A gallery
+ * the member named themselves keeps its own name, whatever it holds.
  *
  * The display name is public, so every viewer sees it; the link through to the
  * member profile is added only for a signed-in viewer, because profiles are
@@ -36,6 +37,7 @@ let createApp: Awaited<ReturnType<typeof importApp>>;
 const UPLOADER_SLUG = 'set_header_uploader';
 const UPLOADER_NAME = 'Set Header Uploader';
 const PERSONAL_GALLERY_ID = 'gallery_set_header_personal';
+const NAMED_GALLERY_ID = 'gallery_set_header_named';
 const GHOST_GALLERY_ID = 'gallery_set_header_ghost';
 const EMPTY_GALLERY_ID = 'gallery_set_header_empty';
 
@@ -65,8 +67,14 @@ beforeAll(async () => {
   attachMediaTag(db, ghostItem, byGhost);
 
   // The auto-created personal gallery: one criterion, the owner's uploader tag.
-  insertMemberGallery(db, { id: PERSONAL_GALLERY_ID, owner_member_id: uploader, name: 'My Media' });
+  insertMemberGallery(db, { id: PERSONAL_GALLERY_ID, owner_member_id: uploader, name: 'Personal Gallery', is_default: 1 });
   insertGalleryCriterionTag(db, PERSONAL_GALLERY_ID, byUploader);
+
+  // A gallery the member named, holding everything of theirs.
+  insertMemberGallery(db, {
+    id: NAMED_GALLERY_ID, owner_member_id: uploader, name: 'Every Trip', description: 'All my travels.',
+  });
+  insertGalleryCriterionTag(db, NAMED_GALLERY_ID, byUploader);
 
   // The same shape, but its owner no longer resolves.
   insertMemberGallery(db, { id: GHOST_GALLERY_ID, owner_member_id: uploader, name: 'Ghost Media' });
@@ -110,6 +118,19 @@ describe('a set of one member\'s uploads reads as that person', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain(HEADING_IS_UPLOADER);
     expect(res.text).toMatch(IDENTITY_LINE);
+  });
+});
+
+describe('a gallery the member named keeps its own name', () => {
+  // Defect caught: a gallery that shows all of a member's uploads loses the
+  // name they gave it, so two of their galleries read as the same page.
+  it('heads the page with its name, with its description, owner and count below', async () => {
+    const res = await request(createApp()).get(`/media/${NAMED_GALLERY_ID}`);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('<h1>Named Gallery: Every Trip</h1>');
+    expect(res.text).not.toContain(HEADING_IS_UPLOADER);
+    expect(res.text).toContain('All my travels.');
+    expect(res.text).toMatch(new RegExp(`Showing 1 item by [^\\n]*${UPLOADER_NAME}`));
   });
 });
 

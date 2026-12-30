@@ -202,7 +202,8 @@
  *     joined here, each once per club and once per country, and a country counts
  *     only the clubs its directory lists; a club or a country with none shows
  *     no number. Leaving, or an administrator's removal, retires every imported row
- *     the roster shows as that member's, so nobody stays listed at a club they left.
+ *     the roster shows as that member's, so nobody stays listed at a club they left,
+ *     and the departure's audit entry holds each retired row's id and earlier status.
  *   - Cover photo: the creator, and later any current co-leader from the club
  *     page, may upload a cover photo; removing it takes no Tier 1 benefits; a
  *     member who does not co-lead the club is refused both as not-found. An
@@ -374,7 +375,7 @@ function regionAnchor(key: string, index: number): string {
 export const CLUB_REGION_REQUIRED_MESSAGE =
   'State or province is required for clubs in the USA and Canada.';
 export const CLUB_REGION_NAME_MESSAGE =
-  'Enter the full state or province name, such as Colorado or Ontario.';
+  "Enter the full state or province name for the club's country, such as Colorado for the USA or Ontario for Canada.";
 
 // The same limit the club forms declare, held here too because a form's limit
 // binds only a browser that honours it.
@@ -708,6 +709,21 @@ export function promotePrimarySuccessorInTx(memberId: string, now: string, actor
   if (!row || row.has_primary === 1) return null;
   memberClubAffiliations.setPrimary.run(now, actor, memberId, row.club_id);
   return row.club_id;
+}
+
+/**
+ * When a member's membership of a club ends, retire the imported rows its
+ * roster shows as theirs. Runs inside the caller's transaction and returns each
+ * row with the status it held, because every status becomes the same one and
+ * only the caller's audit entry keeps the earlier.
+ */
+export function retireRosterRowsInTx(
+  clubId: string, memberId: string, now: string, actor: string,
+): Array<{ id: string; status_before: string }> {
+  const rows = legacyPersonClubAffiliations.listRosterRowsForMemberAtClub.all(clubId, memberId) as
+    Array<{ id: string; status_before: string }>;
+  legacyPersonClubAffiliations.retireRosterRowsForMemberAtClub.run(now, actor, clubId, memberId);
+  return rows;
 }
 
 /**
@@ -1207,6 +1223,8 @@ export interface PublicClubDetail extends PublicClubSummary {
   // Standing volunteer-to-co-lead affordance: true only for an authenticated
   // viewer who passes the full volunteerToCoLeadClub eligibility gate.
   viewerCanVolunteer: boolean;
+  /** Volunteering would also make this viewer a member, so the page says so first. */
+  volunteerAlsoJoins: boolean;
   volunteerHref: string | null;
   /** The box the volunteer form carries while the viewer's email is hidden. */
   volunteerConsent: ContactConsentView | null;
@@ -1389,6 +1407,7 @@ function toPublicClubDetail(
     viewerIsLeader: false,
     isLeaderless: false,
     viewerCanVolunteer: false,
+    volunteerAlsoJoins: false,
     volunteerHref: null,
     volunteerConsent: null,
     volunteerBlockedNote: null,
@@ -2092,6 +2111,7 @@ export class ClubService {
           const atColeadCap = memberAtColeadCap(viewerMemberId);
           if (canBecomeMember && hasTier1Benefits && !atColeadCap) {
             club.viewerCanVolunteer = true;
+            club.volunteerAlsoJoins = !club.viewerIsMember;
             club.volunteerHref = `/clubs/${encodeURIComponent(clubKey)}/volunteer`;
             club.volunteerConsent = contactConsentView(
               viewerMemberId, 'club leader',
@@ -3351,8 +3371,7 @@ export class ClubService {
       // live one. The club roster reads them, so leaving any behind would keep
       // the member on the roster of a club they have just left. 'former_only'
       // keeps the historical fact that they were once in it.
-      const legacyRetired = legacyPersonClubAffiliations
-        .retireRosterRowsForMemberAtClub.run(now, 'club_service', clubId, actorMemberId).changes;
+      const legacyRetired = retireRosterRowsInTx(clubId, actorMemberId, now, 'club_service');
 
       // Leaving clears the departing row's flag. A member holding any current
       // club holds exactly one primary, so when the primary was the club left,
@@ -3372,7 +3391,8 @@ export class ClubService {
           was_primary: existing.is_primary,
           had_leadership: leadership?.role ?? null,
           promoted_primary_club_id: promoted,
-          legacy_affiliations_retired: legacyRetired,
+          legacy_affiliations_retired: legacyRetired.length,
+          ...(legacyRetired.length > 0 ? { legacy_rows_retired: legacyRetired } : {}),
         },
       });
     });

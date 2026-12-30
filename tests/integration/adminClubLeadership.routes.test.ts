@@ -62,6 +62,14 @@ function assignAuditCount(clubId: string): number {
   ).get(clubId) as { c: number }).c;
 }
 
+/** The details of the club's one audit entry of this kind. */
+function auditMetadata(actionType: string, clubId: string): Record<string, unknown> {
+  const rows = db.prepare('SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = ?')
+    .all(clubId, actionType) as Array<{ metadata_json: string }>;
+  expect(rows).toHaveLength(1);
+  return JSON.parse(rows[0].metadata_json) as Record<string, unknown>;
+}
+
 describe('reporting the outcome', () => {
   it('an assign says the co-leader was added, and a second assign by the same admin says it again without writing', async () => {
     // Defect caught: the admin lands back on the page with no word that the
@@ -379,6 +387,37 @@ describe('assign', () => {
       `SELECT reason_text FROM audit_entries WHERE action_type = 'club.admin_leader_assigned' AND entity_id = ?`,
     ).get(clubId) as { reason_text: string };
     expect(audit.reason_text).toBe('Leadership gap remediation.');
+  });
+
+  // Defect caught: an administrator undoing a mistaken assignment cannot tell
+  // from the log whether the member was in the club before it, so cannot tell
+  // whether to leave them there.
+  it('records whether the assignment also put the member in the club, and whether as their primary', async () => {
+    const already = seedClub();
+    const member = seedMember();
+    insertMemberClubAffiliation(db, member, already, { is_primary: 1 });
+    const second = seedClub();
+    const newcomer = seedMember();
+    const first = seedClub();
+    const returning = seedMember();
+    const returned = seedClub();
+    insertMemberClubAffiliation(db, returning, returned, { is_current: 0, is_primary: 0 });
+
+    for (const [clubId, memberId, recorded] of [
+      [already, member, { affiliation_added: false }],
+      [second, member, { affiliation_added: true, is_primary: 0 }],
+      [first, newcomer, { affiliation_added: true, is_primary: 1 }],
+      [returned, returning, { affiliation_added: true, is_primary: 1 }],
+    ] as const) {
+      const res = await request(createApp())
+        .post(`/admin/clubs/${clubId}/leadership/assign`)
+        .set('Cookie', adminCookie()).type('form')
+        .send({ member_id: memberId, reason: 'setup' });
+      expect(res.status).toBe(303);
+      expect(auditMetadata('club.admin_leader_assigned', clubId)).toEqual({
+        member_id: memberId, role: 'co-leader', leadership_count_before: 0, ...recorded,
+      });
+    }
   });
 
   it('assigning a second co-leader adds them as an equal co-leader (no demote)', async () => {
@@ -716,6 +755,49 @@ describe('demote', () => {
     expect(res.status).toBe(303);
     const survivors = new Map(currentClubs(many).map((r) => [r.club_id, r.is_primary]));
     expect(Object.fromEntries(survivors)).toEqual({ [earlier]: 1, [later]: 0 });
+  });
+
+  // Defect caught: a removal changes which of a member's clubs is primary with
+  // nothing in the log to say so, or claims a change where no membership ended.
+  it('records the primary flag a removal cleared and the club it made primary, and neither when no membership ended', async () => {
+    const seedLed = (memberId: string, isPrimary?: 0 | 1): string => {
+      const clubId = seedClub();
+      if (isPrimary !== undefined) insertMemberClubAffiliation(db, memberId, clubId, { is_primary: isPrimary });
+      insertClubLeader(db, { club_id: clubId, member_id: memberId });
+      return clubId;
+    };
+    const remove = async (clubId: string, memberId: string, mode = 'remove_affiliation') => {
+      const res = await request(createApp())
+        .post(`/admin/clubs/${clubId}/leadership/demote/confirm`)
+        .set('Cookie', adminCookie()).type('form')
+        .send({ member_id: memberId, mode, reason: '' });
+      expect(res.status).toBe(303);
+      return auditMetadata('club.admin_leader_demoted', clubId);
+    };
+
+    const m = seedMember();
+    const primary = seedLed(m, 1);
+    const secondary = seedLed(m, 0);
+    const survivor = seedClub();
+    insertAffiliationJoinedAt('2026-01-01T00:00:00.000Z', m, survivor, { is_primary: 0 });
+    expect(await remove(secondary, m)).toMatchObject({
+      affiliation_ended: true, was_primary: 0, promoted_primary_club_id: null,
+    });
+    expect(await remove(primary, m)).toMatchObject({
+      affiliation_ended: true, was_primary: 1, promoted_primary_club_id: survivor,
+    });
+
+    // Somebody can co-lead without a current membership, so removing them ends none.
+    const unaffiliated = seedMember();
+    const demoted = seedMember();
+    for (const metadata of [
+      await remove(seedLed(unaffiliated), unaffiliated),
+      await remove(seedLed(demoted, 1), demoted, 'to_member'),
+    ]) {
+      expect(metadata['affiliation_ended']).toBe(false);
+      expect(Object.keys(metadata)).not.toEqual(expect.arrayContaining(['was_primary']));
+      expect(Object.keys(metadata)).not.toEqual(expect.arrayContaining(['promoted_primary_club_id']));
+    }
   });
 
   it('an unrecognized demote mode is rejected (422), leaving the leadership intact', async () => {

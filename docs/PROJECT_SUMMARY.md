@@ -854,7 +854,7 @@ A custom Python-based crawler was developed to capture the complete Footbag.org 
 
 - Systematically crawled all accessible pages starting from the homepage.
 - Downloaded HTML pages, images, videos, stylesheets, documents.
-- All images converted to JPG, all videos to MP4.
+- All images converted to JPG or GIF, all videos to MP4.
 - Preserved complete directory structure and file organization, modified only to eliminate the database and javascript used in the legacy system.
 - Maintained relative links between pages so navigation works.
 - Generated pure HTML output with no JavaScript or database dependencies.

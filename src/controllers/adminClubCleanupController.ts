@@ -149,8 +149,8 @@ export const adminClubCleanupController = {
   contactMembers(req: Request, res: Response, next: NextFunction): void {
     const clubId = req.params.clubId;
     try {
-      clubCleanupService.contactMembersToVolunteer(req.user!.userId, clubId);
-      res.redirect(303, '/admin/club-cleanup');
+      const { ending, text } = clubCleanupService.contactMembersToVolunteer(req.user!.userId, clubId);
+      redirectWithOutcome(req, res, { flash: FLASH_KIND.CLUB_ACTION, to: '/admin/club-cleanup', ending, text });
     } catch (err) {
       if (err instanceof NotFoundError) {
         renderNotFound(res);
@@ -163,8 +163,8 @@ export const adminClubCleanupController = {
   contactCoLeaders(req: Request, res: Response, next: NextFunction): void {
     const clubId = req.params.clubId;
     try {
-      clubCleanupService.contactCoLeadersToConfirm(req.user!.userId, clubId);
-      res.redirect(303, '/admin/club-cleanup');
+      const { ending, text } = clubCleanupService.contactCoLeadersToConfirm(req.user!.userId, clubId);
+      redirectWithOutcome(req, res, { flash: FLASH_KIND.CLUB_ACTION, to: '/admin/club-cleanup', ending, text });
     } catch (err) {
       if (err instanceof NotFoundError) {
         renderNotFound(res);

@@ -195,14 +195,15 @@ describe('POST /members/:memberKey/galleries/:id/delete — open to the owner at
   it('a tier0 no-AP owner is offered Delete without Edit, and the delete works, twice over', async () => {
     seedGallery('gallery_tg_kept', 'mtg-t0-noap', 'Kept Set');
     seedGallery('gallery_tg_gone', 'mtg-t0-noap', 'Gone Set');
-    const list = async (query = '') => (await request(createApp())
-      .get(`/members/tg_t0_noap/galleries${query}`).set('Cookie', cookieFor('mtg-t0-noap'))).text;
-    const before = await list();
-    expect(before).toContain('action="/members/tg_t0_noap/galleries/gallery_tg_gone/delete"');
+    const get = async (path: string) => (await request(createApp())
+      .get(path).set('Cookie', cookieFor('mtg-t0-noap'))).text;
+    const before = await get('/members/tg_t0_noap/galleries');
+    expect(before).toContain('href="/members/tg_t0_noap/galleries/gallery_tg_gone/delete"');
     expect(before).not.toContain('/galleries/gallery_tg_gone/edit"');
     expect(before).toContain('Sharing media is a Tier 1 benefit.');
-    // The step a browser without the script goes through.
-    expect(await list('?confirmDelete=gallery_tg_gone')).toContain('name="confirmed"');
+    // The page the link opens, which needs no script.
+    expect(await get('/members/tg_t0_noap/galleries/gallery_tg_gone/delete'))
+      .toContain('action="/members/tg_t0_noap/galleries/gallery_tg_gone/delete"');
 
     for (const attempt of ['first', 'repeat']) {
       const res = await del('tg_t0_noap', 'gallery_tg_gone', 'mtg-t0-noap');
@@ -236,7 +237,7 @@ describe('POST /members/:memberKey/galleries/:id/delete — open to the owner at
       expect(refused.status).toBe(429);
       expect(refused.text).toContain('class="form-error-banner"');
       expect(refused.text).toContain('Sharing media is a Tier 1 benefit.');
-      expect(refused.text).toContain('action="/members/tg_t0_noap/galleries/gallery_tg_kept/delete"');
+      expect(refused.text).toContain('href="/members/tg_t0_noap/galleries/gallery_tg_kept/delete"');
       expect(refused.text).not.toContain('/galleries/gallery_tg_kept/edit"');
       expect(refused.text).not.toContain('href="/members/tg_t0_noap/media/upload"');
       expect(galleryRow('gallery_tg_kept')).toBeDefined();

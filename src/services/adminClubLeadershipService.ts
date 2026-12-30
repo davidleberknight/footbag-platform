@@ -40,8 +40,14 @@
  *     that name them on its roster, so the club page stops listing them.
  *   - Every action writes one audit row with actor_type='admin',
  *     before/after values, and any reason given; an assignment that revives a club
- *     writes a second row recording the revival. The audit trail is the
- *     canonical history.
+ *     writes a second row recording the revival. An assignment's row says
+ *     whether it also added the membership, and whether as the member's
+ *     primary. A removal that ends a membership says whether it was the
+ *     member's primary and which club became primary, and lists each imported
+ *     row it retired with its earlier status. The audit trail is the canonical
+ *     history.
+ *   - The page lists every leadership row so any can be removed, and marks one
+ *     whose holder has died or deleted their account, who is not counted.
  *   - Assigning a member who already co-leads this club is a repeat and writes
  *     nothing: this admin's own standing assignment of them ends as the first
  *     submit did, and one someone else made ends informational. Assign and
@@ -71,12 +77,12 @@
  */
 import { randomUUID } from 'crypto';
 import {
-  clubLeaders, clubs as clubsDb, legacyPersonClubAffiliations, memberClubAffiliations, transaction,
+  clubLeaders, clubs as clubsDb, memberClubAffiliations, transaction,
 } from '../db/db';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { MAX_COLEADERS_PER_CLUB, MAX_CURRENT_CLUBS_PER_MEMBER, memberAtColeadCap } from './clubCaps';
 import { assertAdministrator } from './adminActGuards';
-import { promotePrimarySuccessorInTx } from './clubService';
+import { promotePrimarySuccessorInTx, retireRosterRowsInTx } from './clubService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { optionalReason } from '../lib/textSanitizer';
 import { PageViewModel } from '../types/page';
@@ -118,7 +124,11 @@ export interface ClubLeadershipContent {
   clubKey: string;
   name: string;
   needsLeader: boolean;
-  leaders: Array<{ memberId: string; displayName: string; slug: string; role: string; roleLabel: string }>;
+  leaders: Array<{
+    memberId: string; displayName: string; slug: string; role: string; roleLabel: string;
+    /** Why a co-leader listed here is left out of the count; null for one who counts. */
+    departedLabel: 'Deceased' | 'Deleted' | null;
+  }>;
   /** Members of this club with Tier 1 benefits who are not co-leaders, each a
    *  ready choice for the assign form's picker, with the way through to their record. */
   affiliatedMembers: Array<{
@@ -165,12 +175,14 @@ function getClubLeadershipPage(
   const assignHref = `/admin/clubs/${club.id}/leadership/assign`;
   const leaders = (clubLeaders.listLeadersWithNames.all(clubId) as Array<{
     member_id: string; role: string; display_name: string; slug: string;
-  }>).map((l) => ({
+    is_deceased: number; deleted_at: string | null;
+  }>).map((l): ClubLeadershipContent['leaders'][number] => ({
     memberId: l.member_id,
     displayName: l.display_name,
     slug: l.slug,
     role: l.role,
     roleLabel: 'Co-leader',
+    departedLabel: l.is_deceased === 1 ? 'Deceased' : l.deleted_at ? 'Deleted' : null,
   }));
   const affiliated = (clubLeaders.listAffiliatedMembersForAdmin.all(clubId) as Array<{
     member_id: string; display_name: string; slug: string; is_leader: number;
@@ -401,6 +413,8 @@ function assignLeader(
       member_id:               member.id,
       role:                    'co-leader',
       leadership_count_before: count,
+      affiliation_added:       !aff?.is_current,
+      ...(aff?.is_current ? {} : { is_primary: isPrimary }),
     });
   });
   return { ending: 'advance', text: ASSIGNED_NOTICE };
@@ -495,27 +509,32 @@ function demoteLeader(
     // an append-only ledger saying an affiliation was removed when none was is
     // a false entry, and it is the only record anyone reads afterwards.
     let affiliationEnded = false;
-    let legacyRetired = 0;
+    let legacyRetired: ReturnType<typeof retireRosterRowsInTx> = [];
+    let primaryChange: { was_primary: number; promoted_primary_club_id: string | null } | null = null;
     if (mode === 'remove_affiliation') {
+      const held = memberClubAffiliations.findCurrentByMemberAndClub.get(memberId, clubId) as
+        | { is_primary: number } | undefined;
       affiliationEnded = clubLeaders.endAffiliation
         .run(now, adminMemberId, memberId, clubId).changes > 0;
 
       // The roster also reads the imported rows naming them here, so those are
       // retired too, exactly as the member's own leave does.
-      legacyRetired = legacyPersonClubAffiliations
-        .retireRosterRowsForMemberAtClub.run(now, adminMemberId, clubId, memberId).changes;
+      legacyRetired = retireRosterRowsInTx(clubId, memberId, now, adminMemberId);
 
       // Ending an affiliation clears its primary flag. When it was the
       // member's primary, the surviving club joined earliest becomes primary,
       // exactly as the member's own leave does.
-      promotePrimarySuccessorInTx(memberId, now, adminMemberId);
+      const promoted = promotePrimarySuccessorInTx(memberId, now, adminMemberId);
+      if (held) primaryChange = { was_primary: held.is_primary, promoted_primary_club_id: promoted };
     }
     audit(adminMemberId, 'club.admin_leader_demoted', clubId, trimmedReason, {
       member_id:     memberId,
       previous_role: row.role,
       mode,
       affiliation_ended: affiliationEnded,
-      legacy_affiliations_retired: legacyRetired,
+      ...(primaryChange ?? {}),
+      legacy_affiliations_retired: legacyRetired.length,
+      ...(legacyRetired.length > 0 ? { legacy_rows_retired: legacyRetired } : {}),
     });
   });
   return {

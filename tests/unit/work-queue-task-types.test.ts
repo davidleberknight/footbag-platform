@@ -106,7 +106,7 @@ describe('work-queue task-type declarations', () => {
   // as a Team Alert would skip the digest and the stale escalation.
   it('files the member requests as Someone Is Waiting and the administrator loss as the one Team Alert', () => {
     expect(taskTypesFor('waiting', null).sort()).toEqual(
-      ['announcement_review', 'content_report', 'member_contact_request', 'member_link_help_request', 'results_exception_request', 'sanction_request', 'website_problem_report'],
+      ['announcement_review', 'content_report', 'media_flag_review', 'member_contact_request', 'member_link_help_request', 'results_exception_request', 'sanction_request', 'website_problem_report'],
     );
     expect(taskTypesFor('team_alert', null)).toEqual(['admin_loss_recruitment']);
     expect(kindOf('payout_failed')).toBe('housekeeping');
@@ -121,7 +121,7 @@ describe('work-queue task-type declarations', () => {
     expect(taskTypesFor('waiting', 'membership').sort()).toEqual(
       ['member_contact_request', 'member_link_help_request'],
     );
-    expect(taskTypesFor('waiting', 'moderation').sort()).toEqual(['announcement_review', 'content_report']);
+    expect(taskTypesFor('waiting', 'moderation').sort()).toEqual(['announcement_review', 'content_report', 'media_flag_review']);
     // A sanction request or a results exception filed anywhere but the
     // sanctioning area would miss the Sanctioning filter, its owner's view and
     // the area's digest.

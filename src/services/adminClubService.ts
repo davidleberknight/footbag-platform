@@ -160,7 +160,8 @@ export interface AdminClubRecordContent {
   clubId: string;
   name: string;
   hashtagLabel: string;
-  publicHref: string;
+  /** Null once the club is archived, because an archived club has no public page. */
+  publicHref: string | null;
   /** The club's history in the audit log: rows on it and on what names it. */
   auditHistoryHref: string;
   /**
@@ -352,6 +353,15 @@ function stateLabelsFor(row: AdminClubRow): string[] {
   if (row.status !== 'active') labels.push(STATUS_LABEL[row.status] ?? row.status);
   if (row.external_url_quarantine_reason) labels.push('Website address withheld');
   return labels;
+}
+
+function hasCoLeaderToTell(clubId: string): boolean {
+  return (clubLeaders.countByClubId.get(clubId) as { c: number }).c > 0;
+}
+
+/** Closes a correction's review summary; empty where the club has no co-leader to email. */
+function reasonMailedSentence(clubId: string): string {
+  return hasCoLeaderToTell(clubId) ? " The club's co-leaders are emailed any reason you give." : '';
 }
 
 function confirmEnvelope(
@@ -773,7 +783,7 @@ export const adminClubService = {
         clubId:       row.id,
         name:         row.name,
         hashtagLabel: row.tag_normalized,
-        publicHref:   `/clubs/${clubKey}`,
+        publicHref:   row.status === 'archived' ? null : `/clubs/${clubKey}`,
         auditHistoryHref: auditHistoryHref('club', row.id),
         identifyingFacts: [
           row.tag_normalized,
@@ -864,7 +874,7 @@ export const adminClubService = {
       summary: "The club's own co-leaders are the ordinary path for these fields, and this surface "
         + 'is the backstop for when they cannot use it. Every value here passes the same rules '
         + 'their own form applies, including the block on two clubs sharing a name in one country, '
-        + "ignoring capitals, accents, punctuation and spacing. The club's co-leaders are emailed any reason you give.",
+        + `ignoring capitals, accents, punctuation and spacing.${reasonMailedSentence(row.id)}`,
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'Those are the details the club already holds. Nothing would change.',
@@ -902,8 +912,7 @@ export const adminClubService = {
       administrator(actorId, reason),
     ).catch(flattenFieldErrors);
     if (moved.length === 0) return 'content_unchanged';
-    const coLeaders = (clubLeaders.countByClubId.get(row.id) as { c: number }).c;
-    return coLeaders > 0 ? 'content_corrected' : 'content_corrected_no_co_leader';
+    return hasCoLeaderToTell(row.id) ? 'content_corrected' : 'content_corrected_no_co_leader';
   },
 
   /**
@@ -933,9 +942,9 @@ export const adminClubService = {
       clubId:       row.id,
       name:         row.name,
       hashtagLabel: row.tag_normalized,
-      summary: "The hashtag is the club's address as well as its tag, so the club's page moves with "
+      summary: "The hashtag is also the address of the club's page, so the page moves with "
         + 'it and every photo already carrying the hashtag follows. The old address stops working '
-        + "and nothing redirects from it. The club's co-leaders are emailed any reason you give.",
+        + `and nothing redirects from it.${reasonMailedSentence(row.id)}`,
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: unchanged ? 'That is the hashtag the club already holds. Nothing would change.' : null,

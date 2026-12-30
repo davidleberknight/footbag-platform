@@ -130,7 +130,7 @@ describe('the gallery list keeps the read and states the benefit in the controls
     expect(res.text).toContain(`/media/${t0GalleryId}`);
     expect(res.text).not.toContain(`/galleries/${t0GalleryId}/edit`);
     // An owner may take down their own gallery whatever their tier.
-    expect(res.text).toContain(`action="/members/${T0_SLUG}/galleries/${t0GalleryId}/delete"`);
+    expect(res.text).toContain(`href="/members/${T0_SLUG}/galleries/${t0GalleryId}/delete"`);
   });
 
   it('drops the first-upload control from the no-media teaching block', async () => {

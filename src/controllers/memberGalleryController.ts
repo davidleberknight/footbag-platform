@@ -2,7 +2,8 @@
  * Member-owned named-gallery routes. The owner-only surface for
  * /members/:memberKey/galleries/{,:id/edit,:id/delete}. A gallery is created
  * on the Share Media form by naming a set of hashtags, never here; this
- * surface lists, edits and deletes the member's own galleries.
+ * surface lists, edits and deletes the member's own galleries, the delete
+ * behind a page that names the gallery first.
  *
  * Authz model:
  *   - `requireAuth` middleware redirects unauthenticated requests to /login.
@@ -31,6 +32,8 @@ import {
   getMemberGalleryEditPage,
   getMemberGalleryListPage,
   getMemberGalleryListErrorPage,
+  getMemberGalleryDeleteConfirmPage,
+  memberGalleryDeleteHref,
   changedTypedTags,
 } from '../services/curatorMediaService';
 import { NotFoundError, RateLimitedError, ValidationError } from '../services/serviceErrors';
@@ -99,7 +102,6 @@ export const memberGalleryController = {
         memberKey: req.params.memberKey,
         memberId: req.user!.userId,
         memberSlug: req.user!.slug,
-        confirmDeleteId: typeof req.query.confirmDelete === 'string' ? req.query.confirmDelete : null,
         savedFlag: saved?.kind ?? null,
         savedFolded: saved?.folded ?? [],
         // The community examples the empty state teaches with are the media
@@ -265,6 +267,25 @@ export const memberGalleryController = {
     }
   },
 
+  /** GET /members/:memberKey/galleries/:id/delete — confirm before the delete. */
+  getDeleteConfirm(req: Request, res: Response, next: NextFunction): void {
+    if (!isOwnMemberRoute(req)) {
+      renderNotFound(res);
+      return;
+    }
+    try {
+      const vm = getMemberGalleryDeleteConfirmPage(buildSvc(), {
+        memberKey: req.params.memberKey,
+        memberId: req.user!.userId,
+        galleryId: req.params.id,
+      });
+      if (!vm) { renderNotFound(res); return; }
+      res.render('members/galleries/delete-confirm', vm);
+    } catch (err) {
+      next(err);
+    }
+  },
+
   /** POST /members/:memberKey/galleries/:id/delete — delete a gallery. */
   async postDelete(req: Request, res: Response, next: NextFunction): Promise<void> {
     if (!isOwnMemberRoute(req)) {
@@ -274,8 +295,7 @@ export const memberGalleryController = {
     const parsedDelete = parseFormBody(galleryDeleteForm, req.body);
     if (!parsedDelete.ok) { renderInvalidRequest(res, { title: parsedDelete.message }); return; }
     if (parsedDelete.data.confirmed !== '1') {
-      const memberKey = req.params.memberKey;
-      res.redirect(303, `${memberGalleriesHref(memberKey)}?confirmDelete=${encodeURIComponent(req.params.id)}`);
+      res.redirect(303, memberGalleryDeleteHref(req.params.memberKey, req.params.id));
       return;
     }
     try {

@@ -16,6 +16,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
+import { flashCookieOf } from '../fixtures/flashCookie';
 import { isoDaysFromNow } from '../fixtures/clock';
 import {
   createMemberAtTier,
@@ -66,6 +67,8 @@ interface SeededEvent { id: string; record: string; singles: string }
 
 function seedEvent(o: {
   title?: string; description?: string; status?: 'reg_open' | 'draft'; sanctioned?: boolean; startInDays?: number;
+  /** False for an event with no organizer, as every imported one is. */
+  organized?: boolean;
 } = {}): SeededEvent {
   return withDb((db) => {
     const start = isoDaysFromNow(o.startInDays ?? 40).slice(0, 10);
@@ -79,7 +82,7 @@ function seedEvent(o: {
       country: 'United States',
       ...(o.sanctioned ? { sanction_status: 'approved' } : {}),
     });
-    insertEventOrganizer(db, id, olive);
+    if (o.organized !== false) insertEventOrganizer(db, id, olive);
     const singles = insertDiscipline(db, id, { name: 'Open Singles Footbag Net', discipline_category: 'net', game_id: 'game_footbag_net', team_type: 'singles', gender_eligibility: 'open', division_class: 'open', sort_order: 1 });
     return { id, record: `/admin/events/${id}`, singles };
   });
@@ -514,7 +517,107 @@ describe('correcting divisions an organizer can no longer change', () => {
     expect(count('SELECT COUNT(*) c FROM registration_discipline_selections WHERE registration_id = ?', reg)).toBe(0);
     const audit = one<{ metadata_json: string }>(
       "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.division_corrected'", ev.id);
-    expect(JSON.parse(audit.metadata_json).entries).toEqual([{ registration_id: reg, member_id: ada, status: 'confirmed' }]);
+    expect(JSON.parse(audit.metadata_json).entries).toEqual([
+      { registration_id: reg, member_id: ada, status: 'confirmed', partner_member_id: null, enters_as_amateur: 0 },
+    ]);
+  });
+
+  // Defect caught: a removed competition cannot be put back as it was, because
+  // the log does not say who was entered with whom or as an Amateur.
+  it('records the partner and the Amateur choice of each entry a removal takes', async () => {
+    const ev = seedEvent();
+    const { doubles, regs } = withDb((db) => {
+      const doubles = insertDiscipline(db, ev.id, {
+        name: 'Open Doubles Net', discipline_category: 'net', game_id: 'game_footbag_net', team_type: 'doubles',
+        gender_eligibility: 'open', division_class: 'open', offers_prize_money: 1, sort_order: 2,
+      });
+      const enter = (member: string, partner: string, amateur: 0 | 1) => {
+        const reg = insertRegistration(db, ev.id, member, { status: 'confirmed' });
+        insertRegistrationDisciplineSelection(db, reg, doubles, { partner_member_id: partner, enters_as_amateur: amateur });
+        return reg;
+      };
+      return { doubles, regs: [enter(ada, olive, 1), enter(olive, ada, 0)] };
+    });
+    expect((await adminPost(`${ev.record}/divisions/${doubles}/remove/confirm`, { reason: 'Entered twice' })).status).toBe(303);
+    const { entries } = divisionAudit(ev.id);
+    expect(entries).toHaveLength(2);
+    expect(entries).toEqual(expect.arrayContaining([
+      { registration_id: regs[0], member_id: ada, status: 'confirmed', partner_member_id: olive, enters_as_amateur: 1 },
+      { registration_id: regs[1], member_id: olive, status: 'confirmed', partner_member_id: ada, enters_as_amateur: 0 },
+    ]));
+  });
+});
+
+describe('what the page says about emailing the organizers', () => {
+  /** The sentences of some HTML that say the event's organizers are emailed. */
+  const mailClaims = (html: string): string[] => html.replace(/<[^>]*>/g, '.').split(/[.?!]/)
+    .filter((s) => /\borganizers\b/.test(s) && /email|notif/i.test(s));
+  const main = (html: string): string => /<main[\s\S]*<\/main>/.exec(html)?.[0] ?? '';
+  const landed = async (res: { headers: Record<string, string> }): Promise<string> => {
+    const page = await request(createApp()).get(res.headers.location)
+      .set('Cookie', [cookieFor(adam, true), flashCookieOf(res as never)].filter(Boolean).join('; '));
+    return /class="form-success-banner"[^>]*>([\s\S]*?)<\/div>/.exec(page.text)?.[1] ?? '';
+  };
+  const organizerMail = () => count(
+    "SELECT COUNT(*) c FROM outbox_emails WHERE template_key IN ('event_record_corrected', 'event_canceled')");
+
+  interface Act { name: string; preview: string; confirm: string; body: Record<string, string>; confirmBody?: Record<string, string> }
+  function acts(ev: SeededEvent, reg: string): Act[] {
+    const twoStep = (name: string, path: string, body: Record<string, string>): Act => (
+      { name, preview: `${ev.record}/${path}`, confirm: `${ev.record}/${path}/confirm`, body });
+    const start = isoDaysFromNow(-1).slice(0, 10);
+    const division = `divisions/${ev.singles}`;
+    const cancel = { reason: 'Nobody left to run it' };
+    return [
+      twoStep('details', 'details', detailsBody({ title: 'Told Or Not', city: 'Denver', start_date: start, end_date: start })),
+      twoStep('clear description', 'description/clear', { reason: 'Abusive content' }),
+      twoStep('mark attended', `registrations/${reg}/attendance`, { attended: 'yes', reason: '' }),
+      twoStep('remove the mark', `registrations/${reg}/attendance`, { attended: 'no', reason: '' }),
+      twoStep('correct competition', division,
+        { team_type: 'singles', gender: 'open', division_class: 'novice', offers_prize_money: '0', reason: '' }),
+      twoStep('remove competition', `${division}/remove`, { reason: 'Never held' }),
+      { name: 'cancel', preview: `${ev.record}/cancel`, confirm: `${ev.record}/cancel`, body: cancel, confirmBody: { ...cancel, confirmed: '1' } },
+    ];
+  }
+
+  async function run(organized: boolean) {
+    const ev = seedEvent({ startInDays: -1, organized });
+    const reg = register(ev, makeMember(organized ? 'ar-told' : 'ar-untold'));
+    const record = await request(createApp()).get(ev.record).set('Cookie', cookieFor(adam, true));
+    expect(record.status).toBe(200);
+    const seen = [];
+    for (const act of acts(ev, reg)) {
+      const preview = await adminPost(act.preview, act.body);
+      expect(preview.status, act.name).toBe(200);
+      const mailBefore = organizerMail();
+      const saved = await adminPost(act.confirm, act.confirmBody ?? act.body);
+      expect(saved.status, act.name).toBe(303);
+      const mailed = organizerMail() - mailBefore;
+      const message = await landed(saved);
+      expect(message, act.name).not.toBe('');
+      seen.push({ name: act.name, mailed, previewClaims: mailClaims(main(preview.text)).length, savedClaims: mailClaims(message).length });
+    }
+    return { recordClaims: mailClaims(main(record.text)).length, seen };
+  }
+  const names = ['details', 'clear description', 'mark attended', 'remove the mark', 'correct competition', 'remove competition', 'cancel'];
+
+  // Defect caught: an administrator correcting an event nobody organizes reads
+  // that its organizers were told, and tells nobody themselves.
+  it('claims it nowhere for an event with no organizer: record page, previews and saved messages', async () => {
+    // The registrant's own cancellation notice is the one email sent.
+    expect(await run(false)).toEqual({
+      recordClaims: 0,
+      seen: names.map((name) => ({ name, mailed: name === 'cancel' ? 1 : 0, previewClaims: 0, savedClaims: 0 })),
+    });
+  });
+
+  // Defect caught: an administrator is no longer told that the organizers of an
+  // event were emailed about what was done to it.
+  it('says it everywhere for an event with an organizer, who is emailed', async () => {
+    expect(await run(true)).toEqual({
+      recordClaims: 3,
+      seen: names.map((name) => ({ name, mailed: name === 'cancel' ? 2 : 1, previewClaims: 1, savedClaims: 1 })),
+    });
   });
 });
 

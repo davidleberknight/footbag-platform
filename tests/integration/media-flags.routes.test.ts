@@ -23,6 +23,7 @@ import {
   insertMember,
   completeOnboarding,
   insertMemberTierGrant,
+  insertMediaFlag,
   insertMediaItem,
   insertMemberGallery,
   insertGalleryCriterionTag,
@@ -47,6 +48,12 @@ const OWN_ITEM_ID = 'media_mf_own';
 const SPARE_ITEMS = ['media_mf_r1', 'media_mf_r2', 'media_mf_r3'];
 // Reported only by the rate-limit case.
 const LIMIT_ITEM = 'media_mf_limit';
+// Reported first with nothing said, then properly.
+const REFUSED_ITEM = 'media_mf_refused';
+// Reported from inside a gallery and from a hashtag result.
+const PLACE_ITEMS = ['media_mf_p1', 'media_mf_p2', 'media_mf_p3'];
+// Its one report is closed, open, or closed beside another member's open one.
+const CLOSED_ITEM = 'media_mf_closed';
 // Taken down before anyone reports it.
 const REMOVED_ITEM = 'media_mf_removed';
 
@@ -61,6 +68,12 @@ interface FlagRow {
   reason_code: string;
   reason_text: string | null;
   status: string;
+}
+
+/** The item page's report form alone, or an empty string when it offers none. */
+function reportForm(html: string, mediaId: string): string {
+  const start = html.indexOf(`action="/media/item/${mediaId}/flag"`);
+  return start === -1 ? '' : html.slice(start, html.indexOf('</form>', start));
 }
 
 function readDb(): BetterSqlite3.Database {
@@ -118,9 +131,15 @@ beforeAll(async () => {
     id: REMOVED_ITEM, uploader_member_id: UPLOADER_ID, caption: 'Taken down',
     tags: ['#by_mf_uploader'], moderation_status: 'removed_by_admin',
   });
-  for (const id of [...SPARE_ITEMS, LIMIT_ITEM]) {
+  for (const id of [...SPARE_ITEMS, LIMIT_ITEM, REFUSED_ITEM, ...PLACE_ITEMS, CLOSED_ITEM]) {
     insertMediaItem(db, { id, uploader_member_id: UPLOADER_ID, caption: `Spare ${id}`, tags: ['#by_mf_uploader'] });
   }
+  insertMediaFlag(db, {
+    media_id: CLOSED_ITEM, reporter_member_id: REPORTER_ID, reason_code: 'spam',
+    status: 'resolved', resolved_at: new Date().toISOString(),
+    resolved_by_admin_member_id: UPLOADER_ID, resolution_label: 'no_action',
+  });
+  insertMediaFlag(db, { media_id: CLOSED_ITEM, reporter_member_id: REPORTER2_ID, reason_code: 'spam' });
   // A named gallery holding the uploader's items, so the item page is also
   // reached through the gallery viewer route.
   const byTag = db.prepare("SELECT id FROM tags WHERE tag_normalized = '#by_mf_uploader'").get() as { id: string };
@@ -252,7 +271,12 @@ describe('POST /media/item/:mediaId/flag — what the form will not accept', () 
       .set('Cookie', cookieFor(REPORTER_ID))
       .type('form')
       .send({ reason_text: 'No reason picked.' });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(422);
+    // Defect caught: the member's words are gone, and nothing says which field
+    // was refused.
+    const form = reportForm(res.text, SPARE_ITEMS[0]);
+    expect(form).toContain('>No reason picked.</textarea>');
+    expect(form).toContain('id="report-reason-error"');
     expect(flagsFor(SPARE_ITEMS[0])).toHaveLength(0);
   });
 
@@ -262,7 +286,7 @@ describe('POST /media/item/:mediaId/flag — what the form will not accept', () 
       .set('Cookie', cookieFor(REPORTER_ID))
       .type('form')
       .send({ reason_code: 'because_i_say_so' });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(422);
     expect(flagsFor(SPARE_ITEMS[0])).toHaveLength(0);
   });
 
@@ -272,8 +296,47 @@ describe('POST /media/item/:mediaId/flag — what the form will not accept', () 
       .set('Cookie', cookieFor(REPORTER_ID))
       .type('form')
       .send({ reason_code: 'other', reason_text: '   ' });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(422);
     expect(flagsFor(SPARE_ITEMS[0])).toHaveLength(0);
+  });
+
+  // Defect caught: a member presses Send Report with "Something else" and no
+  // detail, the page comes back as if nothing happened, and they believe an
+  // administrator will look at an item nobody was told about.
+  it('returns the form open with the choice kept, says why beside the box, and takes the corrected resend', async () => {
+    const send = (body: Record<string, string>) => request(createApp())
+      .post(`/media/item/${REFUSED_ITEM}/flag`)
+      .set('Cookie', cookieFor(REPORTER_ID))
+      .type('form')
+      .send(body);
+    const res = await send({ reason_code: 'other', reason_text: '' });
+    expect(res.status).toBe(422);
+    expect(res.text).toMatch(/<details class="media-report" open>/);
+    const form = reportForm(res.text, REFUSED_ITEM);
+    expect(form).toMatch(/<option value="other" selected>/);
+    // Exactly one choice is marked, or the browser shows a different one.
+    expect(form.match(/ selected>/g)).toHaveLength(1);
+    const box = form.indexOf('id="report-detail"');
+    const message = form.indexOf('id="report-detail-error"');
+    expect(message).toBeGreaterThan(box);
+    expect(form).not.toContain('id="report-reason-error"');
+    expect(flagsFor(REFUSED_ITEM)).toHaveLength(0);
+    expect(queueRowsFor(REFUSED_ITEM)).toHaveLength(0);
+
+    const again = await send({ reason_code: 'other', reason_text: 'It shows my address.' });
+    expect(again.status).toBe(303);
+    expect(flagsFor(REFUSED_ITEM).map((f) => [f.reason_code, f.reason_text])).toEqual([['other', 'It shows my address.']]);
+  });
+
+  // Defect caught: a refused report on a missing item draws an item page, or
+  // fails with a server error.
+  it('404s a refused report on an unknown item', async () => {
+    const res = await request(createApp())
+      .post('/media/item/media_does_not_exist/flag')
+      .set('Cookie', cookieFor(REPORTER_ID))
+      .type('form')
+      .send({ reason_code: 'other' });
+    expect(res.status).toBe(404);
   });
 
   // Defect caught: a report repeating its reason (a hand-made request) records
@@ -295,7 +358,10 @@ describe('POST /media/item/:mediaId/flag — what the form will not accept', () 
       .set('Cookie', cookieFor(REPORTER_ID))
       .type('form')
       .send({ reason_code: 'spam', reason_text: 'x'.repeat(501) });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(422);
+    const form = reportForm(res.text, SPARE_ITEMS[0]);
+    expect(form).toContain(`>${'x'.repeat(501)}</textarea>`);
+    expect(form).toContain('id="report-detail-error"');
     expect(flagsFor(SPARE_ITEMS[0])).toHaveLength(0);
   });
 
@@ -331,6 +397,85 @@ describe('POST /media/item/:mediaId/flag — what the form will not accept', () 
   });
 });
 
+describe('reporting an item keeps the reporter\'s place', () => {
+  const unescape = (s: string) => s.replace(/&#x3D;/g, '=').replace(/&amp;/g, '&');
+  const attr = (html: string, re: RegExp) => { const m = html.match(re); return m ? unescape(m[1]) : null; };
+  const pager = (html: string) => ({
+    back: attr(html, /data-back-href="([^"]*)"/),
+    prev: attr(html, /data-prev-href="([^"]*)"/),
+    next: attr(html, /data-next-href="([^"]*)"/),
+  });
+  // The report as the page renders it: its own hidden fields, with a reason.
+  const sendFrom = async (path: string, mediaId: string, body: Record<string, string>) => {
+    const page = await request(createApp()).get(path).set('Cookie', cookieFor(REPORTER_ID));
+    const form = reportForm(page.text, mediaId);
+    const hidden = Object.fromEntries([...form.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)"/g)]
+      .map((m) => [m[1], unescape(m[2])]));
+    const res = await request(createApp())
+      .post(`/media/item/${mediaId}/flag`)
+      .set('Cookie', cookieFor(REPORTER_ID)).type('form').send({ ...hidden, ...body });
+    return { page, res };
+  };
+
+  // Defect caught: a member reports an item part way through a gallery and is
+  // put on a page with no way back to the gallery and no Previous or Next,
+  // whether the report was taken or refused.
+  it('returns to the gallery, or to the hashtag result, the item was opened from', async () => {
+    // Three reports pass this fixture's low hourly ceiling, which is not the subject.
+    const { resetRateLimitForTests } = await import('../../src/services/rateLimitService');
+    const places: Array<[string, string]> = [
+      [PLACE_ITEMS[0], `/media/${GALLERY_ID}/${PLACE_ITEMS[0]}`],
+      [PLACE_ITEMS[1], `/media/item/${PLACE_ITEMS[1]}?tag=by_mf_uploader&exclude=mf_nothing&sort=caption_asc`],
+      [PLACE_ITEMS[2], `/media/item/${PLACE_ITEMS[2]}?back=%2Fmembers%2Fmf_uploader`],
+    ];
+    for (const [mediaId, path] of places) {
+      const { page, res: refused } = await sendFrom(path, mediaId, { reason_code: 'other', reason_text: '' });
+      const place = pager(page.text);
+      expect(place.back, path).toBeTruthy();
+      expect(refused.status, path).toBe(422);
+      expect(pager(refused.text), path).toEqual(place);
+
+      // The refused page is itself a place to send from.
+      const hidden = attr(reportForm(refused.text, mediaId), /name="return_to" value="([^"]*)"/);
+      const sent = await request(createApp())
+        .post(`/media/item/${mediaId}/flag`)
+        .set('Cookie', cookieFor(REPORTER_ID)).type('form')
+        .send({ reason_code: 'spam', return_to: hidden ?? '' });
+      expect(sent.status, path).toBe(303);
+      const landed = await request(createApp())
+        .get(sent.headers['location']).set('Cookie', cookieFor(REPORTER_ID));
+      expect(landed.status, path).toBe(200);
+      expect(pager(landed.text), path).toEqual(place);
+      resetRateLimitForTests();
+    }
+    const inGallery = await request(createApp()).get(places[0][1]);
+    expect(pager(inGallery.text).back).toBe(`/media/${GALLERY_ID}`);
+    expect(pager(inGallery.text).prev).toMatch(new RegExp(`^/media/${GALLERY_ID}/`));
+  });
+
+  // Defect caught: a crafted form sends a member off the site, or to a page
+  // that is not there.
+  it('ignores a return address that is off the site, and one naming a gallery that is gone', async () => {
+    for (const returnTo of ['https://evil.example/x', '//evil.example/x', '/\\evil.example']) {
+      const res = await request(createApp())
+        .post(`/media/item/${PLACE_ITEMS[0]}/flag`)
+        .set('Cookie', cookieFor(REPORTER_ID)).type('form')
+        .send({ reason_code: 'spam', return_to: returnTo });
+      expect(res.status, returnTo).toBe(303);
+      expect(res.headers['location'], returnTo).toBe(`/media/item/${PLACE_ITEMS[0]}`);
+    }
+    for (const returnTo of [`/media/gallery_gone/${LIMIT_ITEM}`, '/media/%E0%A4%A/x', '//evil.example/x']) {
+      const res = await request(createApp())
+        .post(`/media/item/${LIMIT_ITEM}/flag`)
+        .set('Cookie', cookieFor(REPORTER_ID)).type('form')
+        .send({ reason_code: 'other', return_to: returnTo });
+      expect(res.status, returnTo).toBe(422);
+      expect(res.text, returnTo).toContain(`Spare ${LIMIT_ITEM}`);
+      expect(res.text, returnTo).not.toContain('evil.example');
+    }
+  });
+});
+
 describe('POST /media/item/:mediaId/flag — the reporter\'s words are cleaned', () => {
   const CLEAN_ITEM_ID = 'media_mf_clean';
 
@@ -348,7 +493,9 @@ describe('POST /media/item/:mediaId/flag — the reporter\'s words are cleaned',
       .set('Cookie', cookieFor(REPORTER_ID))
       .type('form')
       .send({ reason_code: 'other', reason_text: '<b></b>' });
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(422);
+    // What the member typed comes back as text, never as live markup.
+    expect(reportForm(res.text, CLEAN_ITEM_ID)).toContain('&lt;b&gt;&lt;/b&gt;</textarea>');
     expect(flagsFor(CLEAN_ITEM_ID)).toHaveLength(0);
   });
 
@@ -457,6 +604,23 @@ describe('the reporting control on the item page', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('You reported this item');
     expect(res.text).not.toContain('Report This Item');
+  });
+
+  // Defect caught: a reporter whose report was decided still reads that an
+  // administrator will look at it, and waits for an answer already given.
+  it('promises a review only while this member\'s own report is open', async () => {
+    const lineFor = async (memberId: string) => {
+      const res = await request(createApp())
+        .get(`/media/item/${CLOSED_ITEM}`).set('Cookie', cookieFor(memberId));
+      expect(res.text).not.toContain('Report This Item');
+      return res.text;
+    };
+    const closed = await lineFor(REPORTER_ID);
+    expect(closed).toContain('has reviewed it');
+    expect(closed).not.toContain('will review it');
+    const open = await lineFor(REPORTER2_ID);
+    expect(open).toContain('will review it');
+    expect(open).not.toContain('has reviewed it');
   });
 
   it('offers nothing on the viewer’s own item', async () => {

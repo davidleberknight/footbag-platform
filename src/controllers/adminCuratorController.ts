@@ -270,7 +270,7 @@ export const adminCuratorController = {
         gallerySort: fields.gallerySort ?? '',
         galleryExcludeTags: fields.galleryExcludeTags ?? '',
         galleryPreview: fields.galleryPreview ?? '',
-        limitExceeded: parsed.limitExceeded,
+        oversizedNames: parsed.oversizedNames,
       });
 
       switch (result.status) {

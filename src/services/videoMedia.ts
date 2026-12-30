@@ -19,6 +19,11 @@ export interface VideoMedia {
   videoTitle: string;
 }
 
+/** YouTube serves a picture of every video at an address made from its id. */
+export function youTubeThumbnailUrl(videoId: string): string {
+  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+}
+
 export function expandYouTubeVideo(videoId: string, videoTitle: string): VideoMedia {
   const id = encodeURIComponent(videoId);
   return {
@@ -26,7 +31,7 @@ export function expandYouTubeVideo(videoId: string, videoTitle: string): VideoMe
     videoId,
     videoUrl: `https://www.youtube.com/watch?v=${id}`,
     videoEmbedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0`,
-    thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    thumbnailUrl: youTubeThumbnailUrl(videoId),
     videoTitle,
   };
 }
@@ -77,7 +82,7 @@ export function expandVideoFromMediaItem(
       videoUrl: row.video_url ?? `https://www.youtube.com/watch?v=${id}`,
       videoEmbedUrl: `https://www.youtube-nocookie.com/embed/${id}?rel=0`
         + (start ? `&start=${start}` : '') + (end ? `&end=${end}` : ''),
-      thumbnailUrl: row.thumbnail_url ?? `https://i.ytimg.com/vi/${row.video_id}/hqdefault.jpg`,
+      thumbnailUrl: row.thumbnail_url ?? youTubeThumbnailUrl(row.video_id),
       videoTitle,
     };
   }

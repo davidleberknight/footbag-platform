@@ -28,6 +28,7 @@ import {
   completeOnboarding,
   insertMemberTierGrant,
   insertMediaItem,
+  insertVideoMediaItem,
   insertMediaFlag,
   insertWorkQueueItem,
   createTestSessionJwt,
@@ -205,6 +206,34 @@ beforeAll(async () => {
 });
 
 afterAll(() => cleanupTestDb(dbPath));
+
+describe('the picture an administrator judges a report by', () => {
+  // Defect caught: a reported YouTube video shows no picture on the queue,
+  // because its picture's address is worked out rather than stored.
+  it('shows a YouTube video\'s own picture, and none for a video whose platform gives no address', async () => {
+    const db = new BetterSqlite3(dbPath);
+    const video = (id: string, platform: 'youtube' | 'tiktok') => {
+      insertVideoMediaItem(db, {
+        id, uploader_member_id: UPLOADER_ID, caption: `Clip ${platform}`, video_platform: platform, video_id: `af${platform}01`,
+        video_url: `https://www.${platform}.com/af${platform}01`,
+      });
+      insertMediaFlag(db, { media_id: id, reporter_member_id: REPORTER_ID, reason_code: 'spam' });
+    };
+    try {
+      video('media_af_yt', 'youtube');
+      video('media_af_tiktok', 'tiktok');
+      const res = await request(createApp()).get('/admin/media-flags').set('Cookie', admin());
+      const imageOf = (id: string) => new RegExp(`href="/media/item/${id}" tabindex="-1"[^>]*><img src="([^"]*)"`)
+        .exec(res.text)?.[1].replace(/&#x3D;/g, '=');
+      expect(res.text).toContain('/media/item/media_af_tiktok');
+      expect(imageOf('media_af_yt')).toBe('https://i.ytimg.com/vi/afyoutube01/hqdefault.jpg');
+      expect(imageOf('media_af_tiktok')).toBeUndefined();
+    } finally {
+      for (const id of ['media_af_yt', 'media_af_tiktok']) db.prepare('DELETE FROM media_items WHERE id = ?').run(id);
+      db.close();
+    }
+  });
+});
 
 describe('an administrator is not the judge of their own upload', () => {
   it('refuses Remove on an item the deciding administrator uploaded', async () => {
