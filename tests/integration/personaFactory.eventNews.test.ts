@@ -97,6 +97,20 @@ describe('a seeded persona event in the news feed', () => {
     }
   });
 
+  // Defect caught: a card about an event that is over still carries a
+  // registration status, as if it were to come.
+  it('shows a registration status beside the label only while the event is upcoming', async () => {
+    const cards = (await request(createApp()).get('/news')).text.split('<article');
+    const badges = (slug: string) => {
+      const href = `href="${newsItemPath(db, personaEventNewsId(slug))}"`;
+      const card = cards.find((c) => c.includes(href));
+      expect(card, slug).toBeDefined();
+      return (card!.match(/class="badge /g) ?? []).length;
+    };
+    // The label and the status, against the label alone.
+    expect([badges('evnews_sanc'), badges('evnews_oversanc')]).toEqual([2, 1]);
+  });
+
   it('lists both items on the news page and the home band, each item page leading to its event', async () => {
     const app = createApp();
     const news = await request(app).get('/news');

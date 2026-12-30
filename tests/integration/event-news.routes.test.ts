@@ -6,7 +6,7 @@
  * repeat of the act, or a later results upload, keeps the one item. A
  * sanctioned draft has nothing to announce yet, and neither does a free event
  * whose last day has passed, until its results go up. Deleting an event deletes its
- * items, and cancelling it takes them off every public news surface; for a
+ * items and closes the open review of any member's post among them, and cancelling it takes them off every public news surface; for a
  * sanctioned event that was public, one item saying it is canceled takes their
  * place. An administrator may link an item to another event, and each event
  * still yields its own one item of each kind.
@@ -28,6 +28,9 @@ import {
   insertNewsItem,
   insertRegistration,
   insertRegistrationDisciplineSelection,
+  insertResultEntry,
+  insertResultParticipant,
+  insertWorkQueueItem,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4999');
@@ -305,18 +308,74 @@ describe('publishing results', () => {
   });
 });
 
-describe('an item an administrator links to another event', () => {
-  function enterOpen(ev: SeededEvent): void {
-    withDb((db) => {
-      const reg = insertRegistration(db, ev.id, player, { status: 'confirmed' });
-      for (const name of ['Division 0', 'Division 1']) {
-        const division = (db.prepare('SELECT id FROM event_disciplines WHERE event_id = ? AND name = ?')
-          .get(ev.id, name) as { id: string }).id;
-        insertRegistrationDisciplineSelection(db, reg, division, {});
-      }
-    });
-  }
+/** The player registered for an event's first two divisions, so each can take results. */
+function enterOpen(ev: SeededEvent): void {
+  withDb((db) => {
+    const reg = insertRegistration(db, ev.id, player, { status: 'confirmed' });
+    for (const name of ['Division 0', 'Division 1']) {
+      const division = (db.prepare('SELECT id FROM event_disciplines WHERE event_id = ? AND name = ?')
+        .get(ev.id, name) as { id: string }).id;
+      insertRegistrationDisciplineSelection(db, reg, division, {});
+    }
+  });
+}
 
+describe('results published again', () => {
+  const resultsItems = (ev: SeededEvent) => itemsFor(ev.id).filter((i) => i.news_type === 'event_results');
+  const upload = (ev: SeededEvent, division: string) =>
+    commitResults(organizer, ev, `${RESULTS_HEADER}${division},,1,Member en-ben,,\n`);
+
+  // Defect caught: an item an administrator deleted comes back, dated now, with
+  // the organizer's next upload.
+  it('stay without the item an administrator deleted', async () => {
+    const ev = seedEvent({ organizer, endDaysAgo: 2 });
+    enterOpen(ev);
+    expect((await upload(ev, 'Division 0')).status).toBe(303);
+    const [item, ...others] = resultsItems(ev);
+    expect(others).toEqual([]);
+    const title = item.title;
+    expect((await get('/news')).text).toContain(title);
+
+    expect((await post(admin, `/admin/news/${item.id}/delete`, { reason: '' }, true)).status).toBe(303);
+    expect(resultsItems(ev)).toEqual([]);
+
+    expect((await upload(ev, 'Division 1')).status).toBe(303);
+    expect((await get(ev.base)).text).toContain('Division 1');
+    expect(resultsItems(ev)).toEqual([]);
+    expect((await get('/news')).text).not.toContain(title);
+  });
+
+  // Defect caught: results taken down and put up again are announced as new.
+  it('stay without it when an administrator has removed every earlier result too', async () => {
+    const ev = seedEvent({ organizer, endDaysAgo: 2 });
+    enterOpen(ev);
+    expect((await upload(ev, 'Division 0')).status).toBe(303);
+    const entry = withDb((db) => db.prepare('SELECT id FROM event_result_entries WHERE event_id = ?').pluck().all(ev.id) as string[]);
+    expect(entry).toHaveLength(1);
+    expect((await post(admin, `/admin/events/${ev.id}/results/entries/${entry[0]}/remove/confirm`, {
+      reason: 'Printed results sheet',
+    }, true)).status).toBe(303);
+    expect(withDb((db) => db.prepare('SELECT COUNT(*) FROM event_result_entries WHERE event_id = ?').pluck().get(ev.id))).toBe(0);
+    expect((await post(admin, `/admin/news/${resultsItems(ev)[0].id}/delete`, { reason: '' }, true)).status).toBe(303);
+
+    expect((await upload(ev, 'Division 0')).status).toBe(303);
+    expect(resultsItems(ev)).toEqual([]);
+  });
+
+  // Defect caught: results public since an import are announced as if new.
+  it('add no item to an event whose results were public before any upload', async () => {
+    const ev = seedEvent({ organizer, endDaysAgo: 2 });
+    enterOpen(ev);
+    withDb((db) => {
+      const division = db.prepare("SELECT id FROM event_disciplines WHERE event_id = ? AND name = 'Division 0'").pluck().get(ev.id) as string;
+      insertResultParticipant(db, insertResultEntry(db, ev.id, null, division, { placement: 1 }), 'Imported Winner');
+    });
+    expect((await upload(ev, 'Division 1')).status).toBe(303);
+    expect(resultsItems(ev)).toEqual([]);
+  });
+});
+
+describe('an item an administrator links to another event', () => {
   // Defect caught: moving a results item lets the first event announce its
   // results a second time, or takes the place of the second event's own.
   it('still counts for the event it was created for, and leaves the other event its own', async () => {
@@ -431,6 +490,30 @@ describe('canceling a sanctioned event', () => {
   });
 });
 
+describe('the news of an event that is over', () => {
+  // Defect caught: the feed promises results of a free jam that listed no
+  // competitions, or shows a status on any event that is no longer upcoming.
+  it('carries no status, whether or not the event owes results', async () => {
+    const jam = seedEvent({ title: 'Park Jam Over', organizer, status: 'closed', endDaysAgo: 3 });
+    const contest = seedEvent({ title: 'Park Contest Over', organizer, status: 'closed', endDaysAgo: 3 });
+    const [jamHref, contestHref] = withDb((db) => {
+      db.prepare('DELETE FROM event_disciplines WHERE event_id = ?').run(jam.id);
+      return [jam, contest].map((ev) => newsItemPath(db, insertNewsItem(db, {
+        news_type: 'event_published', title: 'It is on', entity_type: 'event', entity_id: ev.id,
+      })));
+    });
+    const cards = (await get('/news')).text.split('<article');
+    const badges = (href: string) => {
+      const card = cards.find((c) => c.includes(`href="${href}"`));
+      expect(card, href).toBeDefined();
+      return (card!.match(/class="badge /g) ?? []).length;
+    };
+    // Each has its label alone.
+    expect([badges(jamHref), badges(contestHref)]).toEqual([1, 1]);
+    expect(cards.join('')).not.toContain('Results pending');
+  });
+});
+
 describe('removing an event', () => {
   // Defect caught: a deleted event's item stays in the feed, pointing at an
   // event that no longer exists.
@@ -448,6 +531,97 @@ describe('removing an event', () => {
     expect((await post(organizer, `/events/${base}/delete`, { confirmed: '1', reason: 'Duplicate' })).status).toBe(303);
     expect(itemsFor(eventId)).toHaveLength(0);
     expect((await get(itemPath)).status).toBe(404);
+  });
+
+  // Defect caught: a deletion leaves no record of the news it took down, or of
+  // what a member's post said, so nobody can judge an appeal about it.
+  it('records each item it deletes with its words, a member\'s post included', async () => {
+    const ev = seedEvent({ title: 'Recorded Then Removed', organizer });
+    const elsewhere = seedEvent({ title: 'Linked To Instead', organizer });
+    // An automatic item of another event, linked here since, stays with that event.
+    const borrowed = withDb((db) => insertNewsItem(db, {
+      news_type: 'event_published', title: 'Not yours', entity_type: 'event', entity_id: ev.id, source_entity_id: elsewhere.id,
+    }));
+    const publishedAt = '2026-02-03T04:05:06.000Z';
+    const [own, posted, community] = withDb((db) => [
+      insertNewsItem(db, {
+        news_type: 'event_published', title: 'Moved item', entity_type: 'event', entity_id: elsewhere.id, source_entity_id: ev.id,
+      }),
+      insertNewsItem(db, {
+        news_type: 'announcement', title: 'Bring shoes', body: 'From the office.', entity_type: 'event', entity_id: ev.id, author_member_id: admin, published_at: publishedAt,
+      }),
+      insertNewsItem(db, {
+        news_type: 'community_post', title: 'My words', body: 'All mine.', entity_type: 'event', entity_id: ev.id, author_member_id: director,
+      }),
+    ]);
+    expect((await post(organizer, `${ev.base}/delete`, { confirmed: '1', reason: 'Duplicate' })).status).toBe(303);
+    const metadata = withDb((db) => db.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'event.deleted' AND entity_id = ?",
+    ).pluck().get(ev.id)) as string;
+    const recorded = new Map((JSON.parse(metadata) as { news_items: Array<{ newsItemId: string } & Record<string, unknown>> })
+      .news_items.map((i) => [i.newsItemId, i]));
+    expect(new Set(recorded.keys())).toEqual(new Set([own, posted, community]));
+    expect(recorded.get(own)).toMatchObject({ newsType: 'event_published', title: 'Moved item', entityId: elsewhere.id });
+    expect(recorded.get(posted)).toMatchObject({ title: 'Bring shoes', body: 'From the office.', authorMemberId: admin, publishedAt });
+    expect(recorded.get(community)).toMatchObject({
+      newsType: 'community_post', authorMemberId: director, title: 'My words', body: 'All mine.',
+    });
+    expect(withDb((db) => [own, posted, community].map((id) => db.prepare('SELECT 1 FROM news_items WHERE id = ?').get(id))))
+      .toEqual([undefined, undefined, undefined]);
+    expect(withDb((db) => db.prepare('SELECT 1 FROM news_items WHERE id = ?').get(borrowed))).toBeDefined();
+  });
+
+  // Defect caught: an administrator's queue keeps an item asking them to read a
+  // post that went with its event, or loses the review of a post that did not;
+  // or the review closes although the event and the post were kept.
+  it('closes the review of a member\'s post it takes, with it or not at all, and no other', async () => {
+    const ev = seedEvent({ title: 'Reviewed Then Removed', organizer });
+    const kept = seedEvent({ title: 'Reviewed And Kept', organizer });
+    const [gone, other] = withDb((db) => [ev, kept].map((e, i) => {
+      const newsId = insertNewsItem(db, {
+        news_type: 'community_post', title: `Reviewed words ${i}`, body: 'Mine.', entity_type: 'event', entity_id: e.id, author_member_id: director,
+      });
+      const review = insertWorkQueueItem(db, { task_type: 'member_post_review', entity_type: 'news_item', entity_id: newsId, reason_text: 'Read it' });
+      return { newsId, review };
+    }));
+    // A second member's post on the same event, and a review of the first post already settled.
+    const [alsoGone, settled] = withDb((db) => [
+      insertWorkQueueItem(db, {
+        task_type: 'member_post_review', entity_type: 'news_item', reason_text: 'Read it',
+        entity_id: insertNewsItem(db, {
+          news_type: 'community_post', title: 'More words', body: 'Hers.', entity_type: 'event', entity_id: ev.id, author_member_id: player,
+        }),
+      }),
+      insertWorkQueueItem(db, {
+        task_type: 'member_post_review', entity_type: 'news_item', entity_id: gone.newsId, reason_text: 'Read before', status: 'resolved',
+      }),
+    ]);
+    const reviewOf = (id: string) => withDb((db) => db.prepare(
+      'SELECT status, decision_label, reason_text, resolved_by_member_id FROM work_queue_items WHERE id = ?').get(id));
+    const settledBefore = reviewOf(settled);
+    const open = { status: 'open', decision_label: null, reason_text: 'Read it', resolved_by_member_id: null };
+    const newsExists = (id: string) => withDb((db) => db.prepare('SELECT 1 FROM news_items WHERE id = ?').get(id)) !== undefined;
+
+    const { eventService } = await import('../../src/services/eventService');
+    withDb((db) => db.exec(`CREATE TRIGGER en_block_delete BEFORE DELETE ON events WHEN OLD.id = '${ev.id}'
+      BEGIN SELECT RAISE(ABORT, 'blocked for the test'); END`));
+    try {
+      expect(() => eventService.deleteEvent(organizer, ev.base.slice('/events/'.length), 'Duplicate', true)).toThrow('blocked for the test');
+    } finally {
+      withDb((db) => db.exec('DROP TRIGGER en_block_delete'));
+    }
+    expect(reviewOf(gone.review)).toEqual(open);
+    expect(newsExists(gone.newsId)).toBe(true);
+
+    expect((await post(organizer, `${ev.base}/delete`, { confirmed: '1', reason: 'Duplicate' })).status).toBe(303);
+    expect(newsExists(gone.newsId)).toBe(false);
+    const closed = {
+      status: 'resolved', decision_label: 'deleted', reason_text: 'The event was deleted.', resolved_by_member_id: organizer,
+    };
+    expect([reviewOf(gone.review), reviewOf(alsoGone)]).toEqual([closed, closed]);
+    expect(reviewOf(settled)).toEqual(settledBefore);
+    expect(reviewOf(other.review)).toEqual(open);
+    expect(newsExists(other.newsId)).toBe(true);
   });
 
   // Defect caught: a cancelled event's announcement still reads as open in

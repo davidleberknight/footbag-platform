@@ -54,7 +54,8 @@
  *   - Each way an event goes public (a free event's creation, a sanction
  *     grant) and its first results publication emits one news item in the
  *     same transaction, so the item never outlives a rolled-back act and the
- *     act never lands without it. A later upload keeps the first item. The
+ *     act never lands without it. A later upload adds none, even once an
+ *     administrator has deleted the first item or removed the results. The
  *     cancellation of a sanctioned event that was publicly visible, by an
  *     organizer or an administrator, emits one the same way, dated the moment
  *     of cancellation and judged on the event as read just before the change;
@@ -105,6 +106,12 @@
  *     view inside the write's transaction. The sole organizer cannot remove
  *     themselves or step down. A co-organizer is added by choosing a live,
  *     onboarded member from the member search on the manage page.
+ *   - A completed event's organizers still change its details and its
+ *     organizers; its competitions, registrations and status are fixed. A
+ *     canceled event takes none of these changes, and its manage page still
+ *     leads to its participants, its registration summary and the emails sent.
+ *   - An event with results took place, so neither an organizer's edit nor an
+ *     administrator's correction moves its last day past today where it is.
  *   - Standard tag (`#event_{year}_{slug}`), lowercase and permanent (not HD). Event
  *     creation writes it in the creating transaction, the year from the start date
  *     and the slug folded by the one rule; a typed slug the rule changes is shown
@@ -208,8 +215,8 @@
  *     chooses or changes the partner on their own doubles entries, at no
  *     charge. The audit row names the field and no value.
  *   - A partner left behind: when a member's registration ends (by withdrawal, by
- *     an organizer or administrator canceling it, or, for a coming event, by the
- *     member's account being deleted or marked deceased), every standing entry naming
+ *     an organizer or administrator canceling it, or, for a coming event the
+ *     member is not marked attended at, by the member's account being deleted or marked deceased), every standing entry naming
  *     the member, named back or not, is cleared to looking for a partner and its
  *     entrant is emailed. When the member's entry only stops naming a partner (by
  *     registering again, a partner change or a correction), that partner's entry
@@ -217,7 +224,9 @@
  *     and whom they named.
  *   - What is deleted stays readable in the audit log: a removed division with
  *     the entries it took and the id of the results exception request that went
- *     with it, and a deleted event with its divisions and organizers. A sanction request sent again records each changed answer.
+ *     with it, a deleted event with its divisions, its organizers and the news
+ *     items it took (the open review of a member's post among them closes in the
+ *     same transaction), and the entry an added-back member had before withdrawing. A sanction request sent again records each changed answer.
  *   - Withdrawal: the member cancels their own registration up to the same cutoff,
  *     and never once the event is completed; the canceled row keeps its entries,
  *     and every current organizer is emailed. A registration waiting at checkout
@@ -281,7 +290,12 @@
  *     participant's email shows only where they made it visible to members.
  *     Participant email goes to the event audience through the outbox, plain
  *     text with a sender line, archived, one per event in any 24 hours and none
- *     once the event is canceled.
+ *     once the event is canceled. Lists read by name put an accented letter
+ *     beside its plain one.
+ *   - The registration summary counts registrations, whatever became of the
+ *     member, and names nobody. Its fees account for every registration once:
+ *     paid online, awaiting payment, paid at the event or not paid, and on lines
+ *     of their own what was taken for registrations since canceled.
  *   - Administrator corrections reach any field of any event, its sanction once
  *     it has opened, divisions with confirmed entries, and a registration's
  *     attendance. Each takes an optional reason, required when it revokes the
@@ -291,7 +305,8 @@
  *     when nothing changes, records each changed value before and after, and
  *     emails the current organizers. An administrator who organizes the event
  *     cannot grant or revoke its sanction; every other correction to it stays
- *     open to them. Taking an attendance mark back leaves the
+ *     open to them. A sanction is not revoked while anyone has paid or is
+ *     paying to enter. Taking an attendance mark back leaves the
  *     Active Player grant it caused, which is corrected on the member record.
  *   - Results upload: an organizer uploads a CSV file from the event's last day
  *     onward, on an event that opened. The file is read into a preview that
@@ -303,8 +318,12 @@
  *     shared text cleaner before it is checked.
  *     A malformed file, a cell a spreadsheet would run as a formula, an
  *     undeclared repeated place, a division that already has results, and a name
- *     that matches more than one confirmed registration of the event are
- *     refused, naming each such row. Matching is quality assurance, not a gate:
+ *     several confirmed registrants of the event share are refused, naming each
+ *     such row; a shared name is taken for the one registrant who entered that
+ *     division, where exactly one did. A competitor placed more than once in one
+ *     division, and a place nobody holds that no tie explains, are flagged, and
+ *     the commit is refused until the file is corrected or the organizer accepts
+ *     each one; an acceptance holds for that file's rows only. Matching is quality assurance, not a gate:
  *     a name that matches no confirmed registration, and a doubles pair whose
  *     registrations do not name each other, are flagged, the preview links to
  *     the participant list so the registrations are corrected first, and the
@@ -321,10 +340,15 @@
  *     registrations attended, once each. Each mark grants or extends a Tier 0
  *     member's Active Player standing (ActivePlayerService.applyAttendanceInTx,
  *     in the mark's transaction) and emails a member whose standing changed.
+ *     A canceled event takes no mark, an administrator's included; one made
+ *     before it was canceled can still be taken back.
  *   - After-event obligations: an event that has ended owes its results until
  *     the shared results test (eventResultsObligation) says they are done: for
- *     an unsanctioned event any committed results or an organizer's "Event Not
- *     Held", for a sanctioned one results in every division. A sanctioned event
+ *     an unsanctioned event any committed results, an organizer's "Event Not
+ *     Held" or no competitions listed, for a sanctioned one results in every
+ *     division. An event that owes none because it lists no competitions stays a
+ *     past event, is never said to have results pending, and may still be said
+ *     not to have been held. A canceled event owes nothing. A sanctioned event
  *     also owes its after-event summary, an approved announcement marked as its
  *     summary. Both are due within twenty days of the last day. A sanctioned
  *     event past that with results still owed shows its organizers
@@ -335,7 +359,11 @@
  *   - Event Not Held: an organizer of an unsanctioned event that has ended with
  *     no results, still open or closed to registration, says on a confirm page
  *     that it did not take place. The statement is stored on the event,
- *     audited, and recognised on a repeat; nothing reverses it.
+ *     audited, and recognised on a repeat. An attendance mark, an organizer's
+ *     or an administrator's, or a results upload shows that it did take place
+ *     and takes the statement back in the same transaction, once, the audit row
+ *     keeping who had said so and when; saying it again after that is a new
+ *     statement.
  *   - Results exceptions: from its last day, an organizer of a sanctioned event
  *     asks that one division with no results be excused, choosing it and giving
  *     the reason. The request, its sanctioning-area `results_exception_request`
@@ -344,10 +372,12 @@
  *     not organize the event grants or declines it, a decline with a reason;
  *     the decision, the item's resolution, the audit row and every organizer's
  *     email land together. A granted division counts as having results in the
- *     shared results test. A waiting request ends with its division or its
- *     event: removing the division, or deleting or canceling the event, closes
- *     the queue item in the same transaction, and a closed item takes no
- *     decision.
+ *     shared results test. A waiting request ends with its division, its event or
+ *     its division's results: removing the division, deleting or canceling the
+ *     event, or publishing the division's results, closes that request's queue
+ *     item in the same transaction, and a closed item takes no decision. The
+ *     request its results answer is deleted, and the upload's audit row names it
+ *     and its division by id.
  *   - Cover photo: the organizer creating the event, and later any current
  *     organizer from the manage page, may upload a cover photo; removing it
  *     takes no Tier 1 benefits. An upload goes through
@@ -391,7 +421,7 @@
  *     event.description_cleared, event.division_corrected,
  *     event.sanction_requested, event.sanction_approved, event.sanction_rejected,
  *     event.sanction_awarded, event.results_uploaded, event.attendance_marked,
- *     event.attendance_corrected, event.not_held,
+ *     event.attendance_corrected, event.not_held, event.not_held_cleared,
  *     event.results_exception_requested, event.results_exception_granted,
  *     event.results_exception_declined, event.cover_photo_set,
  *     event.cover_photo_removed; active_player.grant and _extend through
@@ -408,7 +438,7 @@
  *     rolled up in the administrators' digest), resolved on its decision and
  *     dismissed when the event is canceled; `results_exception_request`, routine
  *     in the same area, resolved on its decision or when its event is canceled
- *     or deleted, and dismissed when its division is removed
+ *     or deleted, and dismissed when its division is removed or gets its results
  *   - news emission through NewsService, inside the act's transaction: an
  *     `event_published` item when a free event is created, unless its last day
  *     has already passed, and when a sanction is granted (approval or the
@@ -497,7 +527,8 @@ import {
   type MemberActionContext, type MemberActionItem, type MemberActionSource,
 } from './memberActionItem';
 import {
-  RESULTS_FILE_MAX_BYTES, RESULTS_FILE_MAX_ROWS, readResultsFile, resultsFileTemplate, type ResultsPreview,
+  RESULTS_FILE_MAX_BYTES, RESULTS_FILE_MAX_ROWS, placesText, readResultsFile, resultsFileTemplate, rowsText,
+  type ResultsPreview,
 } from './eventResultsFile';
 import {
   CHECKOUT_EXPIRED,
@@ -611,6 +642,8 @@ export interface PublicEvent extends PublicEventSummary {
   lastDayEnded: boolean;
   /** Its organizer said it did not take place. */
   isNotHeld: boolean;
+  /** An unsanctioned event listing no competitions, whose results nobody waits for. */
+  owesNoResults: boolean;
 }
 
 export interface PublicEventPage {
@@ -690,7 +723,7 @@ export interface EventDetailContent {
   disciplineGroups?: PublicDisciplineGroup[];
   /** The event's dates as one range. */
   dateRange?: string;
-  /** Results belong to an event that has taken place; an upcoming one shows none. */
+  /** Results belong to an event that has taken place; an upcoming one shows none, nor does one that owes none. */
   showResults?: boolean;
   hasResults: boolean;
   isSparse: boolean;
@@ -861,6 +894,7 @@ function toPublicEvent(eventRow: PublicEventDetailRow): PublicEvent {
     isOver: isEventOver(eventRow, new Date().toISOString()),
     lastDayEnded: eventRow.end_date < todayAt(eventRow),
     isNotHeld: eventRow.not_held === 1,
+    owesNoResults: eventRow.owes_no_results === 1,
   };
 }
 
@@ -1031,7 +1065,10 @@ function toPublicEventPage(
     (sum, section) => sum + section.placements.length,
     0,
   );
-  const isSparse = hasResults && (disciplineRows.length < 3 || placementCount < 10);
+  // The notice this turns on speaks of imported history, which no upload wrote;
+  // results an organizer uploaded are what they published, however few.
+  const isImported = resultRows.every((r) => r.results_upload_id === null);
+  const isSparse = hasResults && isImported && (disciplineRows.length < 3 || placementCount < 10);
 
   return {
     event: toPublicEvent(eventRow),
@@ -1188,7 +1225,9 @@ export interface ManageEventContent {
   publicHref: string | null;
   /** Not public now but still may be; a canceled event never will be. */
   isNotYetPublic: boolean;
-  /** False on a canceled or completed event, whose details, competitions and organizers are fixed. */
+  /** False on a canceled event, whose record is fixed; a completed one's details and organizers still change. */
+  canEdit: boolean;
+  /** Its competitions can change: false on a canceled event, and on a completed one, whose results rest on them. */
   canChange: boolean;
   /** The competitions section, left out where there are none and none can be added. */
   showCompetitions: boolean;
@@ -1250,12 +1289,15 @@ export interface ManageEventContent {
     summaryLine: string | null;
     summaryHref: string | null;
   } | null;
-  /** The participant tools, once the event has opened for registration. */
+  /**
+   * The participant tools, once the event has opened for registration. A
+   * canceled event keeps the two that only read its record.
+   */
   participants: {
     participantsHref: string;
     summaryHref: string;
-    emailHref: string;
-    checkInHref: string;
+    /** The tools for an event going ahead; null once it is canceled. */
+    running: { emailHref: string; checkInHref: string } | null;
   } | null;
   /** The emails sent to a canceled event's participants, when there are any. */
   sentEmailsHref: string | null;
@@ -1559,7 +1601,8 @@ export interface ParticipantsContent {
   checkInByNameHref: string;
   checkInByTypeHref: string;
   summaryHref: string;
-  emailHref: string;
+  /** Null once the event is canceled, when participant email is closed for good. */
+  emailHref: string | null;
   manageHref: string;
 }
 
@@ -1604,6 +1647,10 @@ export interface ResultsPreviewView {
   /** One checkbox per doubles pair whose registrations do not name each other, ticked only from a posted decision. */
   unpaired: Array<{ field: string; value: string; label: string; checked: boolean }>;
   unpairedIntro: string;
+  /** One checkbox per competitor placed more than once in one competition, ticked only from a posted decision. */
+  repeated: Array<{ field: string; value: string; label: string; checked: boolean }>;
+  /** One checkbox per run of places nobody holds, ticked only from a posted decision. */
+  missingPlaces: Array<{ field: string; value: string; label: string; checked: boolean }>;
   /** The participant list, where a flagged name or pair is corrected before it is accepted; null when none is flagged. */
   correctRegistrationsHref: string | null;
   missingDivisionsText: string | null;
@@ -1620,12 +1667,15 @@ export interface ResultsUploadContent {
   /** Why results cannot be uploaded yet; null once they can. */
   notYetText: string | null;
   canUpload: boolean;
+  /** False where the refusal above already gives the reason the section would. */
+  showsUploadSection: boolean;
   hasResults: boolean;
   previewAction: string;
   commitAction: string;
   templateHref: string;
   eventHref: string;
-  attendanceHref: string;
+  /** Null on a canceled event, where nobody attended. */
+  attendanceHref: string | null;
   maxSizeText: string;
   preview: ResultsPreviewView | null;
   /** A sanctioned event's divisions still owing results, named; null when none is. */
@@ -1637,6 +1687,10 @@ export interface ResultsUploadContent {
 export interface AttendanceContent {
   notice: OutcomeNoticeView | null;
   eventTitle: string;
+  /** False on a canceled event, where nobody is marked. */
+  canMark: boolean;
+  /** Why nobody can be marked at a canceled event, unless the notice already says it. */
+  canceledText: string | null;
   markAction: string;
   /** Confirmed registrations not yet marked attended, to tick. */
   unmarked: Array<{ registrationId: string; name: string; field: string; tierLabel: string }>;
@@ -1667,6 +1721,8 @@ export interface RegistrationSummaryContent {
 export interface EmailParticipantsContent {
   notice: OutcomeNoticeView | null;
   eventTitle: string;
+  /** The event was canceled: no form, only the reason and the sent emails. */
+  isClosed: boolean;
   formAction: string;
   values: { subject: string; bodyText: string; sendToken: string };
   fieldErrors: Record<string, string>;
@@ -1901,9 +1957,16 @@ function isFreeEvent(event: { status: string; sanction_status: string; reg_opene
   return event.sanction_status === 'none' && event.status !== 'draft' && event.status !== 'pending_approval';
 }
 
-// Completed and canceled are terminal: nothing about them changes here.
+// Completed and canceled are terminal: the status, the competitions and the
+// registrations no longer change here.
 function isTerminal(event: { status: string }): boolean {
   return event.status === 'completed' || event.status === 'canceled';
+}
+
+// An event's organizers go on correcting its details and sharing the work after
+// its results are published; only a canceled event takes neither.
+function assertNotCanceled(event: { status: string }): void {
+  if (event.status === 'canceled') assertManageable(event);
 }
 
 function assertManageable(event: { status: string }): void {
@@ -2650,7 +2713,9 @@ function partnerFinder(eventId: string, entrantId: string | null, held: readonly
 type Pairing = 'looking' | 'matched' | 'named_other' | 'unconfirmed';
 
 // A standing doubles entry that names some member as its partner.
-interface NamingEntryRow { registration_id: string; discipline_id: string; member_id: string; division_name: string }
+interface NamingEntryRow {
+  registration_id: string; discipline_id: string; member_id: string; division_name: string; attended_at: string | null;
+}
 
 interface PairingRow {
   registration_id: string; discipline_id: string; member_id: string; status: string;
@@ -2757,6 +2822,7 @@ function runPickerSearch(
 
 const SANCTION_TASK_TYPE = 'sanction_request';
 const RESULTS_EXCEPTION_TASK_TYPE = 'results_exception_request';
+const MEMBER_POST_REVIEW_TASK_TYPE = 'member_post_review';
 const RESULTS_EXCEPTION_REFUSAL = 'Choose a division and give the reason it has no results.';
 const RESULTS_EXCEPTION_SENT = 'Your request was sent to the Sanctioning Director.';
 const RESULTS_EXCEPTION_REASON_MAX = 500;
@@ -2771,6 +2837,8 @@ const SANCTION_SELF_DECIDE =
   'You organize this event, so you cannot decide its sanction request. Another administrator must decide.';
 export const SANCTION_SELF_CORRECT =
   'You organize this event, so you cannot grant or revoke its sanction. Another administrator must do it. Every other correction is open to you.';
+const SANCTION_HAS_PAYMENTS =
+  'Nothing was saved, because members have paid or are paying to enter this event. Cancel the event instead, or have their payments refunded first.';
 const SANCTION_TIER_LAPSED =
   'The organizer who sent this request no longer holds Tier 2 or Tier 3, so it cannot be approved. Reject it with a reason.';
 const SANCTION_ALREADY_IN = 'This event\'s sanction request is already waiting for review.';
@@ -3191,8 +3259,52 @@ function paymentLabel(status: string | null, paidAtEventAt: string | null = null
   }
 }
 
-// The payment statuses every charging event's summary lists, zero or not.
-const SUMMARY_PAYMENT_STATUSES = ['succeeded', 'pending'];
+interface SummaryRegistrationRow {
+  status: string;
+  registration_type: RegistrationType;
+  tshirt_size: string | null;
+  paid_at_event_at: string | null;
+  payment_status: string | null;
+  amount_cents: number | null;
+}
+
+/**
+ * Every entry fee of the event under the label its registration reads as, each
+ * counted once: what the standing registrations paid, are paying or owe, then,
+ * apart from them, what was taken for registrations since canceled. A fee with
+ * no online payment is the one the event sets for the type. An event that
+ * charges always lists its usual four, so a zero reads as none rather than as
+ * missing; any other line shows only when it occurs.
+ */
+function summarizeFees(
+  event: { currency: string; competitor_fee_cents: number | null; attendee_fee_cents: number | null },
+  registrations: readonly SummaryRegistrationRow[],
+  canceledFees: ReadonlyArray<{ status: string; amount_cents: number }>,
+): Array<{ label: string; count: number; amount: string }> {
+  const lines = new Map<string, { count: number; cents: number }>();
+  const add = (label: string, cents: number): void => {
+    const line = lines.get(label) ?? { count: 0, cents: 0 };
+    lines.set(label, { count: line.count + 1, cents: line.cents + cents });
+  };
+  if (hasFees(event)) {
+    for (const label of [paymentLabel('succeeded'), paymentLabel('pending'), PAID_AT_EVENT, NOT_PAID]) {
+      lines.set(label, { count: 0, cents: 0 });
+    }
+  }
+  const setFee = (r: SummaryRegistrationRow): number => registrationFeeCents(event, r.registration_type) ?? 0;
+  for (const r of registrations.filter((x) => x.status !== 'canceled')) {
+    const label = paymentLabel(r.payment_status, r.paid_at_event_at, feeOwed(event, r));
+    if (r.payment_status === null && label !== PAID_AT_EVENT && label !== NOT_PAID) continue;
+    add(label, label === PAID_AT_EVENT ? setFee(r) : r.amount_cents ?? setFee(r));
+  }
+  const ofCanceled = (status: string): string => `${paymentLabel(status)}, registration canceled`;
+  for (const p of canceledFees.filter((x) => x.status === 'succeeded')) add(ofCanceled(p.status), p.amount_cents);
+  for (const r of registrations) {
+    if (r.status === 'canceled' && r.paid_at_event_at !== null && r.payment_status !== 'succeeded') add(ofCanceled('succeeded'), setFee(r));
+  }
+  for (const p of canceledFees.filter((x) => x.status === 'refunded')) add(ofCanceled(p.status), p.amount_cents);
+  return [...lines].map(([label, { count, cents }]) => ({ label, count, amount: formatFee(cents, event.currency) }));
+}
 
 /**
  * Confirmed registrations for every day from registration opening to today,
@@ -3474,6 +3586,32 @@ function lastDayHasCome(event: { end_date: string; time_zone: string | null }): 
   return event.end_date <= todayAt(event);
 }
 
+const ATTENDANCE_CANCELED = 'Attendance cannot be marked, because this event was canceled.';
+
+/** Why nobody can be marked attended now, or null while they can. */
+function attendanceClosedText(event: { status: string; end_date: string; time_zone: string | null }): string | null {
+  if (event.status === 'canceled') return ATTENDANCE_CANCELED;
+  if (!ATTENDANCE_STATUSES.includes(event.status) || !lastDayHasCome(event)) {
+    return 'Attendance can be marked from the event\'s last day.';
+  }
+  return null;
+}
+
+/**
+ * An event with results took place, so its last day is not moved past today,
+ * by the time zone the edit leaves it in. A last day left as stored is not
+ * judged, so any other field can still be put right.
+ */
+function checkLastDayAgainstResults(
+  event: { id: string; end_date: string }, details: { endDate: string; timeZone: string | null },
+  fieldErrors: Record<string, string>,
+): void {
+  if (fieldErrors.end_date || fieldErrors.time_zone || details.endDate === event.end_date) return;
+  if (details.endDate <= todayAt({ time_zone: details.timeZone })) return;
+  if ((eventResults.countEntries.get(event.id) as { n: number }).n === 0) return;
+  fieldErrors.end_date = 'This event\'s results are published, so its last day cannot be after today.';
+}
+
 interface AttendanceCandidateRow {
   id: string;
   member_id: string;
@@ -3491,7 +3629,7 @@ export interface ResultsUploadInput {
   filename: string;
   ties: string[];
   contested: string[];
-  /** Keys of the unmatched competitors ticked to publish by name only, and of the ticked doubles pairs. */
+  /** Keys of everything ticked to publish as it is: names only, doubles pairs, repeated competitors, missing places. */
   accepted: string[];
 }
 
@@ -3524,6 +3662,14 @@ function toResultsPreviewView(
     field: `${ACCEPT_FIELD}:pair-${i}`, value: u.key, checked: u.accepted,
     label: `${u.names.join(' and ')}, row ${u.line}: publish as a pair`,
   }));
+  const repeated: ResultsPreviewView['repeated'] = result.repeatedCompetitors.map((r, i) => ({
+    field: `${ACCEPT_FIELD}:repeat-${i}`, value: r.key, checked: r.accepted,
+    label: `${r.name}, ${r.division}, ${rowsText(r.lines)}: publish ${r.lines.length === 2 ? 'both' : `all ${r.lines.length}`}`,
+  }));
+  const missingPlaces: ResultsPreviewView['missingPlaces'] = result.missingPlaces.map((m, i) => ({
+    field: `${ACCEPT_FIELD}:gap-${i}`, value: m.key, checked: m.accepted,
+    label: `${m.division}: publish without ${placesText(m)}`,
+  }));
   for (const g of result.groups) {
     for (const r of g.repeatedPlaces) {
       ties.push({
@@ -3554,7 +3700,9 @@ function toResultsPreviewView(
           name: c.name,
           isMatched: c.match !== null,
           isAccepted: c.accepted,
-          matchLabel: c.match ? 'Registered' : c.accepted ? 'Name only' : 'No registration found',
+          matchLabel: c.match ? 'Registered'
+            : c.accepted ? 'Name only'
+              : result.sharedNames.includes(c.name) ?'More than one registration found' : 'No registration found',
         })),
         score: p.score,
       })),
@@ -3565,13 +3713,15 @@ function toResultsPreviewView(
     unmatchedIntro: 'A ticked name is published as written, with no link to a member profile, and gives no attendance or Active Player credit. Nothing is ticked for you.',
     unpaired,
     unpairedIntro: 'A ticked pair is published as a pair, and each player\'s result still links to their member profile. Nothing is ticked for you.',
+    repeated,
+    missingPlaces,
     correctRegistrationsHref: unmatched.length + unpaired.length > 0 ? `${base}/participants` : null,
     // Only sanctioning makes every division's results owed, so only a
     // sanctioned event is told so.
     missingDivisionsText: result.missingDivisions.length > 0
       ? `No results for: ${result.missingDivisions.join(', ')}. `
         + (isSanctioned
-          ? 'A sanctioned event owes results for every competition it ran; leave out only a competition that did not run.'
+          ? 'A sanctioned event owes results for every competition it lists. For one that did not run, publish these results first, then come back to this page and press Request Exception.'
           : 'Leave out only a competition that did not run.')
       : null,
     rowCountText: `${result.rowCount} placing${result.rowCount === 1 ? '' : 's'} read from ${input.filename}. Check them, then publish.`,
@@ -3581,8 +3731,8 @@ function toResultsPreviewView(
 
 /**
  * The form's decision fields back into the organizer's decisions: each tie,
- * each contested division, and each accepted name or pair posts
- * under its own numbered field, because the upload form is multipart and
+ * each contested division, and each accepted name, pair, repeated competitor
+ * or run of missing places posts under its own numbered field, because the upload form is multipart and
  * keeps one value per field name.
  */
 export function resultsDecisionsFromFields(
@@ -3973,7 +4123,8 @@ export class EventService {
         ...detail,
         disciplineGroups: groupDisciplinesByCategory(detail.disciplines),
         dateRange: eventDateRange(detail.event.startDate, detail.event.endDate),
-        showResults: isOver,
+        // An event that owes no results has none to wait for.
+        showResults: isOver && (detail.hasResults || isNotHeld || !detail.event.owesNoResults),
         organizers,
         registration,
         registrationPrompt,
@@ -4624,13 +4775,15 @@ export class EventService {
   /**
    * A member's account is ending: every partner who entered a coming event with
    * them is left looking for a partner and told, as when the member withdraws.
-   * Call inside the transaction that ends the account, before the account
+   * A partner already marked attended has played, so their entry stands. Call inside the transaction that ends the account, before the account
    * changes, so the notice can still name them.
    */
   releasePartnersOfEndingAccountInTx(memberId: string, now: string, actor: { memberId: string; type: 'member' | 'admin' }): void {
     const events = eventRegistrations.listUpcomingEventIdsNamingMember.all(memberId, now.slice(0, 10)) as Array<{ event_id: string }>;
     for (const { event_id } of events) {
-      this.releaseEntriesNamingInTx(eventWrites.findById.get(event_id) as EventRow, memberId, now, actor);
+      const event = eventWrites.findById.get(event_id) as EventRow;
+      const underway = lastDayHasCome(event);
+      this.releaseEntriesNamingInTx(event, memberId, now, actor, (entry) => !(underway && entry.attended_at));
     }
   }
 
@@ -4921,6 +5074,7 @@ export class EventService {
     const isDraft = event.status === 'draft';
     const isPublic = event.status === 'reg_open' || event.status === 'closed' || event.status === 'completed';
     const canChange = !isTerminal(event);
+    const canEdit = event.status !== 'canceled';
 
     // A refused competition comes back on the step that was refused: an existing
     // one on its own form, a new one on its parts, or on the choice of game when
@@ -4955,12 +5109,16 @@ export class EventService {
       ...(showFees && !canEditFees ? { competitorFee: stored.competitorFee, spectatorFee: stored.spectatorFee } : {}),
     };
     const nowIso = new Date().toISOString();
+    const resultsState = readResultsState(event.id);
     const listingState = {
       ...event,
-      not_held: readResultsState(event.id).notHeld ? 1 : 0,
+      not_held: resultsState.notHeld ? 1 : 0,
+      // As the public lists read it, so both show one badge.
+      owes_no_results: event.sanction_status !== 'approved' && event.status !== 'completed'
+        && divisions.length === 0 && !resultsState.hasResults ? 1 : 0,
       has_enterable_division: this.hasEnterableDivision(event.id) ? 1 : 0,
     };
-    const organizerPicker = canChange && organizers.length < ORGANIZER_CAP
+    const organizerPicker = canEdit && organizers.length < ORGANIZER_CAP
       ? buildMemberPicker({
         formId: ADD_ORGANIZER_FORM_ID,
         formAction: `${base}/organizers`,
@@ -4975,7 +5133,7 @@ export class EventService {
         openOnLoad: true,
         query: opts.organizerPicker?.query ?? '',
         search: runPickerSearch(opts.organizerPicker, 'organizer', viewerMemberId, organizers.map((o) => o.member_id)),
-        notFoundHint: null,
+        notFoundHint: 'Anyone who already organizes this event is listed above.',
       })
       : null;
     return {
@@ -4998,6 +5156,7 @@ export class EventService {
         hashtag: event.tag_normalized,
         publicHref: isPublic ? base : null,
         isNotYetPublic: !isPublic && event.status !== 'canceled',
+        canEdit,
         canChange,
         showCompetitions: canChange || divisions.length > 0,
         detailsAction: `${base}/edit`,
@@ -5029,14 +5188,14 @@ export class EventService {
           addedOn: o.added_at.slice(0, 10),
           isSelf: o.member_id === viewerMemberId,
           // The viewer leaves by stepping down, which the sole organizer cannot.
-          canRemove: canChange && o.member_id !== viewerMemberId,
+          canRemove: canEdit && o.member_id !== viewerMemberId,
           removeAction: `${base}/organizers/remove`,
         })),
         organizerCap: ORGANIZER_CAP,
         addOrganizerAction: `${base}/organizers`,
         addOrganizerFormId: ADD_ORGANIZER_FORM_ID,
         organizerPicker,
-        stepDownAction: isSole || !canChange ? null : `${base}/step-down`,
+        stepDownAction: isSole || !canEdit ? null : `${base}/step-down`,
         onlineRegistration: event.status === 'reg_open'
           ? event.registration_status === 'open'
             ? { statusLabel: isRegistrationOffered(listingState, nowIso) ? 'Open' : 'Closed', action: `${base}/registration-status`, setTo: 'closed', buttonLabel: 'Stop Taking Registrations' }
@@ -5085,12 +5244,11 @@ export class EventService {
             };
           })()
           : null,
-        participants: isPublic
+        participants: isPublic || event.status === 'canceled'
           ? {
             participantsHref: `${base}/participants`,
             summaryHref: `${base}/summary`,
-            emailHref: `${base}/email`,
-            checkInHref: `${base}/check-in-sheet`,
+            running: isPublic ? { emailHref: `${base}/email`, checkInHref: `${base}/check-in-sheet` } : null,
           }
           : null,
         sentEmailsHref: event.status === 'canceled' && emailArchives.listForEvent.get(event.id) !== undefined
@@ -5208,7 +5366,7 @@ export class EventService {
    */
   updateEventDetails(actorMemberId: string, eventKey: string, values: EventFormValues): { branch: 'updated' | 'unchanged' } {
     const event = this.requireOrganizedEvent(eventKey, actorMemberId);
-    assertManageable(event);
+    assertNotCanceled(event);
     const isSanctioned = !isFreeEvent(event);
     const fieldErrors: Record<string, string> = {};
     // Fees are fixed once the sanction request is in: the approval decides them.
@@ -5218,6 +5376,7 @@ export class EventService {
       isSanctioned,
       fieldErrors,
     );
+    checkLastDayAgainstResults(event, details, fieldErrors);
     if (isSanctioned && !feesEditable && (
       asksForAnotherFee(values.competitorFee, event.competitor_fee_cents)
       || asksForAnotherFee(values.spectatorFee, event.attendee_fee_cents)
@@ -5408,7 +5567,7 @@ export class EventService {
   /** Add a member as an organizer: a member the organizer picker's search can offer, by id. */
   addOrganizer(actorMemberId: string, eventKey: string, memberId: string): { branch: 'added' | 'own_repeat' | 'already_held'; name: string } {
     const event = this.requireOrganizedEvent(eventKey, actorMemberId);
-    assertManageable(event);
+    assertNotCanceled(event);
     if (memberId.trim() === '') throw new ValidationError('Search for the member by name, then press Add Organizer.');
     const member = findSearchableMember(memberId);
     if (!member) throw new ValidationError('Only a footbag.org member listed in member search can be added as an organizer.');
@@ -5463,7 +5622,7 @@ export class EventService {
     actorMemberId: string, eventKey: string, memberId: string, confirmed: boolean,
   ): { branch: 'needs_confirmation'; eventTitle: string; name: string } | { branch: 'removed' | 'own_repeat' | 'already_held' } {
     const event = this.requireOrganizedEvent(eventKey, actorMemberId);
-    assertManageable(event);
+    assertNotCanceled(event);
     if (memberId === actorMemberId) {
       throw new ValidationError('To leave this event yourself, use Step Down as Organizer.');
     }
@@ -5503,7 +5662,7 @@ export class EventService {
       );
       return { branch: own ? 'own_repeat' : 'not_organizer' };
     }
-    assertManageable(event);
+    assertNotCanceled(event);
     const count = (eventOrganizers.countLiveForEvent.get(event.id) as { c: number }).c;
     if (count <= 1) {
       throw new ValidationError('You are the only organizer of this event. Add another organizer before you step down.');
@@ -5553,6 +5712,8 @@ export class EventService {
    * place, which meets its results obligation: its organizers' dashboard item
    * clears and no results reminder is sent. Audited. A repeat by the same
    * organizer is their own; another organizer's earlier statement already holds.
+   * Attendance or results recorded later take the statement back
+   * (clearNotHeldInTx), and saying it again after that is a new statement.
    */
   markEventNotHeld(
     actorMemberId: string, eventKey: string,
@@ -5563,8 +5724,7 @@ export class EventService {
     return transaction(() => {
       const state = readResultsState(event.id);
       if (state.notHeld) {
-        // Nothing reverses the statement, so its own row is the only one that can stand.
-        const own = findStandingOwnAct(actorMemberId, 'event.not_held', 'event.not_held', 'event', event.id);
+        const own = findStandingOwnAct(actorMemberId, 'event.not_held', 'event.not_held_cleared', 'event', event.id);
         return { branch: own ? 'own_repeat' as const : 'already_held' as const, manageHref, text };
       }
       if (!canMarkNotHeld(event, state)) throw new NotFoundError('Event not found.');
@@ -5579,6 +5739,31 @@ export class EventService {
         metadata: { end_date: event.end_date },
       });
       return { branch: 'marked' as const, manageHref, text };
+    });
+  }
+
+  // Attendance or results say the event did take place, so they take back a
+  // standing "Event Not Held" inside their own transaction. The audit row keeps
+  // who had said so and when, and is written only by the act that clears it.
+  private clearNotHeldInTx(eventId: string, actorId: string, actorType: 'member' | 'admin', now: string): void {
+    const stood = eventResults.findNotHeld.get(eventId) as
+      { not_held_at: string; not_held_by_member_id: string | null } | undefined;
+    if (!stood) return;
+    eventResults.clearNotHeld.run(now, actorId, eventId);
+    appendAuditEntry({
+      actionType: 'event.not_held_cleared',
+      actorType,
+      actorMemberId: actorId,
+      entityType: 'event',
+      entityId: eventId,
+      metadata: {
+        // Named here too, where a search of a member's history finds it.
+        not_held_by_member_id: stood.not_held_by_member_id,
+        changes: {
+          not_held_at: { before: stood.not_held_at, after: null },
+          not_held_by_member_id: { before: stood.not_held_by_member_id, after: null },
+        },
+      },
     });
   }
 
@@ -5737,6 +5922,28 @@ export class EventService {
     ) as { id: string } | undefined;
     if (item) workQueue.closeReview.run(now, actorMemberId, 'The competition was removed.', now, actorMemberId, item.id);
     return live.id;
+  }
+
+  // Published results leave nothing to excuse, so a request still waiting for a
+  // competition that now has its own is deleted and its queue item closed, no
+  // other item of the event with it. The item no longer names the request, which
+  // is gone. Returns what was deleted, by id: the organizer's reason is theirs
+  // and never logged. A granted exception stays as the record of a decision.
+  private deleteAnsweredExceptionsInTx(
+    eventId: string, divisionIds: readonly string[], actorMemberId: string, now: string,
+  ): Array<{ exception_id: string; discipline_id: string }> {
+    const deleted: Array<{ exception_id: string; discipline_id: string }> = [];
+    for (const divisionId of divisionIds) {
+      const live = eventResultsExceptions.findLiveForDivision.get(divisionId) as EventResultsExceptionRow | undefined;
+      if (live?.status !== 'requested') continue;
+      const item = workQueue.findOpenByEntityAndReason.get(
+        RESULTS_EXCEPTION_TASK_TYPE, 'event', eventId, live.id,
+      ) as { id: string } | undefined;
+      if (item) workQueue.closeReview.run(now, actorMemberId, null, now, actorMemberId, item.id);
+      eventResultsExceptions.deleteWaiting.run(live.id);
+      deleted.push({ exception_id: live.id, discipline_id: divisionId });
+    }
+    return deleted;
   }
 
   // The decision both actions share: the request is decided, the queue item
@@ -6439,6 +6646,14 @@ export class EventService {
       const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string }>;
       eventWrites.deleteDivisionsForEvent.run(event.id);
       eventWrites.deleteOrganizersForEvent.run(event.id);
+      const newsItems = newsService.recordsOfItemsForEntity('event', event.id);
+      // A post that goes with its event leaves an administrator nothing to read.
+      for (const item of newsItems) {
+        workQueue.resolveOpenByEntity.run(
+          now, memberId, 'deleted', 'The event was deleted.', now, memberId,
+          MEMBER_POST_REVIEW_TASK_TYPE, 'news_item', item.newsItemId,
+        );
+      }
       newsService.deleteItemsForEntity('event', event.id);
       if (eventWrites.deleteEvent.run(event.id).changes !== 1) {
         throw new Error(`event ${event.id} changed between its read and its deletion`);
@@ -6457,6 +6672,7 @@ export class EventService {
             (['id', ...DIVISION_COLUMNS] as const).map((column) => [column, d[column]]),
           )),
           organizers: organizers.map((o) => ({ member_id: o.member_id })),
+          news_items: newsItems,
         },
       });
     });
@@ -7070,6 +7286,11 @@ export class EventService {
     const now = new Date().toISOString();
     const registrationId = own?.id ?? `reg_${newId()}`;
     transaction(() => {
+      // The entry of a canceled registration goes when its row is used again,
+      // so the audit row keeps it.
+      const replaced = own
+        ? heldSnapshot(eventRegistrations.listSelectionsForRegistration.all(own.id) as SelectionRow[], own.paid_at_event_at)
+        : null;
       if (own) {
         // A member who withdrew or was canceled comes back on the same row,
         // with the t-shirt size they gave: neither entry form asks for it.
@@ -7094,7 +7315,7 @@ export class EventService {
         entityType: 'event',
         entityId: event.id,
         reasonText: reason,
-        metadata: { registration_id: registrationId, member_id: entrant.id, before: null, after },
+        metadata: { registration_id: registrationId, member_id: entrant.id, before: replaced, after },
       });
       emailService.sendActNotice({
         template: 'event_registration_added',
@@ -7483,7 +7704,7 @@ export class EventService {
         checkInByNameHref: `${base}/check-in-sheet`,
         checkInByTypeHref: `${base}/check-in-sheet?sort=type`,
         summaryHref: `${base}/summary`,
-        emailHref: `${base}/email`,
+        emailHref: event.status === 'canceled' ? null : `${base}/email`,
         manageHref: `${base}/manage`,
       },
     };
@@ -7551,19 +7772,20 @@ export class EventService {
   }
 
   // The summary's counts, read on demand: totals by registration type, by
-  // competition category and by division, payments by status in the event's
-  // currency, and confirmed registrations for every day from registration
-  // opening to today, a day without one included.
+  // competition category and by division, entry fees in the event's currency,
+  // and confirmed registrations for every day from registration opening to
+  // today, a day without one included. Every figure counts the registrations
+  // themselves, whatever became of the member, so they agree with each other.
   private registrationSummary(event: EventRow, now: Date, participantsHref: string | null): RegistrationSummaryContent {
-    const rows = this.participantRows(event);
+    const rows = eventRegistrations.listForSummary.all(event.id) as SummaryRegistrationRow[];
     const confirmed = rows.filter((r) => r.status === 'confirmed');
     const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
     const byCategoryRows = eventRegistrations.countConfirmedByCategory.all(event.id) as Array<{
       discipline_category: string; registered: number;
     }>;
-    const payments = eventRegistrations.summarizePaymentsForEvent.all(event.id) as Array<{
-      status: string; registrations: number; amount_cents: number;
-    }>;
+    const payments = summarizeFees(
+      event, rows, eventRegistrations.listFeesOfCanceledRegistrations.all(event.id) as Array<{ status: string; amount_cents: number }>,
+    );
     const days = eventRegistrations.countConfirmedByDay.all(event.id) as Array<{ day: string; registered: number }>;
     const tshirtCounts = new Map<string, number>();
     for (const r of confirmed) if (r.tshirt_size) tshirtCounts.set(r.tshirt_size, (tshirtCounts.get(r.tshirt_size) ?? 0) + 1);
@@ -7575,20 +7797,11 @@ export class EventService {
       if (d.discipline_category && !categories.includes(d.discipline_category)) categories.push(d.discipline_category);
     }
 
-    // Paid and pending always show for an event that charges, so a zero reads
-    // as none rather than as missing; any other status that occurs follows
-    // them. A declined card is not a status of its own: the checkout stays
-    // open for another try.
-    const byStatus = new Map(payments.map((p) => [p.status, p]));
-    const statuses = hasFees(event)
-      ? [...SUMMARY_PAYMENT_STATUSES, ...payments.map((p) => p.status).filter((s) => !SUMMARY_PAYMENT_STATUSES.includes(s))]
-      : payments.map((p) => p.status);
-
     const timeline = registrationTimeline(days, event.reg_opened_at, now);
     return {
       eventTitle: event.title,
       confirmedCount: confirmed.length,
-      pendingCount: rows.length - confirmed.length,
+      pendingCount: rows.filter((r) => r.status === 'pending').length,
       byType: (Object.keys(REGISTRATION_TYPE_LABELS) as RegistrationType[]).map((t) => ({
         label: REGISTRATION_TYPE_LABELS[t],
         count: confirmed.filter((r) => r.registration_type === t).length,
@@ -7596,12 +7809,8 @@ export class EventService {
       byCategory: categories.map((c) => ({ label: sportLabel(c), count: categoryCounts.get(c) ?? 0 })),
       byDivision: divisions.map((d) => ({ name: d.name, count: d.confirmed_count })),
       hasDivisions: divisions.length > 0,
-      payments: statuses.map((s) => ({
-        label: paymentLabel(s),
-        count: byStatus.get(s)?.registrations ?? 0,
-        amount: formatFee(byStatus.get(s)?.amount_cents ?? 0, event.currency),
-      })),
-      hasPayments: statuses.length > 0,
+      payments,
+      hasPayments: payments.length > 0,
       timeline,
       hasTimeline: timeline.length > 0,
       tshirts: event.is_tshirt_size_collected === 1
@@ -7687,6 +7896,8 @@ export class EventService {
     const event = this.requireOrganizedEvent(eventKey, viewerMemberId);
     const base = eventBasePath(event);
     const values = form.values ?? { subject: '', bodyText: '', sendToken: randomUUID() };
+    // A canceled event never reopens, so its page only shows what was sent.
+    const isClosed = event.status === 'canceled';
     const recipients = this.participantRows(event).filter((r) => r.status === 'confirmed').length;
     const sent = emailArchives.listForEvent.all(event.id) as Array<{
       subject: string; body_text: string; sent_at: string; recipient_count: number; sender_name: string | null;
@@ -7697,12 +7908,15 @@ export class EventService {
         sectionKey: 'events',
         pageKey: 'event_email_participants',
         title: 'Email Participants',
-        intro: `Send a plain-text email to everyone confirmed for ${event.title}. One email can go out per event each day.`,
+        ...(isClosed
+          ? {}
+          : { intro: `Send a plain-text email to everyone confirmed for ${event.title}. One email can go out per event each day.` }),
       },
       navigation: { contextLinks: [{ label: 'Back to Participants', href: `${base}/participants` }] },
       content: {
         notice: form.notice ?? null,
         eventTitle: event.title,
+        isClosed,
         formAction: `${base}/email`,
         values,
         fieldErrors: form.fieldErrors ?? {},
@@ -7817,7 +8031,8 @@ export class EventService {
   }
 
   // Every registration still standing, with the member's details and the
-  // entries each makes, sorted by name.
+  // entries each makes, sorted by name as a person reads it: an accented letter
+  // beside its plain one, upper and lower case together.
   private participantRows(event: EventRow): ParticipantRow[] {
     const rows = eventRegistrations.listParticipantsForEvent.all(event.id) as Array<Omit<ParticipantRow, 'entries'>>;
     const entries = eventRegistrations.listParticipantEntriesForEvent.all(event.id) as Array<{
@@ -7834,7 +8049,9 @@ export class EventService {
       });
       byRegistration.set(e.registration_id, list);
     }
-    return rows.map((r) => ({ ...r, entries: byRegistration.get(r.id) ?? [] }));
+    return rows
+      .map((r) => ({ ...r, entries: byRegistration.get(r.id) ?? [] }))
+      .sort((a, b) => a.display_name.localeCompare(b.display_name, 'en') || (a.id < b.id ? -1 : 1));
   }
 
   // ── Results upload and attendance ──────────────────────────────────────────
@@ -7867,7 +8084,10 @@ export class EventService {
     const base = eventBasePath(event);
     const obligations = this.getEventObligations(event);
     const notYetText = this.resultsClosedText(event);
-    const owed = obligations.isSanctioned && lastDayHasCome(event)
+    // A canceled event owes nothing and had nobody attend, so its page only
+    // says why no results can be uploaded.
+    const isCanceled = event.status === 'canceled';
+    const owed = !isCanceled && obligations.isSanctioned && lastDayHasCome(event)
       ? divisionsWithoutResults(event.id).filter((d) => d.exception !== 'granted')
       : [];
     return {
@@ -7883,15 +8103,16 @@ export class EventService {
         notice: opts.notice ?? null,
         errorMessage: opts.errorMessage ?? null,
         eventTitle: event.title,
-        badge: obligations.showBadge ? SANCTION_BADGE_TEXT : null,
+        badge: obligations.showBadge && !isCanceled ? SANCTION_BADGE_TEXT : null,
         notYetText,
         canUpload: notYetText === null,
+        showsUploadSection: notYetText === null || notYetText !== opts.errorMessage,
         hasResults: (eventResults.countEntries.get(event.id) as { n: number }).n > 0,
         previewAction: `${base}/results/preview`,
         commitAction: `${base}/results`,
         templateHref: `${base}/results/template.csv`,
         eventHref: base,
-        attendanceHref: `${base}/attendance`,
+        attendanceHref: isCanceled ? null : `${base}/attendance`,
         maxSizeText: `${RESULTS_FILE_MAX_BYTES / 1024} KB and ${RESULTS_FILE_MAX_ROWS} rows`,
         preview: opts.preview ? toResultsPreviewView(opts.preview.input, opts.preview.result, obligations.isSanctioned, base) : null,
         // A division whose exception request is waiting is still owed, but is
@@ -7928,7 +8149,8 @@ export class EventService {
   /**
    * Commit a previewed results file: the upload, its entries and their
    * competitors, any division that ran unadvertised, the event's completion,
-   * and the attendance of every placing member with a confirmed registration,
+   * the end of any exception request the results answer and of a standing
+   * "Event Not Held", and the attendance of every placing member with a confirmed registration,
    * in one transaction. The write path takes the file and the organizer's
    * decisions, not a request, so another caller can use it.
    */
@@ -7951,6 +8173,10 @@ export class EventService {
     const now = new Date().toISOString();
     let attendedCount = 0;
     transaction(() => {
+      // Read before this upload is written. An upload stays on record when its
+      // results are removed, and imported results have no upload, so either one
+      // means the event's results were published before.
+      const isFirstPublication = !this.hasEverHadResults(event.id);
       const uploadId = newId();
       eventResults.insertUpload.run(
         uploadId, now, memberId, now, memberId, event.id, memberId, now, input.filename.slice(0, 200) || null, null,
@@ -7981,6 +8207,10 @@ export class EventService {
           });
         }
       }
+      const exceptionsDeleted = this.deleteAnsweredExceptionsInTx(
+        event.id, preview.groups.flatMap((g) => (g.divisionId ? [g.divisionId] : [])), memberId, now,
+      );
+      this.clearNotHeldInTx(event.id, memberId, 'member', now);
       const completed = eventWrites.completeOnResults.run(now, memberId, event.id).changes === 1;
       for (const registrationId of placed) {
         const row = byRegistration.get(registrationId);
@@ -8001,24 +8231,34 @@ export class EventService {
           attended: attendedCount,
           // A count only: the audit trail never carries a name.
           accepted_without_registration: preview.acceptedCount,
+          ...(exceptionsDeleted.length > 0 ? { exceptions_deleted: exceptionsDeleted } : {}),
           before_status: event.status,
           after_status: completed ? 'completed' : event.status,
           file_sha256: fileHash,
         },
       });
-      // Every upload emits; the one item per event and type keeps the first
-      // publication's, so a later upload or correction adds nothing.
-      newsService.emitAutomaticItem({
-        newsType: 'event_results',
-        entityType: 'event',
-        entityId: event.id,
-        ...eventItemText('results', event),
-        publishedAt: now,
-        actorId: memberId,
-        nowIso: now,
-      });
+      // Only the first publication is news. A later upload adds no item, even
+      // when an administrator has deleted the first one's.
+      if (isFirstPublication) {
+        newsService.emitAutomaticItem({
+          newsType: 'event_results',
+          entityType: 'event',
+          entityId: event.id,
+          ...eventItemText('results', event),
+          publishedAt: now,
+          actorId: memberId,
+          nowIso: now,
+        });
+      }
     });
     return { branch: 'committed', rowCount: preview.rowCount, attendedCount };
+  }
+
+  private hasEverHadResults(eventId: string): boolean {
+    const { results } = eventWrites.deletionBlockers.get(
+      eventId, eventId, eventId, eventId, eventId, eventId,
+    ) as { results: number };
+    return results > 0;
   }
 
   /** The attendance screen: confirmed registrants still to mark, and those already marked. */
@@ -8030,18 +8270,21 @@ export class EventService {
     const rows = eventRegistrations.listConfirmedForAttendance.all(event.id) as AttendanceCandidateRow[];
     const unmarked = rows.filter((r) => r.attended_at === null);
     const marked = rows.filter((r) => r.attended_at !== null);
+    const canMark = event.status !== 'canceled';
     return {
       seo: { title: `Attendance: ${event.title}`, noindex: true },
       page: {
         sectionKey: 'events',
         pageKey: 'event_attendance',
         title: 'Confirm Attendance',
-        intro: `Tick everyone registered for ${event.title} who took part. Members in the results are marked already. Attendance at an IFPA-registered event gives a Tier 0 member Active Player status.`,
+        ...(canMark ? { intro: `Tick everyone registered for ${event.title} who took part. Members in the results are marked already. Attendance at an IFPA-registered event gives a Tier 0 member Active Player status.` } : {}),
       },
       navigation: { contextLinks: [{ label: 'Back to Participants', href: `${base}/participants` }] },
       content: {
         notice: opts.notice ?? null,
         eventTitle: event.title,
+        canMark,
+        canceledText: canMark || opts.notice?.text === ATTENDANCE_CANCELED ? null : ATTENDANCE_CANCELED,
         markAction: `${base}/attendance`,
         unmarked: unmarked.map((r) => ({
           registrationId: r.id,
@@ -8060,9 +8303,8 @@ export class EventService {
   /** Mark confirmed registrations attended, from the attendance screen or the participant list. */
   markAttended(memberId: string, eventKey: string, registrationIds: string[]): MarkAttendedResult {
     const event = this.requireOrganizedEvent(eventKey, memberId);
-    if (!ATTENDANCE_STATUSES.includes(event.status) || !lastDayHasCome(event)) {
-      throw new ValidationError('Attendance can be marked from the event\'s last day.');
-    }
+    const closed = attendanceClosedText(event);
+    if (closed) throw new ValidationError(closed);
     const wanted = new Set(registrationIds.filter((id) => id !== ''));
     if (wanted.size === 0) throw new ValidationError('Tick at least one participant.');
     const rows = (eventRegistrations.listConfirmedForAttendance.all(event.id) as AttendanceCandidateRow[])
@@ -8097,9 +8339,8 @@ export class EventService {
     const reason = reasonIfGiven(rawReason);
     const was = row.attended_at !== null;
     if (was === attended) return { outcome: 'unchanged', changes: [] };
-    if (attended && (!ATTENDANCE_STATUSES.includes(event.status) || !lastDayHasCome(event))) {
-      throw new ValidationError('Attendance can be marked from the event\'s last day.');
-    }
+    const closed = attended ? attendanceClosedText(event) : null;
+    if (closed) throw new ValidationError(closed);
     const label = (v: boolean) => (v ? 'Attended' : 'Not attended');
     const changes = [{ label: `attendance of ${row.display_name}`, before: label(was), after: label(attended) }];
     if (opts.preview) return { outcome: 'preview', changes };
@@ -8161,6 +8402,7 @@ export class EventService {
 
   // Why results cannot be uploaded now, or null while they can.
   private resultsClosedText(event: EventRow): string | null {
+    if (event.status === 'canceled') return 'Results cannot be uploaded, because this event was canceled.';
     if (!ATTENDANCE_STATUSES.includes(event.status)) return 'Results can be uploaded only for an event that has opened.';
     if (!lastDayHasCome(event)) return `Results can be uploaded from the event's last day, ${event.end_date}.`;
     return null;
@@ -8168,9 +8410,15 @@ export class EventService {
 
   private readResults(event: EventRow, input: ResultsUploadInput): ResultsPreview {
     const withResults = divisionIdsWithResults(event.id);
+    const excused = new Set(divisionsWithoutResults(event.id).filter((d) => d.exception === 'granted').map((d) => d.id));
     const divisions = (eventWrites.listDivisions.all(event.id) as DivisionRow[]).map((d) => ({
-      id: d.id, name: d.name, teamType: d.team_type, hasResults: withResults.has(d.id),
+      id: d.id, name: d.name, teamType: d.team_type, hasResults: withResults.has(d.id), isExcused: excused.has(d.id),
     }));
+    // What each registration entered, which tells apart two members of one name.
+    const entered = new Map<string, Set<string>>();
+    for (const e of eventRegistrations.listParticipantEntriesForEvent.all(event.id) as Array<{ registration_id: string; discipline_id: string }>) {
+      entered.set(e.registration_id, (entered.get(e.registration_id) ?? new Set()).add(e.discipline_id));
+    }
     const partners = new Map<string, Map<string, string | null>>();
     for (const e of eventRegistrations.listDoublesPairingForEvent.all(event.id) as PairingRow[]) {
       const named = partners.get(e.registration_id) ?? new Map<string, string | null>();
@@ -8178,7 +8426,7 @@ export class EventService {
     }
     const candidates = (eventRegistrations.listConfirmedForAttendance.all(event.id) as AttendanceCandidateRow[]).map((c) => ({
       registrationId: c.id, memberId: c.member_id, displayName: c.display_name, historicalPersonId: c.historical_person_id,
-      partnerByDivision: partners.get(c.id),
+      partnerByDivision: partners.get(c.id), enteredDivisionIds: entered.get(c.id),
     }));
     return readResultsFile(input.text, divisions, candidates, {
       ties: new Set(input.ties),
@@ -8188,7 +8436,7 @@ export class EventService {
   }
 
   // One attendance mark inside the caller's transaction: the registration is
-  // marked, a Tier 0 member's standing granted or extended, the act audited
+  // marked, a standing "Event Not Held" is taken back, a Tier 0 member's standing granted or extended, the act audited
   // with the standing before and after, and a member whose standing changed
   // is told. Returns the audit row's id, or null when the registration was
   // already marked.
@@ -8197,6 +8445,7 @@ export class EventService {
     actionType: 'event.attendance_marked' | 'event.attendance_corrected', reason: string | null, now: string,
   ): string | null {
     if (eventRegistrations.markAttended.run(now, actorId, now, actorId, row.id, event.id).changes !== 1) return null;
+    this.clearNotHeldInTx(event.id, actorId, actorType, now);
     const grant = applyAttendanceInTx({ type: actorType, id: actorId }, row.member_id, row.id, event.end_date);
     const changed = grant.status === 'granted' || grant.status === 'extended';
     // A longer standing left alone is the expiry both before and after.
@@ -8257,6 +8506,7 @@ export class EventService {
     const isSanctioned = sanctionEditable ? nextSanction === 'approved' : !isFreeEvent(event);
     const fieldErrors: Record<string, string> = {};
     const details = readEventDetails(values, isSanctioned, fieldErrors, event);
+    checkLastDayAgainstResults(event, details, fieldErrors);
     const host = eventWrites.findHost.get(event.id) as EventHostRow;
     const hostClubId = values.hostClubId.trim() || null;
     const hostClub = (eventWrites.listHostClubs.all(host.host_club_id) as HostClubRow[]).find((c) => c.id === hostClubId);
@@ -8291,7 +8541,15 @@ export class EventService {
         throw new ValidationError(SANCTION_SELF_CORRECT);
       }
     };
+    // Revoking makes the event free, so what members paid is settled first.
+    const refuseWhilePaid = (before: { sanction_status: string }): void => {
+      if (before.sanction_status === 'approved' && nextSanction !== 'approved'
+        && eventRegistrations.isAnyFeePaidOrPending.get(event.id, event.id)) {
+        throw new ValidationError(SANCTION_HAS_PAYMENTS);
+      }
+    };
     refuseOwnSanction(event);
+    refuseWhilePaid(event);
     detailsCorrectionReason(rawReason, event, after);
     if (opts.preview || changes.isEmpty()) return changes.result(opts.preview);
 
@@ -8300,6 +8558,7 @@ export class EventService {
       // Asked again of the event as the write finds it.
       const found = this.requireEventById(event.id);
       refuseOwnSanction(found);
+      refuseWhilePaid(found);
       const reason = detailsCorrectionReason(rawReason, found, after);
       eventWrites.correctEvent.run(
         details.title, details.description, details.startDate, details.endDate,

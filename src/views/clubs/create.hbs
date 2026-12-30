@@ -10,6 +10,9 @@
 <div class="wrapper">
   <section>
 
+    {{#if limitMessage}}
+    {{> outcome-notice text=limitMessage tone='no'}}
+    {{else}}
     <p class="fs-sm">You become the club's first leader. Before creating, check the <a href="/clubs">Clubs page</a> to see whether your club is already listed.</p>
 
     {{#if errorMessage}}
@@ -28,6 +31,7 @@
 
       {{! One answer about the matches. An old record can be taken over, so each is a
           choice beside "different"; with listed clubs alone a tick is enough. }}
+      {{#if matches.hasItems}}<input type="hidden" name="shown_clubs" value="{{matches.shownIds}}" />{{/if}}
       {{#if matches.hasOldRecords}}
         <fieldset class="choice-fieldset form-field">
           <legend class="visually-hidden">Check whether one of these is yours.</legend>
@@ -99,7 +103,7 @@
       </div>
 
       <div class="form-field">
-        <label for="region">Region / State <span class="text-muted">(optional)</span></label>
+        <label for="region">State or province <span class="text-muted">(required in the USA and Canada)</span></label>
         <input
           type="text"
           id="region"
@@ -155,6 +159,7 @@
         <label for="cover_photo">Cover photo (optional)</label>
         <input type="file" id="cover_photo" name="cover_photo" accept="image/jpeg,image/png" />
         <small class="form-hint">A photo for the top of the club's page. It is tagged with the club's hashtag, so it also appears in the club's gallery.</small>
+        {{#if choosePhotoAgain}}<p class="form-hint">{{choosePhotoAgain}}</p>{{/if}}
       </div>
 
       {{#if contactConsent}}{{> contact-consent contactConsent}}{{/if}}
@@ -165,6 +170,7 @@
       </div>
 
     </form>
+    {{/if}}
   </section>
 </div>
 

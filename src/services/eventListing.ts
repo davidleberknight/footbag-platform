@@ -9,7 +9,8 @@
  * once its last day has ended where it is. Every list and page asks this one
  * rule, so an event is never both upcoming and past, or neither. An event that
  * is over reads "Results pending" until its results are complete, or "Not held"
- * where its organizer said it did not take place.
+ * where its organizer said it did not take place. An unsanctioned one that listed
+ * no competitions owes no results, so nothing says any are to come.
  *
  * Also the registration cutoff and the registration status every event surface
  * shows. An event whose status is still `reg_open` but whose cutoff has passed,
@@ -130,6 +131,8 @@ export interface EventStatusRow {
   time_zone: string | null;
   /** 1 when the event's organizer said it did not take place. */
   not_held: number;
+  /** 1 when the event is unsanctioned and has neither competitions nor results, so none are to come. */
+  owes_no_results?: number;
   is_attendee_registration_open: number;
   competitor_fee_cents: number | null;
   attendee_fee_cents: number | null;
@@ -157,11 +160,13 @@ export function isRegistrationOffered(
  * The status badge for an event. An open event that no one could register for
  * now (past its cutoff, paused, or offering no type a member could take) reads
  * as closed, the same as an event an organizer or the deadline job closed. One
- * that is over says whether its results are still to come.
+ * that is over says whether its results are still to come, or that registration
+ * is closed where it owes none.
  */
 export function eventStatusBadge(row: EventStatusRow, todayIso: string): { text: string; cssClass: string } {
   if ((row.status === 'reg_open' || row.status === 'closed') && isEventOver(row, todayIso)) {
-    return { text: row.not_held === 1 ? 'Not held' : 'Results pending', cssClass: 'badge-muted' };
+    if (row.not_held === 1) return { text: 'Not held', cssClass: 'badge-muted' };
+    if (row.owes_no_results !== 1) return { text: 'Results pending', cssClass: 'badge-muted' };
   }
   const status = row.status === 'reg_open' && !isRegistrationOffered(row, todayIso) ? 'closed' : row.status;
   return {
@@ -202,7 +207,8 @@ export interface EventListingOptions {
 /**
  * One event as a dated item. An upcoming event carries its registration status
  * as the label; a past event carries none, and says instead whether its results
- * are in, with the link to them. Every event shows its hashtag as the shared token.
+ * are in, with the link to them, or nothing where it owes none. Every event shows
+ * its hashtag as the shared token.
  */
 export function toEventDatedItem(row: EventListingRow, opts: EventListingOptions): DatedItemView {
   const eventKey = row.tag_normalized.startsWith('#') ? row.tag_normalized.slice(1) : row.tag_normalized;
@@ -218,12 +224,13 @@ export function toEventDatedItem(row: EventListingRow, opts: EventListingOptions
       : { text: row.tag_display, isHashtag: true });
   }
   if (opts.galleryHref) meta.push({ text: 'Gallery', href: opts.galleryHref });
+  const saysResults = isPast && (row.has_results === 1 || row.owes_no_results !== 1);
   return {
     date: eventDateRange(row.start_date, row.end_date),
     title: row.title,
     href,
     label: isPast ? null : eventStatusBadge(row, opts.todayIso),
-    results: isPast ? { href: row.has_results === 1 ? `${href}#results` : null } : null,
+    results: saysResults ? { href: row.has_results === 1 ? `${href}#results` : null } : null,
     meta,
     excerpt: row.description && row.description.trim() !== '' ? row.description : null,
     image: opts.thumbUrl ? { thumbUrl: opts.thumbUrl } : null,

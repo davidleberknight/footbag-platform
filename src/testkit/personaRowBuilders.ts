@@ -2237,6 +2237,8 @@ export interface EventOverrides {
   start_time?: string | null;
   end_time?: string | null;
   time_zone?: string | null;
+  /** Who wrote the row; the load of the old site's events signs its own `seed_loader`. */
+  created_by?: string;
 }
 
 export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}): string {
@@ -2294,7 +2296,7 @@ export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}):
     o.is_tshirt_size_collected ?? 0,
     o.cover_media_id     ?? null,
     o.start_time ?? null, o.end_time ?? null, o.time_zone ?? null,
-    nowIso(), SYS, nowIso(), SYS,
+    nowIso(), o.created_by ?? SYS, nowIso(), SYS,
   );
   return id;
 }

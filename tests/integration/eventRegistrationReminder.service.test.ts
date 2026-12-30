@@ -230,6 +230,27 @@ describe('the reminder pass', () => {
     expect(outboxFor(s.memberId)).toHaveLength(0);
   });
 
+  it('holds a reminder back from a bounced address without recording it, and sends it once the address is good', () => {
+    const y = nextYear();
+    const s = seed({ startDate: y.start });
+    const setEmail = (status: string) => withDb((db) => db.prepare('UPDATE members SET email_status = ? WHERE id = ?').run(status, s.memberId));
+
+    // A held-back reminder counted or recorded as sent never reaches the member at all.
+    setEmail('bounced');
+    expect(reminders.runDailyPass({ now: y.at('05') })).toMatchObject({ candidates_scanned: 1, reminders_enqueued: 0, skipped_already_sent: 0, failed: 0 });
+    expect(outboxFor(s.memberId)).toHaveLength(0);
+    expect(ledgerFor(s.registrationId)).toEqual([]);
+
+    setEmail('ok');
+    expect(reminders.runDailyPass({ now: y.at('06') })).toMatchObject({ reminders_enqueued: 1 });
+    expect(outboxFor(s.memberId)).toHaveLength(1);
+    expect(ledgerFor(s.registrationId)).toEqual([y.start]);
+
+    // The run record tells "all already sent" from "nobody was due".
+    expect(reminders.runDailyPass({ now: y.at('07') })).toMatchObject({ candidates_scanned: 1, reminders_enqueued: 0, skipped_already_sent: 1 });
+    expect(outboxFor(s.memberId)).toHaveLength(1);
+  });
+
   it('rolls back a failed send so the next pass retries it, and serves the other registrants meanwhile', async () => {
     expectLoggedError('SYS_Send_Event_Registration_Reminders: candidate failed');
     const { emailService } = await import('../../src/services/emailService');

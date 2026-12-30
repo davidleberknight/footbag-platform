@@ -16,6 +16,7 @@ import {
   insertMember, insertClub, insertClubLeader, insertMemberClubAffiliation,
   insertEvent, insertAuditEntry, insertClubViabilitySignal, createTestSessionJwt,
 } from '../fixtures/factories';
+import { isoDaysAgo } from '../fixtures/clock';
 import { flashCookieOf } from '../fixtures/flashCookie';
 
 const { dbPath } = setTestEnv('3262');
@@ -43,13 +44,14 @@ afterAll(() => {
   cleanupTestDb(dbPath);
 });
 
-/** A club with one co-leader (and a plain member), all created at day `day`. */
+/** A club with one co-leader (and a plain member), all created at one moment, day 0 unless given. */
 function seedLedClub(
   key: string,
   leaderLastLoginAt: string | null = null,
+  createdAt: Date = at(0),
 ): { clubId: string; leaderId: string; memberId: string } {
   vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(at(0));
+  vi.setSystemTime(createdAt);
   const clubId = insertClub(db, { id: `qc-club-${key}`, name: `Quiet Club ${key}` });
   const leaderId = insertMember(db, {
     id: `qc-leader-${key}`, slug: `qc_leader_${key}`, login_email: `qc-leader-${key}@example.com`,
@@ -144,6 +146,42 @@ describe('GET /admin/club-cleanup: the quiet-club item', () => {
     for (const key of [...Object.keys(signs), 'login']) {
       expect(later, `a club quiet two years after its ${key} is listed`).toContain(askForm(`qc-club-${key}`));
     }
+  });
+
+  // Defect caught: an old event carried over from the previous site is dated to
+  // the day it was loaded, so every club that once hosted one looks alive for
+  // two years after the load.
+  it('does not count the day an old event was carried over from the previous site', async () => {
+    const carried = seedLedClub('carried');
+    const posted = seedLedClub('posted');
+    vi.setSystemTime(at(400));
+    const old = { start_date: '2004-06-01', end_date: '2004-06-02', status: 'completed' as const };
+    insertEvent(db, { ...old, host_club_id: carried.clubId, created_by: 'seed_loader' });
+    insertEvent(db, { ...old, host_club_id: posted.clubId });
+
+    const html = await queueHtmlAt(731);
+    expect(html).toContain(askForm(carried.clubId));
+    expect(html).not.toContain(askForm(posted.clubId));
+  });
+
+  // Defect caught: a carried-over event is ignored altogether, so a club that has
+  // just held one is put forward as quiet. Whether an event has begun is judged by
+  // the database's own clock, so this case is placed around the real present.
+  it('counts a carried-over event from the day it began', async () => {
+    const longAgo = new Date(isoDaysAgo(800));
+    const recentDay = isoDaysAgo(30).slice(0, 10);
+    const oldDay = isoDaysAgo(790).slice(0, 10);
+    const held = seedLedClub('held', null, longAgo);
+    const lapsed = seedLedClub('lapsed', null, longAgo);
+    for (const [clubId, day] of [[held.clubId, recentDay], [lapsed.clubId, oldDay]] as const) {
+      insertEvent(db, {
+        host_club_id: clubId, created_by: 'seed_loader', status: 'completed', start_date: day, end_date: day,
+      });
+    }
+    vi.useRealTimers();
+    const res = await request(createApp()).get('/admin/club-cleanup').set('Cookie', adminCookie());
+    expect(res.text).toContain(askForm(lapsed.clubId));
+    expect(res.text).not.toContain(askForm(held.clubId));
   });
 
   // Defect caught: an administrator's own correction, or a member leaving or

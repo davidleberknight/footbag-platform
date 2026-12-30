@@ -1,5 +1,6 @@
 {{! Membership-tier explainer. Receives the page content as context; renders
-    content.tiers (Tier 0 to 3 with display label, price, and benefits). }}
+    content.tiers (Tier 0 to 3 with display label, price, and benefits, a
+    benefit the reader can open now drawn as a link). }}
 <section>
   <h2>Membership Tiers</h2>
   <ul class="tier-explainer">
@@ -11,7 +12,7 @@
         </div>
         <ul class="tier-explainer-benefits">
           {{#each this.benefits}}
-            <li>{{this}}</li>
+            <li>{{#if this.href}}<a href="{{siteHref this.href}}">{{this.text}}</a>{{else}}{{this.text}}{{/if}}</li>
           {{/each}}
         </ul>
       </li>

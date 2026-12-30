@@ -312,6 +312,8 @@ describe('the date where the event is', () => {
   ] as const)('at %s UTC, zone %s, last day %s: the results are asked for is %s', async (hour, time_zone, lastDay, asked) => {
     const day = freezeAt(hour)[lastDay];
     const ev = seed({ status: 'closed', start_date: day, end_date: day, ...(time_zone ? { time_zone } : {}) });
+    // Only an event listing a competition owes results.
+    withDb((db) => insertDiscipline(db, ev.id));
     const { eventActionSource } = await import('../../src/services/eventService');
     const links = eventActionSource.itemsFor({ memberId: olive, slug: 'times_olive' }).flatMap((i) => i.options.map((o) => o.href));
     expect(links.includes(`${ev.base}/results`)).toBe(asked);

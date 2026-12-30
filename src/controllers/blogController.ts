@@ -31,7 +31,8 @@ export const blogController = {
       const nowIso = new Date().toISOString();
       const year = Number(rawYear);
       if (year === blogService.currentBlogYear(nowIso)) {
-        res.redirect(301, '/blog');
+        // Temporary: next year this address shows this year's own page.
+        res.redirect(303, '/blog');
         return;
       }
       res.render('blog/year', blogService.getBlogYearPage(year, nowIso, { isMember: req.isMember }));

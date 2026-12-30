@@ -24,7 +24,7 @@
       <a href="{{siteHref content.checkInByNameHref}}" class="btn btn-outline">Download Check-In Sheet (PDF)</a>
       <a href="{{siteHref content.checkInByTypeHref}}" class="btn btn-outline">Check-In Sheet by Type (PDF)</a>
       <a href="{{siteHref content.summaryHref}}" class="btn btn-outline">Registration Summary</a>
-      <a href="{{siteHref content.emailHref}}" class="btn btn-outline">Email Participants</a>
+      {{#if content.emailHref}}<a href="{{siteHref content.emailHref}}" class="btn btn-outline">Email Participants</a>{{/if}}
     </div>
   </section>
 

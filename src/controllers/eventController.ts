@@ -6,7 +6,7 @@ import {
 } from '../services/eventService';
 import { RESULTS_FILE_MAX_BYTES, RESULTS_FILE_MAX_ROWS } from '../services/eventResultsFile';
 import { readMultipart } from '../lib/multipartForm';
-import { COVER_PHOTO_MISSING_MESSAGE, coverNoteAfterCreate, readCoverForm, type CoverForm } from '../lib/coverPhotoForm';
+import { COVER_PHOTO_MISSING_MESSAGE, choosePhotoAgain, coverNoteAfterCreate, readCoverForm, type CoverForm } from '../lib/coverPhotoForm';
 import { isAdminCaller } from '../lib/routeOwnership';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
 import { ConflictError, ForbiddenError, RateLimitedError, ServiceUnavailableError, ValidationError } from '../services/serviceErrors';
@@ -300,7 +300,8 @@ function refuseToParticipants(req: Request, res: Response, next: NextFunction, e
 
 // The results upload's second half, shared by the file upload and the
 // preview's own form: show the preview, or on a commit publish it and move on
-// to attendance. A refused commit shows the preview again with the reason.
+// to attendance. A refused commit shows the preview again with the reason, or
+// the reason alone where the event no longer takes results and so no preview.
 function renderResultsStep(req: Request, res: Response, eventKey: string, input: ResultsUploadInput, commit: boolean): void {
   const userId = req.user!.userId;
   try {
@@ -315,10 +316,14 @@ function renderResultsStep(req: Request, res: Response, eventKey: string, input:
     res.status(status).render('events/results', eventService.getResultsUploadPage(eventKey, userId, { preview: { input, result } }));
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
-    res.status(422).render('events/results', eventService.getResultsUploadPage(eventKey, userId, {
-      errorMessage: err.message,
-      preview: commit ? { input, result: eventService.previewResults(userId, eventKey, input) } : null,
-    }));
+    const page = eventService.getResultsUploadPage(eventKey, userId, { errorMessage: err.message });
+    const vm = commit && page.content.canUpload
+      ? eventService.getResultsUploadPage(eventKey, userId, {
+        errorMessage: err.message,
+        preview: { input, result: eventService.previewResults(userId, eventKey, input) },
+      })
+      : page;
+    res.status(422).render('events/results', vm);
   }
 }
 
@@ -328,6 +333,10 @@ function reasonField(label: string, value: string, err: unknown): { label: strin
   const error = err instanceof ValidationError ? (err.fieldErrors?.reason ?? err.message) : null;
   return { label, value, error };
 }
+
+const YEAR_PARAM = /^\d{4}$/;
+
+const EXCEPTION_NOT_SENT = 'Your exception request was not sent, because every division now has results, or an exception already requested or granted.';
 
 // The create form's text fields and their repeated checkbox parts, with room to spare.
 const CREATE_TEXT_FIELDS = 40;
@@ -345,9 +354,10 @@ async function createEventFrom(req: Request, res: Response, form: CoverForm, kin
   // The page posted to decides free or sanctioned, never a field in the body.
   const values = { ...toFormValues(parsed.ok ? parsed.data : parsed.submitted), eventType: kind };
   const renderForm = (message: string, fieldErrors?: Record<string, string>, tone: 'no' | 'info' = 'no', kept = values) => {
-    res.status(422).render('events/create', eventService.getCreateEventPage(
-      req.user!, kind, { values: kept, consent, fieldErrors, message, tone },
-    ));
+    res.status(422).render('events/create', {
+      ...eventService.getCreateEventPage(req.user!, kind, { values: kept, consent, fieldErrors, message, tone }),
+      choosePhotoAgain: choosePhotoAgain(form, 'Create Event'),
+    });
   };
   if (!parsed.ok) { renderForm(parsed.message, parsed.fieldErrors); return; }
 
@@ -412,15 +422,14 @@ export const eventController = {
   year(req: Request, res: Response, next: NextFunction): void {
     try {
       const rawYear = req.params.year;
-      const year = parseInt(rawYear, 10);
-
-      // Non-integer year params are treated as 404 (do not expose param detail)
-      if (isNaN(year)) {
+      // One page per year at the year's own address: any other text, a year
+      // with something after it included, is not found.
+      if (typeof rawYear !== 'string' || !YEAR_PARAM.test(rawYear)) {
         renderNotFound(res);
         return;
       }
 
-      const vm = eventService.getPublicEventsYearPage(year);
+      const vm = eventService.getPublicEventsYearPage(Number(rawYear));
       res.render('events/year', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'events controller');
@@ -1342,7 +1351,9 @@ export const eventController = {
       } catch (err) {
         if (!(err instanceof ValidationError)) throw err;
         const page = eventService.getResultsExceptionPage(eventKey, req.user!.userId, { ...input, errorMessage: err.message });
-        if (page.branch === 'none') { res.redirect(303, page.resultsHref); return; }
+        // The form has nothing left to ask for, so the refusal goes with the
+        // organizer to the results page.
+        if (page.branch === 'none') { flashTo(req, res, page.resultsHref, 'refused', EXCEPTION_NOT_SENT); return; }
         res.status(422).render('events/results-exception', page.page);
       }
     } catch (err) {

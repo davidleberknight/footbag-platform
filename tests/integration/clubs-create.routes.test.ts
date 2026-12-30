@@ -26,6 +26,10 @@ import {
   createTestSessionJwt,
   completeOnboarding,
   insertClubLeader,
+  insertClubInsightNote,
+  insertClubViabilitySignal,
+  insertEvent,
+  insertMember,
 } from '../fixtures/factories';
 import BetterSqlite3 from 'better-sqlite3';
 
@@ -81,6 +85,12 @@ function rowCounts(memberId: string, tagNormalized: string): { tags: number; lea
   }
 }
 
+/** The clubs a drawn form listed, as its answer carries them back. */
+function shownClubs(html: string): Record<string, string> {
+  const shown = /name="shown_clubs" value="([^"]*)"/.exec(html)?.[1];
+  return shown === undefined ? {} : { shown_clubs: shown };
+}
+
 function formData(overrides: Record<string, string> = {}): string {
   const defaults: Record<string, string> = {
     name: 'Mile High Footbag',
@@ -98,6 +108,15 @@ function formData(overrides: Record<string, string> = {}): string {
   return Object.entries(merged)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     .join('&');
+}
+
+/** The form as a creator sends it once shown the city's other clubs: theirs is different from each. */
+async function saidDifferent(memberId: string, overrides: Record<string, string>): Promise<string> {
+  const asked = await request(createApp())
+    .post('/clubs/create').set('Cookie', authCookie(memberId)).type('form').send(formData(overrides));
+  const shown = shownClubs(asked.text);
+  expect(shown).toHaveProperty('shown_clubs');
+  return formData({ ...overrides, confirm_near_matches: '1', ...shown });
 }
 
 beforeAll(async () => {
@@ -196,6 +215,24 @@ describe('GET /clubs/create', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Create a Club');
     expect(res.text).toContain('#club_');
+  });
+
+  // Defect caught: a member at a club limit fills in the whole form, photo and
+  // all, and is told only then that no club of theirs could have been made.
+  it.each([
+    ['co-leads three clubs', LEADER_ID], ['is in three clubs', CAPPED_ID],
+  ])('a member who %s gets the refusal a submit gives, in place of the form', async (_who, memberId) => {
+    const page = await request(createApp()).get('/clubs/create').set('Cookie', authCookie(memberId));
+    expect(page.status).toBe(200);
+    expect(page.text).not.toContain('action="/clubs/create"');
+    const submitted = await request(createApp())
+      .post('/clubs/create').set('Cookie', authCookie(memberId)).type('form')
+      .send(formData({ name: 'Over The Limit', slug: 'over_limit' }));
+    expect(submitted.status).toBe(422);
+    const refusal = (html: string) => /class="form-error-banner"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1]
+      ?.replace(/<[^>]+>/g, '').trim();
+    expect(refusal(page.text)).toBeTruthy();
+    expect(refusal(page.text)).toBe(refusal(submitted.text));
   });
 
   it('refuses a lapsed Active Player member and names the benefit instead of the generic wall', async () => {
@@ -383,7 +420,7 @@ describe('POST /clubs/create', () => {
       .post('/clubs/create')
       .set('Cookie', authCookie(VALID_ERR_ID))
       .set('Content-Type', 'application/x-www-form-urlencoded')
-      .send(formData({ slug: 'Zürich-Foldtaken', name: 'Foldtaken Hashtag Kickers', confirm_near_matches: '1' }));
+      .send(await saidDifferent(VALID_ERR_ID, { slug: 'Zürich-Foldtaken', name: 'Foldtaken Hashtag Kickers' }));
     expect(res.status).toBe(422);
     expect(res.text).toContain('form-error-banner');
     expect(res.text).toContain('#club_usa_zurich_foldtaken');
@@ -407,7 +444,7 @@ describe('POST /clubs/create', () => {
         .post('/clubs/create')
         .set('Cookie', authCookie(VALID_ERR_ID))
         .set('Content-Type', 'application/x-www-form-urlencoded')
-        .send(formData({ slug: typed, name: `Foldcase ${folded} Kickers`, confirm_near_matches: '1' }));
+        .send(await saidDifferent(VALID_ERR_ID, { slug: typed, name: `Foldcase ${folded} Kickers` }));
       expect(res.status, typed).toBe(422);
       expect(res.text, typed).toContain(`value="${folded}"`);
       expect(res.text, typed).toContain('class="form-notice"');
@@ -437,7 +474,7 @@ describe('POST /clubs/create', () => {
       .post('/clubs/create')
       .set('Cookie', authCookie(creator))
       .set('Content-Type', 'application/x-www-form-urlencoded')
-      .send(formData({ slug: 'Zürich-Resubmit', name, confirm_near_matches: '1' }));
+      .send(await saidDifferent(creator, { slug: 'Zürich-Resubmit', name }));
     expect(first.status).toBe(422);
     // The answer about the city's other clubs comes back ticked, so the creator
     // is not asked twice.
@@ -449,7 +486,7 @@ describe('POST /clubs/create', () => {
       .post('/clubs/create')
       .set('Cookie', authCookie(creator))
       .set('Content-Type', 'application/x-www-form-urlencoded')
-      .send(formData({ slug: offered!, name, confirm_near_matches: '1' }));
+      .send(formData({ slug: offered!, name, confirm_near_matches: '1', ...shownClubs(first.text) }));
     expect(second.status).toBe(303);
     const db = new BetterSqlite3(dbPath, { readonly: true });
     const made = db.prepare('SELECT count(*) AS n FROM tags WHERE tag_normalized = ?')
@@ -473,7 +510,7 @@ describe('POST /clubs/create', () => {
       .post('/clubs/create')
       .set('Cookie', authCookie(creator))
       .set('Content-Type', 'application/x-www-form-urlencoded')
-      .send(formData({ slug: '#club_pasted_kick', name, confirm_near_matches: '1' }));
+      .send(await saidDifferent(creator, { slug: '#club_pasted_kick', name }));
     expect(first.status).toBe(422);
     const offered = /name="slug"[^>]*value="([^"]*)"/.exec(first.text)?.[1]
       ?? /value="([^"]*)"[^>]*name="slug"/.exec(first.text)?.[1];
@@ -482,7 +519,7 @@ describe('POST /clubs/create', () => {
       .post('/clubs/create')
       .set('Cookie', authCookie(creator))
       .set('Content-Type', 'application/x-www-form-urlencoded')
-      .send(formData({ slug: offered!, name, confirm_near_matches: '1' }));
+      .send(formData({ slug: offered!, name, confirm_near_matches: '1', ...shownClubs(first.text) }));
     expect(second.status).toBe(303);
     const db = new BetterSqlite3(dbPath, { readonly: true });
     const tags = db.prepare("SELECT tag_normalized FROM tags WHERE tag_normalized LIKE '#club_%pasted_kick'")
@@ -515,7 +552,7 @@ describe('POST /clubs/create', () => {
       .post('/clubs/create')
       .set('Cookie', authCookie(COLEAD_TWO_ID))
       .set('Content-Type', 'application/x-www-form-urlencoded')
-      .send(formData({ name: 'Two Led Third Club', city: 'Tacoma', slug: 'two_led_third', confirm_near_matches: '1' }));
+      .send(await saidDifferent(COLEAD_TWO_ID, { name: 'Two Led Third Club', city: 'Tacoma', slug: 'two_led_third' }));
     expect(third.status).toBe(303);
     expect(third.headers.location).toBe('/clubs/club_usa_two_led_third');
     expect(rowCounts(COLEAD_TWO_ID, '#club_usa_two_led_third')).toEqual({ tags: 1, leaders: 3, current: 3 });
@@ -541,6 +578,12 @@ describe('POST /clubs/create', () => {
     // The refused form is drawn again, filled in, to post to the same handler.
     expect(res.text).toContain('action="/clubs/create"');
     expect(res.text).toContain('value="New Club"');
+    // The story fixes this sentence, and it is the member's only way forward.
+    const sentence = 'You already co-lead three clubs, the most a member can lead. '
+      + 'To create a new club, step down at one of them first.';
+    expect(res.text).toContain(sentence);
+    const page = await request(createApp()).get('/clubs/create').set('Cookie', authCookie(LEADER_ID));
+    expect(page.text).toContain(sentence);
   });
 
   // Defect caught: a member already in three clubs creates a fourth, which
@@ -592,7 +635,7 @@ describe('POST /clubs/create', () => {
       .post('/clubs/create')
       .set('Cookie', authCookie(id))
       .type('form')
-      .send(formData({ name: 'Tacoma Fury Footbag Club', city: 'Tacoma', region: 'Washington', slug: '', confirm_near_matches: '1' }));
+      .send(await saidDifferent(id, { name: 'Tacoma Fury Footbag Club', city: 'Tacoma', region: 'Washington', slug: '' }));
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/clubs/club_usa_tacoma_fury');
   });
@@ -846,6 +889,135 @@ describe('POST /clubs/create — near-match duplicate warning', () => {
     expect(clubsNamed('Pori Kickers')).toBe(1);
   });
 
+  // Defect caught: a club somebody lists while the form is open is covered by
+  // the tick the creator gave before it existed, so a second club of the same
+  // city is made without anyone being shown the first, and the ledger says the
+  // creator saw it.
+  it.each(['a listed club', 'an old record'] as const)('%s that appears after the answer is shown before anything is created', async (kind) => {
+    const city = kind === 'a listed club' ? 'Kemi' : 'Rauma';
+    const add = (name: string): void => {
+      const db = new BetterSqlite3(dbPath);
+      db.pragma('foreign_keys = ON');
+      if (kind === 'a listed club') insertClub(db, { name, city, country: 'Finland' });
+      else {
+        const id = insertLegacyClubCandidate(db, { display_name: name, classification: 'dormant' });
+        db.prepare('UPDATE legacy_club_candidates SET country = ?, city = ? WHERE id = ?').run('Finland', city, id);
+      }
+      db.close();
+    };
+    const creator = seedCreator();
+    const name = `Newcomers of ${city}`;
+    const fields = { name, country: 'Finland', city, region: '', slug: `newcomers_${city.toLowerCase()}` };
+    const send = (over: Record<string, string>) => request(createApp())
+      .post('/clubs/create').set('Cookie', authCookie(creator)).type('form').send(formData({ ...fields, ...over }));
+
+    add(`${city} Earlybirds`);
+    const asked = await send({});
+    expect(asked.status).toBe(422);
+    expect(asked.text).toContain(`${city} Earlybirds`);
+
+    add(`${city} Latecomers`);
+    const askedAgain = await send({ confirm_near_matches: '1', ...shownClubs(asked.text) });
+    expect(askedAgain.status).toBe(422);
+    expect(askedAgain.text).toContain(`${city} Latecomers`);
+    // The earlier answer was about a shorter list, so it is asked afresh.
+    expect(askedAgain.text).toMatch(/name="confirm_near_matches" value="1"\s+required/);
+    expect(clubsNamed(name)).toBe(0);
+
+    const made = await send({ confirm_near_matches: '1', ...shownClubs(askedAgain.text) });
+    expect(made.status).toBe(303);
+    expect((createdAudit(name).near_matches_acknowledged as string[]).sort())
+      .toEqual([`${city} Earlybirds`, `${city} Latecomers`]);
+  });
+
+  // Defect caught: taking over an old record records the creator as having seen
+  // a club that was listed only after their form was drawn; or an administrator
+  // cannot tell from the ledger which people and names came over with it.
+  it('taking over a record records only the clubs that were on the form, and what came with it', async () => {
+    const db = new BetterSqlite3(dbPath);
+    db.pragma('foreign_keys = ON');
+    const recordId = insertLegacyClubCandidate(db, { display_name: 'Oulu Oldtimers', classification: 'dormant' });
+    db.prepare('UPDATE legacy_club_candidates SET country = ?, city = ? WHERE id = ?').run('Finland', 'Oulu', recordId);
+    insertClub(db, { name: 'Oulu Seen', city: 'Oulu', country: 'Finland' });
+    const rowId = insertLegacyPersonClubAffiliation(db, {
+      legacy_club_candidate_id: recordId, legacy_member_id: 'cc-oulu-past-member',
+    });
+    const creator = seedCreator();
+    const fields = { name: 'Reborn of Oulu', country: 'Finland', city: 'Oulu', region: '', slug: 'oulu_reborn' };
+    const asked = await request(createApp())
+      .post('/clubs/create').set('Cookie', authCookie(creator)).type('form').send(formData(fields));
+    expect(asked.status).toBe(422);
+    insertClub(db, { name: 'Oulu Unseen', city: 'Oulu', country: 'Finland' });
+    db.close();
+
+    const made = await request(createApp())
+      .post('/clubs/create').set('Cookie', authCookie(creator)).type('form')
+      .send(formData({ ...fields, confirm_near_matches: recordId, ...shownClubs(asked.text) }));
+    expect(made.status).toBe(303);
+    expect(createdAudit('Reborn of Oulu')).toMatchObject({
+      adopted_candidate_id: recordId,
+      near_matches_acknowledged: ['Oulu Seen'],
+      roster_rows: [{ id: rowId, status_before: 'pending', status_after: 'promoted' }],
+    });
+  });
+
+  // Defect caught: a record taken over in error cannot be given back, because the
+  // entry leaves out the member it placed, or an event, answer or note it brought.
+  it('taking over a record names the member, event, answer and note that came with it', async () => {
+    const recordId = seedCandidate('Lahti Oldtimers', 'dormant', 'Finland');
+    const db = new BetterSqlite3(dbPath);
+    db.pragma('foreign_keys = ON');
+    db.prepare("UPDATE legacy_club_candidates SET city = 'Lahti' WHERE id = ?").run(recordId);
+    const waiting = insertMember(db, {
+      id: 'cc-lahti-waiting', slug: 'cc_lahti_waiting', login_email: 'cc-lahti-waiting@example.com',
+      legacy_member_id: 'cc-lahti-legacy',
+    });
+    const rowId = insertLegacyPersonClubAffiliation(db, {
+      legacy_club_candidate_id: recordId, legacy_member_id: 'cc-lahti-legacy', resolution_status: 'needs_review',
+    });
+    const eventId = insertEvent(db, { host_legacy_club_candidate_id: recordId });
+    const source = { source_entity_type: 'legacy_club_candidate', source_entity_id: recordId };
+    const answerId = insertClubViabilitySignal(db, { club_id: null, member_id: waiting, ...source });
+    const noteId = insertClubInsightNote(db, { member_id: waiting, ...source });
+    db.close();
+
+    const made = await request(createApp())
+      .post('/clubs/create').set('Cookie', authCookie(seedCreator())).type('form')
+      .send(formData({
+        name: 'Reborn of Lahti', country: 'Finland', city: 'Lahti', region: '', slug: 'lahti_reborn',
+        confirm_near_matches: recordId,
+      }));
+    expect(made.status).toBe(303);
+    expect(createdAudit('Reborn of Lahti')).toMatchObject({
+      adopted_candidate_id: recordId,
+      people: [{ member_id: waiting }],
+      roster_rows: [{ id: rowId, status_before: 'needs_review', status_after: 'confirmed_current' }],
+      moved_event_ids: [eventId],
+      activity_answer_ids: [answerId],
+      note_ids: [noteId],
+    });
+  });
+
+  // Defect caught: being shown the city's other clubs is taken for saying this one
+  // is different, so sending the form again without an answer makes a duplicate.
+  it('a form resent without the tick is asked about again and creates nothing', async () => {
+    const db = new BetterSqlite3(dbPath);
+    db.pragma('foreign_keys = ON');
+    insertClub(db, { name: 'Kuopio Regulars', city: 'Kuopio', country: 'Finland' });
+    db.close();
+    const creator = seedCreator();
+    const fields = { name: 'Kuopio Newcomers', country: 'Finland', city: 'Kuopio', region: '', slug: 'kuopio_new' };
+    const send = (over: Record<string, string>) => request(createApp())
+      .post('/clubs/create').set('Cookie', authCookie(creator)).type('form').send(formData({ ...fields, ...over }));
+    const shown = shownClubs((await send({})).text);
+    expect(shown).toHaveProperty('shown_clubs');
+
+    const unticked = await send(shown);
+    expect(unticked.status).toBe(422);
+    expect(unticked.text).toContain('Kuopio Regulars');
+    expect(clubsNamed(fields.name)).toBe(0);
+  });
+
   it('an old record in the same city holds the create back once; saying it is different proceeds and is audit-flagged', async () => {
     const recordId = seedCandidate('Tampere Kickers', 'onboarding_visible', 'Finland');
     const creator = seedCreator();
@@ -871,7 +1043,7 @@ describe('POST /clubs/create — near-match duplicate warning', () => {
       .post('/clubs/create')
       .set('Cookie', authCookie(creator))
       .type('form')
-      .send(formData({ name: 'Pirkanmaa Shredders', country: 'Finland', city: 'Tampere', slug: 'tampere', confirm_near_matches: '1' }));
+      .send(formData({ name: 'Pirkanmaa Shredders', country: 'Finland', city: 'Tampere', slug: 'tampere', confirm_near_matches: '1', ...shownClubs(warned.text) }));
     expect(confirmed.status).toBe(303);
 
     const meta = createdAudit('Pirkanmaa Shredders');
@@ -1033,11 +1205,12 @@ describe('POST /clubs/create — the club country is the canonical name', () => 
   it('stores an alias as the canonical name and lists the club on the short country page', async () => {
     // Broken, a club typed as "USA" lands on its own country page apart from
     // every other US club and member.
+    const creator = seedCreator();
     const res = await request(createApp())
       .post('/clubs/create')
-      .set('Cookie', authCookie(seedCreator()))
+      .set('Cookie', authCookie(creator))
       .type('form')
-      .send(formData({ name: 'Boulder Bag Bunch', city: 'Boulder', region: 'Colorado', country: 'U.S.A.', slug: 'boulder_bunch', confirm_near_matches: '1' }));
+      .send(await saidDifferent(creator, { name: 'Boulder Bag Bunch', city: 'Boulder', region: 'Colorado', country: 'U.S.A.', slug: 'boulder_bunch' }));
     expect(res.status).toBe(303);
     expect(storedCountry('Boulder Bag Bunch')).toBe('United States');
     const page = await request(createApp()).get('/clubs/usa');

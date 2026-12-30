@@ -5,7 +5,7 @@ import {
 import { PossibleDuplicateError } from '../services/clubDuplicates';
 import { ForbiddenError, RateLimitedError, ValidationError } from '../services/serviceErrors';
 import { handleControllerError, renderForbidden, renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited } from '../lib/controllerErrors';
-import { COVER_PHOTO_MISSING_MESSAGE, coverNoteAfterCreate, readCoverForm, type CoverForm } from '../lib/coverPhotoForm';
+import { COVER_PHOTO_MISSING_MESSAGE, choosePhotoAgain, coverNoteAfterCreate, readCoverForm, type CoverForm } from '../lib/coverPhotoForm';
 import { isAdminCaller } from '../lib/routeOwnership';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
 import { z } from 'zod';
@@ -24,6 +24,7 @@ const contentEditForm = z.object({
   ...kickTimesFields,
   external_url: formOptionalText('External URL'),
   confirm_different: formOptionalText('The confirmation that your club is different'),
+  shown_clubs: formOptionalText('The clubs listed'),
 });
 
 const createForm = z.object({
@@ -35,6 +36,7 @@ const createForm = z.object({
   ...kickTimesFields,
   slug: formText('Club hashtag'),
   confirm_near_matches: formOptionalText('Whether one of the listed clubs is yours'),
+  shown_clubs: formOptionalText('The clubs listed'),
   ...contactConsentFields,
 });
 
@@ -105,6 +107,7 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
   const club = {
     name, description, city, region, country, slug, kickTimes, confirmNearMatches, contactConsent,
     adoptRecordId: confirmNearMatches || answer === '' ? undefined : answer,
+    shownClubIds: typed.shown_clubs,
   };
 
   // A possible duplicate holds the club back for a second look rather than
@@ -124,6 +127,7 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
       hashtagFillerWords: clubService.hashtagFillerWords,
       kick: kickTimesFormView(kickTimes),
       contactConsent: contactConsentView(req.user!.userId, 'club leader', contactConsent, fieldErrors?.show_email ?? null),
+      choosePhotoAgain: choosePhotoAgain(form, 'Create Club'),
       ...extra,
     });
   };
@@ -158,10 +162,8 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
       return;
     }
     case 'colead_cap_reached':
-      renderForm(422, 'You already co-lead three clubs, the most a member can lead. To create a new club, step down at one of them first.');
-      return;
     case 'affiliation_cap':
-      renderForm(422, 'You are already in 3 clubs. Leave one before creating a new club.');
+      renderForm(422, result.message);
       return;
     case 'name_taken':
       renderForm(422, result.message, undefined, {
@@ -173,7 +175,11 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
       renderForm(422, result.message, undefined, { matches: result.matches });
       return;
     case 'matches_found':
-      renderForm(422, result.message, undefined, { matches: result.matches }, 'info');
+      // An answer already given was not about every club now listed, so it is asked afresh.
+      renderForm(422, result.message, undefined, {
+        club: { ...club, confirmNearMatches: false },
+        matches: result.matches,
+      }, 'info');
       return;
     case 'tag_conflict':
       renderForm(422, `The hashtag ${result.tagNormalized} is already taken. Try adding something that sets your club apart, such as a neighbourhood or part of the club name.`, undefined, {
@@ -271,7 +277,7 @@ export const clubController = {
           kickTimes:   kickTimesFrom(fields),
         },
         req.user!.userId,
-        { confirmDifferent: fields.confirm_different === '1' },
+        { confirmDifferent: fields.confirm_different === '1', shownClubIds: fields.shown_clubs },
       );
       redirectWithOutcome(req, res, {
         flash: FLASH_KIND.CLUB_ACTION,
@@ -320,6 +326,7 @@ export const clubController = {
       page: { sectionKey: 'clubs', pageKey: 'clubs_create', title: 'Create a Club' },
       formAction: '/clubs/create',
       cancelHref: '/clubs',
+      limitMessage: clubService.createLimitRefusal(req.user!.userId)?.message,
       club: { name: '', description: '', city: '', region: '', country: '', slug: '' },
       countryOptions: clubService.countryOptions(''),
       hashtagFillerWords: clubService.hashtagFillerWords,

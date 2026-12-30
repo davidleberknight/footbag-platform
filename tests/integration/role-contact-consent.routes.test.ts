@@ -139,8 +139,9 @@ const isTicked = (html: string, box: RegExp) => /\schecked/.test(html.match(box)
 function clubForm(over: Record<string, string | string[]> = {}): Record<string, string | string[]> {
   seq += 1;
   return {
-    name: `Reachable Footbag ${seq}`, description: '', city: 'Denver', region: 'Colorado', country: 'United States',
-    slug: `denver_reach_${seq}`, confirm_near_matches: '1', ...over,
+    // A city of its own, so no form stops to ask about the club another case made there.
+    name: `Reachable Footbag ${seq}`, description: '', city: `Denver ${seq}`, region: 'Colorado', country: 'United States',
+    slug: `denver_reach_${seq}`, ...over,
   };
 }
 

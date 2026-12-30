@@ -2155,7 +2155,7 @@ p.badge { display: block; width: fit-content; }
   flex-wrap: wrap;
 }
 .footer-brand-block { display: flex; flex-direction: column; gap: var(--space-md); }
-.footer-logo { width: 175px; height: 68px; display: block; background: transparent; border-radius: 0; }
+.footer-logo { width: 175px; height: 59px; display: block; background: transparent; border-radius: 0; }
 .footer-tagline { color: var(--gray-500); font-size: 0.9rem; }
 .footer-links { column-count: 3; column-gap: var(--space-2xl); }
 /* Footer links sit stacked or side by side with no clear space between them,

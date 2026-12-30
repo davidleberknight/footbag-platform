@@ -12,7 +12,7 @@ import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/
 import {
   createTestSessionJwt, insertClub, insertClubBootstrapLeader, insertClubInsightNote, insertClubLeader,
   insertClubMemberReport, insertClubViabilitySignal, insertEvent, insertGalleryCriterionTag,
-  insertGalleryExcludeTag, insertLegacyClubCandidate, insertLegacyPersonClubAffiliation, insertMediaItem,
+  insertGalleryExcludeTag, insertHistoricalPerson, insertLegacyClubCandidate, insertLegacyPersonClubAffiliation, insertMediaItem,
   insertMember, insertMemberClubAffiliation, insertMemberGallery, insertTag, insertTagStat,
 } from '../fixtures/factories';
 
@@ -490,6 +490,365 @@ describe('old records', () => {
     expect(open(extra)).toEqual([]);
     expect(db.prepare('SELECT lifecycle_state FROM legacy_club_candidates WHERE id = ?').get(extra))
       .toEqual({ lifecycle_state: 'archived' });
+  });
+});
+
+describe('a Yes given to the record that goes away', () => {
+  const record = (word: string): string => insertLegacyClubCandidate(db, {
+    id: `lcc-yes-${word}`, display_name: `Yes Record ${word}`, city: `Yes Town ${word}`, country: 'Finland',
+    classification: 'dormant',
+  });
+  const holder = (word: string): { memberId: string; legacyId: string } => {
+    const legacyId = `yes-${word}`;
+    const memberId = insertMember(db, {
+      id: `combine-yes-${word}`, slug: `combine_yes_${word.replace(/-/g, '_')}`,
+      login_email: `combine-yes-${word}@example.com`, legacy_member_id: legacyId,
+    });
+    return { memberId, legacyId };
+  };
+  const seat = (recordId: string, legacyId: string, status: string): string => insertLegacyPersonClubAffiliation(db, {
+    legacy_member_id: legacyId, legacy_club_candidate_id: recordId, resolution_status: status,
+  });
+  const statusOfRow = (id: string): string => (db.prepare(
+    'SELECT resolution_status AS s FROM legacy_person_club_affiliations WHERE id = ?',
+  ).get(id) as { s: string }).s;
+
+  // Defect caught: somebody who turned down one record of a club and said Yes to
+  // the other loses the Yes when the two are folded together, and is never asked
+  // again.
+  it('outlasts a No, or a not-any-more, they gave the record that stays', async () => {
+    const [kept, extra] = [record('lift-kept'), record('lift-extra')];
+    const answers = [['no', 'rejected'], ['former', 'former_only']] as const;
+    const lifted = answers.map(([word, status]) => {
+      const { memberId, legacyId } = holder(`lift-${word}`);
+      const row = seat(kept, legacyId, status);
+      seat(extra, legacyId, 'needs_review');
+      return { memberId, row, word };
+    });
+    // The same two answers with no Yes on the other record stand.
+    const standing = answers.map(([word, status]) => {
+      const { legacyId } = holder(`stand-${word}`);
+      seat(extra, legacyId, 'pending');
+      return { row: seat(kept, legacyId, status), status };
+    });
+
+    await confirm(ref(kept, 'old_record'), ref(extra, 'old_record'));
+
+    expect(lifted.map((p) => statusOfRow(p.row))).toEqual(['needs_review', 'needs_review']);
+    expect(standing.map((p) => statusOfRow(p.row))).toEqual(standing.map((p) => p.status));
+
+    // The Yes then takes effect once the record is a club.
+    const listed = club('lift-listed');
+    await confirm(ref(listed.id), ref(kept, 'old_record'));
+    for (const p of lifted) expect(place(p.memberId, listed.id)?.is_current, p.word).toBe(1);
+  });
+
+  // Defect caught: a combine puts somebody in a club and never tells them, or
+  // the preview tells them before anybody decided, or somebody already in the
+  // club or left out by the three-club limit is told they were added.
+  it('makes them a member and says so once, and tells nobody it did not add', async () => {
+    const kept = club('told-kept');
+    const extra = record('told');
+    const added = holder('told-added');
+    seat(extra, added.legacyId, 'needs_review');
+    // The old site could list one person in a club twice, once per role.
+    insertLegacyPersonClubAffiliation(db, {
+      legacy_member_id: added.legacyId, legacy_club_candidate_id: extra,
+      resolution_status: 'needs_review', inferred_role: 'leader',
+    });
+    const already = holder('told-already');
+    insertMemberClubAffiliation(db, already.memberId, kept.id);
+    seat(extra, already.legacyId, 'needs_review');
+    const full = holder('told-full');
+    for (const n of [1, 2, 3]) insertMemberClubAffiliation(db, full.memberId, club(`told-other-${n}`).id);
+    seat(extra, full.legacyId, 'needs_review');
+    const silent = holder('told-silent');
+    seat(extra, silent.legacyId, 'pending');
+    const everyone = [added, already, full, silent];
+
+    expect((await post('combine', form(ref(kept.id), ref(extra, 'old_record')))).status).toBe(200);
+    expect(everyone.map((p) => mailTo(p.memberId))).toEqual([[], [], [], []]);
+
+    await confirm(ref(kept.id), ref(extra, 'old_record'));
+    await confirm(ref(kept.id), ref(extra, 'old_record'));
+
+    expect(place(added.memberId, kept.id)?.is_current).toBe(1);
+    expect(mailTo(added.memberId)).toEqual(['Yes Record told is now part of Club told-kept']);
+    for (const p of [already, full, silent]) expect(mailTo(p.memberId), p.legacyId).toEqual([]);
+  });
+
+  // Defect caught: a member a combine put in a club gets a message with no name on
+  // it, or one saying they co-lead a club they have only joined.
+  it('greets them by name and claims no co-leadership, which a moved co-leader is told of', async () => {
+    const bodyTo = (memberId: string): string => {
+      const rows = db.prepare(
+        "SELECT body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'club_combined_member'",
+      ).all(memberId) as Array<{ body_text: string }>;
+      expect(rows).toHaveLength(1);
+      return rows.map((r) => r.body_text).join('');
+    };
+    const named = (word: string, display_name: string, legacy_member_id?: string): string => insertMember(db, {
+      id: `combine-greet-${word}`, slug: `combine_greet_${word}`, login_email: `combine-greet-${word}@example.com`,
+      display_name, legacy_member_id,
+    });
+    const kept = club('greet-kept');
+    const joiner = named('joiner', 'Greta Joiner', 'yes-greet');
+    const old = record('greet');
+    insertLegacyPersonClubAffiliation(db, {
+      legacy_member_id: 'yes-greet', legacy_club_candidate_id: old,
+      resolution_status: 'needs_review', inferred_role: 'leader',
+    });
+    const leader = named('leader', 'Lena Leader');
+    const extra = club('greet-extra');
+    insertMemberClubAffiliation(db, leader, extra.id);
+    insertClubLeader(db, { club_id: extra.id, member_id: leader });
+
+    await confirm(ref(kept.id), ref(old, 'old_record'));
+    await confirm(ref(kept.id), ref(extra.id));
+
+    expect(bodyTo(joiner)).toContain('Hello Greta Joiner,');
+    expect(bodyTo(joiner)).not.toMatch(/co-lead/i);
+    expect(bodyTo(leader)).toContain('Hello Lena Leader,');
+    expect(bodyTo(leader)).toMatch(/still a co-leader/);
+  });
+
+  // Defect caught: somebody the old site knew only by a competition record loses
+  // their Yes, because the No is looked up by the old account alone.
+  it('outlasts a No on rows that name only a historical person', async () => {
+    const [kept, extra] = [record('person-kept'), record('person-extra')];
+    const personSeat = (recordId: string, historical_person_id: string, resolution_status: string): string =>
+      insertLegacyPersonClubAffiliation(db, {
+        historical_person_id, legacy_club_candidate_id: recordId, resolution_status,
+      });
+    const lifted = insertHistoricalPerson(db, { person_id: 'combine-hp-lift', person_name: 'Hanna Lifted' });
+    const other = insertHistoricalPerson(db, { person_id: 'combine-hp-other', person_name: 'Otto Other' });
+    const liftedRow = personSeat(kept, lifted, 'rejected');
+    const otherRow = personSeat(kept, other, 'rejected');
+    personSeat(extra, lifted, 'needs_review');
+
+    await confirm(ref(kept, 'old_record'), ref(extra, 'old_record'));
+
+    expect([liftedRow, otherRow].map(statusOfRow)).toEqual(['needs_review', 'rejected']);
+  });
+
+  const outcomeOf = (extraId: string): Record<string, unknown> => {
+    const rows = combineRows(extraId);
+    expect(rows).toHaveLength(1);
+    return JSON.parse(rows.map((r) => r.metadata_json).join('')) as Record<string, unknown>;
+  };
+  const revivals = (clubId: string): unknown[] => db.prepare(
+    "SELECT actor_member_id AS who FROM audit_entries WHERE action_type = 'club.revived_by_affiliation' AND entity_id = ?",
+  ).all(clubId);
+
+  // Defect caught: the Yes of somebody who has since died or deleted their account
+  // lists an inactive club again, counts them, and records them as having acted.
+  it.each(['combined', 'listed'] as const)('of somebody gone joins the old names when the record is %s', async (how) => {
+    const extra = record(`gone-${how}`);
+    const gone = (word: string, o: Parameters<typeof insertMember>[1]): string => insertMember(db, {
+      id: `combine-gone-${how}-${word}`, slug: `combine_gone_${how}_${word}`,
+      login_email: `combine-gone-${how}-${word}@example.com`, ...o,
+    });
+    const account = `yes-gone-${how}`;
+    const personId = insertHistoricalPerson(db, { person_id: `combine-hp-gone-${how}`, person_name: 'Gone Person' });
+    const people = [
+      gone('account', { is_deceased: 1, legacy_member_id: `${account}-dead` }),
+      gone('person', { is_deceased: 1, historical_person_id: personId }),
+      gone('deleted', { deleted_at: '2026-01-02T00:00:00.000Z', legacy_member_id: `${account}-deleted` }),
+    ];
+    const rows = [
+      seat(extra, `${account}-dead`, 'needs_review'),
+      insertLegacyPersonClubAffiliation(db, {
+        historical_person_id: personId, legacy_club_candidate_id: extra, resolution_status: 'needs_review',
+      }),
+      seat(extra, `${account}-deleted`, 'needs_review'),
+    ];
+
+    let clubId: string;
+    if (how === 'combined') {
+      clubId = club('gone-kept', { status: 'inactive' }).id;
+      await confirm(ref(clubId), ref(extra, 'old_record'));
+      expect(statusOf(clubId)).toBe('inactive');
+      expect(outcomeOf(extra)).toMatchObject({ kept_reactivated: false, people: [], counts: { members: 0 } });
+    } else {
+      expect((await post(`candidates/${extra}/promote`, { region: '', reasonText: '' })).status).toBe(303);
+      clubId = (db.prepare('SELECT mapped_club_id AS id FROM legacy_club_candidates WHERE id = ?').get(extra) as
+        { id: string }).id;
+    }
+    expect(rows.map(statusOfRow)).toEqual(['promoted', 'promoted', 'promoted']);
+    expect(people.map((id) => place(id, clubId))).toEqual([undefined, undefined, undefined]);
+    expect(revivals(clubId)).toEqual([]);
+  });
+
+  // Defect caught: a restricted member, who is still a member, is treated as gone;
+  // or the ledger says an inactive club stayed inactive when a Yes listed it again.
+  it('of a restricted member counts, and the entry says whether it listed the club again', async () => {
+    const restricted = (word: string): string => {
+      seat(record(word), `yes-${word}`, 'needs_review');
+      return insertMember(db, {
+        id: `combine-${word}`, slug: `combine_${word.replace(/-/g, '_')}`, login_email: `combine-${word}@example.com`,
+        legacy_member_id: `yes-${word}`, restricted_at: '2026-01-02T00:00:00.000Z', restricted_by: ADMIN,
+        restriction_reason: 'Under review.',
+      });
+    };
+    for (const [word, status, reactivated] of [
+      ['held-asleep', 'inactive', true], ['held-awake', 'active', false],
+    ] as const) {
+      const person = restricted(word);
+      const kept = club(word, { status });
+      await confirm(ref(kept.id), ref(`lcc-yes-${word}`, 'old_record'));
+      expect(place(person, kept.id)?.is_current, word).toBe(1);
+      expect(statusOf(kept.id), word).toBe('active');
+      expect(revivals(kept.id), word).toEqual(reactivated ? [{ who: person }] : []);
+      expect(outcomeOf(`lcc-yes-${word}`), word).toMatchObject({
+        kept_reactivated: reactivated, people: [{ member_id: person }], counts: { members: 1 },
+      });
+    }
+  });
+
+  // Defect caught: listing a record by itself starts mailing the people whose Yes
+  // it applies a message about two clubs being combined.
+  it('sends no combining message when a record is only listed', async () => {
+    const extra = record('promoted');
+    const waiting = holder('promoted');
+    seat(extra, waiting.legacyId, 'needs_review');
+    expect((await post(`candidates/${extra}/promote`, { region: '', reasonText: '' })).status).toBe(303);
+    const { id } = db.prepare('SELECT mapped_club_id AS id FROM legacy_club_candidates WHERE id = ?').get(extra) as
+      { id: string };
+    expect(place(waiting.memberId, id)?.is_current).toBe(1);
+    expect(mailTo(waiting.memberId)).toEqual([]);
+  });
+});
+
+describe('what the audit entry holds, to put a mistake right by hand', () => {
+  const dataOf = (entityId: string): Record<string, unknown> => {
+    const rows = combineRows(entityId);
+    expect(rows).toHaveLength(1);
+    return JSON.parse(rows.map((r) => r.metadata_json).join('')) as Record<string, unknown>;
+  };
+  const rowsById = (value: unknown): Record<string, [string, string]> => Object.fromEntries(
+    (value as Array<{ id: string; status_before: string; status_after: string }>)
+      .map((r) => [r.id, [r.status_before, r.status_after]]),
+  );
+
+  // Defect caught: two different clubs folded together in error cannot be told
+  // apart again, because the entry leaves out something the combine moved.
+  it('names every row of the extra club it moved or closed', async () => {
+    const uploader = member('trail-uploader');
+    const cover = insertMediaItem(db, { uploader_member_id: uploader });
+    const kept = club('trail-kept');
+    const extra = club('trail-extra', { status: 'inactive', cover_media_id: cover });
+    const record = insertLegacyClubCandidate(db, { mapped_club_id: extra.id, classification: 'pre_populate' });
+    const roster = insertLegacyPersonClubAffiliation(db, {
+      legacy_member_id: 'trail-legacy', legacy_club_candidate_id: record,
+      resolution_status: 'promoted', resolved_club_id: extra.id,
+    });
+    const movedLeader = insertClubBootstrapLeader(db, { club_id: extra.id, legacy_member_id: 'trail-legacy' });
+    insertLegacyPersonClubAffiliation(db, { legacy_member_id: 'trail-both', legacy_club_candidate_id: record });
+    insertClubBootstrapLeader(db, { club_id: kept.id, legacy_member_id: 'trail-both' });
+    const closedLeader = insertClubBootstrapLeader(db, { club_id: extra.id, legacy_member_id: 'trail-both' });
+    const answer = insertClubViabilitySignal(db, { club_id: extra.id, member_id: uploader });
+    const note = insertClubInsightNote(db, { club_id: extra.id, member_id: uploader, note_text: 'Private remark.' });
+    const report = insertClubMemberReport(db, {
+      club_id: extra.id, member_id: uploader, note_text: 'Private report.',
+    });
+
+    await confirm(ref(kept.id), ref(extra.id));
+
+    const entry = dataOf(extra.id);
+    expect(entry).toMatchObject({
+      roster_row_ids: [roster],
+      moved_old_leader_ids: [movedLeader],
+      closed_old_leader_ids: [closedLeader],
+      activity_answer_ids: [answer],
+      note_ids: [note],
+      dismissed_report_ids: [report],
+      carried_cover_media_id: cover,
+      extra_status_before: 'inactive',
+    });
+    // The ledger outlives an erasure, so it never holds what a member wrote.
+    expect(JSON.stringify(entry)).not.toContain('Private');
+  });
+
+  // Defect caught: folding or joining an old record says which rows it had but
+  // not what each one's answer was, so the answers it closed are gone.
+  it('names each old-roster row an old record had and what became of it', async () => {
+    const [kept, extra] = ['kept', 'extra'].map((word) => insertLegacyClubCandidate(db, {
+      id: `lcc-trail-${word}`, display_name: `Trail Record ${word}`, country: 'Finland', classification: 'dormant',
+    }));
+    const waiting = insertMember(db, {
+      id: 'combine-trail-waiting', slug: 'combine_trail_waiting', login_email: 'combine-trail-waiting@example.com',
+      legacy_member_id: 'trail-waiting',
+    });
+    const seat = (recordId: string, who: string, resolution_status = 'pending'): string =>
+      insertLegacyPersonClubAffiliation(db, {
+        legacy_member_id: who, legacy_club_candidate_id: recordId, resolution_status,
+      });
+    const lifted = seat(kept, 'trail-waiting', 'rejected');
+    const closed = seat(extra, 'trail-waiting', 'needs_review');
+    const moves = seat(extra, 'trail-moves');
+    const event = insertEvent(db, { host_legacy_club_candidate_id: extra });
+    const source = { source_entity_type: 'legacy_club_candidate', source_entity_id: extra };
+    const answer = insertClubViabilitySignal(db, { club_id: null, member_id: waiting, ...source });
+    const note = insertClubInsightNote(db, { member_id: waiting, ...source });
+
+    await confirm(ref(kept, 'old_record'), ref(extra, 'old_record'));
+    const folded = dataOf(extra);
+    expect([...(folded['roster_row_ids'] as string[])].sort()).toEqual([closed, moves].sort());
+    expect(folded).toMatchObject({
+      moved_roster_row_ids: [moves], moved_event_ids: [event], activity_answer_ids: [answer], note_ids: [note],
+    });
+    expect(rowsById(folded['roster_rows'])).toEqual({
+      [lifted]: ['rejected', 'needs_review'], [closed]: ['needs_review', 'superseded'],
+    });
+
+    const listed = club('trail-listed');
+    await confirm(ref(listed.id), ref(kept, 'old_record'));
+    const joined = dataOf(kept);
+    expect(joined).toMatchObject({
+      moved_event_ids: [event], activity_answer_ids: [answer], note_ids: [note], people: [{ member_id: waiting }],
+    });
+    // The row closed by the first combine stays with the record it was closed on.
+    expect([...(joined['roster_row_ids'] as string[])].sort()).toEqual([lifted, moves].sort());
+    expect(rowsById(joined['roster_rows'])).toEqual({
+      [lifted]: ['needs_review', 'confirmed_current'], [moves]: ['pending', 'promoted'],
+    });
+  });
+
+  // Defect caught: a record listed in error cannot be unlisted, because the entry
+  // counts what came with it and names none of it.
+  it('names what came with an old record when an administrator lists it', async () => {
+    const record = insertLegacyClubCandidate(db, {
+      display_name: 'Trail Listed', city: 'Trail Listed Town', country: 'Finland', classification: 'dormant',
+    });
+    const row = insertLegacyPersonClubAffiliation(db, {
+      legacy_member_id: 'trail-listed', legacy_club_candidate_id: record,
+    });
+    const event = insertEvent(db, { host_legacy_club_candidate_id: record });
+    const waiting = insertMember(db, {
+      id: 'combine-trail-yes', slug: 'combine_trail_yes', login_email: 'combine-trail-yes@example.com',
+      legacy_member_id: 'trail-yes',
+    });
+    const yes = insertLegacyPersonClubAffiliation(db, {
+      legacy_member_id: 'trail-yes', legacy_club_candidate_id: record, resolution_status: 'needs_review',
+    });
+    const source = { source_entity_type: 'legacy_club_candidate', source_entity_id: record };
+    const answer = insertClubViabilitySignal(db, { club_id: null, member_id: waiting, ...source });
+    const note = insertClubInsightNote(db, { member_id: waiting, ...source });
+    expect((await post(`candidates/${record}/promote`, { region: '', reasonText: '' })).status).toBe(303);
+
+    const entries = db.prepare(`
+      SELECT metadata_json FROM audit_entries
+       WHERE action_type = 'admin.club_cleanup.promote' AND json_extract(metadata_json, '$.candidate_id') = ?`,
+    ).all(record) as Array<{ metadata_json: string }>;
+    expect(entries).toHaveLength(1);
+    const entry = JSON.parse(entries.map((e) => e.metadata_json).join('')) as Record<string, unknown>;
+    expect(entry).toMatchObject({
+      hosted_events_linked: 1, moved_event_ids: [event],
+      people: [{ member_id: waiting }], activity_answer_ids: [answer], note_ids: [note],
+    });
+    expect(rowsById(entry['roster_rows'])).toEqual({
+      [row]: ['pending', 'promoted'], [yes]: ['needs_review', 'confirmed_current'],
+    });
   });
 });
 

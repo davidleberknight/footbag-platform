@@ -24,6 +24,8 @@ import {
   insertTag,
   insertClub,
   insertClubLeader,
+  insertClubMemberReport,
+  insertEvent,
   insertMemberClubAffiliation,
   insertSystemConfig,
   createTestSessionJwt,
@@ -121,7 +123,71 @@ describe('the report control on the club page', () => {
   });
 });
 
+describe('a report already standing', () => {
+  // Defect caught: a member whose tier has since lapsed can no longer see or take
+  // back the report they made, while the site still acts on it.
+  it('stays visible to its maker and can be withdrawn at any tier, but a co-leader sees neither control', async () => {
+    const app = createApp();
+    const db = new BetterSqlite3(dbPath);
+    const club = seedClub(db, 'club-test-cmr-lapsed', 'club_cmr_lapsed');
+    insertClubMemberReport(db, { club_id: club, member_id: TIER0, reported_at: '2026-01-15T10:00:00.000Z' });
+    insertMemberClubAffiliation(db, LEADER, club);
+    insertClubLeader(db, { club_id: club, member_id: LEADER });
+    insertClubMemberReport(db, { club_id: club, member_id: LEADER });
+    db.close();
+    const page = async (who: string): Promise<string> =>
+      (await request(app).get('/clubs/club_cmr_lapsed').set('Cookie', cookieFor(who))).text;
+
+    const lapsed = await page(TIER0);
+    expect(lapsed).toContain('id="club-report-withdraw-form"');
+    expect(lapsed).toContain('15 Jan 2026');
+    expect(lapsed).not.toContain('id="club-report-form"');
+    const leader = await page(LEADER);
+    expect(leader).not.toContain('id="club-report-withdraw-form"');
+    expect(leader).not.toContain('id="club-report-form"');
+
+    const withdrawn = await request(app).post('/clubs/club_cmr_lapsed/report/withdraw').set('Cookie', cookieFor(TIER0));
+    expect(withdrawn.status).toBe(303);
+    expect(reportsFor(club).find((r) => r.member_id === TIER0)?.status).toBe('withdrawn');
+    // Filing is still a Tier 1 benefit, so nothing takes the withdrawn report's place.
+    const after = await page(TIER0);
+    expect(after).not.toContain('id="club-report-withdraw-form"');
+    expect(after).not.toContain('id="club-report-form"');
+  });
+});
+
 describe('POST /clubs/:key/report', () => {
+  // Defect caught: a long-gone event loaded from the old site reads as recent
+  // activity, so the member is told a dead club was lately alive. The same event
+  // posted here is a sign that somebody was.
+  it('is not held up by an old event carried over from the previous site', async () => {
+    const app = createApp();
+    const db = new BetterSqlite3(dbPath);
+    const old = { start_date: '2004-06-01', end_date: '2004-06-02', status: 'completed' as const };
+    const carried = seedClub(db, 'club-test-cmr-carried', 'club_cmr_carried');
+    const posted = seedClub(db, 'club-test-cmr-posted', 'club_cmr_posted');
+    const recent = seedClub(db, 'club-test-cmr-recent', 'club_cmr_recent');
+    insertEvent(db, { ...old, host_club_id: carried, created_by: 'seed_loader' });
+    insertEvent(db, { ...old, host_club_id: posted });
+    const lately = isoDaysFromNow(-20).slice(0, 10);
+    insertEvent(db, {
+      start_date: lately, end_date: lately, status: 'completed', host_club_id: recent, created_by: 'seed_loader',
+    });
+    const reporter = insertMember(db, { id: 'cmr-carried-reporter', slug: 'cmr_carried_reporter' });
+    insertMemberTierGrant(db, { member_id: reporter, new_tier_status: 'tier1' });
+    db.close();
+    const report = (key: string) => request(app).post(`/clubs/${key}/report`)
+      .set('Cookie', cookieFor(reporter)).type('form').send({});
+
+    expect((await report('club_cmr_carried')).status).toBe(303);
+    expect(reportsFor(carried)).toEqual([{ member_id: reporter, status: 'standing', note_text: null }]);
+    expect((await report('club_cmr_posted')).status).toBe(200);
+    expect(reportsFor(posted)).toEqual([]);
+    // Its own start date still counts, once it has passed.
+    expect((await report('club_cmr_recent')).status).toBe(200);
+    expect(reportsFor(recent)).toEqual([]);
+  });
+
   it('files a report with its note on a club with no recent activity, and the page then offers Withdraw in place of the form', async () => {
     const app = createApp();
     const res = await request(app).post(`/clubs/${QUIET.key}/report`)

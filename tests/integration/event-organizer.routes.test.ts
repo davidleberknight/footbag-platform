@@ -577,6 +577,9 @@ describe('organizers', () => {
     expect(offers(self.text, olive)).toBe(false);
     const coOrganizer = await post(olive, `${base}/organizers`, { member_id: '', pick: 'search:organizer', pick_q: 'eo-otto' });
     expect(offers(coOrganizer.text, otto)).toBe(false);
+    // Finding nobody, the search says more than that no such member exists.
+    const answer = coOrganizer.text.match(/<p class="empty-state">No [^<]*eo-otto"\.([^<]*)<\/p>/);
+    expect(answer?.[1].trim()).toBeTruthy();
     expect(organizersOf(event.id)).toEqual([olive, otto].sort());
     expect(auditRows(event.id, 'event.organizer_assigned')).toHaveLength(0);
 
@@ -648,15 +651,15 @@ describe('organizers', () => {
 });
 
 describe('My Events on the profile', () => {
-  // Defect caught: a canceled event still offers its organizer controls, or
-  // an open one is missing, so the organizer cannot find their own event.
-  it('lists the events the member organizes now, without a canceled one', async () => {
+  // Defect caught: a canceled event, or an open one, is missing, so the
+  // organizer cannot find the record of their own event.
+  it('lists the events the member organizes, a canceled one too', async () => {
     const member = makeMember('eo-mine');
     const open = seedEvent('Mine Open', [member]);
     const canceled = seedEvent('Mine Canceled', [member], { status: 'canceled' });
     const profile = await get(member, '/members/eo_mine');
     expect(profile.text).toContain(`/events/${open.key}/manage`);
-    expect(profile.text).not.toContain(`/events/${canceled.key}/manage`);
+    expect(profile.text).toContain(`/events/${canceled.key}/manage`);
     expect(profile.text).toContain('href="/events/create"');
   });
 

@@ -66,7 +66,8 @@
  *
  * Side effects:
  *   - audit_entries append
- *   - outbox_emails enqueue (vouch confirmations; the notice telling a member an
+ *   - outbox_emails enqueue (vouch confirmations, queued inside the vouch's
+ *     transaction so that a failure undoes it; the notice telling a member an
  *     administrator corrected their Active Player standing, queued best-effort
  *     inside the correction's transaction)
  *
@@ -84,7 +85,6 @@ import {
   type MemberTierCurrentRow,
 } from '../db/db';
 import { logger } from '../config/logger';
-import { describeError } from '../lib/logRedaction';
 import { appendAuditEntry, type AuditActorType } from './auditService';
 import { emailService } from './emailService';
 import { readIntConfig } from './configReader';
@@ -490,10 +490,12 @@ export function applyAttendanceInTx(
 }
 
 /**
- * Tell the vouched member they now hold Active Player status. Runs after the
- * vouch transaction commits, so a failed enqueue is logged and never unwinds
- * the committed grant. The voucher's public display name personalizes the
- * notice; a missing recipient login email is skipped rather than raised.
+ * Tell the vouched member they now hold Active Player status. Runs inside the
+ * vouch's own transaction and lets a failure throw, so the vouch is undone and
+ * can be given again: a vouch left standing without its email would count as
+ * already given, and the member would never be told. The voucher's public
+ * display name personalizes the notice; a member with no deliverable address is
+ * skipped rather than raised, and keeps the status.
  */
 function enqueueVouchConfirmation(
   voucherId: string,
@@ -511,23 +513,16 @@ function enqueueVouchConfirmation(
   const voucher = account.findNotificationContactById.get(voucherId) as
     | { display_name: string }
     | undefined;
-  try {
-    emailService.send({
-      template: 'vouch_confirmation',
-      params: {
-        voucherName: voucher?.display_name ?? 'another member',
-        expiryDate: expiresAt.slice(0, 10),
-      },
-      recipientEmail: target.login_email,
-      recipientMemberId: targetId,
-      idempotencyKey: `vouch_confirmation:${grantId}`,
-    });
-  } catch (err) {
-    logger.error('vouch confirmation email enqueue failed', {
-      ...describeError(err),
-      targetId,
-    });
-  }
+  emailService.send({
+    template: 'vouch_confirmation',
+    params: {
+      voucherName: voucher?.display_name ?? 'another member',
+      expiryDate: expiresAt.slice(0, 10),
+    },
+    recipientEmail: target.login_email,
+    recipientMemberId: targetId,
+    idempotencyKey: `vouch_confirmation:${grantId}`,
+  });
 }
 
 /**
@@ -568,8 +563,8 @@ function vouchAlreadyHolds(
  *   tier check is short-circuited only via the no-op path: target-tier check
  *   runs first, so no-op vouches do not consume the limit.
  * - On success writes the vouch row and a paired active_player_grants row
- *   with related_vouch_id (reason_code='tier2_vouch_active_player'),
- *   atomically.
+ *   with related_vouch_id (reason_code='tier2_vouch_active_player'), the
+ *   audit row and the member's email, atomically.
  */
 export function applyVouch(
   voucherId: string,
@@ -626,8 +621,7 @@ export function applyVouch(
   const now = new Date();
   const newExpiresAt = isoFromDateAddDays(now, durationDays());
 
-  let grantIdForEmail = '';
-  const result = transaction(() => {
+  return transaction(() => {
     const nowIso = now.toISOString();
     // Defensive re-check inside the transaction: the target's tier may have
     // upgraded between the read above and now (concurrent applyPurchaseGrant
@@ -661,7 +655,6 @@ export function applyVouch(
 
     const isExtend = oldExpires !== null;
     const grantId = newGrantId();
-    grantIdForEmail = grantId;
     insertGrant({
       id: grantId,
       now: nowIso,
@@ -693,15 +686,12 @@ export function applyVouch(
       },
     });
 
+    enqueueVouchConfirmation(voucherId, targetId, newExpiresAt, grantId);
+
     return isExtend
       ? { status: 'extended' as const, expiresAt: newExpiresAt }
       : { status: 'granted' as const, expiresAt: newExpiresAt };
   });
-
-  if (result.status === 'granted' || result.status === 'extended') {
-    enqueueVouchConfirmation(voucherId, targetId, result.expiresAt, grantIdForEmail);
-  }
-  return result;
 }
 
 /**

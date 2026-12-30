@@ -266,6 +266,12 @@ describe('the full club field set', () => {
   });
 });
 
+/** The clubs the drawn form listed, as its answer carries them back. */
+const shownClubs = (html: string): Record<string, string> => {
+  const shown = /name="shown_clubs" value="([^"]*)"/.exec(html)?.[1];
+  return shown === undefined ? {} : { shown_clubs: shown };
+};
+
 describe('renaming a club', () => {
   it('a rename onto an existing name in the same country is refused, with no override offered', async () => {
     const existing = seedClubWithLeader({ name: 'Shared Name', country: 'USA' });
@@ -299,9 +305,47 @@ describe('renaming a club', () => {
 
     const saved = await request(createApp())
       .post(`/clubs/${clubKey}/content/edit`).set('Cookie', cookieFor(leaderId)).type('form')
-      .send(fullForm(name, { city: 'Fresno', confirm_different: '1' }));
+      .send(fullForm(name, { city: 'Fresno', confirm_different: '1', ...shownClubs(asked.text) }));
     expect(saved.status).toBe(303);
     expect(clubRow(clubId).city).toBe('Fresno');
+  });
+
+  // Defect caught: being shown the other clubs is taken for saying theirs is
+  // different, so sending the form again without the tick moves the club anyway.
+  it('a move resent without the tick is asked about again and saves nothing', async () => {
+    const neighbour = seedClubWithLeader({ name: 'Visalia Regulars', city: 'Visalia' });
+    const { clubId, clubKey, leaderId, name } = seedClubWithLeader();
+    const save = (over: Record<string, string>) => request(createApp())
+      .post(`/clubs/${clubKey}/content/edit`).set('Cookie', cookieFor(leaderId)).type('form')
+      .send(fullForm(name, { city: 'Visalia', ...over }));
+    const shown = shownClubs((await save({})).text);
+    expect(shown).toHaveProperty('shown_clubs');
+
+    const unticked = await save(shown);
+    expect(unticked.status).toBe(422);
+    expect(unticked.text).toContain(`href="/clubs/${neighbour.clubKey}"`);
+    expect(clubRow(clubId).city).toBe('Testville');
+  });
+
+  // Defect caught: a club listed while the edit form is open is covered by the
+  // tick given before it existed, so the co-leader never learns of it.
+  it('a club that appears after the tick is shown before the move is saved', async () => {
+    const early = seedClubWithLeader({ name: 'Modesto Early', city: 'Modesto' });
+    const { clubId, clubKey, leaderId, name } = seedClubWithLeader();
+    const save = (over: Record<string, string>) => request(createApp())
+      .post(`/clubs/${clubKey}/content/edit`).set('Cookie', cookieFor(leaderId)).type('form')
+      .send(fullForm(name, { city: 'Modesto', ...over }));
+    const asked = await save({});
+    expect(asked.text).toContain(`href="/clubs/${early.clubKey}"`);
+
+    const late = seedClubWithLeader({ name: 'Modesto Late', city: 'Modesto' });
+    const askedAgain = await save({ confirm_different: '1', ...shownClubs(asked.text) });
+    expect(askedAgain.status).toBe(422);
+    expect(askedAgain.text).toContain(`href="/clubs/${late.clubKey}"`);
+    expect(clubRow(clubId).city).toBe('Testville');
+
+    expect((await save({ confirm_different: '1', ...shownClubs(askedAgain.text) })).status).toBe(303);
+    expect(clubRow(clubId).city).toBe('Modesto');
   });
 
   it('the same name in a different country is allowed, because the block is per country', async () => {

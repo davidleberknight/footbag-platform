@@ -28,7 +28,14 @@
  *     and nothing redirects from it. The Active Player ledger is append-only
  *     and goes on naming the old club. The rows of somebody who has died or
  *     deleted their account move too, but only a club's current people are
- *     counted, take a co-leader's place, or reopen an inactive kept club
+ *     counted, take a co-leader's place, or reopen an inactive kept club.
+ *     Every member it puts in the kept club is mailed, a waiting Yes it applied
+ *     included, and its preview mails nobody. A waiting Yes on the extra record
+ *     outlasts whatever its holder answered on the kept one
+ *   - The audit entry of a combine, a promotion or a creation that takes over an
+ *     old record names by id and state everything it moved, closed or dropped,
+ *     so a mistake can be put right by hand; that list never holds a person's
+ *     name, an address or what a member typed
  *   - Co-leader management: a flat, equal set of co-leaders (creator is the
  *     first; self-volunteer adds more; step-down and leave
  *     remove one's own)
@@ -36,9 +43,10 @@
  *   - The club's cover photo pointer (`clubs.cover_media_id`): who may set or
  *     clear it, and where it shows
  *   - A member's report that a club is no longer active, filed and withdrawn
- *     from the club's page: one per member per club, open to a member with
+ *     from the club's page: one per member per club, filed by a member with
  *     Tier 1 benefits who is not a co-leader, on an active club only, rate
- *     limited per member (`club_report_rate_limit_per_hour`). Where the club
+ *     limited per member (`club_report_rate_limit_per_hour`). Its maker sees and
+ *     may withdraw a standing report whatever their tier has become. Where the club
  *     has shown a sign of life from anyone else within the last year the
  *     member confirms first. A report never changes the club and writes no
  *     audit row; ClubCleanupService decides whether it reaches an admin.
@@ -135,12 +143,16 @@
  *     says it is their club or chooses another name; on an edit it asks and never
  *     refuses, since an editor cannot take the record over. A club in the same city
  *     never blocks: the creator or co-leader says theirs is different, and an
- *     administrator sees the matches before saving. An archived club, and an
+ *     administrator sees the matches before saving. That answer covers only the
+ *     clubs the form listed, so one listed since is shown before anything is
+ *     saved. An archived club, and an
  *     archived or junk candidate, never matches, because archiving frees the
  *     name.
  *   - A sign-up answer about an old record that cannot become its own club
  *     waits on the affiliation row as `needs_review`, and is applied when an
- *     administrator gives the record a club.
+ *     administrator gives the record a club, or its creator takes the record
+ *     over. The answer of somebody who has since died or deleted their account
+ *     is not applied: their row joins the old roster with the rest.
  *   - A sign-up Yes about a club the person says is not active anymore keeps
  *     the past membership and nothing else: no membership, no leadership, no
  *     revival and no new club. Confirming an old club at sign-up is never a
@@ -462,36 +474,71 @@ function attachCandidateToClub(
   now: string,
   excludeAffiliationId?: string,
 ): {
-  affiliationsCarried: number; flagsStamped: number; notesStamped: number; answersApplied: number; eventsLinked: number;
+  flagsStamped: number; notesStamped: number; answersApplied: number; eventsLinked: number;
+  /** The members whose waiting Yes put them in the club, for the caller to tell. */
+  added: Array<{ memberId: string; displayName: string }>;
+  /** What came with the record, by id, for the caller's audit entry. */
+  trace: CombineTrace;
 } {
+  const rosterBefore = rosterOf(candidateId);
   if (legacyClubCandidates.setMappedClubId.run(clubId, now, 'club_service', candidateId).changes !== 1) {
     throw new ConflictError('That old record already belongs to a club. Please start again.');
   }
   // A member who said Yes to this record before anyone could say which club it
   // was has been waiting for this; their answer is applied as if given now. A row
   // nobody holds any more, its link having been undone, joins the old roster with
-  // the rest. So does the row of a deleted account that still holds its record,
-  // but the rosters and counts leave that one out; an erasure that lets go of the
-  // record retires the row, so it never reaches here.
+  // the rest. So does the row of somebody who has died, or whose deleted account
+  // still holds its record: they can no longer act, so their Yes adds nobody and
+  // lists no club again, and the rosters and counts leave them out. An erasure
+  // that lets go of the record retires the row, so it never reaches here.
   const waiting = legacyPersonClubAffiliations.listAwaitingReviewByCandidate.all(candidateId) as Array<{
-    affiliation_id: string; member_id: string | null;
+    affiliation_id: string; member_id: string | null; display_name: string | null;
   }>;
   let answersApplied = 0;
-  for (const { affiliation_id: affiliationId, member_id: memberId } of waiting) {
+  const added: Array<{ memberId: string; displayName: string }> = [];
+  for (const { affiliation_id: affiliationId, member_id: memberId, display_name: displayName } of waiting) {
     legacyPersonClubAffiliations.reopenAfterReview.run('club_service', affiliationId);
-    if (memberId && clubService.confirmAffiliationInTx(affiliationId, memberId, 'confirm').branch === 'confirmed') {
-      answersApplied += 1;
-    }
+    if (!memberId) continue;
+    const answer = clubService.confirmAffiliationInTx(affiliationId, memberId, 'confirm');
+    if (answer.branch !== 'confirmed') continue;
+    answersApplied += 1;
+    // Somebody already in the club gains no place, and a person the old site
+    // listed twice gains one, so each is named once and only when added.
+    if (answer.newAffiliationId) added.push({ memberId, displayName: displayName ?? '' });
   }
-  const affiliationsCarried = excludeAffiliationId
-    ? legacyPersonClubAffiliations.setAllPromotedByCandidateExcept.run(
+  if (excludeAffiliationId) {
+    legacyPersonClubAffiliations.setAllPromotedByCandidateExcept.run(
       clubId, 'club_service', candidateId, excludeAffiliationId,
-    ).changes
-    : legacyPersonClubAffiliations.setAllPromotedByCandidate.run(clubId, 'club_service', candidateId).changes;
-  const flagsStamped = clubViabilitySignals.stampClubIdForCandidateFlags.run(clubId, candidateId).changes;
-  const notesStamped = clubInsightNotes.stampClubIdForCandidateNotes.run(clubId, candidateId).changes;
-  const eventsLinked = legacyClubCandidates.linkHostedEvents.run(clubId, now, 'club_service', candidateId).changes;
-  return { affiliationsCarried, flagsStamped, notesStamped, answersApplied, eventsLinked };
+    );
+  } else {
+    legacyPersonClubAffiliations.setAllPromotedByCandidate.run(clubId, 'club_service', candidateId);
+  }
+  const flags = idsOf(clubViabilitySignals.stampClubIdForCandidateFlags.all(clubId, candidateId));
+  const notes = idsOf(clubInsightNotes.stampClubIdForCandidateNotes.all(clubId, candidateId));
+  const events = idsOf(legacyClubCandidates.linkHostedEvents.all(clubId, now, 'club_service', candidateId));
+  return {
+    flagsStamped: flags.length, notesStamped: notes.length, answersApplied, eventsLinked: events.length, added,
+    trace: {
+      people: added.map((p) => ({ member_id: p.memberId })),
+      roster_rows: rosterChanges(rosterBefore, rosterOf(candidateId)),
+      moved_event_ids: events,
+      activity_answer_ids: flags,
+      note_ids: notes,
+    },
+  };
+}
+
+interface RosterRowState { id: string; status: string }
+
+const rosterOf = (recordId: string): RosterRowState[] =>
+  clubCombine.listRecordRoster.all(recordId) as RosterRowState[];
+
+/** Each old-roster row whose answer changed, with the answer it held before. */
+function rosterChanges(before: RosterRowState[], after: RosterRowState[]): object[] {
+  const now = new Map(after.map((r) => [r.id, r.status]));
+  return before
+    .filter((r) => now.get(r.id) !== r.status)
+    .map((r) => ({ id: r.id, status_before: r.status, status_after: now.get(r.id) }));
 }
 
 // Every refusal a promotion makes, and what it would create, read from the
@@ -659,15 +706,28 @@ export interface ClubMatchList {
   }>;
   hasItems: boolean;
   hasOldRecords: boolean;
+  /**
+   * The ids listed, which the form sends back beside the answer, because
+   * "different from these" says nothing about a club listed since.
+   */
+  shownIds: string;
   /** Whether "mine is a different club" is an answer that lets the form through. */
   offersDifferent: boolean;
 }
 
+/** A co-leader's word that theirs is a different club, and the ids it was given about. */
+interface DifferentAnswer {
+  confirmDifferent?: boolean;
+  shownClubIds?: string;
+}
+
+/** A limit no club of any name gets past, so the form is not worth filling in. */
+type CreateLimitRefusal = { branch: 'colead_cap_reached' | 'affiliation_cap'; message: string };
+
 type CreateClubResult =
   | { branch: 'created'; clubId: string; clubKey: string }
   | { branch: 'own_repeat'; clubKey: string }
-  | { branch: 'colead_cap_reached' }
-  | { branch: 'affiliation_cap' }
+  | CreateLimitRefusal
   /** A listed club has the name, so the create is refused with a link to it. */
   | { branch: 'name_taken'; message: string; existingClubName: string; existingClubHref: string }
   /** An old record has the name: the creator says it is their club or picks another name. */
@@ -843,6 +903,14 @@ function nameTakenMessage(match: PossibleDuplicate, canJoin: boolean): string {
     + 'If yours is a different club, give it a different name.';
 }
 
+const SHOWN_IDS_SEPARATOR = ',';
+
+/** Whether the form listed every one of these. */
+function allWereShown(found: PossibleDuplicate[], shownIds: string | undefined): boolean {
+  const shown = (shownIds ?? '').split(SHOWN_IDS_SEPARATOR);
+  return found.every((d) => shown.includes(d.id));
+}
+
 /**
  * The matches as a form lists them, with the old record the person already picked.
  * `offersDifferent` is false where a name is taken, because there the only ways
@@ -863,6 +931,7 @@ export function shapeClubMatches(
     items,
     hasItems: items.length > 0,
     hasOldRecords: items.some((i) => i.recordId !== null),
+    shownIds: found.map((m) => m.id).join(SHOWN_IDS_SEPARATOR),
     offersDifferent: opts.offersDifferent,
   };
 }
@@ -1253,10 +1322,10 @@ export interface PublicClubDetail extends PublicClubSummary {
   // An inactive club is hidden from the directory but still reachable by direct
   // link; the detail page shows a warning so it does not look like an active one.
   isInactive: boolean;
-  // The viewer's report that the club is no longer active. Offered only to a
-  // member with Tier 1 benefits who is not a co-leader, on an active club.
-  // reportHref is set when they may file one; reportedOn and withdrawReportHref
-  // when theirs is standing, which replaces the form with a Withdraw button.
+  // The viewer's report that the club is no longer active, on an active club they
+  // do not co-lead. reportHref is set when they may file one, which takes Tier 1
+  // benefits; reportedOn and withdrawReportHref when theirs is standing, whatever
+  // their tier, which replaces the form with a Withdraw button.
   reportHref: string | null;
   reportedOn: string | null;
   withdrawReportHref: string | null;
@@ -2130,16 +2199,18 @@ export class ClubService {
         club.showLeadershipBlock =
           club.viewerCanVolunteer || club.volunteerBlockedNote != null;
 
-        // A co-leader makes the club inactive directly, so only another member
-        // with Tier 1 benefits is offered the report, and only on an active club.
-        if (row.status === 'active' && !club.viewerIsLeader && actorHasTier1Benefits(viewerMemberId)) {
+        // A co-leader makes the club inactive directly, so only another member is
+        // offered the report, and only on an active club. Filing one takes Tier 1
+        // benefits; seeing and withdrawing a report already standing does not, so a
+        // member whose tier lapsed is never held to a report they cannot take back.
+        if (row.status === 'active' && !club.viewerIsLeader) {
           const base = `/clubs/${encodeURIComponent(clubKey)}`;
           const report = clubMemberReports.findByClubAndMember.get(row.club_id, viewerMemberId) as
             | { status: string; reported_at: string } | undefined;
           if (report?.status === 'standing') {
             club.reportedOn = formatDateDisplay(report.reported_at);
             club.withdrawReportHref = `${base}/report/withdraw`;
-          } else {
+          } else if (actorHasTier1Benefits(viewerMemberId)) {
             club.reportHref = `${base}/report`;
           }
         }
@@ -2835,7 +2906,7 @@ export class ClubService {
         if (opts.actorType === 'admin') {
           legacyClubCandidates.setAdminPromotedAt.run(now, now, 'club_service', candidateId);
         }
-        const { flagsStamped, notesStamped, eventsLinked } = attachCandidateToClub(
+        const { flagsStamped, notesStamped, eventsLinked, trace } = attachCandidateToClub(
           candidateId, clubId, now, opts.excludeAffiliationId,
         );
         appendAuditEntry({
@@ -2856,6 +2927,7 @@ export class ClubService {
             viability_flags_stamped: flagsStamped,
             insight_notes_stamped: notesStamped,
             hosted_events_linked: eventsLinked,
+            ...trace,
           },
         });
       });
@@ -2876,9 +2948,9 @@ export class ClubService {
           legacyClubCandidates.setMappedClubId.run(clubId, now, 'club_service', candidateId);
           // Converging on an out-of-band clubs row still carries the
           // candidate's wizard flags and hosted events forward to that club.
-          clubViabilitySignals.stampClubIdForCandidateFlags.run(clubId, candidateId);
-          clubInsightNotes.stampClubIdForCandidateNotes.run(clubId, candidateId);
-          legacyClubCandidates.linkHostedEvents.run(clubId, now, 'club_service', candidateId);
+          clubViabilitySignals.stampClubIdForCandidateFlags.all(clubId, candidateId);
+          clubInsightNotes.stampClubIdForCandidateNotes.all(clubId, candidateId);
+          legacyClubCandidates.linkHostedEvents.all(clubId, now, 'club_service', candidateId);
           return { branch: 'already_promoted', clubId };
         }
       }
@@ -2902,6 +2974,22 @@ export class ClubService {
       .map((option) => ({ ...option, hashtagToken: slugifyCountry(option.value) }));
   }
 
+  /** The limit that stops this member creating any club, or null: said in place of the form, and again on submit. */
+  createLimitRefusal(memberId: string): CreateLimitRefusal | null {
+    // A member co-leads at most three clubs; the creator becomes the new
+    // club's first co-leader, so a member already at that cap cannot create.
+    if (memberAtColeadCap(memberId)) {
+      return {
+        branch: 'colead_cap_reached',
+        message: 'You already co-lead three clubs, the most a member can lead. To create a new club, step down at one of them first.',
+      };
+    }
+    if ((memberClubAffiliations.countCurrentByMemberId.get(memberId) as { c: number }).c >= MAX_CURRENT_CLUBS_PER_MEMBER) {
+      return { branch: 'affiliation_cap', message: 'You are already in 3 clubs. Leave one before creating a new club.' };
+    }
+    return null;
+  }
+
   createClub(
     actorMemberId: string,
     input: {
@@ -2912,8 +3000,10 @@ export class ClubService {
       country: string;
       slug: string;
       kickTimes?: KickTimesInput;
-      /** Set when the creator saw the possible duplicates and said theirs is different. */
+      /** Set when the creator said theirs is different from the clubs the form listed. */
       confirmNearMatches?: boolean;
+      /** The ids the form listed, as `ClubMatchList.shownIds` gave them. */
+      shownClubIds?: string;
       /** The listed old record the creator said is the club they are creating. */
       adoptRecordId?: string;
       /** The creator's agreement to be reachable, asked while their email is hidden. */
@@ -3037,16 +3127,9 @@ export class ClubService {
       return { branch: 'own_repeat', clubKey: sameClub.club_key };
     }
 
-    // A member co-leads at most three clubs; the creator becomes the new
-    // club's first co-leader, so a member already at that cap cannot create.
-    if (memberAtColeadCap(actorMemberId)) {
-      return { branch: 'colead_cap_reached' };
-    }
-
+    const limit = this.createLimitRefusal(actorMemberId);
+    if (limit) return limit;
     const currentCount = (memberClubAffiliations.countCurrentByMemberId.get(actorMemberId) as { c: number }).c;
-    if (currentCount >= MAX_CURRENT_CLUBS_PER_MEMBER) {
-      return { branch: 'affiliation_cap' };
-    }
 
     const duplicates = findPossibleDuplicates({ name, city, region: storedRegion, country });
     const listedWithName = duplicates.find((d) => d.strength === 'certain' && d.clubHref !== null);
@@ -3073,7 +3156,10 @@ export class ClubService {
       };
     }
     const matches = shapeClubMatches(duplicates, { offersDifferent: !recordWithName, pickedRecordId: adopted?.id });
-    if (matches.hasItems && !adopted && !input.confirmNearMatches) {
+    // An answer covers only the clubs it was given about. When another has been
+    // listed since, the whole list is put to the creator again.
+    const saidDifferent = input.confirmNearMatches === true && allWereShown(duplicates, input.shownClubIds);
+    if (matches.hasItems && !adopted && !saidDifferent) {
       return {
         branch: 'matches_found',
         message: `There is already a club recorded in ${city}. Check whether one of these is yours.`,
@@ -3099,6 +3185,7 @@ export class ClubService {
     const clubLeaderId = `cl_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
     const affiliationId = `mca_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
     const isPrimary = currentCount === 0 ? 1 : 0;
+    const acknowledged = duplicates.filter((d) => d !== adopted && allWereShown([d], input.shownClubIds));
 
     try {
       transaction(() => {
@@ -3123,7 +3210,7 @@ export class ClubService {
           affiliationId, now, 'club_service', now, 'club_service',
           actorMemberId, clubId, isPrimary, 'member_self_service',
         );
-        if (adopted) attachCandidateToClub(adopted.id, clubId, now);
+        const attached = adopted ? attachCandidateToClub(adopted.id, clubId, now) : null;
         appendAuditEntry({
           actionType: 'club.created',
           actorType: 'member',
@@ -3137,10 +3224,9 @@ export class ClubService {
             country,
             // What the creator was shown and created beside, so an administrator
             // can check the collision.
-            near_matches_acknowledged: duplicates.some((d) => d !== adopted)
-              ? duplicates.filter((d) => d !== adopted).map((d) => d.name)
-              : null,
+            near_matches_acknowledged: acknowledged.length > 0 ? acknowledged.map((d) => d.name) : null,
             adopted_candidate_id: adopted?.id ?? null,
+            ...attached?.trace,
           },
         });
       });
@@ -3579,7 +3665,7 @@ export class ClubService {
     clubId: string,
     input: ClubContentInput,
     memberId: string,
-    opts: { confirmDifferent?: boolean } = {},
+    opts: DifferentAnswer = {},
   ): Promise<'advance' | 'own_repeat' | 'already_held'> {
     const changed = await this.editClubContent(clubId, input, { kind: 'leader', memberId }, opts);
     if (changed.length > 0) return 'advance';
@@ -3646,7 +3732,7 @@ export class ClubService {
     clubId: string,
     input: ClubContentInput,
     actor: ClubWriteActor,
-    opts: { preview?: boolean; confirmDifferent?: boolean } = {},
+    opts: { preview?: boolean } & DifferentAnswer = {},
   ): Promise<ClubFieldChange[]> {
     const club = this.contentRowForEdit(clubId, actor);
     const submitted = this.applyContentRules(club, input, actor, opts);
@@ -3751,7 +3837,7 @@ export class ClubService {
     club: ClubContentRow,
     input: ClubContentInput,
     actor: ClubWriteActor,
-    opts: { confirmDifferent?: boolean },
+    opts: DifferentAnswer,
   ): ClubContentEdit {
     const fieldErrors: Record<string, string> = {};
 
@@ -3864,7 +3950,8 @@ export class ClubService {
       if (taken[0]) {
         throw new PossibleDuplicateError(nameTakenMessage(taken[0], false), taken, true);
       }
-      if (matches[0] && actor.kind === 'leader' && !opts.confirmDifferent) {
+      const saidDifferent = opts.confirmDifferent === true && allWereShown(matches, opts.shownClubIds);
+      if (matches[0] && actor.kind === 'leader' && !saidDifferent) {
         // No listed club holds the name here, so a first match that is certain is an old record.
         const clash = matches[0].strength === 'certain'
           ? `An old footbag.org record named "${matches[0].name}" already exists in `
@@ -4415,7 +4502,7 @@ export class ClubService {
       const by = actor.memberId;
       const moved = extra.kind === 'club'
         ? moveClubInto(extra.id, kept.id, now, by)
-        : { ...moveOldRecordInto(extra.id, kept, now, by), people: [], reactivated: false };
+        : moveOldRecordInto(extra.id, kept, now, by);
       const auditId = appendAuditEntry({
         actionType: COMBINE_ACTION,
         actorType: 'admin',
@@ -4497,22 +4584,27 @@ function readCombineSide(ref: ClubRecordRef): { name: string; open: boolean } {
   };
 }
 
-/** What a combine moved or dropped, by id, so its audit entry can be undone by hand. */
-type CombineTrace = Record<string, ReadonlyArray<string | object>>;
+/** What a combine moved, dropped or closed, by id and state, so its audit entry can be undone by hand. */
+type CombineTrace = Record<string, ReadonlyArray<string | object> | string | null>;
 
-const idsOf = (rows: unknown[]): string[] => (rows as Array<{ id: string }>).map((r) => r.id);
+type CombinedPerson = { memberId: string; displayName: string; leadership: 'co_leader' | 'stepped_down' | 'none' };
+
+function idsOf(rows: unknown[]): string[] {
+  return (rows as Array<{ id: string }>).map((r) => r.id);
+}
+
+const clubStatusOf = (id: string): string =>
+  (clubs.findClubForAdminRecord.get(id) as { status: string }).status;
 
 /** Repoints everything naming one listed club at another, then archives it. */
 function moveClubInto(extraId: string, keptId: string, now: string, by: string): {
   counts: CombineCounts;
-  people: Array<{ memberId: string; displayName: string; leadership: 'co_leader' | 'stepped_down' | 'none' }>;
+  people: CombinedPerson[];
   reactivated: boolean;
   trace: CombineTrace;
 } {
   const extra = clubs.findByIdWithHashtag.get(extraId) as { hashtag_tag_id: string };
   const kept = clubs.findByIdWithHashtag.get(keptId) as { hashtag_tag_id: string; tag_normalized: string };
-  const statusOf = (id: string): string =>
-    (clubs.findClubForAdminRecord.get(id) as { status: string }).status;
 
   // Someone in both clubs holds one place afterwards, primary if either was.
   // The outgoing row gives up its primary mark before the kept one takes it,
@@ -4563,12 +4655,13 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
   const movedEventIds = idsOf(clubCombine.listHostedEventIds.all(extraId));
   const movedOldRecordIds = idsOf(clubCombine.listOldRecordIds.all(extraId));
   const events = clubCombine.moveHostedEvents.run(keptId, now, by, extraId).changes;
-  clubCombine.moveActivityAnswers.run(keptId, extraId);
-  clubCombine.moveNotes.run(keptId, extraId);
-  clubMemberReports.dismissStandingByClub.run(now, by, extraId);
+  const answerIds = idsOf(clubCombine.moveActivityAnswers.all(keptId, extraId));
+  const noteIds = idsOf(clubCombine.moveNotes.all(keptId, extraId));
+  const dismissedReportIds = idsOf(clubMemberReports.dismissStandingByClub.all(now, by, extraId));
   const oldRecords = clubCombine.moveOldRecords.run(keptId, now, by, extraId).changes;
-  clubCombine.moveRosterRows.run(keptId, now, by, extraId);
-  clubCombine.moveOldLeaders.run(keptId, now, by, extraId, keptId);
+  const rosterRowIds = idsOf(clubCombine.moveRosterRows.all(keptId, now, by, extraId));
+  const movedOldLeaderIds = idsOf(clubCombine.moveOldLeaders.all(keptId, now, by, extraId, keptId));
+  const closedOldLeaderIds = idsOf(clubCombine.listProvisionalOldLeaders.all(extraId));
   clubLeaders.supersedeProvisionalForClub.run(now, by, extraId);
 
   // The extra club keeps its own tag row, so its old hashtag stays reserved.
@@ -4597,11 +4690,13 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
 
   const coverOf = (id: string): string | null =>
     (clubContent.findCoverMediaId.get(id) as { cover_media_id: string | null }).cover_media_id;
-  if (!coverOf(keptId) && coverOf(extraId)) clubContent.setCoverMedia.run(coverOf(extraId), now, by, keptId);
+  const carriedCover = coverOf(keptId) ? null : coverOf(extraId);
+  if (carriedCover) clubContent.setCoverMedia.run(carriedCover, now, by, keptId);
 
   // A club that was listed must not vanish because the record kept was the
   // inactive one.
-  const reactivated = statusOf(keptId) === 'inactive' && (statusOf(extraId) === 'active' || currentPeople.length > 0);
+  const extraStatusBefore = clubStatusOf(extraId);
+  const reactivated = clubStatusOf(keptId) === 'inactive' && (extraStatusBefore === 'active' || currentPeople.length > 0);
   if (reactivated) clubs.updateStatus.run('active', now, by, keptId);
   clubs.updateStatus.run('archived', now, by, extraId);
 
@@ -4627,6 +4722,14 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
       media_ids_already_held: extraMedia.filter((id) => keptMedia.includes(id)),
       gallery_ids: galleryIds,
       galleries_no_longer_excluding: [...excluding],
+      roster_row_ids: rosterRowIds,
+      moved_old_leader_ids: movedOldLeaderIds,
+      closed_old_leader_ids: closedOldLeaderIds,
+      activity_answer_ids: answerIds,
+      note_ids: noteIds,
+      dismissed_report_ids: dismissedReportIds,
+      carried_cover_media_id: carriedCover,
+      extra_status_before: extraStatusBefore,
     },
   };
 }
@@ -4638,23 +4741,44 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
  */
 function moveOldRecordInto(
   extraId: string, kept: ClubRecordRef, now: string, by: string,
-): { counts: CombineCounts; trace: CombineTrace } {
-  const trace = {
-    moved_event_ids: idsOf(clubCombine.listRecordEventIds.all(extraId)),
-    roster_row_ids: idsOf(clubCombine.listRecordRosterIds.all(extraId)),
-  };
+): { counts: CombineCounts; people: CombinedPerson[]; reactivated: boolean; trace: CombineTrace } {
+  const extraRoster = rosterOf(extraId);
+  const rosterRowIds = extraRoster.map((r) => r.id);
   if (kept.kind === 'club') {
-    const { answersApplied, eventsLinked } = attachCandidateToClub(extraId, kept.id, now);
-    return { counts: { ...NOTHING_MOVED, members: answersApplied, events: eventsLinked, oldRecords: 1 }, trace };
+    // Applying a waiting Yes lists an inactive club again.
+    const statusBefore = clubStatusOf(kept.id);
+    const { answersApplied, eventsLinked, added, trace } = attachCandidateToClub(extraId, kept.id, now);
+    return {
+      counts: { ...NOTHING_MOVED, members: answersApplied, events: eventsLinked, oldRecords: 1 },
+      people: added.map((p) => ({ ...p, leadership: 'none' })),
+      reactivated: clubStatusOf(kept.id) !== statusBefore,
+      trace: { ...trace, roster_row_ids: rosterRowIds },
+    };
   }
+  const rosterBefore = [...extraRoster, ...rosterOf(kept.id)];
+  const movedEventIds = idsOf(clubCombine.listRecordEventIds.all(extraId));
   clubCombine.carryAwaitingAnswers.run(now, by, kept.id, extraId);
   clubCombine.closeRepeatedRosterRows.run(now, by, extraId, kept.id);
   clubCombine.moveRecordRoster.run(kept.id, now, by, extraId, kept.id);
-  clubCombine.moveRecordAnswers.run(kept.id, extraId);
-  clubCombine.moveRecordNotes.run(kept.id, extraId);
+  const answerIds = idsOf(clubCombine.moveRecordAnswers.all(kept.id, extraId));
+  const noteIds = idsOf(clubCombine.moveRecordNotes.all(kept.id, extraId));
   const events = clubCombine.moveRecordEvents.run(kept.id, now, by, extraId).changes;
   legacyClubCandidates.archiveCandidate.run(now, by, extraId);
-  return { counts: { ...NOTHING_MOVED, events, oldRecords: 1 }, trace };
+  const keptRoster = rosterOf(kept.id);
+  const nowKept = new Set(keptRoster.map((r) => r.id));
+  return {
+    counts: { ...NOTHING_MOVED, events, oldRecords: 1 },
+    people: [],
+    reactivated: false,
+    trace: {
+      moved_event_ids: movedEventIds,
+      roster_row_ids: rosterRowIds,
+      moved_roster_row_ids: rosterRowIds.filter((id) => nowKept.has(id)),
+      roster_rows: rosterChanges(rosterBefore, [...keptRoster, ...rosterOf(extraId)]),
+      activity_answer_ids: answerIds,
+      note_ids: noteIds,
+    },
+  };
 }
 
 export const clubService = new ClubService();

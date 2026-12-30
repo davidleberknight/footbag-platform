@@ -95,17 +95,21 @@ const PUBLIC_UPCOMING_VISIBLE_STATUS_SQL = PUBLIC_UPCOMING_VISIBLE_STATUSES
 
 const TOKEN_LINK_TEMPLATE_SQL = TOKEN_LINK_TEMPLATE_KEYS.map((k) => `'${k}'`).join(', ');
 
-// A news item is public when it is not hidden, its publication time has come
-// (the one `?`, the current instant), and, when it is about an event, that
-// event is publicly visible. The one exception is the news that an event is
-// canceled, which shows while its event is. Every public news read applies it,
-// joined to the event as `e`. A blog post shares the table but belongs to the
-// blog alone, so no news surface shows one.
-const PUBLIC_NEWS_VISIBLE = `n.is_public = 1 AND n.published_at <= ?
-    AND n.news_type <> 'blog_post'
-    AND (n.entity_type IS NULL OR n.entity_type <> 'event'
+// An item about an event may show only while that event is publicly visible.
+// The one exception is the news that an event is canceled, which shows while
+// its event is. Any other item passes. The item is `n`, its event `e`.
+const NEWS_EVENT_LETS_IT_SHOW = `(n.entity_type IS NULL OR n.entity_type <> 'event'
          OR e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL})
          OR (n.news_type = 'event_canceled' AND e.status = 'canceled'))`;
+
+// A news item is public when it is not hidden, its publication time has come
+// (the one `?`, the current instant), and the event it is about, if any, lets
+// it show. Every public news read applies it, joined to the event as `e`. A
+// blog post shares the table but belongs to the blog alone, so no news surface
+// shows one.
+const PUBLIC_NEWS_VISIBLE = `n.is_public = 1 AND n.published_at <= ?
+    AND n.news_type <> 'blog_post'
+    AND ${NEWS_EVENT_LETS_IT_SHOW}`;
 
 // A blog post is public when it is not hidden and its publication time has
 // come (the one `?`, the current instant). Every public blog read applies it.
@@ -237,7 +241,9 @@ const ARCHIVE_YEAR_SQL = `CAST(substr(e.start_date, 1, 4) AS INTEGER)`;
 // its status and cutoff: the registration types its fees and payment setting
 // allow, and whether it has a division a competitor can enter. Every listing
 // whose badge says registration is open selects these, so the badge and the
-// register button follow one rule.
+// register button follow one rule. With them, what the same badge says once the
+// event is over: whether it was held, and whether it owes no results, being
+// unsanctioned with neither competitions nor results.
 const REGISTRATION_OFFER_COLUMNS_SQL = `
       e.payment_enabled,
       e.competitor_fee_cents,
@@ -247,7 +253,11 @@ const REGISTRATION_OFFER_COLUMNS_SQL = `
       EXISTS(
         SELECT 1 FROM event_disciplines AS ed_offer
         WHERE ed_offer.event_id = e.id AND ed_offer.is_aggregate_standing = 0
-      ) AS has_enterable_division`;
+      ) AS has_enterable_division,
+      (e.sanction_status <> 'approved' AND e.status <> 'completed'
+        AND NOT EXISTS (SELECT 1 FROM event_disciplines AS ed_any WHERE ed_any.event_id = e.id)
+        AND NOT EXISTS (SELECT 1 FROM event_result_entries AS ere_any WHERE ere_any.event_id = e.id)
+      ) AS owes_no_results`;
 
 // A past public event: one whose results are complete, or one that was held and
 // whose last day may have ended (the one `?`, the current instant). Its last day
@@ -287,6 +297,7 @@ interface RegistrationOfferRow {
   is_attendee_registration_open: number;
   not_held: number;
   has_enterable_division: number;
+  owes_no_results: number;
 }
 
 export interface PublicEventSummaryRow extends RegistrationOfferRow {
@@ -1256,6 +1267,13 @@ export interface LegacyClubCandidateRow {
   lifecycle_state: string | null;
 }
 
+// How many old names on a candidate nobody has confirmed or turned down: what the
+// cleanup queue counts for a listed club's residue, read for a record that has no
+// club yet.
+const UNCONFIRMED_NAMES_SQL = `(SELECT COUNT(*) FROM legacy_person_club_affiliations AS lpca
+              WHERE lpca.legacy_club_candidate_id = legacy_club_candidates.id
+                AND lpca.resolution_status = 'pending')`;
+
 export const legacyClubCandidates = {
   get findById() { return db.prepare(`
     SELECT id, legacy_club_key, display_name, city, region, country,
@@ -1272,7 +1290,8 @@ export const legacyClubCandidates = {
   // non-NULL lifecycle_state is a terminal admin decision, so those rows
   // leave the queue for good.
   get listPromotableForQueue() { return db.prepare(`
-    SELECT id, display_name, city, region, country, classification, created_at
+    SELECT id, display_name, city, region, country, classification, created_at,
+           ${UNCONFIRMED_NAMES_SQL} AS pending_count
       FROM legacy_club_candidates
      WHERE classification IN ('onboarding_visible', 'dormant')
        AND mapped_club_id IS NULL
@@ -1294,6 +1313,7 @@ export const legacyClubCandidates = {
        SET host_club_id = ?, host_legacy_club_candidate_id = NULL,
            updated_at = ?, updated_by = ?, version = version + 1
      WHERE host_legacy_club_candidate_id = ?
+    RETURNING id
   `); },
 
   // Stamps the admin's own decision that this club is real, run in the same
@@ -1309,7 +1329,8 @@ export const legacyClubCandidates = {
   // return to dormant for further evaluation). A confirmed row leaves the
   // queue via its lifecycle_state, never by deletion.
   get listJunkForQueue() { return db.prepare(`
-    SELECT id, display_name, city, region, country, created_at
+    SELECT id, display_name, city, region, country, created_at,
+           ${UNCONFIRMED_NAMES_SQL} AS pending_count
       FROM legacy_club_candidates
      WHERE classification = 'junk'
        AND mapped_club_id IS NULL
@@ -1608,17 +1629,22 @@ export const legacyPersonClubAffiliations = {
        AND resolution_status = 'pending'
   `); },
 
-  // The Yes answers waiting on one record, each with the live member who holds
-  // the identity the row is anchored on; null when nobody holds it any more.
+  // The Yes answers waiting on one record, each with the current member who holds
+  // the identity the row is anchored on, and their name; both null when nobody
+  // holds it any more, or its holder has died or deleted their account. A
+  // restricted member is still a member.
   get listAwaitingReviewByCandidate() { return db.prepare(`
-    SELECT lpca.id AS affiliation_id,
+    SELECT lpca.id AS affiliation_id, holder.id AS member_id, holder.display_name
+      FROM legacy_person_club_affiliations AS lpca
+      LEFT JOIN members_onboarded AS holder
+        ON holder.id =
            (SELECT m.id
               FROM members_onboarded AS m
-             WHERE (lpca.legacy_member_id IS NOT NULL AND m.legacy_member_id = lpca.legacy_member_id)
-                OR (lpca.historical_person_id IS NOT NULL AND m.historical_person_id = lpca.historical_person_id)
+             WHERE m.is_deceased = 0
+               AND ((lpca.legacy_member_id IS NOT NULL AND m.legacy_member_id = lpca.legacy_member_id)
+                 OR (lpca.historical_person_id IS NOT NULL AND m.historical_person_id = lpca.historical_person_id))
              ORDER BY m.id
-             LIMIT 1) AS member_id
-      FROM legacy_person_club_affiliations AS lpca
+             LIMIT 1)
      WHERE lpca.legacy_club_candidate_id = ?
        AND lpca.resolution_status = 'needs_review'
      ORDER BY lpca.id
@@ -2419,13 +2445,14 @@ export const clubViabilitySignals = {
   // Promotion carry-forward: stamp the new live club id onto the
   // candidate's flag rows so those signals start feeding the club gates and
   // stop surfacing on the candidate-flag group. One-time stamp; the table
-  // is otherwise append-only.
+  // is otherwise append-only. Returns the id of each row, for the audit entry.
   get stampClubIdForCandidateFlags() { return db.prepare(`
     UPDATE club_viability_signals
        SET club_id = ?
      WHERE club_id IS NULL
        AND source_entity_type = 'legacy_club_candidate'
        AND source_entity_id = ?
+    RETURNING id
   `); },
 
 };
@@ -2498,6 +2525,7 @@ export const clubInsightNotes = {
      WHERE club_id IS NULL
        AND source_entity_type = 'legacy_club_candidate'
        AND source_entity_id = ?
+    RETURNING id
   `); },
 
   // Has this member left a note yet? Drives the ask-once rule in the wizard.
@@ -2523,7 +2551,9 @@ function currentMemberCountSql(clubCol: string): string {
 }
 
 // The latest sign of life a club has shown from anyone other than one member,
-// or '' when there is none: an event it hosts (posted, or begun), a member
+// or '' when there is none: an event it hosts (posted here, or begun; one carried
+// over from the old site by the load only begins, because the day it was loaded
+// says nothing about the club), a member
 // joining (a return to a club left earlier keeps its first affiliation row, so
 // its date is the join's audit row), a co-leader added, a member's own act on the club record (leaving
 // and making it inactive are not life), an "active" onboarding answer, or a
@@ -2535,7 +2565,7 @@ function currentMemberCountSql(clubCol: string): string {
 // nothing about whether the club still meets.
 function latestOtherSignOfLifeSql(clubCol: string, memberCol: string): string {
   return `MAX(
-    COALESCE((SELECT MAX(COALESCE(MAX(e.created_at), ''),
+    COALESCE((SELECT MAX(COALESCE(MAX(CASE WHEN e.created_by != 'seed_loader' THEN e.created_at END), ''),
                          COALESCE(MAX(CASE WHEN e.start_date <= strftime('%Y-%m-%d','now')
                                            THEN e.start_date END), ''))
                 FROM events AS e WHERE e.host_club_id = ${clubCol}), ''),
@@ -2595,12 +2625,14 @@ export const clubMemberReports = {
      WHERE id = ? AND status = 'standing'
   `); },
 
-  // An administrator's dismissal closes every standing report on the club.
+  // An administrator's dismissal closes every standing report on the club, and
+  // returns the id of each, so the audit entry can name what to reopen.
   // Params: (now, actor, club_id)
   get dismissStandingByClub() { return db.prepare(`
     UPDATE club_member_reports
        SET status = 'dismissed', updated_at = ?, updated_by = ?, version = version + 1
      WHERE club_id = ? AND status = 'standing'
+    RETURNING id
   `); },
 
   // Params: (club_id, member_id)
@@ -10673,8 +10705,8 @@ export const eventRegistrationReminders = {
   // Candidate set for SYS_Send_Event_Registration_Reminders: confirmed
   // registrations of live members on events still running registration or
   // closed to it, starting after today and no later than the last day the
-  // reminder window reaches, not yet reminded for that start date. Deceased
-  // members stay in the set so the run record counts them; the service sends
+  // reminder window reaches. Deceased members and registrations already
+  // reminded stay in the set so the run record counts them; the service sends
   // them nothing.
   get listCandidates() { return db.prepare(`
     SELECT r.id AS registration_id,
@@ -10696,15 +10728,18 @@ export const eventRegistrationReminders = {
       AND e.status IN ('reg_open', 'closed')
       AND e.start_date > ?
       AND e.start_date <= ?
-      AND NOT EXISTS (
-        SELECT 1 FROM event_registration_reminder_sent AS s
-        WHERE s.registration_id = r.id AND s.event_start_date = e.start_date
-      )
     ORDER BY e.start_date, r.id
   `); },
 
+  // A row when the reminder for that start date was sent.
+  // Params: (registrationId, eventStartDate).
+  get findSent() { return db.prepare(`
+    SELECT 1 FROM event_registration_reminder_sent
+    WHERE registration_id = ? AND event_start_date = ?
+  `); },
+
   // INSERT only; a duplicate (registration_id, event_start_date) raises
-  // SQLITE_CONSTRAINT_UNIQUE, which the service treats as "already sent."
+  // SQLITE_CONSTRAINT_UNIQUE.
   get insertSent() { return db.prepare(`
     INSERT INTO event_registration_reminder_sent (
       id, created_at, created_by, registration_id, event_start_date, sent_at
@@ -10733,11 +10768,11 @@ export const eventResultsReminders = {
   // Candidate set for SYS_Send_Event_Results_Reminders: each organizer
   // of an event that ran (not a draft, not awaiting sanction, not canceled)
   // and whose reminder window has opened, with what the shared results test
-  // reads. A sanctioned event stays a candidate from its window's opening until
-  // the organizer has had the overdue reminder; an unsanctioned one only while
-  // its single reminder can still be due. The service passes bounds a day wide
-  // of the window and judges each event by the date where it is, and decides
-  // what is still owed. Deceased organizers stay in the set so the run record counts them.
+  // reads. A sanctioned event stays a candidate from its window's opening; an
+  // unsanctioned one only while its single reminder can still be due. The
+  // service passes bounds a day wide of the window and judges each event by the
+  // date where it is, and decides what is still owed. Deceased organizers and
+  // those already reminded stay in the set so the run record counts them.
   // Params: (sanctionedLatestEnd, unsanctionedEarliestEnd, unsanctionedLatestEnd).
   get listCandidates() { return db.prepare(`
     SELECT e.id AS event_id,
@@ -10779,15 +10814,18 @@ export const eventResultsReminders = {
         (e.sanction_status = 'approved' AND e.end_date <= ?)
         OR (e.sanction_status <> 'approved' AND e.end_date >= ? AND e.end_date <= ?)
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM event_results_reminder_sent AS s
-        WHERE s.event_id = e.id AND s.member_id = eo.member_id AND s.reminder = 'overdue'
-      )
     ORDER BY e.end_date, e.id, eo.member_id
   `); },
 
+  // A row when the organizer was sent that reminder.
+  // Params: (eventId, memberId, reminder).
+  get findSent() { return db.prepare(`
+    SELECT 1 FROM event_results_reminder_sent
+    WHERE event_id = ? AND member_id = ? AND reminder = ?
+  `); },
+
   // INSERT only; a duplicate (event_id, member_id, reminder) raises
-  // SQLITE_CONSTRAINT_UNIQUE, which the service treats as "already sent."
+  // SQLITE_CONSTRAINT_UNIQUE.
   // Params: (id, now, eventId, memberId, reminder, sentAt).
   get insertSent() { return db.prepare(`
     INSERT INTO event_results_reminder_sent (
@@ -10845,6 +10883,12 @@ export const eventResultsExceptions = {
     SET status = ?, decided_at = ?, decided_by_member_id = ?, decline_reason = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ? AND status = 'requested'
+  `); },
+
+  // Deletes a request still waiting, once its division has its results. A
+  // decided one stays as the record of the decision.
+  get deleteWaiting() { return db.prepare(`
+    DELETE FROM event_results_exceptions WHERE id = ? AND status = 'requested'
   `); },
 };
 
@@ -11780,10 +11824,19 @@ export const newsItems = {
     WHERE id = ?
   `); },
 
-  // Every item about one entity, whatever its type: deleting an event deletes
-  // its items with it. Params: (entityType, entityId).
+  // The items that go when one entity does: each automatic item created for it,
+  // wherever it links now, and each item a person wrote that links to it. An
+  // automatic item created for another entity stays, though it links here.
+  // Params, both statements: (entityId, entityType, entityId).
+  get listForDeletedEntity() { return db.prepare(`
+    SELECT id, news_type, published_at, entity_type, entity_id, author_member_id, title, body
+    FROM news_items
+    WHERE source_entity_id = ? OR (source_entity_id IS NULL AND entity_type = ? AND entity_id = ?)
+    ORDER BY published_at, id
+  `); },
   get deleteForEntity() { return db.prepare(`
-    DELETE FROM news_items WHERE entity_type = ? AND entity_id = ?
+    DELETE FROM news_items
+    WHERE source_entity_id = ? OR (source_entity_id IS NULL AND entity_type = ? AND entity_id = ?)
   `); },
 
   // The public reads. Each shows only an item that is public and whose
@@ -11914,10 +11967,11 @@ export const newsItems = {
   `); },
 
   // One item whatever its state, with the event or club it is about, archived
-  // clubs included. Params: (id).
+  // clubs included, and whether its event lets it show. Params: (id).
   get getForAdmin() { return db.prepare(`
     SELECT n.id, n.news_type, n.title, n.body, n.published_at, n.is_public,
            n.entity_type, n.entity_id, n.author_member_id, n.address_slug,
+           CASE WHEN ${NEWS_EVENT_LETS_IT_SHOW} THEN 1 ELSE 0 END AS event_lets_it_show,
            e.title AS event_title, et.tag_display AS event_tag_display,
            c.name AS club_name, ct.tag_display AS club_tag_display
     FROM news_items AS n
@@ -11928,11 +11982,14 @@ export const newsItems = {
     WHERE n.id = ?
   `); },
 
-  // Every item, newest first, a page at a time. Params: (limit, offset).
+  // Every item, newest first, a page at a time, with whether its event lets it
+  // show. Params: (limit, offset).
   get listForAdmin() { return db.prepare(`
-    SELECT id, news_type, title, published_at, is_public
-    FROM news_items
-    ORDER BY published_at DESC, id DESC
+    SELECT n.id, n.news_type, n.title, n.published_at, n.is_public,
+           CASE WHEN ${NEWS_EVENT_LETS_IT_SHOW} THEN 1 ELSE 0 END AS event_lets_it_show
+    FROM news_items AS n
+    LEFT JOIN events AS e ON n.entity_type = 'event' AND e.id = n.entity_id
+    ORDER BY n.published_at DESC, n.id DESC
     LIMIT ? OFFSET ?
   `); },
 
@@ -12306,11 +12363,15 @@ export const deceasedMarking = {
     LIMIT ?
   `); },
 
-  // Withdraw the member from events that have not happened yet. A completed
-  // event keeps its registration, because that is a record of who was there and
-  // no later change to the member's account alters it. Both paths that end a
-  // member's participation read this: an administrator recording a death, and a
-  // member deleting their own account.
+  // Withdraw the member from events still to come. A completed or canceled
+  // event keeps its registration, and so does any event the member was marked
+  // attended at, because that is a record of who was there and no later change
+  // to the member's account alters it. The date alone cannot tell: an event can
+  // be over where it is while its start date is still today or later in UTC. A
+  // mark counts only until the day after today in UTC, the latest day it can be
+  // anywhere: on an event since moved to a later date the member still has a
+  // place to give up. Both paths that end a member's participation read this: an
+  // administrator recording a death, and a member deleting their own account.
   get cancelUpcomingRegistrations() { return db.prepare(`
     UPDATE registrations
     SET status        = 'canceled',
@@ -12321,7 +12382,11 @@ export const deceasedMarking = {
         version       = version + 1
     WHERE member_id = ?
       AND status IN ('pending', 'confirmed')
-      AND event_id IN (SELECT id FROM events WHERE start_date >= ?)
+      AND event_id IN (
+        SELECT e.id FROM events AS e, (SELECT ? AS today) AS t
+        WHERE e.start_date >= t.today AND e.status NOT IN ('completed', 'canceled')
+          AND (registrations.attended_at IS NULL OR e.end_date > date(t.today, '+1 day'))
+      )
   `); },
 };
 
@@ -13090,9 +13155,17 @@ export const clubCombine = {
   get listOldRecordIds() { return db.prepare(
     'SELECT id FROM legacy_club_candidates WHERE mapped_club_id = ? ORDER BY id',
   ); },
-  get listRecordRosterIds() { return db.prepare(
-    'SELECT id FROM legacy_person_club_affiliations WHERE legacy_club_candidate_id = ? ORDER BY id',
-  ); },
+  get listRecordRoster() { return db.prepare(`
+    SELECT id, resolution_status AS status
+      FROM legacy_person_club_affiliations
+     WHERE legacy_club_candidate_id = ?
+     ORDER BY id
+  `); },
+  // The old leaders a club's record still offers the role to, read after the ones
+  // the kept club lacked have moved, so these are the ones about to be closed.
+  get listProvisionalOldLeaders() { return db.prepare(`
+    SELECT id FROM club_bootstrap_leaders WHERE club_id = ? AND status = 'provisional' ORDER BY id
+  `); },
 
   get moveHostedEvents() { return db.prepare(`
     UPDATE events
@@ -13101,11 +13174,11 @@ export const clubCombine = {
   `); },
 
   get moveActivityAnswers() { return db.prepare(`
-    UPDATE club_viability_signals SET club_id = ? WHERE club_id = ?
+    UPDATE club_viability_signals SET club_id = ? WHERE club_id = ? RETURNING id
   `); },
 
   get moveNotes() { return db.prepare(`
-    UPDATE club_insight_notes SET club_id = ? WHERE club_id = ?
+    UPDATE club_insight_notes SET club_id = ? WHERE club_id = ? RETURNING id
   `); },
 
   get moveOldRecords() { return db.prepare(`
@@ -13118,6 +13191,7 @@ export const clubCombine = {
     UPDATE legacy_person_club_affiliations
        SET resolved_club_id = ?, updated_at = ?, updated_by = ?, version = version + 1
      WHERE resolved_club_id = ?
+    RETURNING id
   `); },
 
   // Params: keptClubId, now, actor, extraClubId, keptClubId.
@@ -13131,6 +13205,7 @@ export const clubCombine = {
             AND kept.legacy_member_id = club_bootstrap_leaders.legacy_member_id
             AND kept.role = club_bootstrap_leaders.role
        )
+    RETURNING id
   `); },
 
   // An item or gallery carrying both hashtags keeps the one it already has, so
@@ -13168,14 +13243,16 @@ export const clubCombine = {
   `); },
 
   // Two old records, neither listed yet. A person on both who already said yes
-  // on the extra one keeps that answer on the kept one.
+  // on the extra one keeps that answer on the kept one, even where they turned the
+  // kept one down or called it a former club: the yes was to the same club under
+  // its other record, and closing it unheard would lose a member the club has.
   // Params: now, actor, keptRecordId, extraRecordId.
   get carryAwaitingAnswers() { return db.prepare(`
     UPDATE legacy_person_club_affiliations
        SET resolution_status = 'needs_review',
            updated_at = ?, updated_by = ?, version = version + 1
      WHERE legacy_club_candidate_id = ?
-       AND resolution_status = 'pending'
+       AND resolution_status IN ('pending', 'rejected', 'former_only')
        AND EXISTS (
          SELECT 1 FROM legacy_person_club_affiliations AS extra
           WHERE extra.legacy_club_candidate_id = ?
@@ -13220,11 +13297,13 @@ export const clubCombine = {
   get moveRecordAnswers() { return db.prepare(`
     UPDATE club_viability_signals SET source_entity_id = ?
      WHERE club_id IS NULL AND source_entity_type = 'legacy_club_candidate' AND source_entity_id = ?
+    RETURNING id
   `); },
 
   get moveRecordNotes() { return db.prepare(`
     UPDATE club_insight_notes SET source_entity_id = ?
      WHERE club_id IS NULL AND source_entity_type = 'legacy_club_candidate' AND source_entity_id = ?
+    RETURNING id
   `); },
 
   get moveRecordEvents() { return db.prepare(`
@@ -13308,7 +13387,8 @@ export const clubCleanupPredicates = {
   `); },
 
   // Every active club with a current co-leader, with the latest moment the
-  // site saw a sign of life from it: an event it hosts (posted, or begun), a
+  // site saw a sign of life from it: an event it hosts (posted here, or begun;
+  // one carried over from the old site by the load counts only once begun), a
   // member joining (a return to a club left earlier keeps its first affiliation
   // row, so its date is the join's audit row), a co-leader added, a member's own
   // act on the club record (an edit, a reactivation; leaving and making it inactive are not life), an
@@ -13321,7 +13401,7 @@ export const clubCleanupPredicates = {
              c.created_at,
              -- Multi-argument MAX is NULL when any argument is, so each part
              -- is defaulted before they are compared.
-             COALESCE((SELECT MAX(COALESCE(MAX(e.created_at), ''),
+             COALESCE((SELECT MAX(COALESCE(MAX(CASE WHEN e.created_by != 'seed_loader' THEN e.created_at END), ''),
                                   COALESCE(MAX(CASE WHEN e.start_date <= strftime('%Y-%m-%d','now')
                                                     THEN e.start_date END), ''))
                          FROM events AS e WHERE e.host_club_id = c.id), ''),
@@ -13578,17 +13658,22 @@ export const eventOrganizers = {
     ORDER BY e.start_date DESC, e.id DESC
   `); },
 
-  // The events a member organizes now, for the My Events block on their own
-  // profile. Canceled and completed events have nothing left to manage there.
-  get listOpenEventsForMember() { return db.prepare(`
+  // The events a member organizes, for the My Events block on their own profile,
+  // each with how many organizers it has. A completed or canceled event stays
+  // listed, because its manage page is still its organizers' way in; those come
+  // after the events still open, newest first.
+  get listEventsForMember() { return db.prepare(`
     SELECT e.id, e.title, e.start_date, e.end_date, e.time_zone, e.status, e.registration_status,
-           e.registration_deadline, t.tag_normalized, ${REGISTRATION_OFFER_COLUMNS_SQL}
+           e.registration_deadline, t.tag_normalized,
+           (SELECT COUNT(*) FROM event_organizers_current AS o WHERE o.event_id = e.id) AS organizer_count,
+           ${REGISTRATION_OFFER_COLUMNS_SQL}
     FROM event_organizers_current AS eo
     INNER JOIN events AS e ON e.id = eo.event_id
     INNER JOIN tags AS t ON t.id = e.hashtag_tag_id
     WHERE eo.member_id = ?
-      AND e.status NOT IN ('completed', 'canceled')
-    ORDER BY e.start_date, e.id
+    ORDER BY e.status IN ('completed', 'canceled'),
+             CASE WHEN e.status IN ('completed', 'canceled') THEN NULL ELSE e.start_date END,
+             e.start_date DESC, e.id
   `); },
 
   // The last day of each event a member organizes that was not canceled and may
@@ -13983,6 +14068,23 @@ export const eventRegistrations = {
     ORDER BY p.created_at DESC, p.id DESC
   `); },
 
+  // A row when anyone has paid to enter the event, online or to an organizer,
+  // or has a payment that may still settle. A payment names its event as
+  // above. Params: (eventId, eventId).
+  get isAnyFeePaidOrPending() { return db.prepare(`
+    SELECT 1
+    FROM payments AS p
+    LEFT JOIN registrations AS r ON r.payment_id = p.id
+    WHERE p.payment_type = 'event_registration'
+      AND p.status IN ('succeeded', 'pending')
+      AND COALESCE(json_extract(p.metadata_json, '$.event_id'), r.event_id) = ?
+    UNION ALL
+    SELECT 1
+    FROM registrations
+    WHERE event_id = ? AND status != 'canceled' AND paid_at_event_at IS NOT NULL
+    LIMIT 1
+  `); },
+
   // The registration a payment pays for, with what its confirmation email names.
   get findByPayment() { return db.prepare(`
     SELECT r.id, r.event_id, r.member_id, r.status, r.registration_type, r.tshirt_size,
@@ -14118,7 +14220,8 @@ export const eventRegistrations = {
 
   // The organizers' participant list: every registration still standing, with
   // the member's location, standing, contact choice and payment. Canceled
-  // registrations leave the list.
+  // registrations leave the list. The service puts it in name order, which SQL
+  // would take by letter code, accented letters after Z.
   get listParticipantsForEvent() { return db.prepare(`
     SELECT r.id, r.member_id, r.status, r.registration_type, r.registered_at, r.tshirt_size,
            r.attended_at, r.paid_at_event_at,
@@ -14131,14 +14234,14 @@ export const eventRegistrations = {
     LEFT JOIN member_membership_status_current AS ms ON ms.member_id = r.member_id
     LEFT JOIN payments AS p ON p.id = r.payment_id
     WHERE r.event_id = ? AND r.status IN ('pending', 'confirmed')
-    ORDER BY m.display_name COLLATE NOCASE, r.id
+    ORDER BY r.id
   `); },
 
   // Every entry of the standing registrations, with the division's parts and
   // the partner it names.
   get listParticipantEntriesForEvent() { return db.prepare(`
-    SELECT rds.registration_id, ed.name AS division_name, ed.sort_order, ed.gender_eligibility,
-           ed.discipline_category, ed.offers_prize_money,
+    SELECT rds.registration_id, rds.discipline_id, ed.name AS division_name, ed.sort_order,
+           ed.gender_eligibility, ed.discipline_category, ed.offers_prize_money,
            rds.enters_as_amateur,
            p.display_name AS partner_member_name
     FROM registration_discipline_selections AS rds
@@ -14149,15 +14252,30 @@ export const eventRegistrations = {
     ORDER BY ed.sort_order, ed.name COLLATE NOCASE, ed.id
   `); },
 
-  // The registration summary's payment line: every registration's payment by
-  // its status, with the amounts.
-  get summarizePaymentsForEvent() { return db.prepare(`
-    SELECT p.status, COUNT(*) AS registrations, COALESCE(SUM(p.amount_cents), 0) AS amount_cents
+  // Every registration of the event with its payment, for the registration
+  // summary's counts. No name and no member filter: a registration outlives the
+  // account that made it, so a deleted or deceased member's still counts.
+  get listForSummary() { return db.prepare(`
+    SELECT r.status, r.registration_type, r.tshirt_size, r.paid_at_event_at,
+           p.status AS payment_status, p.amount_cents
     FROM registrations AS r
-    INNER JOIN payments AS p ON p.id = r.payment_id
-    WHERE r.event_id = ? AND r.status <> 'canceled'
-    GROUP BY p.status
-    ORDER BY p.status
+    LEFT JOIN payments AS p ON p.id = r.payment_id
+    WHERE r.event_id = ?
+    ORDER BY r.registered_at, r.id
+  `); },
+
+  // Entry fees taken for the event whose registration no longer stands: it was
+  // canceled, or holds another payment now. A payment names its event as above.
+  // Params: (eventId).
+  get listFeesOfCanceledRegistrations() { return db.prepare(`
+    SELECT p.status, p.amount_cents
+    FROM payments AS p
+    LEFT JOIN registrations AS r ON r.payment_id = p.id
+    WHERE p.payment_type = 'event_registration'
+      AND p.status IN ('succeeded', 'refunded')
+      AND COALESCE(json_extract(p.metadata_json, '$.event_id'), r.event_id) = ?
+      AND (r.id IS NULL OR r.status = 'canceled')
+    ORDER BY p.id
   `); },
 
   // Confirmed registrations entering each competition category, each
@@ -14352,14 +14470,21 @@ export const eventRegistrations = {
   `); },
 
   // The events still to come where a standing entry names this member as
-  // doubles partner. Params: (memberId, today).
+  // doubles partner. One the member was marked attended at is not among them:
+  // they were there, so the pair stands, unless the event has since moved to a
+  // later date. Params: (memberId, today).
   get listUpcomingEventIdsNamingMember() { return db.prepare(`
     SELECT DISTINCT r.event_id
     FROM registration_discipline_selections AS rds
     INNER JOIN registrations AS r ON r.id = rds.registration_id
     INNER JOIN events AS e ON e.id = r.event_id
-    WHERE rds.partner_member_id = ? AND r.status IN ('pending', 'confirmed')
-      AND e.start_date >= ? AND e.status NOT IN ('completed', 'canceled')
+    CROSS JOIN (SELECT ? AS member_id, ? AS today) AS q
+    WHERE rds.partner_member_id = q.member_id AND r.status IN ('pending', 'confirmed')
+      AND e.start_date >= q.today AND e.status NOT IN ('completed', 'canceled')
+      AND (e.end_date > date(q.today, '+1 day') OR NOT EXISTS (
+        SELECT 1 FROM registrations AS own
+        WHERE own.event_id = r.event_id AND own.member_id = rds.partner_member_id AND own.attended_at IS NOT NULL
+      ))
     ORDER BY r.event_id
   `); },
 
@@ -14367,7 +14492,7 @@ export const eventRegistrations = {
   // this member as doubles partner. The entrant's account may have ended: the
   // entry still names the member. Params: (eventId, memberId).
   get listStandingEntriesNamingMember() { return db.prepare(`
-    SELECT rds.registration_id, rds.discipline_id, r.member_id, ed.name AS division_name
+    SELECT rds.registration_id, rds.discipline_id, r.member_id, r.attended_at, ed.name AS division_name
     FROM registration_discipline_selections AS rds
     INNER JOIN registrations AS r ON r.id = rds.registration_id
     INNER JOIN event_disciplines AS ed ON ed.id = rds.discipline_id
@@ -14484,6 +14609,19 @@ export const eventResults = {
     SET not_held_at = ?, not_held_by_member_id = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ? AND not_held_at IS NULL
+  `); },
+
+  // The standing statement that the event did not take place, if any.
+  get findNotHeld() { return db.prepare(`
+    SELECT not_held_at, not_held_by_member_id FROM events WHERE id = ? AND not_held_at IS NOT NULL
+  `); },
+
+  // Takes that statement back. Params: (now, actorId, eventId).
+  get clearNotHeld() { return db.prepare(`
+    UPDATE events
+    SET not_held_at = NULL, not_held_by_member_id = NULL,
+        updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ? AND not_held_at IS NOT NULL
   `); },
 
   // Params: (id, now, actorId, now, actorId, eventId, actorId, uploadedAt,

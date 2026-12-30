@@ -6,7 +6,9 @@
  * ordinary Markdown not formatted at all.
  */
 import { describe, it, expect } from 'vitest';
-import { escapeNewsMarkdown, newsExcerpt, newsMarkdownToPlainText, renderNewsMarkdown } from '../../src/lib/newsMarkdown';
+import { config } from '../../src/config/env';
+import { newsExcerpt, newsMarkdownToPlainText, renderNewsMarkdown } from '../../src/lib/newsMarkdown';
+import { escapeNewsMarkdown } from '../../src/lib/newsMarkdownEscape';
 
 const news = (md: string): string => renderNewsMarkdown(md, { memberAuthored: false });
 const community = (md: string): string => renderNewsMarkdown(md, { memberAuthored: true });
@@ -86,9 +88,9 @@ describe('renderNewsMarkdown: nothing executable comes out', () => {
   });
 
   // Defect: a link title closes its quote and injects an event-handler attribute.
-  it('renders a titled link with only its address and rel', () => {
+  it('renders a titled link with its address in place of the typed title', () => {
     const html = news('[x](https://example.com "a\\" onmouseover=\\"alert(1)")');
-    expect(html).toMatch(/<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer" class="external-link">x<svg /);
+    expect(html).toMatch(/<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer" title="https:\/\/example\.com" class="external-link">x<svg /);
     expect(html).not.toContain('onmouseover');
   });
 
@@ -132,8 +134,16 @@ describe('renderNewsMarkdown: link marking', () => {
   // or a member's link is passed search credit as if IFPA endorsed it.
   it('marks a member\'s links as user content and an administrator\'s not', () => {
     const md = '[shop](https://example.com/shop)';
-    expect(news(md)).toContain('<a href="https://example.com/shop" target="_blank" rel="noopener noreferrer" class="external-link">shop');
-    expect(community(md)).toContain('<a href="https://example.com/shop" target="_blank" rel="ugc nofollow noopener noreferrer" class="external-link">shop');
+    expect(news(md)).toMatch(/<a href="https:\/\/example\.com\/shop" target="_blank" rel="noopener noreferrer" [^>]*class="external-link">shop/);
+    expect(community(md)).toMatch(/<a href="https:\/\/example\.com\/shop" target="_blank" rel="ugc nofollow noopener noreferrer" [^>]*class="external-link">shop/);
+  });
+
+  // Defect: hovering an outside link in a post shows no address, so a reader
+  // cannot see where it leads; or the address breaks out of the attribute.
+  it('shows an outside link\'s full address on hover, escaped, and none on a site link', () => {
+    expect(news('[results](https://example.com/a?x=1&y=2)')).toContain('title="https://example.com/a?x=1&amp;y=2"');
+    expect(community('[x](<https://example.com/"onmouseover="alert(1)>)')).not.toMatch(/<a [^>]*\sonmouseover=/);
+    expect(news('[events](/events)')).not.toContain('title=');
   });
 
   // Defect: a link that leaves the site opens in place of the post, or
@@ -143,6 +153,16 @@ describe('renderNewsMarkdown: link marking', () => {
     const html = news('[shop](https://example.com/shop) and [events](/events)');
     expect(html).toMatch(/class="external-link">shop<svg class="external-link-icon"/);
     expect(html).toContain('<a href="/events" rel="noopener noreferrer">events</a>');
+  });
+
+  // Defect: a link to a page of this site, pasted with its full address, opens
+  // a new tab and is marked as leaving the site; or a member's loses its
+  // marking as user content.
+  it('renders this site\'s own full address as an ordinary link, in news and in a member\'s post', () => {
+    const address = new URL('/events', config.publicBaseUrl).href;
+    const md = `[events](${address})`;
+    expect(news(md)).toBe(`<p><a href="${address}" rel="noopener noreferrer">events</a></p>\n`);
+    expect(community(md)).toBe(`<p><a href="${address}" rel="ugc nofollow noopener noreferrer">events</a></p>\n`);
   });
 
   // Defect: a link whose text is its own address carries a redundant icon.

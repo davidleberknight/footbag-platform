@@ -19,7 +19,6 @@ import {
   insertTag,
   insertEvent,
   insertDiscipline,
-  insertResultsUpload,
   insertResultEntry,
   insertResultParticipant,
   insertHistoricalPerson,
@@ -93,8 +92,7 @@ async function buildTestDatabase(): Promise<void> {
     is_admin: 1,
   });
 
-  // FK stub: required by event_results_uploads
-  const memberId = insertMember(db);
+  insertMember(db);
 
   // Historical persons for /history routes
   insertHistoricalPerson(db, {
@@ -153,7 +151,8 @@ async function buildTestDatabase(): Promise<void> {
     discipline_category:  'freestyle',
     sort_order:           2,
   });
-  const uploadId = insertResultsUpload(db, beaverEventId, memberId);
+  // Results the historical load wrote, which no upload produced.
+  const uploadId = null;
 
   // Freestyle: Alice #1, Bob #2
   const aliceFreestyleEntryId = insertResultEntry(db, beaverEventId, uploadId, freestyleDiscId, { placement: 1 });

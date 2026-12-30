@@ -23,9 +23,11 @@
             </div>
             <div class="my-clubs-actions">
               <a href="{{siteHref this.manageHref}}" class="btn btn-outline btn-sm">Manage Event</a>
+              {{#if this.stepDownAction}}
               <form method="POST" action="{{this.stepDownAction}}" class="inline-form">
                 <button type="submit" class="btn btn-outline btn-sm">Step Down as Organizer</button>
               </form>
+              {{/if}}
             </div>
           </li>
         {{/each}}

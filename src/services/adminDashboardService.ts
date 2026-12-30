@@ -311,18 +311,18 @@ export const adminDashboardService = {
 };
 
 /**
- * The club cleanup row carries two facts the count alone cannot: how many of
- * its items are opportunities rather than work, and how long the oldest actual
- * decision has waited.
+ * The club cleanup row carries two facts the count alone cannot: how long the
+ * oldest actual decision has waited, first because it says whether to open the
+ * queue, and how many of its items are opportunities rather than work.
  */
 function clubCleanupMeta(opportunityCount: number, oldestAgeLabel: string | null): string | null {
   const parts: string[] = [];
+  if (oldestAgeLabel !== null) parts.push(`oldest ${oldestAgeLabel}`);
   if (opportunityCount > 0) {
     parts.push(opportunityCount === 1
       ? '1 club could use a leader'
       : `${opportunityCount} clubs could use a leader`);
   }
-  if (oldestAgeLabel !== null) parts.push(`oldest ${oldestAgeLabel}`);
   return parts.length ? parts.join(', ') : null;
 }
 

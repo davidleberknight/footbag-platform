@@ -17,6 +17,8 @@ import BetterSqlite3 from 'better-sqlite3';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import { expectCsrfReject } from '../fixtures/expectCsrfReject';
+import { armWriteFault } from '../fixtures/faultInjection';
+import { expectLoggedError } from '../setup-env';
 import {
   insertMember,
   createMemberAtTier,
@@ -34,6 +36,9 @@ const VOUCHER_T3 = 'mv-voucher-t3';
 const VOUCHER_REPEAT = 'mv-voucher-repeat';
 const VOUCHER_SECOND = 'mv-voucher-second';
 const TARGET_REPEAT = 'mv-target-repeat';
+const VOUCHER_UNQUEUED = 'mv-voucher-unqueued';
+const TARGET_UNQUEUED = 'mv-target-unqueued';
+const TARGET_BOUNCED = 'mv-target-bounced';
 const VIEWER_T1 = 'mv-viewer-t1';
 const VIEWER_T0 = 'mv-viewer-t0';
 const ADMIN_T0 = 'mv-admin-t0';
@@ -126,7 +131,7 @@ beforeAll(async () => {
   // would make each test's verdict depend on the order the others ran in.
   for (const id of [
     VOUCHER_T2, VOUCHER_NO_SHORTEN, VOUCHER_TIER1_TARGET, VOUCHER_MASS, VOUCHER_RATE,
-    VOUCHER_REPEAT, VOUCHER_SECOND,
+    VOUCHER_REPEAT, VOUCHER_SECOND, VOUCHER_UNQUEUED,
   ]) {
     createMemberAtTier(db, { id, slug: SLUG(id), tier: 'tier2' });
   }
@@ -152,6 +157,8 @@ beforeAll(async () => {
   insertMember(db, { id: TARGET_HOF, slug: SLUG(TARGET_HOF), is_hof: 1 });
   insertMember(db, { id: TARGET_MASS, slug: SLUG(TARGET_MASS) });
   insertMember(db, { id: TARGET_REPEAT, slug: SLUG(TARGET_REPEAT), display_name: 'Repeat Target' });
+  insertMember(db, { id: TARGET_UNQUEUED, slug: SLUG(TARGET_UNQUEUED) });
+  insertMember(db, { id: TARGET_BOUNCED, slug: SLUG(TARGET_BOUNCED), email_status: 'bounced' });
   // Deliberately left mid-wizard: an account with no profile for any viewer.
   insertMember(db, { id: TARGET_PENDING, slug: SLUG(TARGET_PENDING), onboarding: 'none' });
 
@@ -409,6 +416,52 @@ describe('POST /members/:memberKey/vouch', () => {
     // The voucher's own repeat reads as their first vouch did: green, recorded.
     expect(followUp.text).toContain('Vouch recorded. Repeat Target has Active Player status until');
     expect(followUp.text).toContain('class="form-success-banner" role="status"');
+  });
+
+  // Defect caught: the email cannot be queued, the vouch stands anyway, and
+  // vouching again counts as a repeat, so the member is never told.
+  it('undoes the vouch when its email cannot be queued, so vouching again tells the member', async () => {
+    const app = createApp();
+    const vouch = () => request(app)
+      .post(`/members/${SLUG(TARGET_UNQUEUED)}/vouch`)
+      .set('Cookie', cookieFor(VOUCHER_UNQUEUED))
+      .send({});
+    const vouchAudits = () => {
+      const db = openDb();
+      const row = db.prepare(
+        "SELECT COUNT(*) AS n FROM audit_entries WHERE action_type = 'active_player.grant' AND entity_id = ?",
+      ).get(TARGET_UNQUEUED) as { n: number };
+      db.close();
+      return row.n;
+    };
+    const left = () => ({
+      grants: grantRows(TARGET_UNQUEUED).length, vouches: vouchCount(TARGET_UNQUEUED),
+      audits: vouchAudits(), mails: outboxCount(TARGET_UNQUEUED),
+    });
+
+    expectLoggedError('unhandled error');
+    const fault = armWriteFault(dbPath, { table: 'outbox_emails', op: 'INSERT' });
+    try {
+      expect((await vouch()).status).toBe(500);
+    } finally {
+      fault.disarm();
+    }
+    expect(left()).toEqual({ grants: 0, vouches: 0, audits: 0, mails: 0 });
+
+    expect((await vouch()).status).toBe(303);
+    expect(left()).toEqual({ grants: 1, vouches: 1, audits: 1, mails: 1 });
+  });
+
+  // Defect caught: a mailbox that no longer takes mail costs a member the
+  // status they were vouched for.
+  it('still grants the status to a member whose mailbox refuses mail', async () => {
+    const res = await request(createApp())
+      .post(`/members/${SLUG(TARGET_BOUNCED)}/vouch`)
+      .set('Cookie', cookieFor(VOUCHER_UNQUEUED))
+      .send({});
+    expect(res.status).toBe(303);
+    expect(grantRows(TARGET_BOUNCED)).toHaveLength(1);
+    expect(outboxCount(TARGET_BOUNCED)).toBe(0);
   });
 
   it('another voucher on the same day finds the standing already held: no change, nothing written', async () => {

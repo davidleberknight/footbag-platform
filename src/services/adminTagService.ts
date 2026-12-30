@@ -9,7 +9,8 @@
  *   - Applying a tag to media or to a gallery's criteria (CuratorMediaService),
  *     which is also where a retired tag is refused if somebody types it again.
  *   - A club's or an event's hashtag, which is that thing's address rather than
- *     a member's word and is corrected on its own surface.
+ *     a member's word. A club's is corrected on its admin record; an event's
+ *     never changes.
  *   - Usage counts (HashtagDiscoveryService rebuilds `tag_stats`); this service
  *     deletes the one row belonging to a tag it retires and nothing else.
  *
@@ -249,7 +250,7 @@ export const adminTagService = {
           headsUp: [
             'Retiring is permanent.',
             'It takes the hashtag off every photo, video and gallery, and stops anyone using it again. The media itself stays.',
-            'Club and event hashtags are corrected on their own pages, not here. #curated and uploader hashtags cannot be retired.',
+            "A club's hashtag is corrected on that club's record, not here. An event's hashtag never changes. #curated and uploader hashtags cannot be retired.",
             'Nobody is emailed.',
           ],
         },

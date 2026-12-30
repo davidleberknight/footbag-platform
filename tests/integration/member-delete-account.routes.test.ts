@@ -281,6 +281,22 @@ describe('the deletion itself', () => {
     });
   });
 
+  // Defect caught: a member who deletes their account the day they competed is
+  // struck from the list of who was there.
+  it('keeps the registration at an event with results, and one marked attended, whatever the date', async () => {
+    const slug = 'del_was_there';
+    const id = makeMember({ slug });
+    const tomorrow = isoDaysFromNow(1).slice(0, 10);
+    const seeded = withDb((db) => ([
+      ['completed', null], ['closed', isoDaysFromNow(0)], ['reg_open', null],
+    ] as const).map(([status, attended_at]) => insertRegistration(
+      db, insertEvent(db, { status, start_date: tomorrow, end_date: tomorrow }), id, { status: 'confirmed', attended_at },
+    )));
+    expect((await deleteAccount(slug, id)).status).toBe(200);
+    expect(withDb((db) => seeded.map((reg) => db.prepare('SELECT status FROM registrations WHERE id = ?').pluck().get(reg))))
+      .toEqual(['confirmed', 'confirmed', 'canceled']);
+  });
+
   // Defect caught: an announcement still waiting for review goes out after the
   // member deleted their account, or they get a second email about it.
   it('withdraws an announcement awaiting review and closes its review, emailing nothing about it', async () => {

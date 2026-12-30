@@ -1,9 +1,11 @@
 /**
  * A notice that could not be queued is lost: nothing holds it and nothing
  * tries again, so the operator alarm is the only way anybody learns of it. The
- * act it announces still stands. The treasurer's digest is the exception: its
- * run fails, with the same alarm, and is tried again. A notice with nobody to send it to is a known
- * member state, not a failure, and raises nothing.
+ * act it announces still stands. Two are not lost, because they fail together
+ * with what they announce: the treasurer's digest, whose run fails with the
+ * same alarm and is tried again, and a vouch, which is undone and can be given
+ * again; the vouching suite proves that one. A notice with nobody to send it to
+ * is a known member state, not a failure, and raises nothing.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
@@ -29,7 +31,6 @@ let send: MockInstance;
 const LEADER = 'unsent-leader';
 const VOLUNTEER = 'unsent-volunteer';
 const JOINER = 'unsent-joiner';
-const VOUCHER = 'unsent-voucher';
 const TARGET = 'unsent-target';
 const NO_ADDRESS = 'unsent-no-address';
 let clubId: string;
@@ -41,7 +42,6 @@ beforeAll(async () => {
       id, slug: id.replace(/-/g, '_'), tier: 'tier1', memberOverrides: { email_visibility: 'members' },
     });
   }
-  createMemberAtTier(db, { id: VOUCHER, slug: 'unsent_voucher', tier: 'tier2' });
   insertMember(db, { id: TARGET, slug: 'unsent_target' });
   insertMember(db, { id: NO_ADDRESS, slug: 'unsent_no_address', is_deceased: 1 });
   const tag = insertTag(db, { standard_type: 'club', tag_normalized: '#club_unsent' });
@@ -94,13 +94,6 @@ describe('a notice that could not be queued raises the operator alarm', () => {
     clubService.volunteerToCoLeadClub(VOLUNTEER, clubId);
     expect(db.prepare('SELECT COUNT(*) AS n FROM club_leaders WHERE club_id = ?').get(clubId)).toEqual({ n: 2 });
     expect(alarms()).toEqual(['club co-leader volunteer notification enqueue failed']);
-  });
-
-  it('for a vouched member, whose grant stands', async () => {
-    expectLoggedError('vouch confirmation email enqueue failed');
-    const { applyVouch } = await import('../../src/services/activePlayerService');
-    expect(applyVouch(VOUCHER, TARGET, null).status).toBe('granted');
-    expect(alarms()).toEqual(['vouch confirmation email enqueue failed']);
   });
 
   it('for the treasurer’s reconciliation digest', async () => {

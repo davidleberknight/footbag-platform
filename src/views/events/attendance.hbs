@@ -12,6 +12,13 @@
     {{> outcome-notice text=content.notice.text tone=content.notice.tone}}
   {{/if}}
 
+  {{#if content.canceledText}}
+    <section>
+      <p>{{content.canceledText}}</p>
+    </section>
+  {{/if}}
+
+  {{#if content.canMark}}
   <section>
     <div class="section-heading"><h2>Not Yet Marked</h2></div>
     {{#if content.hasUnmarked}}
@@ -35,6 +42,7 @@
       <p class="empty-state">Everyone confirmed is marked attended.</p>
     {{/if}}
   </section>
+  {{/if}}
 
   {{#if content.hasMarked}}
     <section>

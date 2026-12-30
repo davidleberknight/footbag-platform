@@ -5,7 +5,9 @@
  * Owns:
  *   - The `members.is_deceased` write and its timestamp
  *   - The cascade to a linked `historical_persons` row
- *   - Withdrawal from events that have not yet happened
+ *   - Withdrawal from events that have not yet happened: never from a completed
+ *     or canceled one, or one the member is marked attended at that has not
+ *     since moved to a later date
  *   - The end of a sitting director's board standing, in the marking's
  *     transaction, through MembershipTieringService, which owns the tier ledger
  *   - The same flag on an unlinked historical record, set or unset

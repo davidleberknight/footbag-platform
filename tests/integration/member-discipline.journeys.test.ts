@@ -135,6 +135,23 @@ async function settledMember(slug: string) {
 
 const profileLinksTo = (page: Page, who: Person) => page.html.split(`href="/members/${who.slug}"`).length - 1;
 
+const vouchPath = (who: Person) => `/members/${who.slug}/vouch`;
+const vouchFormOn = (page: Page, who: Person) => theForm(page, vouchPath(who));
+
+/** Vouch for somebody with the control on their profile. */
+async function vouchFor(voucher: Person, who: Person): Promise<void> {
+  const browser = await site.logIn(voucher);
+  const done = await browser.submit(vouchFormOn(await browser.visit(`/members/${who.slug}`), who));
+  expect([done.status, done.path]).toEqual([200, `/members/${who.slug}`]);
+}
+
+/** The vouches given for somebody, and when each Active Player grant of theirs runs out. */
+const vouchRecordsOf = (who: Person) => ({
+  vouches: site.db.prepare('SELECT COUNT(*) FROM active_player_vouches WHERE target_member_id = ?').pluck().get(who.id),
+  grants: site.db.prepare('SELECT new_active_player_expires_at FROM active_player_grants WHERE member_id = ?')
+    .pluck().all(who.id),
+});
+
 describe('a member the board suspends', () => {
   /** What the roster shows a Tier 2 member: its total, its Tier 1 count, and one person's row. */
   async function rosterFor(viewer: Person, who: Person) {
@@ -196,6 +213,38 @@ describe('a member the board suspends', () => {
     await site.logIn(who);
     expect(await rosterFor(viewer, who)).toEqual(before);
     expect(tierOf(who)).toBe('tier1');
+  });
+
+  // Defect caught: a member vouches for somebody the bylaws say is not a member
+  // for now, who is then given benefits and mailed that they hold them; or the
+  // suspension takes away Active Player time already held, or outlasts its end.
+  it('cannot be vouched for until it ends, and keeps the Active Player time they had', async () => {
+    const admin = await site.logIn(await site.administrator('novouch_admin'));
+    const voucher = await memberAtTier('novouch_voucher', 'tier2');
+    const second = await memberAtTier('novouch_second', 'tier2');
+    const who = await site.member('novouch_player');
+    await vouchFor(voucher, who);
+    const held = vouchRecordsOf(who);
+    expect([held.vouches, held.grants.length]).toEqual([1, 1]);
+
+    // A profile left open since before the decision still holds the control.
+    const reader = await site.logIn(second);
+    const openedBefore = vouchFormOn(await reader.visit(`/members/${who.slug}`), who);
+    await recordDecision(admin, who, {
+      outcome: 'suspended', suspended_until: day(20), reason: 'Threw a shoe at a referee',
+    });
+    const news = site.watch(who);
+    const profile = await reader.visit(`/members/${who.slug}`);
+    expect([profile.status, profile.html.includes(vouchPath(who))]).toEqual([200, false]);
+    expect((await reader.submit(openedBefore)).status).toBe(404);
+    expect(vouchRecordsOf(who)).toEqual(held);
+    expect(news()).toMatchObject({ mail: [], audit: [] });
+
+    // Its end date is the first day it no longer runs, though no job has run yet.
+    site.letPass(20 * DAY_MS);
+    await vouchFor(second, who);
+    const after = vouchRecordsOf(who);
+    expect([after.vouches, after.grants.length]).toEqual([2, 2]);
   });
 });
 
@@ -268,6 +317,18 @@ describe('a member the board expels', () => {
 });
 
 describe('a member an administrator restricts', () => {
+  // Defect caught: a restriction the board has not ruled on costs the member a
+  // vouch, as only a board suspension does.
+  it('can still be vouched for', async () => {
+    const admin = await site.logIn(await site.administrator('restrictvouch_admin'));
+    const voucher = await memberAtTier('restrictvouch_voucher', 'tier2');
+    const who = await site.member('restrictvouch_player');
+    await confirm(admin, who, 'restrict', await preview(admin, who, 'restrict', { reason: 'A complaint is open' }));
+    await vouchFor(voucher, who);
+    const { vouches, grants } = vouchRecordsOf(who);
+    expect([vouches, grants.length]).toEqual([1, 1]);
+  });
+
   // Defect caught: a protective restriction cancels, hides or downgrades
   // something, lets the member go on acting or an unread announcement go out,
   // or never says why; or a member the board clears stays locked out untold.

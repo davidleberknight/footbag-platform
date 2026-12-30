@@ -1,0 +1,7 @@
+{{! What a cleanup row says about its record beside the name: who said it is not
+    active, a website that failed its check, and what members wrote. }}
+{{#if evidence.inactiveReporters}}<p class="mt-1 mb-0 fs-sm text-muted">{{evidence.inactiveReporters}}</p>{{/if}}
+{{#if evidence.websiteNotWorking}}<p class="mt-1 mb-0 fs-sm text-muted">Website not working</p>{{/if}}
+{{#each evidence.insightNotes}}
+<p class="mt-1 mb-0 fs-sm">&ldquo;{{this.text}}&rdquo; <span class="text-muted">{{this.authorDisplayName}}, {{this.at}}</span></p>
+{{/each}}

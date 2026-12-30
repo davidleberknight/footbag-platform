@@ -11,6 +11,7 @@
  *   - `quiet_club` predicate: an active club with a current co-leader and
  *     no sign of life for 730 days (hosted events, joins, co-leaders added,
  *     members' own acts on the club, "active" signals, co-leader sign-ins).
+ *     An event the old site's load carried over counts only at its start date.
  *     Never applied by the rules; a park or dismissal holds until a newer sign
  *   - `member_report` item: members' reports, from a club's page, that it is
  *     no longer active, one row per club, never read by the viability rules
@@ -45,7 +46,12 @@
  *   - Contact-members action on a leaderless club: emails the club's current
  *     members the volunteer-to-co-lead invitation (audit-logged, no link).
  *     This sends only; it does not resolve the item, so the leaderless
- *     opportunity resurfaces until a member volunteers
+ *     opportunity resurfaces until a member volunteers. A club that has gained
+ *     a co-leader, or is not active, is mailed nothing and nothing is recorded
+ *   - Every row about one record still waiting for a decision shows what members
+ *     wrote about it, who said it is not active, and a listed club's failed
+ *     website; a possible-duplicate pair and a parked row carry none of these.
+ *     Rows about old records and residue count the names still unconfirmed
  *   - Possible-duplicate queue group: each pair clubDuplicates matches, side by
  *     side, with at least one listed club unless two old records share a name.
  *     "Different clubs" and a park are stored as resolutions under the pair's
@@ -84,7 +90,10 @@
  *     Somebody who has died or deleted their account is not one of a club's
  *     current people, here or anywhere the queue counts or names them
  *   - The audit row of a status change holds the status before and after, and
- *     the row of anything that retires residue holds the ids of the rows retired
+ *     the row of anything that retires residue holds the ids of the rows retired.
+ *     The row of a dismissal holds the ids of the reports it closed, and the row
+ *     of a decision on an old record the classification or lifecycle state it
+ *     changed, before and after
  *   - A refusal says what did not happen, why and what to do next, because the
  *     queue page shows it as written
  *   - Group-level bulk actions: bulk park across a predicate group or the
@@ -624,6 +633,15 @@ export interface InsightNoteView {
   at: string;
 }
 
+/** What every row shows beside a record's name, so nobody rules on one unread. */
+export interface RowEvidence {
+  /** "(inactive per: A, B)", the members whose latest answer was not active. */
+  inactiveReporters: string | null;
+  /** The club's recorded website failed its check; a record with no club has none checked. */
+  websiteNotWorking: boolean;
+  insightNotes: InsightNoteView[];
+}
+
 // Unconfirmed legacy residue: live clubs that still carry 'pending'
 // affiliations. Listed separately from the predicate queue (which never flags
 // healthy active clubs) so an admin can de-list residue regardless of club
@@ -640,6 +658,8 @@ export interface ResidueItem {
   oldestPendingAt: string;
   oldestPendingAgeLabel: string;
   claimLabel: string | null;
+  /** What members said about the record, and whether its website works. */
+  evidence: RowEvidence;
 }
 
 interface ResidueRow {
@@ -680,6 +700,12 @@ export interface PromotableCandidateItem {
   country: string | null;
   classificationLabel: string;
   createdAt: string;
+  /** Old names on the record nobody has confirmed or turned down. */
+  pendingCount: number;
+  /** Making a record dormant is offered only while it is not dormant already. */
+  canDemote: boolean;
+  /** What members said about the record, and whether its website works. */
+  evidence: RowEvidence;
   // Set when this candidate was parked before: the annotation tells the next
   // admin who parked it and why.
   parkAnnotation: string | null;
@@ -725,7 +751,11 @@ export interface JunkCandidateItem {
   region: string | null;
   country: string | null;
   createdAt: string;
+  /** Old names on the record nobody has confirmed or turned down. */
+  pendingCount: number;
   claimLabel: string | null;
+  /** What members said about the record, and whether its website works. */
+  evidence: RowEvidence;
 }
 
 export interface CleanupQueueFilter {
@@ -775,12 +805,16 @@ export interface RuleDemotionItem {
   clubCity: string | null;
   clubCountry: string | null;
   openSince: string;
+  /** What members said about the record, and whether its website works. */
+  evidence: RowEvidence;
 }
 
 interface CleanupQueueContent {
   itemGroups: CleanupQueueItemGroup[];
   duplicates: DuplicateQueueItem[];
   totalItems: number;
+  /** Nothing at all is open, whatever the filter hides from the listings. */
+  nothingOpen: boolean;
   // Listed in full and never filtered, because the button demotes every one of
   // them: a filtered list would hide clubs the admin is about to demote.
   ruleDemotions: RuleDemotionItem[];
@@ -959,6 +993,26 @@ function negativeReporterSuffix(
 ): string {
   const saidInactive = reporters.filter((r) => r.activity_signal === 'not_active').map((r) => r.display_name);
   return saidInactive.length ? ` (inactive per: ${saidInactive.join(', ')})` : '';
+}
+
+function inactiveReportersOf(rows: unknown[]): string | null {
+  return negativeReporterSuffix(rows as Array<{ display_name: string; activity_signal: string }>).trim() || null;
+}
+
+function clubRowEvidence(clubId: string, club: ClubEvidenceRow | undefined): RowEvidence {
+  return {
+    inactiveReporters: inactiveReportersOf(clubViabilitySignals.listNegativeWizardReportersByClub.all(clubId)),
+    websiteNotWorking: club?.url_quarantined === 1,
+    insightNotes: insightNotesFor(clubInsightNotes.listByClub.all(clubId)),
+  };
+}
+
+function candidateRowEvidence(candidateId: string): RowEvidence {
+  return {
+    inactiveReporters: inactiveReportersOf(clubViabilitySignals.listNegativeCandidateReporters.all(candidateId)),
+    websiteNotWorking: false,
+    insightNotes: insightNotesFor(clubInsightNotes.listByCandidate.all(candidateId)),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1146,6 +1200,7 @@ function assembleQueue(prefetched?: {
       clubCity: row.city,
       clubCountry: row.country,
       openSince: row.club_updated_at,
+      evidence: clubRowEvidence(row.club_id, row),
     }))
     .sort((a, b) => a.clubName.localeCompare(b.clubName));
 
@@ -1286,6 +1341,7 @@ function assembleQueue(prefetched?: {
     oldestPendingAt: r.oldest_pending_at,
     oldestPendingAgeLabel: monthsAgeLabel(r.oldest_pending_at),
     claimLabel: claimLabelFrom(claims, 'club', r.club_id),
+    evidence: clubRowEvidence(r.club_id, evidenceByClub.get(r.club_id)),
   }));
 
   const candidateRows = legacyClubCandidates.listPromotableForQueue.all() as Array<{
@@ -1296,6 +1352,7 @@ function assembleQueue(prefetched?: {
     country: string | null;
     classification: 'onboarding_visible' | 'dormant';
     created_at: string;
+    pending_count: number;
   }>;
   const candidateResolutions = new Map<string, CandidateResolutionRow>();
   for (const r of candidateCleanupResolutions.listAll.all() as CandidateResolutionRow[]) {
@@ -1322,6 +1379,9 @@ function assembleQueue(prefetched?: {
       country: r.country,
       classificationLabel: r.classification === 'dormant' ? 'Dormant' : 'Onboarding-visible',
       createdAt: r.created_at,
+      pendingCount: r.pending_count,
+      canDemote: r.classification === 'onboarding_visible',
+      evidence: candidateRowEvidence(r.id),
       parkAnnotation: parkAnnotationFrom(res),
       claimLabel: claimLabelFrom(claims, 'candidate', r.id),
       ...promotionRegionPrompt(r.country, r.region),
@@ -1374,6 +1434,7 @@ function assembleQueue(prefetched?: {
     region: string | null;
     country: string | null;
     created_at: string;
+    pending_count: number;
   }>;
   const junkCandidates: JunkCandidateItem[] = junkRows.map((r) => ({
     candidateId: r.id,
@@ -1382,7 +1443,9 @@ function assembleQueue(prefetched?: {
     region: r.region,
     country: r.country,
     createdAt: r.created_at,
+    pendingCount: r.pending_count,
     claimLabel: claimLabelFrom(claims, 'candidate', r.id),
+    evidence: candidateRowEvidence(r.id),
   }));
 
   // Parked clubs, listed rather than lost. A park drops off this listing only
@@ -1676,12 +1739,19 @@ function applyFilterAndSort(
 // Admin cleanup queue page + admin-home backlog badge
 // ---------------------------------------------------------------------------
 
+/** Everything waiting for an administrator; a parked item is not. */
+function countOpen(queue: AssembledQueue): number {
+  return queue.items.length + queue.duplicates.length + queue.ruleDemotions.length + queue.residue.length
+    + queue.candidates.length + queue.junkCandidates.length + queue.candidateFlags.length;
+}
+
 function getCleanupQueuePage(filter?: CleanupQueueFilter): PageViewModel<CleanupQueueContent> {
   // Opening the queue only reads. The clubs the rules would demote are listed
   // for the Apply the Rules button, which is the only place they are demoted.
   const normalized = normalizeFilter(filter);
-  const { items, duplicates, ruleDemotions, residue, candidates, junkCandidates, candidateFlags, parked } =
-    applyFilterAndSort(assembleQueue(), normalized);
+  const queue = assembleQueue();
+  const shown = applyFilterAndSort(queue, normalized);
+  const { items, duplicates, ruleDemotions, residue, candidates, junkCandidates, candidateFlags, parked } = shown;
 
   // Group predicate items by category for the collapsed-by-default
   // presentation; group order follows the items' (possibly sorted) order.
@@ -1736,8 +1806,8 @@ function getCleanupQueuePage(filter?: CleanupQueueFilter): PageViewModel<Cleanup
     content: {
       itemGroups,
       duplicates,
-      totalItems: items.length + duplicates.length + ruleDemotions.length + residue.length + candidates.length
-        + junkCandidates.length + candidateFlags.length,
+      totalItems: countOpen(shown),
+      nothingOpen: countOpen(queue) === 0,
       ruleDemotions,
       ruleDemotionCount: ruleDemotions.length,
       residue,
@@ -1769,9 +1839,9 @@ function getCleanupQueuePage(filter?: CleanupQueueFilter): PageViewModel<Cleanup
 // admin presses the button, so a badge that left them out would read "nothing
 // waiting" while defunct clubs stayed active.
 function getBacklogBadge(): BacklogBadge {
-  const { items, duplicates, ruleDemotions, residue, candidates, junkCandidates, candidateFlags } = assembleQueue();
-  const openCount = items.length + duplicates.length + ruleDemotions.length + residue.length + candidates.length
-    + junkCandidates.length + candidateFlags.length;
+  const queue = assembleQueue();
+  const { items, duplicates, ruleDemotions, residue, candidates, junkCandidates, candidateFlags } = queue;
+  const openCount = countOpen(queue);
 
   const timestamps = [
     ...items.map((i) => i.openSince),
@@ -1882,6 +1952,7 @@ function resolveClub(
 
     const statusAfter = action === 'demote_inactive' ? 'inactive' : action === 'archive' ? 'archived' : null;
     let residueIds: string[] = [];
+    let dismissedReportIds: string[] = [];
     if (statusAfter) clubsDb.updateStatus.run(statusAfter, now, adminMemberId, clubId);
     // Scrubbing a junk club also retires its unconfirmed legacy residue so a
     // demoted/archived club's roster does not linger as "possible members".
@@ -1890,7 +1961,8 @@ function resolveClub(
     // report judged false stops counting at once; a report filed afterwards,
     // by anyone, is new and brings the club back.
     if (action === 'dismiss' && predicate === 'member_report') {
-      clubMemberReports.dismissStandingByClub.run(now, adminMemberId, clubId);
+      dismissedReportIds = (clubMemberReports.dismissStandingByClub.all(now, adminMemberId, clubId) as
+        Array<{ id: string }>).map((r) => r.id);
     }
 
     let resolution: string;
@@ -1929,6 +2001,7 @@ function resolveClub(
         ...(statusAfter ? { status_before: club.status, status_after: statusAfter } : {}),
         residue_delisted: residueIds.length,
         ...(residueIds.length > 0 ? { roster_row_ids: residueIds } : {}),
+        ...(dismissedReportIds.length > 0 ? { dismissed_report_ids: dismissedReportIds } : {}),
       },
     });
   });
@@ -1959,6 +2032,11 @@ interface ClubMailingOutcome {
 // within the repeat window is the same contact submitted twice: it sends
 // nothing and reports the count the first one recorded. A contact that reached
 // nobody contacted nobody, so it leaves no audit row.
+//
+// The invitation only makes sense for an active club nobody leads, which a page
+// left open can stop being true of. That is read when the button is pressed, by
+// the rule that lists the club: a co-leader who has died or deleted their
+// account does not count.
 function contactMembersToVolunteer(
   adminMemberId: string,
   clubId: string,
@@ -1988,6 +2066,12 @@ function contactMembersToVolunteer(
       const recorded = JSON.parse(earlier.metadata_json) as { recipient_count?: number };
       return outcome(recorded.recipient_count ?? 0, 'own_repeat');
     }
+
+    const nobody = (why: string): ClubMailingOutcome => ({
+      recipientCount: 0, ending: 'already_held', text: `Nobody was emailed, because ${club.name} ${why}.`,
+    });
+    if ((clubsDb.findById.get(clubId) as { status: string }).status !== 'active') return nobody('is not active');
+    if ((clubLeaders.countByClubId.get(clubId) as { c: number }).c > 0) return nobody('already has a co-leader');
 
     const members = clubLeaders.listCurrentMemberContactsForClub.all(clubId) as Array<{
       id: string; display_name: string;
@@ -2163,8 +2247,7 @@ function resolveCandidate(
   ) {
     throw new ValidationError(NOT_OFFERED_REFUSAL);
   }
-  const candidate = legacyClubCandidates.findById.get(candidateId);
-  if (!candidate) {
+  if (!legacyClubCandidates.findById.get(candidateId)) {
     throw new NotFoundError('Candidate not found');
   }
 
@@ -2201,6 +2284,9 @@ function resolveCandidate(
       return;
     }
 
+    const stateOf = () => legacyClubCandidates.findById.get(candidateId) as
+      { classification: string; lifecycle_state: string | null };
+    const before = stateOf();
     let changes = 0;
     if (action === 'demote') {
       changes = legacyClubCandidates.demoteToDormant.run(now, adminMemberId, candidateId).changes;
@@ -2218,6 +2304,12 @@ function resolveCandidate(
     }
     clubCleanupClaims.releaseClaim.run('candidate', candidateId);
 
+    // The value a mistaken decision would have to put back. Each action moves one
+    // of the two: how the record is classified, or whether it is finished with.
+    const after = stateOf();
+    const change = action === 'archive' || action === 'confirm_junk'
+      ? { lifecycle_state_before: before.lifecycle_state, lifecycle_state_after: after.lifecycle_state }
+      : { classification_before: before.classification, classification_after: after.classification };
     appendAuditEntry({
       actionType: `admin.club_cleanup.candidate_${action}`,
       actorType: 'admin',
@@ -2225,7 +2317,7 @@ function resolveCandidate(
       entityType: 'legacy_club_candidate',
       entityId: candidateId,
       reasonText,
-      metadata: { action },
+      metadata: { action, ...change },
     });
   });
   return result;

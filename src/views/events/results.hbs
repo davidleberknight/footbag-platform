@@ -76,6 +76,32 @@
               {{/each}}
             </fieldset>
           {{/if}}
+          {{#if content.preview.repeated.length}}
+            <fieldset class="form-fieldset">
+              <legend>Competitors Placed More Than Once</legend>
+              {{#each content.preview.repeated}}
+                <div class="form-field">
+                  <label>
+                    <input type="checkbox" name="{{this.field}}" value="{{this.value}}"{{#if this.checked}} checked{{/if}} />
+                    {{this.label}}
+                  </label>
+                </div>
+              {{/each}}
+            </fieldset>
+          {{/if}}
+          {{#if content.preview.missingPlaces.length}}
+            <fieldset class="form-fieldset">
+              <legend>Missing Places</legend>
+              {{#each content.preview.missingPlaces}}
+                <div class="form-field">
+                  <label>
+                    <input type="checkbox" name="{{this.field}}" value="{{this.value}}"{{#if this.checked}} checked{{/if}} />
+                    {{this.label}}
+                  </label>
+                </div>
+              {{/each}}
+            </fieldset>
+          {{/if}}
           {{#if content.preview.contested.length}}
             <fieldset class="form-fieldset">
               <legend>Competitions Not Advertised</legend>
@@ -131,6 +157,7 @@
     </section>
   {{/if}}
 
+  {{#if content.showsUploadSection}}
   <section>
     <div class="section-heading"><h2>Upload a File</h2></div>
     {{#if content.canUpload}}
@@ -151,8 +178,11 @@
     {{#if content.hasResults}}
       <p><a href="{{siteHref content.eventHref}}" class="action-link">See the Published Results</a></p>
     {{/if}}
-    <p><a href="{{siteHref content.attendanceHref}}" class="action-link">Confirm Attendance</a></p>
+    {{#if content.attendanceHref}}
+      <p><a href="{{siteHref content.attendanceHref}}" class="action-link">Confirm Attendance</a></p>
+    {{/if}}
   </section>
+  {{/if}}
 
   {{> back-link}}
 </div>

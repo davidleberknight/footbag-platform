@@ -68,6 +68,15 @@ describe('the registration status badge', () => {
       .toEqual({ text: 'Registration closed', cssClass: 'badge-closed' });
     expect(eventStatusBadge({ ...open, registration_deadline: null }, '2031-05-20T08:00:00.000Z').text).toBe('Registration open');
   });
+
+  // Defect caught: a jam that listed no competitions is shown for ever as an
+  // event whose results somebody still owes.
+  it('never says results are pending for an ended event that owes none', () => {
+    const after = '2031-06-01T00:00:00.000Z';
+    expect(eventStatusBadge(open, after).text).toBe('Results pending');
+    expect(eventStatusBadge({ ...open, owes_no_results: 1 }, after)).toEqual({ text: 'Registration closed', cssClass: 'badge-closed' });
+    expect(eventStatusBadge({ ...open, owes_no_results: 1, not_held: 1 }, after).text).toBe('Not held');
+  });
 });
 
 describe('an event as a dated item', () => {
@@ -103,5 +112,17 @@ describe('an event as a dated item', () => {
       { text: '#event_2031_mountain_open', href: '/media/browse?context=event_2031_mountain_open', isHashtag: true },
       { text: 'Gallery', href: '/media/browse?context=event_2031_mountain_open' },
     ]);
+  });
+
+  // Defect caught: a past event that listed no competitions promises results
+  // that can never come, or drops back among the upcoming ones.
+  it('says nothing about results for a past event that owes none', () => {
+    const opts = { todayIso: '2031-06-01T00:00:00.000Z' };
+    expect(toEventDatedItem(open, opts).results).toEqual({ href: null });
+    const item = toEventDatedItem({ ...open, owes_no_results: 1 }, opts);
+    expect(item.results).toBeNull();
+    expect(item.label).toBeNull();
+    // Results published all the same are still linked.
+    expect(toEventDatedItem({ ...open, owes_no_results: 1, has_results: 1 }, opts).results?.href).toContain('#results');
   });
 });

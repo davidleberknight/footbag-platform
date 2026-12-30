@@ -10,7 +10,8 @@ import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
-  insertMember, insertClub, insertClubLeader, insertClubViabilitySignal, insertHistoricalPerson,
+  insertMember, insertClub, insertClubInsightNote, insertClubLeader, insertClubMemberReport, insertClubViabilitySignal,
+  insertHistoricalPerson,
   insertLegacyClubCandidate, insertLegacyPersonClubAffiliation, insertMemberClubAffiliation, createTestSessionJwt,
 } from '../fixtures/factories';
 
@@ -19,6 +20,7 @@ const { dbPath } = setTestEnv('7776');
 const ADMIN = 'cca-admin';
 const VOTER = 'cca-voter';
 const LISTED = 'Cca Always Listed Club';
+const NOTHING_OPEN = 'No clubs require attention';
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 let db: BetterSqlite3.Database;
@@ -248,5 +250,204 @@ describe('the audit row of a cleanup action', () => {
     expect(auditOf('club.auto_demoted', clubId)).toMatchObject({
       status_before: 'active', status_after: 'inactive', residue_delisted: 1, roster_row_ids: [row],
     });
+  });
+});
+
+describe('what a row tells the administrator', () => {
+  /** One table of the page, from its accessible name to its end. */
+  const table = (html: string, label: string): string => {
+    const start = html.indexOf(`aria-label="${label}"`);
+    expect(start, label).toBeGreaterThan(-1);
+    return html.slice(start, html.indexOf('</table>', start));
+  };
+  const rowOf = (html: string, label: string, name: string): string => {
+    const rows = table(html, label).split('<tr>').filter((r) => r.split('</td>')[0]!.includes(name));
+    expect(rows, `${name} in ${label}`).toHaveLength(1);
+    return rows.join('');
+  };
+  const figures = (row: string): string[] =>
+    [...row.matchAll(/<td[^>]*>\s*(\d+)\s*<\/td>/g)].map((m) => m[1]!);
+
+  // Defect caught: an administrator de-lists, promotes or junks a record without
+  // seeing that a member wrote about it, said it had folded, or how many old
+  // names hang on it, because only the predicate rows showed any of that.
+  it('carries the notes, who said not active, a failed website and the names waiting, on every kind of row', async () => {
+    const broken = { external_url: 'https://example.com/gone', external_url_quarantine_reason: 'unreachable' };
+    const spoken = club({ name: 'Cca Spoken Residue', ...broken });
+    withResidue(spoken, 2);
+    insertClubViabilitySignal(db, { club_id: spoken, member_id: VOTER, activity_signal: 'not_active' });
+    insertClubInsightNote(db, { club_id: spoken, member_id: VOTER, note_text: 'Residue remark.' });
+    withResidue(club({ name: 'Cca Silent Residue' }), 1);
+    const demoted = club({ name: 'Cca Demoted', ...broken });
+    insertClubViabilitySignal(db, { club_id: demoted, member_id: VOTER, activity_signal: 'not_active' });
+
+    const record = (word: string, classification: 'dormant' | 'junk', names: number): void => {
+      const id = insertLegacyClubCandidate(db, {
+        id: `cca-row-${word}`, display_name: `Cca Row ${word}`, country: 'Finland', classification,
+      });
+      for (let i = 0; i < names; i++) {
+        insertLegacyPersonClubAffiliation(db, { legacy_member_id: `cca-${word}-${i}`, legacy_club_candidate_id: id });
+      }
+      // Somebody who already answered is not a name still unconfirmed.
+      insertLegacyPersonClubAffiliation(db, {
+        legacy_member_id: `cca-${word}-answered`, legacy_club_candidate_id: id, resolution_status: 'rejected',
+      });
+      insertClubViabilitySignal(db, {
+        club_id: null, member_id: VOTER, activity_signal: 'not_active',
+        source_entity_type: 'legacy_club_candidate', source_entity_id: id,
+      });
+      insertClubInsightNote(db, {
+        member_id: VOTER, note_text: `Remark on ${word}.`,
+        source_entity_type: 'legacy_club_candidate', source_entity_id: id,
+      });
+    };
+    record('promotable', 'dormant', 3);
+    record('junk', 'junk', 2);
+
+    const html = (await queue()).text;
+    const voter = (db.prepare('SELECT display_name FROM members WHERE id = ?').get(VOTER) as
+      { display_name: string }).display_name;
+    const saidInactive = `(inactive per: ${voter})`;
+
+    const residueRow = rowOf(html, 'Unconfirmed legacy residue', 'Cca Spoken Residue');
+    for (const text of ['Residue remark.', saidInactive, 'Website not working']) expect(residueRow).toContain(text);
+    const silentRow = rowOf(html, 'Unconfirmed legacy residue', 'Cca Silent Residue');
+    for (const text of ['inactive per', 'Website not working']) expect(silentRow).not.toContain(text);
+
+    const demotedRow = rowOf(html, 'Demotions the rules would make', 'Cca Demoted');
+    for (const text of [saidInactive, 'Website not working']) expect(demotedRow).toContain(text);
+
+    for (const [label, word, waiting] of [
+      ['Promotable candidates', 'promotable', '3'], ['Junk-flagged candidates', 'junk', '2'],
+    ] as const) {
+      expect(table(html, label)).toContain('<th>Unconfirmed</th>');
+      const row = rowOf(html, label, `Cca Row ${word}`);
+      expect(row).toContain(`Remark on ${word}.`);
+      expect(row).toContain(saidInactive);
+      expect(figures(row), label).toEqual([waiting]);
+    }
+  });
+
+  // Defect caught: the page says no club needs attention above a list of records
+  // that do, so an administrator closes it.
+  it('says nothing needs attention only when every listing is empty', async () => {
+    insertLegacyClubCandidate(db, {
+      id: 'cca-only-record', display_name: 'Cca Only Record', country: 'Peru', classification: 'dormant',
+    });
+    insertClubViabilitySignal(db, {
+      club_id: club({ name: 'Cca Rule Demotion' }), member_id: VOTER, activity_signal: 'not_active',
+    });
+    const some = (await queue('?region=Peru')).text;
+    expect(some).toContain('Cca Only Record');
+    expect(some).not.toContain(NOTHING_OPEN);
+    // A demotion waiting on the rules is listed whatever the filter, so it counts too.
+    const waiting = (await queue('?region=Nowhere')).text;
+    expect(waiting).toContain('aria-label="Demotions the rules would make"');
+    expect(waiting).not.toContain(NOTHING_OPEN);
+    expect((await post('/admin/club-cleanup/apply-rules', {})).status).toBe(303);
+    // A filter that hides every open item has not settled any of them.
+    const hidden = (await queue('?region=Nowhere')).text;
+    expect(hidden).not.toContain(LISTED);
+    expect(hidden).not.toContain(NOTHING_OPEN);
+  });
+
+  // Defect caught: a dormant record is offered a demotion to dormant, which
+  // answers that somebody else got there first.
+  it('offers to make a record dormant only while it is not', async () => {
+    for (const [id, classification] of [['cca-visible', 'onboarding_visible'], ['cca-dormant', 'dormant']] as const) {
+      insertLegacyClubCandidate(db, { id, display_name: `Named ${id}`, country: 'Finland', classification });
+    }
+    const html = (await queue()).text;
+    const visible = rowOf(html, 'Promotable candidates', 'Named cca-visible');
+    const dormant = rowOf(html, 'Promotable candidates', 'Named cca-dormant');
+    expect(visible).toContain('<option value="demote">');
+    expect(dormant).not.toContain('<option value="demote">');
+    expect(dormant).toContain('<option value="archive">');
+  });
+});
+
+describe('the audit row of a decision about an old record or a report', () => {
+  // Defect caught: an administrator undoing a mistaken decision cannot tell from
+  // the ledger what the record was before it.
+  it.each([
+    ['demote', 'onboarding_visible', { classification_before: 'onboarding_visible', classification_after: 'dormant' }],
+    ['promote_dormant', 'junk', { classification_before: 'junk', classification_after: 'dormant' }],
+    ['archive', 'dormant', { lifecycle_state_before: null, lifecycle_state_after: 'archived' }],
+    ['confirm_junk', 'junk', { lifecycle_state_before: null, lifecycle_state_after: 'junk_confirmed' }],
+  ] as const)('of %s names the value before and after', async (action, classification, change) => {
+    const id = insertLegacyClubCandidate(db, {
+      id: `cca-state-${action}`, display_name: `State ${action}`, country: 'Finland', classification,
+    });
+    expect((await post(`/admin/club-cleanup/candidates/${id}/resolve`, { action })).status).toBe(303);
+    expect(auditOf(`admin.club_cleanup.candidate_${action}`, id)).toEqual({ action, ...change });
+  });
+
+  // Defect caught: a dismissal closes members' reports and leaves no trace of
+  // which, so one closed in error cannot be reopened.
+  it('of a dismissal names each report it closed and no other', async () => {
+    const reported = club();
+    const other = club();
+    const [second, third] = ['second', 'third'].map((word) => insertMember(db, {
+      id: `cca-${word}`, slug: `cca_${word}`, login_email: `cca-${word}@example.com`,
+    }));
+    const closed = [VOTER, second].map((member_id) => insertClubMemberReport(db, { club_id: reported, member_id }));
+    insertClubMemberReport(db, { club_id: reported, member_id: third, status: 'withdrawn' });
+    insertClubMemberReport(db, { club_id: other, member_id: VOTER });
+
+    expect((await post(`/admin/club-cleanup/${reported}/resolve`, {
+      predicate: 'member_report', action: 'dismiss', reasonText: '',
+    })).status).toBe(303);
+    const audit = auditOf('admin.club_cleanup.dismiss', reported);
+    expect([...(audit['dismissed_report_ids'] as string[])].sort()).toEqual([...closed].sort());
+  });
+});
+
+// Last in the file, because it settles everything the cases above left open.
+describe('a queue holding one kind of item', () => {
+  const settleEverything = (): void => {
+    db.exec(`
+      UPDATE clubs SET status = 'archived';
+      UPDATE legacy_club_candidates SET lifecycle_state = 'archived' WHERE mapped_club_id IS NULL;
+      UPDATE legacy_person_club_affiliations SET resolution_status = 'former_only' WHERE resolution_status = 'pending';
+    `);
+  };
+  const oldRecord = (id: string, classification: 'dormant' | 'junk'): string =>
+    insertLegacyClubCandidate(db, { id, display_name: `Named ${id}`, country: 'Finland', classification });
+
+  // Defect caught: one listing is left out of the count, so with only that kind of
+  // item waiting the page tells the administrator there is nothing to do.
+  it.each<[string, () => void | Promise<void>, string]>([
+    ['unconfirmed names', () => { withResidue(club({ status: 'inactive' }), 1); }, 'aria-label="Unconfirmed legacy residue"'],
+    ['an old record', () => { oldRecord('cca-alone-record', 'dormant'); }, 'aria-label="Promotable candidates"'],
+    ['a junk record', () => { oldRecord('cca-alone-junk', 'junk'); }, 'aria-label="Junk-flagged candidates"'],
+    ['flags on an old record', async () => {
+      const id = oldRecord('cca-alone-flag', 'dormant');
+      insertClubViabilitySignal(db, {
+        club_id: null, member_id: VOTER, activity_signal: 'not_active',
+        source_entity_type: 'legacy_club_candidate', source_entity_id: id,
+      });
+      // Parked as a record, which leaves its flags open.
+      expect((await post(`/admin/club-cleanup/candidates/${id}/resolve`, { action: 'park', reasonText: '' })).status).toBe(303);
+    }, 'Wizard Flags by Candidate (1)'],
+    ['a possible duplicate', () => {
+      for (const name of ['Cca Pair One', 'Cca Pair Two']) club({ name, city: 'Ccapairtown', status: 'inactive' });
+    }, 'action="/admin/club-cleanup/duplicates/resolve"'],
+  ])('never says nothing is open with only %s waiting, filtered or not', async (_kind, open, listing) => {
+    settleEverything();
+    const settled = (await queue()).text;
+    expect(settled).toContain(NOTHING_OPEN);
+    expect(settled).not.toContain(listing);
+
+    await open();
+    const all = (await queue()).text;
+    expect(all).toContain(listing);
+    expect(all).toContain('<p>1 item(s) requiring attention.</p>');
+    expect(all).not.toContain(NOTHING_OPEN);
+
+    for (const filter of ['?region=Nowhere', '?category=leaderless_active']) {
+      const filtered = (await queue(filter)).text;
+      expect(filtered, filter).not.toContain(listing);
+      expect(filtered, filter).not.toContain(NOTHING_OPEN);
+    }
   });
 });

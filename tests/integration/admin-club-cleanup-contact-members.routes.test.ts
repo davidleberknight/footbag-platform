@@ -8,7 +8,9 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, insertClub, insertMemberClubAffiliation, createTestSessionJwt } from '../fixtures/factories';
+import {
+  insertMember, insertClub, insertClubLeader, insertMemberClubAffiliation, createTestSessionJwt,
+} from '../fixtures/factories';
 import { flashCookieOf } from '../fixtures/flashCookie';
 
 const { dbPath } = setTestEnv('3202');
@@ -260,6 +262,84 @@ describe('POST /admin/club-cleanup/:clubId/contact-members', () => {
       );
       expect(contactRows(clubId), name).toBe(0);
     }
+  });
+
+  const mailedTo = (id: string): number => (db.prepare(
+    'SELECT COUNT(*) AS n FROM outbox_emails WHERE recipient_member_id = ?',
+  ).get(id) as { n: number }).n;
+  const seedOneMember = (
+    word: string, o: Parameters<typeof insertClub>[1] = {},
+  ): { clubId: string; memberId: string; name: string } => {
+    const name = `Contact ${word} Club`;
+    const clubId = insertClub(db, { id: `ccm-club-${word}`, name, ...o });
+    const memberId = insertMember(db, {
+      id: `ccm-${word}`, slug: `ccm_${word}`, login_email: `ccm-${word}@example.com`,
+    });
+    insertMemberClubAffiliation(db, memberId, clubId);
+    return { clubId, memberId, name };
+  };
+
+  // Defect caught: a page left open since before somebody stepped up invites
+  // every member to lead a club that already has a leader, or one that is no
+  // longer active, and the ledger records the mailing.
+  it('mails and records nothing once the club has a co-leader or is not active, and says which', async () => {
+    const led = seedOneMember('led');
+    insertClubLeader(db, { club_id: led.clubId, member_id: led.memberId });
+    const asleep = seedOneMember('asleep', { status: 'inactive' });
+
+    for (const [club, sentence] of [
+      [led, `Nobody was emailed, because ${led.name} already has a co-leader.`],
+      [asleep, `Nobody was emailed, because ${asleep.name} is not active.`],
+    ] as const) {
+      expect(await noticeAfterContact(club.clubId))
+        .toContain(`<p class="form-notice" role="status">${sentence}</p>`);
+      expect(mailedTo(club.memberId), club.name).toBe(0);
+      expect(contactRows(club.clubId), club.name).toBe(0);
+    }
+  });
+
+  // Defect caught: a co-leader who has died blocks the club from ever being
+  // offered to its members, though the queue still lists it as needing a leader.
+  it('still reaches the members when the only co-leader has died', async () => {
+    const { clubId, memberId } = seedOneMember('widowed');
+    const gone = insertMember(db, {
+      id: 'ccm-gone', slug: 'ccm_gone', login_email: 'ccm-gone@example.com', is_deceased: 1,
+    });
+    insertClubLeader(db, { club_id: clubId, member_id: gone });
+    await noticeAfterContact(clubId);
+    expect(mailedTo(memberId)).toBe(1);
+    expect(contactRows(clubId)).toBe(1);
+  });
+
+  // Defect caught: a double press answered by somebody stepping up in between
+  // tells the administrator nobody was emailed, when the first press mailed them.
+  it('reports the first press again even when a co-leader stepped up since', async () => {
+    const { clubId, memberId, name } = seedOneMember('stepped');
+    const sentence = `1 member of ${name} was emailed an invitation to co-lead.`;
+    expect(await noticeAfterContact(clubId)).toContain(sentence);
+    insertClubLeader(db, { club_id: clubId, member_id: memberId });
+    expect(await noticeAfterContact(clubId)).toContain(sentence);
+    expect(mailedTo(memberId)).toBe(1);
+  });
+
+  // Defect caught: the same, for a club made inactive between the two presses.
+  it('reports the first press again even when the club was made inactive since', async () => {
+    const { clubId, memberId, name } = seedOneMember('dozed');
+    const sentence = `1 member of ${name} was emailed an invitation to co-lead.`;
+    expect(await noticeAfterContact(clubId)).toContain(sentence);
+    db.prepare("UPDATE clubs SET status = 'inactive' WHERE id = ?").run(clubId);
+    expect(await noticeAfterContact(clubId)).toContain(sentence);
+    expect(mailedTo(memberId)).toBe(1);
+    expect(contactRows(clubId)).toBe(1);
+  });
+
+  // Defect caught: an old page invites the members of a club archived for good to
+  // lead it.
+  it('mails and records nothing for an archived club', async () => {
+    const { clubId, memberId, name } = seedOneMember('archived', { status: 'archived' });
+    expect(await noticeAfterContact(clubId)).toContain(`Nobody was emailed, because ${name} is not active.`);
+    expect(mailedTo(memberId)).toBe(0);
+    expect(contactRows(clubId)).toBe(0);
   });
 
   it('a non-admin cannot trigger the action', async () => {

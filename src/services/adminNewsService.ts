@@ -5,14 +5,16 @@
  * Owns:
  *   - The admin news list (`/admin/news`): every item whatever its state,
  *     newest first by publication date, a page at a time, each with its label,
- *     publication time, whether it is public, hidden or still to be published,
+ *     publication time, whether it is public, hidden, still to be published or
+ *     not shown because its event is not public,
  *     and whether an administrator wrote it, the platform created it, or a
  *     member posted it.
  *   - Writing a News item (`/admin/news/new`): a title, a Markdown body, an
  *     optional event or club named by its hashtag, and a publication time
  *     that defaults to now. A preview shows the item as it will appear before
- *     anything is saved. The item's public address is made from its date and
- *     title when it is written, and an edit of a public item leaves it alone.
+ *     anything is saved, with the link to its event or club. The item's public
+ *     address is made from its date and title when it is written, and an edit
+ *     of an item that was ever public leaves it alone.
  *   - One item's admin page (`/admin/news/:newsId`): a News item's edit form,
  *     with the same preview, or a member's Community post or blog post shown
  *     as written, since its words are the member's and are never edited; and the hide, restore and
@@ -38,8 +40,8 @@
  *   - An edit records each changed field's value before and after, because it
  *     may land on another administrator's item or on one the platform wrote.
  *     An edit that changes nothing writes nothing. A deletion records the
- *     item's title and body, except a member's post, whose words never enter
- *     the log.
+ *     item's title and body, a member's post included, because an appeal is
+ *     judged from what was removed.
  *   - Hiding an item already hidden, or restoring one already public, changes
  *     nothing and writes nothing; the item's page shows the state it holds.
  *   - A written item records its administrator as its author, and an automatic
@@ -53,17 +55,20 @@
  *
  * Persistence: `news_items` (insert, update, delete, the admin reads), reading
  *   an item's event through `events` and its club through `clubs_all`, and the
- *   hashtag field through `tags`; `work_queue_items` (resolve: hiding or
- *   deleting a member's post settles its open after-publication review).
+ *   hashtag field through `tags`; the preview's link through the public event
+ *   and club reads; `audit_entries` (read: whether an item was ever public);
+ *   `work_queue_items` (resolve: hiding or deleting a member's post settles
+ *   its open after-publication review, but an administrator's hiding of their
+ *   own post does not, since nobody else has read it).
  * Side effects: audit `news.item.created`, `.updated`, `.rejected`,
  *   `.restored` and `.deleted`; the `news_post_hidden` and `news_post_deleted`
  *   notices to a Community post's or blog post's member; work-queue resolve.
  */
 import { randomUUID } from 'node:crypto';
-import { account, newsItems, transaction, workQueue } from '../db/db';
+import { account, clubs, iterateAuditLog, newsItems, publicEvents, transaction, workQueue } from '../db/db';
 
-/** The after-publication review a member's post raises, which hiding or
- *  deleting the post settles. */
+/** The after-publication review a member's post raises, which deleting the
+ *  post, or another administrator's hiding it, settles. */
 const MEMBER_POST_REVIEW_TASK_TYPE = 'member_post_review';
 import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
@@ -101,6 +106,7 @@ interface AdminNewsRow {
   event_tag_display: string | null;
   club_name: string | null;
   club_tag_display: string | null;
+  event_lets_it_show: number;
 }
 
 interface AdminNewsListRow {
@@ -109,6 +115,7 @@ interface AdminNewsListRow {
   title: string;
   published_at: string;
   is_public: number;
+  event_lets_it_show: number;
 }
 
 export interface AdminNewsListItem {
@@ -139,6 +146,8 @@ export interface AdminNewsPreview {
   label: string;
   dateText: string;
   bodyHtml: string;
+  /** The link the item's own page will carry to its event or club. */
+  entityLink: { href: string; label: string } | null;
 }
 
 export interface AdminNewsModeration {
@@ -222,9 +231,12 @@ function timeField(iso: string): string {
   return iso.slice(0, 16).replace('T', ' ');
 }
 
-function stateLabel(row: { is_public: number; published_at: string }, nowIso: string): string {
+function stateLabel(
+  row: { is_public: number; published_at: string; event_lets_it_show: number }, nowIso: string,
+): string {
   if (row.is_public !== 1) return 'Hidden';
-  return row.published_at > nowIso ? 'Scheduled' : 'Public';
+  if (row.published_at > nowIso) return 'Scheduled';
+  return row.event_lets_it_show === 1 ? 'Public' : 'Not shown: its event is not public';
 }
 
 function sourceLabel(newsType: NewsType): string {
@@ -323,11 +335,48 @@ function validateReason(raw: string | undefined, row: AdminNewsRow): string | nu
   return cleaned.text;
 }
 
-function previewOf(v: ValidAuthoredNews, newsType: NewsType): AdminNewsPreview {
+/**
+ * The link the item's own page carries: to its event or club only while that
+ * has a public page, so an item about a canceled event or an archived club
+ * previews with none.
+ */
+function entityLinkOf(entityType: string | null, hashtag: string | undefined): AdminNewsPreview['entityLink'] {
+  const tag = normalizeTagToken((hashtag ?? '').trim());
+  if (tag === '') return null;
+  if (entityType === 'event' && publicEvents.getByStandardTag.get(tag)) {
+    return { href: `/events/${tag.slice(1)}`, label: 'View Event' };
+  }
+  if (entityType === 'club' && clubs.getByTagNormalized.get(tag)) {
+    return { href: `/clubs/${tag.slice(1)}`, label: 'View Club' };
+  }
+  return null;
+}
+
+function previewOf(v: ValidNewsForm, newsType: NewsType, hashtag: string | undefined): AdminNewsPreview {
   const view = newsService.shapeNewsItem({
     id: '', news_type: newsType, title: v.title, body: v.body, published_at: v.publishedAt,
   });
-  return { title: v.title, label: view.label, dateText: timeText(v.publishedAt), bodyHtml: view.bodyHtml };
+  return {
+    title: v.title, label: view.label, dateText: timeText(v.publishedAt), bodyHtml: view.bodyHtml,
+    entityLink: entityLinkOf(v.entityType, hashtag),
+  };
+}
+
+/**
+ * Whether an item was ever public by its publication time, though it may now
+ * wait for a later one. An address is remade with every change until then, so
+ * one that no longer carries the item's own date was fixed by being public. A
+ * move within one day leaves the date matching, and shows in the item's edits:
+ * the time it was moved from had already come.
+ */
+function wasEverPublic(row: AdminNewsRow, nowIso: string): boolean {
+  if (row.published_at <= nowIso) return true;
+  if (!row.address_slug.startsWith(`${row.published_at.slice(0, 10).replace(/-/g, '_')}_`)) return true;
+  const edits = [...iterateAuditLog({ entityType: 'news_item', entityId: row.id, actionType: 'news.item.updated' })];
+  return edits.some((edit) => {
+    const { changes } = JSON.parse(edit.metadata_json) as { changes?: { publishedAt?: { before: string } } };
+    return changes?.publishedAt !== undefined && changes.publishedAt.before <= edit.occurred_at;
+  });
 }
 
 /** Emails a Community post's or blog post's member about an administrator's
@@ -392,7 +441,7 @@ export const adminNewsService = {
           what: 'Lists every news item, newest first: the ones administrators write, the ones the site creates for events, and members\' Community posts and blog posts.',
           how: 'Open an item to edit, hide or delete it, or write a new one.',
           headsUp: [
-            'Hiding an item takes it off every public news page until it is restored.',
+            'Hiding an item takes it off every public page until it is restored.',
             'Changes are recorded in the audit log.',
           ],
         },
@@ -504,14 +553,14 @@ export const adminNewsService = {
 
   /** Checks a new item's form and shapes its preview; saves nothing. */
   previewNewItem(input: AdminNewsInput, nowIso: string): AdminNewsPreview {
-    return previewOf(validateForm(input, nowIso, null), 'announcement');
+    return previewOf(validateForm(input, nowIso, null), 'announcement', input.hashtag);
   },
 
   /** Checks an edit's form and shapes its preview; saves nothing. */
   previewItemEdit(id: string, input: AdminNewsInput, nowIso: string): AdminNewsPreview {
     const row = loadItem(id);
     if (isMemberPost(row.news_type)) throw new NotFoundError('A member\'s post is not edited.');
-    return previewOf(validateForm(input, nowIso, row), row.news_type);
+    return previewOf(validateForm(input, nowIso, row), row.news_type, input.hashtag);
   },
 
   /** Writes a News item in IFPA's voice, its administrator recorded as author. */
@@ -570,7 +619,7 @@ export const adminNewsService = {
       // An item still to be published follows its new date and title; one that has
       // been public keeps its address, so links already shared go on working. So
       // does an automatic item, whose address is its event's and not its title's.
-      const address = row.published_at > nowIso && !automatic
+      const address = !automatic && !wasEverPublic(row, nowIso)
         ? newItemAddress({
           newsType: row.news_type, publishedAt: v.publishedAt, name: v.title,
           authorMemberId: row.author_member_id, exceptId: id,
@@ -599,10 +648,14 @@ export const adminNewsService = {
     transaction(() => {
       newsItems.setPublic.run(0, nowIso, actorMemberId, id, 0);
       // Hiding is the review's outcome, so the post's open review closes with it.
-      workQueue.resolveOpenByEntity.run(
-        nowIso, actorMemberId, 'hidden', 'Closed: an administrator hid the post.',
-        nowIso, actorMemberId, MEMBER_POST_REVIEW_TASK_TYPE, 'news_item', id,
-      );
+      // An administrator cannot clear the review of their own post, which they
+      // could restore unread, so hiding it leaves the review for another.
+      if (row.author_member_id !== actorMemberId) {
+        workQueue.resolveOpenByEntity.run(
+          nowIso, actorMemberId, 'hidden', 'Closed: an administrator hid the post.',
+          nowIso, actorMemberId, MEMBER_POST_REVIEW_TASK_TYPE, 'news_item', id,
+        );
+      }
       const auditId = appendAuditEntry({
         actionType: 'news.item.rejected',
         actorType: 'admin',
@@ -643,7 +696,8 @@ export const adminNewsService = {
     const row = loadItem(id);
     const reason = validateReason(rawReason, row);
     transaction(() => {
-      // Deleting is the review's outcome, so the post's open review closes with it.
+      // Deleting is the review's outcome, so the post's open review closes with
+      // it, the administrator's own post included: nothing is left to read.
       const nowIso = new Date().toISOString();
       workQueue.resolveOpenByEntity.run(
         nowIso, actorMemberId, 'deleted', 'Closed: an administrator deleted the post.',
@@ -663,8 +717,10 @@ export const adminNewsService = {
           entityType: row.entity_type,
           entityId: row.entity_id,
           authorMemberId: row.author_member_id,
-          // A member's post is the member's own words, which the log never holds.
-          ...(isMemberPost(row.news_type) ? {} : { title: row.title, body: row.body }),
+          // Kept for a member's post too: the member may appeal, and the
+          // administrator who hears it has only this to judge from.
+          title: row.title,
+          body: row.body,
         },
       });
       noticeCommunityMember(row, 'deleted', reason, auditId);

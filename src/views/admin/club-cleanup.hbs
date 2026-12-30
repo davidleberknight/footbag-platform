@@ -96,7 +96,9 @@
           <tbody>
             {{#each content.ruleDemotions}}
               <tr>
-                <td class="fw-600">{{this.clubName}}</td>
+                <td><span class="fw-600">{{this.clubName}}</span>
+                  {{> cleanup-row-evidence evidence=this.evidence}}
+                </td>
                 <td class="text-muted">{{this.clubCity}}{{#if this.clubCountry}}, {{this.clubCountry}}{{/if}}</td>
               </tr>
             {{/each}}
@@ -200,7 +202,7 @@
         </details>
       {{/each}}
     {{else}}
-      {{#unless content.duplicates.length}}<p>No clubs require attention. Signals are collected during member onboarding.</p>{{/unless}}
+      {{#if content.nothingOpen}}<p id="cleanup-queue-empty">No clubs require attention. Signals are collected during member onboarding.</p>{{/if}}
     {{/if}}
   </section>
 
@@ -288,7 +290,8 @@
       <tbody>
         {{#each content.residue}}
           <tr>
-            <td class="fw-600">{{this.clubName}}
+            <td><span class="fw-600">{{this.clubName}}</span>
+              {{> cleanup-row-evidence evidence=this.evidence}}
               {{#if this.claimLabel}}<br /><span class="text-muted fs-sm">{{this.claimLabel}}</span>{{else}}
               <form method="POST" action="/admin/club-cleanup/claim" class="cleanup-action-form mt-1">
                 <input type="hidden" name="itemType" value="club" />
@@ -327,13 +330,16 @@
           <th>Candidate</th>
           <th>Location</th>
           <th>Classification</th>
+          <th>Unconfirmed</th>
           <th>Action</th>
         </tr>
       </thead>
       <tbody>
         {{#each content.candidates}}
           <tr>
-            <td class="fw-600">{{this.displayName}}{{#if this.parkAnnotation}}<br /><span class="text-muted fs-sm">{{this.parkAnnotation}}</span>{{/if}}
+            <td><span class="fw-600">{{this.displayName}}</span>
+              {{> cleanup-row-evidence evidence=this.evidence}}
+              {{#if this.parkAnnotation}}<br /><span class="text-muted fs-sm">{{this.parkAnnotation}}</span>{{/if}}
               {{#if this.claimLabel}}<br /><span class="text-muted fs-sm">{{this.claimLabel}}</span>{{else}}
               <form method="POST" action="/admin/club-cleanup/claim" class="cleanup-action-form mt-1">
                 <input type="hidden" name="itemType" value="candidate" />
@@ -344,6 +350,7 @@
             </td>
             <td class="text-muted">{{this.city}}{{#if this.country}}, {{this.country}}{{/if}}</td>
             <td><span class="badge">{{this.classificationLabel}}</span></td>
+            <td>{{this.pendingCount}}</td>
             <td>
               <form method="POST" action="/admin/club-cleanup/candidates/{{this.candidateId}}/promote" class="cleanup-action-form">
                 {{#if this.needsRegion}}
@@ -359,7 +366,7 @@
               </form>
               <form method="POST" action="/admin/club-cleanup/candidates/{{this.candidateId}}/resolve" class="cleanup-action-form mt-1">
                 <label>Action <select name="action" class="cleanup-action-select">
-                  <option value="demote">Demote to dormant</option>
+                  {{#if this.canDemote}}<option value="demote">Demote to dormant</option>{{/if}}
                   <option value="archive">Archive</option>
                   <option value="park">Park</option>
                 </select></label>
@@ -386,13 +393,15 @@
         <tr>
           <th>Candidate</th>
           <th>Location</th>
+          <th>Unconfirmed</th>
           <th>Action</th>
         </tr>
       </thead>
       <tbody>
         {{#each content.junkCandidates}}
           <tr>
-            <td class="fw-600">{{this.displayName}}
+            <td><span class="fw-600">{{this.displayName}}</span>
+              {{> cleanup-row-evidence evidence=this.evidence}}
               {{#if this.claimLabel}}<br /><span class="text-muted fs-sm">{{this.claimLabel}}</span>{{else}}
               <form method="POST" action="/admin/club-cleanup/claim" class="cleanup-action-form mt-1">
                 <input type="hidden" name="itemType" value="candidate" />
@@ -402,6 +411,7 @@
               {{/if}}
             </td>
             <td class="text-muted">{{this.city}}{{#if this.country}}, {{this.country}}{{/if}}</td>
+            <td>{{this.pendingCount}}</td>
             <td>
               <form method="POST" action="/admin/club-cleanup/candidates/{{this.candidateId}}/resolve" class="cleanup-action-form">
                 <label>Action <select name="action" class="cleanup-action-select">

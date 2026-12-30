@@ -1,8 +1,8 @@
 /**
  * What an event owes once it ends: every event its results, a sanctioned one
  * also its after-event summary, both within twenty days of its last day. An
- * unsanctioned event's results are done with any upload or its organizer's
- * "Event Not Held"; a sanctioned event's only once every division has results.
+ * unsanctioned event's results are done with any upload, with its organizer's
+ * "Event Not Held", or when it lists no competitions; a sanctioned event's only once every division has results.
  * A sanctioned event past the deadline with results still owed shows the
  * "sanctioning requirements not met" badge; a summary still unsent keeps it
  * owed without the badge.
@@ -72,6 +72,14 @@ describe('resultsObligationMet', () => {
     // An event with nothing uploaded must not pass because it lists no divisions.
     expect(resultsObligationMet(true, { hasResults: false, missingDivisionCount: 0, notHeld: false, excusedDivisionCount: 0 })).toBe(false);
     expect(resultsObligationMet(true, COMPLETE)).toBe(true);
+  });
+
+  it('counts an unsanctioned event that lists no competitions as owing nothing', () => {
+    // Defect caught: the organizer of a jam with no competitions is chased for
+    // results that cannot exist.
+    const nothingListed = { hasResults: false, missingDivisionCount: 0, notHeld: false, excusedDivisionCount: 0 };
+    expect(resultsObligationMet(false, nothingListed)).toBe(true);
+    expect(resultsObligationMet(false, { ...nothingListed, missingDivisionCount: 1 })).toBe(false);
   });
 
   it('counts a sanctioned event complete when every division is excused, though none has results', () => {

@@ -21,9 +21,20 @@
  * A named competitor who matches no confirmed registration is flagged. The
  * organizer first corrects the registrations; otherwise they accept that row,
  * and an accepted competitor is recorded by name only. A name matching several
- * registrations is refused, naming its row. An acceptance is keyed by the row
+ * registrations goes to the only one of them entered in that competition;
+ * where none or several are, it is refused, naming its row, so a result is
+ * never linked to the wrong member. An acceptance is keyed by the row
  * and the folded name in it, so it never carries over to another row or to an
  * edited name, and nothing is accepted unless the organizer ticked it.
+ *
+ * A competitor on more than one row of one competition, registered or not, is
+ * flagged, and so is each run of places nobody holds that no shared place
+ * explains. Either can be a slip or what really happened, so the organizer
+ * corrects the file or accepts it. The first acceptance is keyed by the rows
+ * and places, the second by the run of places, so neither covers a file that
+ * says something else.
+ *
+ * A competition already excused is not reported as missing from the file.
  *
  * A doubles row placing two registered players is flagged when either has an
  * entry in that division and the two entries do not name each other. The
@@ -62,6 +73,8 @@ export interface ResultsEventDivision {
   name: string;
   teamType: string;
   hasResults: boolean;
+  /** True when an administrator has excused the division from having results. */
+  isExcused?: boolean;
 }
 
 export interface ResultsCandidate {
@@ -71,6 +84,8 @@ export interface ResultsCandidate {
   historicalPersonId: string | null;
   /** The member each doubles entry of this registration names, by division id; null for an entry naming nobody. */
   partnerByDivision?: ReadonlyMap<string, string | null>;
+  /** The divisions this registration enters, which tell two registrants of one name apart. */
+  enteredDivisionIds?: ReadonlySet<string>;
 }
 
 export interface ResultsDecisions {
@@ -80,7 +95,8 @@ export interface ResultsDecisions {
   newDivisions: ReadonlySet<string>;
   /**
    * `${line}|${foldName(name)}` for each unmatched competitor the organizer accepted by name only,
-   * and `pair|${line}|${foldName(player)}|${foldName(partner)}` for each accepted doubles pair.
+   * `pair|${line}|${foldName(player)}|${foldName(partner)}` for each accepted doubles pair, and the
+   * key of each accepted repeated competitor and each accepted run of missing places.
    */
   accepted: ReadonlySet<string>;
 }
@@ -105,6 +121,24 @@ export interface ResultsUnpaired {
   key: string;
   line: number;
   names: [string, string];
+  accepted: boolean;
+}
+
+/** A competitor on more than one row of one competition, and whether the organizer accepted it. */
+export interface ResultsRepeatedCompetitor {
+  key: string;
+  name: string;
+  division: string;
+  lines: number[];
+  accepted: boolean;
+}
+
+/** A run of places nobody holds in one competition, and whether the organizer accepted it. */
+export interface ResultsMissingPlaces {
+  key: string;
+  division: string;
+  from: number;
+  to: number;
   accepted: boolean;
 }
 
@@ -143,10 +177,16 @@ export interface ResultsPreview {
   missingDivisions: string[];
   /** Every competitor matching no confirmed registration, in file order. */
   unmatched: ResultsUnmatched[];
+  /** Every name left without a match because several registrations share it, as written. */
+  sharedNames: string[];
   /** How many of them the organizer accepted by name only. */
   acceptedCount: number;
   /** Every doubles pair whose registrations do not name each other, in file order. */
   unpaired: ResultsUnpaired[];
+  /** Every competitor on more than one row of a competition, by competition. */
+  repeatedCompetitors: ResultsRepeatedCompetitor[];
+  /** Every run of places nobody holds, by competition and place. */
+  missingPlaces: ResultsMissingPlaces[];
   /** True when committing would write: no file error and no problem left. */
   committable: boolean;
 }
@@ -169,8 +209,31 @@ export function resultsFileTemplate(): string {
 function emptyPreview(fileErrors: string[]): ResultsPreview {
   return {
     fileErrors, problems: [], groups: [], unknownDivisions: [], rowCount: 0,
-    missingDivisions: [], unmatched: [], acceptedCount: 0, unpaired: [], committable: false,
+    missingDivisions: [], unmatched: [], sharedNames: [], acceptedCount: 0, unpaired: [],
+    repeatedCompetitors: [], missingPlaces: [], committable: false,
   };
+}
+
+/** "rows 2 and 3", or "rows 2, 3 and 4". */
+export function rowsText(lines: readonly number[]): string {
+  return `rows ${lines.slice(0, -1).join(', ')} and ${lines[lines.length - 1]}`;
+}
+
+/** "place 2", or "places 2 to 6". */
+export function placesText(run: { from: number; to: number }): string {
+  return run.from === run.to ? `place ${run.from}` : `places ${run.from} to ${run.to}`;
+}
+
+// The runs of places from first to last that nobody holds. Entries sharing a
+// place take up the places after it, so those are not missing.
+function missingRuns(counts: ReadonlyMap<number, number>): Array<{ from: number; to: number }> {
+  const runs: Array<{ from: number; to: number }> = [];
+  let next = 1;
+  for (const [place, count] of [...counts].sort(([a], [b]) => a - b)) {
+    if (place > next) runs.push({ from: next, to: place - 1 });
+    next = Math.max(next, place + count);
+  }
+  return runs;
 }
 
 // Whether two registered players' entries in a doubles division disagree about
@@ -249,15 +312,23 @@ export function readResultsFile(
   // accepted, or who matches several.
   const unregistered: string[] = [];
   const ambiguous: string[] = [];
+  const sharedNames: string[] = [];
   const unmatched: ResultsUnmatched[] = [];
   let acceptedCount = 0;
   const unpaired: ResultsUnpaired[] = [];
-  const matchName = (name: string, line: number): ResultsCompetitor => {
-    const found = byCandidate.get(foldName(name)) ?? [];
+  // The rows and places each competitor holds, by competition.
+  const appearances = new Map<string, { groupKey: string; name: string; at: Map<number, number> }>();
+  const matchName = (name: string, line: number, divisionId: string | null): ResultsCompetitor => {
+    let found = byCandidate.get(foldName(name)) ?? [];
+    if (found.length > 1 && divisionId) {
+      const entered = found.filter((c) => c.enteredDivisionIds?.has(divisionId));
+      if (entered.length === 1) found = entered;
+    }
     // Several matches stay refused whatever the form posts, so a result is
     // never linked to the wrong member.
     if (found.length > 1) {
       ambiguous.push(`row ${line} (${name})`);
+      sharedNames.push(name);
       return { name, match: null, accepted: false };
     }
     if (found.length === 1) return { name, match: found[0], accepted: false };
@@ -324,7 +395,16 @@ export function readResultsFile(
       problems.push(`Row ${line} names no partner, but ${group.name} is a doubles competition.`);
       return;
     }
-    const competitors = [player, ...(partner !== '' ? [partner] : [])].map((name) => matchName(name, line));
+    const { divisionId } = group;
+    const competitors = [player, ...(partner !== '' ? [partner] : [])].map((name) => matchName(name, line, divisionId));
+    for (const c of competitors) {
+      // A name shared by several registrants is refused already, and does not
+      // say which of them the row means.
+      if (!c.match && (byCandidate.get(foldName(c.name))?.length ?? 0) > 1) continue;
+      const id = `${group.key}|${c.match?.registrationId ?? `name:${foldName(c.name)}`}`;
+      const seen = appearances.get(id) ?? { groupKey: group.key, name: c.name, at: new Map<number, number>() };
+      appearances.set(id, { ...seen, at: seen.at.set(line, Number(placeText)) });
+    }
     const [first, second] = competitors;
     if (first.match && first.match.registrationId === second?.match?.registrationId) {
       // One registration cannot be both halves of a pair, so nothing accepts it.
@@ -336,10 +416,19 @@ export function readResultsFile(
     group.placements.push({ place: Number(placeText), competitors, score: score === '' ? null : score, isTie: false });
   });
 
+  const missingPlaces: ResultsMissingPlaces[] = [];
   for (const group of groups.values()) {
     group.placements.sort((a, b) => a.place - b.place);
     const counts = new Map<number, number>();
     for (const p of group.placements) counts.set(p.place, (counts.get(p.place) ?? 0) + 1);
+    for (const run of missingRuns(counts)) {
+      const gapKey = `gap|${group.key}|${run.from}-${run.to}`;
+      const accepted = decisions.accepted.has(gapKey);
+      missingPlaces.push({ key: gapKey, division: group.name, ...run, accepted });
+      if (!accepted) {
+        problems.push(`${group.name} has no one at ${placesText(run)}. Correct the file and check again. If the results are right, tick it below to publish them.`);
+      }
+    }
     for (const [place, count] of counts) {
       if (count < 2) continue;
       const tieKey = `${group.key}|${place}`;
@@ -371,14 +460,28 @@ export function readResultsFile(
     problems.push(`These names match no confirmed registration for this event: ${unregistered.join(', ')}. Correct the registrations on the participant list and check again, so each result links to its member. If someone cannot be registered, tick their name below to publish it as a name only.`);
   }
   if (ambiguous.length > 0) {
-    problems.push(`These names match more than one confirmed registration for this event: ${ambiguous.join(', ')}.`);
+    problems.push(`These names match more than one confirmed registration for this event: ${ambiguous.join(', ')}. If only one of them competed, correct the registrations on the participant list so that only that person is entered in this competition, and check again. If both did, ask an IFPA administrator for help.`);
+  }
+  const repeatedCompetitors: ResultsRepeatedCompetitor[] = [];
+  for (const { groupKey, name, at } of appearances.values()) {
+    if (at.size < 2) continue;
+    const rowsAndPlaces = [...at].map(([line, place]) => `${line}@${place}`).join(',');
+    const repeatKey = `repeat|${groupKey}|${foldName(name)}|${rowsAndPlaces}`;
+    repeatedCompetitors.push({
+      key: repeatKey, name, division: groups.get(groupKey)?.name ?? '', lines: [...at.keys()],
+      accepted: decisions.accepted.has(repeatKey),
+    });
+  }
+  const undecidedRepeats = repeatedCompetitors.filter((r) => !r.accepted).map((r) => `${r.name} in ${r.division} (${rowsText(r.lines)})`);
+  if (undecidedRepeats.length > 0) {
+    problems.push(`These competitors appear more than once in one competition: ${undecidedRepeats.join(', ')}. Correct the file and check again. If the results are right, tick them below to publish them.`);
   }
   const undecidedPairs = unpaired.filter((u) => !u.accepted).map((u) => `row ${u.line} (${u.names.join(' and ')})`);
   if (undecidedPairs.length > 0) {
     problems.push(`Results place a doubles pair whose registrations don't name each other: ${undecidedPairs.join(', ')}. Correct the registrations on the participant list and check again. If they did play together, tick the pair below to publish it.`);
   }
   const present = new Set([...groups.values()].map((g) => g.divisionId).filter(Boolean));
-  const missingDivisions = divisions.filter((d) => !d.hasResults && !present.has(d.id)).map((d) => d.name);
+  const missingDivisions = divisions.filter((d) => !d.hasResults && !d.isExcused && !present.has(d.id)).map((d) => d.name);
 
   const ordered = [...groups.values()];
   return {
@@ -389,8 +492,11 @@ export function readResultsFile(
     rowCount,
     missingDivisions,
     unmatched,
+    sharedNames,
     acceptedCount,
     unpaired,
+    repeatedCompetitors,
+    missingPlaces,
     committable: problems.length === 0 && ordered.length > 0,
   };
 }

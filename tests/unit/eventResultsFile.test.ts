@@ -3,7 +3,9 @@
  * the file is refused when it is not well formed as results, ties are shared
  * places that skip the places they take up, a name that matches no confirmed
  * registration is held until the organizer accepts that row by name only, a
- * name that matches several is refused naming its row, and a division the
+ * name that matches several goes to the only one entered in that competition or
+ * is refused naming its row, a competitor on two rows of a competition or a
+ * place nobody holds is held until the organizer accepts it, and a division the
  * event did not advertise is written only once the organizer confirms it ran.
  */
 import { describe, it, expect } from 'vitest';
@@ -58,12 +60,137 @@ describe('readResultsFile', () => {
   });
 
   it('refuses a declared tie followed by a place the tie took up', () => {
-    // Two tied at 3rd take 3rd and 4th, so the next entry is 5th; a 4th means a wrong place somewhere.
-    const tie = new Set([`${foldName(SINGLES.name)}|3`]);
+    // Two tied at 1st take 1st and 2nd, so the next entry is 3rd; a 2nd means a wrong place somewhere.
+    const tie = new Set([`${foldName(SINGLES.name)}|1`]);
     const body = (next: number) =>
-      `Open Singles Footbag Net,,3,Anna Ångström,,\nOpen Singles Footbag Net,,3,Ben Ito,,\nOpen Singles Footbag Net,,${next},Cara Diaz,,\n`;
-    expect(read(body(4), { ties: tie }).committable).toBe(false);
-    expect(read(body(5), { ties: tie }).committable).toBe(true);
+      `Open Singles Footbag Net,,1,Anna Ångström,,\nOpen Singles Footbag Net,,1,Ben Ito,,\nOpen Singles Footbag Net,,${next},Cara Diaz,,\n`;
+    expect(read(body(2), { ties: tie }).committable).toBe(false);
+    expect(read(body(3), { ties: tie }).committable).toBe(true);
+  });
+
+  it('does not call a competition with a granted exception missing', () => {
+    // Defect caught: the organizer is told results are still owed for a
+    // competition an administrator has already excused.
+    const body = 'Open Singles Footbag Net,,1,Ben Ito,,\n';
+    expect(read(body, {}, [SINGLES, { ...DOUBLES, isExcused: true }]).missingDivisions).toEqual([]);
+    expect(read(body, {}, [SINGLES, { ...DOUBLES, isExcused: false }]).missingDivisions).toEqual([DOUBLES.name]);
+  });
+
+  describe('two registrants who share a name', () => {
+    const entered = (c: ResultsCandidate, ...ids: string[]): ResultsCandidate => ({ ...c, enteredDivisionIds: new Set(ids) });
+    const BEN2: ResultsCandidate = { ...BEN, registrationId: 'r-ben2', memberId: 'm-ben2' };
+    const place = (people: ResultsCandidate[], row = 'Open Singles Footbag Net,,1,Ben Ito,,\n') =>
+      readResultsFile(HEADER + row, [SINGLES, DOUBLES], people, NONE);
+
+    it('resolves to the only one of them entered in that competition', () => {
+      // Defect caught: an organizer whose registrations already say who
+      // competed can never publish the result.
+      const out = place([entered(BEN, DOUBLES.id), entered(BEN2, SINGLES.id)]);
+      expect(out.problems).toEqual([]);
+      expect(out.groups[0].placements[0].competitors[0].match?.memberId).toBe('m-ben2');
+    });
+
+    it('stays refused when neither or both of them entered it, or the event does not list the competition', () => {
+      // Defect caught: a placing is linked to whichever namesake is read first.
+      const neither = [entered(BEN, DOUBLES.id), BEN2];
+      const both = [entered(BEN, SINGLES.id), entered(BEN2, SINGLES.id)];
+      for (const [why, people] of Object.entries({ neither, both })) {
+        const out = place(people);
+        expect(out.committable, why).toBe(false);
+        expect(out.unmatched, why).toEqual([]);
+        expect(out.groups[0].placements[0].competitors[0].match, why).toBeNull();
+        expect(out.problems.join(' '), why).toContain('row 2 (Ben Ito)');
+      }
+      const unlisted = place([entered(BEN, SINGLES.id), BEN2], 'Shred 30,freestyle,1,Ben Ito,,\n');
+      expect(unlisted.groups[0].placements[0].competitors[0].match).toBeNull();
+    });
+  });
+
+  describe('a competitor on more than one row of a competition', () => {
+    const TWICE = 'Open Singles Footbag Net,,1,Anna Ångström,,\nOpen Singles Footbag Net,,2,anna angstrom,,\n';
+
+    it('is held until the organizer accepts it, and nothing is accepted by default', () => {
+      // Defect caught: a copying slip publishes one person at two places
+      // unseen, or a result that really is so can never be published.
+      const held = read(TWICE);
+      expect(held.committable).toBe(false);
+      expect(held.repeatedCompetitors).toHaveLength(1);
+      expect(held.repeatedCompetitors[0]).toMatchObject({ name: 'Anna Ångström', division: SINGLES.name, lines: [2, 3], accepted: false });
+      expect(held.problems.join(' ')).toContain(`Anna Ångström in ${SINGLES.name} (rows 2 and 3)`);
+      const accepted = read(TWICE, { accepted: new Set([held.repeatedCompetitors[0].key]) });
+      expect(accepted.committable).toBe(true);
+      expect(accepted.groups[0].placements.map((p) => p.competitors[0].match?.memberId)).toEqual(['m-anna', 'm-anna']);
+    });
+
+    it('does not carry an acceptance over to a file whose rows or places changed', () => {
+      // Defect caught: a tick for one file publishes a repeat the organizer never saw.
+      const key = read(TWICE).repeatedCompetitors[0].key;
+      const threeRows = `${TWICE}Open Singles Footbag Net,,3,Anna Ångström,,\n`;
+      const otherPlaces = TWICE.replace(',2,anna', ',1,anna');
+      const otherRows = TWICE.replace('\n', '\nOpen Singles Footbag Net,,3,Cara Diaz,,\n');
+      const otherPerson = TWICE.replace('Anna Ångström', 'Ben Ito').replace('anna angstrom', 'Ben Ito');
+      for (const body of [threeRows, otherPlaces, otherRows, otherPerson]) {
+        expect(read(body, { accepted: new Set([key]) }).repeatedCompetitors.map((r) => r.accepted), body).toEqual([false]);
+      }
+    });
+
+    it('covers two unregistered people sharing a name, whose name ticks do not settle it', () => {
+      // Defect caught: an unregistered name placed twice slips through on the
+      // ticks that only say the name is not registered.
+      const body = 'Open Singles Footbag Net,,1,Dana Walkup,,\nOpen Singles Footbag Net,,2,Dana Walkup,,\n';
+      const names = read(body).unmatched.map((u) => u.key);
+      const held = read(body, { accepted: new Set(names) });
+      expect(held.committable).toBe(false);
+      expect(held.repeatedCompetitors.map((r) => r.lines)).toEqual([[2, 3]]);
+      expect(read(body, { accepted: new Set([...names, held.repeatedCompetitors[0].key]) }).committable).toBe(true);
+    });
+
+    it('flags a doubles player with two partners, and nobody placed once in each of two competitions', () => {
+      // Defect caught: a second doubles row hides behind a different partner,
+      // or everyone who played two competitions needs a tick.
+      const doubles = 'Open Doubles Footbag Net,,1,Anna Ångström,Ben Ito,\nOpen Doubles Footbag Net,,2,Cara Diaz,Anna Ångström,\n';
+      expect(read(doubles).repeatedCompetitors.map((r) => r.name)).toEqual(['Anna Ångström']);
+      const apart = 'Open Singles Footbag Net,,1,Anna Ångström,,\nOpen Doubles Footbag Net,,1,Anna Ångström,Ben Ito,\n';
+      expect(read(apart).committable).toBe(true);
+    });
+  });
+
+  describe('places nobody holds', () => {
+    const at = (...places: number[]) => places
+      .map((p, i) => `Open Singles Footbag Net,,${p},${['Anna Ångström', 'Ben Ito', 'Cara Diaz'][i]},,\n`).join('');
+
+    it('holds each run of them until the organizer accepts that run', () => {
+      // Defect caught: a mistyped place publishes a winner and a seventh with
+      // nobody told, or results that really are partial can never go out.
+      const held = read(at(1, 7));
+      expect(held.committable).toBe(false);
+      expect(held.missingPlaces.map((g) => [g.division, g.from, g.to, g.accepted])).toEqual([[SINGLES.name, 2, 6, false]]);
+      expect(held.problems.join(' ')).toContain('places 2 to 6');
+      expect(read(at(1, 7), { accepted: new Set([held.missingPlaces[0].key]) }).committable).toBe(true);
+      // The tick is for that run: a file missing other places, or the same
+      // ones in another competition, asks again.
+      const inDoubles = 'Open Doubles Footbag Net,,1,Anna Ångström,Ben Ito,\nOpen Doubles Footbag Net,,7,Cara Diaz,Dana Walkup,\n';
+      const names = read(inDoubles).unmatched.map((u) => u.key);
+      for (const body of [at(1, 5), at(1, 2, 7), inDoubles]) {
+        expect(read(body, { accepted: new Set([held.missingPlaces[0].key, ...names]) }).committable, body).toBe(false);
+      }
+    });
+
+    it('asks once for each run, a missing first place included', () => {
+      // Defect caught: a file with no winner passes, or one tick hides a second gap.
+      const out = read(at(2, 4));
+      expect(out.missingPlaces.map((g) => [g.from, g.to])).toEqual([[1, 1], [3, 3]]);
+      expect(read(at(2, 4), { accepted: new Set([out.missingPlaces[0].key]) }).committable).toBe(false);
+    });
+
+    it('does not count the places a tie takes up', () => {
+      // Defect caught: every declared tie asks the organizer for a second tick.
+      const ties = new Set([`${foldName(SINGLES.name)}|1`]);
+      const afterTie = read(at(1, 1, 3), { ties });
+      expect(afterTie.missingPlaces).toEqual([]);
+      expect(afterTie.committable).toBe(true);
+      expect(read(at(1, 1, 4), { ties }).missingPlaces.map((g) => [g.from, g.to])).toEqual([[3, 3]]);
+    });
   });
 
   it('holds a name that matches no registration until the organizer accepts that row, and accepts none by default', () => {

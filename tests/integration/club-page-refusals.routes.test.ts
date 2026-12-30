@@ -168,7 +168,8 @@ describe('renaming a club onto an old record\'s name', () => {
     expect(formRefusal(asked.text)).toContain('Boston, Massachusetts, USA');
     expect(formRefusal(asked.text)).not.toContain('Portland');
 
-    expect((await rename(club.key, club.leader, { ...body, confirm_different: '1' })).status).toBe(303);
+    const shown = /name="shown_clubs" value="([^"]*)"/.exec(asked.text)?.[1] ?? '';
+    expect((await rename(club.key, club.leader, { ...body, confirm_different: '1', shown_clubs: shown })).status).toBe(303);
     expect(db.prepare('SELECT name FROM clubs WHERE id = ?').pluck().get(club.id)).toBe('Old Kickers');
   });
 

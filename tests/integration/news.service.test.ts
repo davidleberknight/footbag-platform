@@ -139,6 +139,24 @@ describe('deleteItemsForEntity', () => {
     expect(countFor(doomed)).toBe(0);
     expect(countFor(kept)).toBe(1);
   });
+
+  // Defect: the item created for a deleted event stays on the feed because an
+  // administrator linked it elsewhere, or another event loses its own item
+  // because it was linked here.
+  it('takes the item created for the entity wherever it links, and leaves one created for another', () => {
+    const doomed = insertEvent(db, {});
+    const kept = insertEvent(db, {});
+    const movedAway = insertNewsItem(db, {
+      news_type: 'event_published', entity_type: 'event', entity_id: kept, source_entity_id: doomed,
+    });
+    const movedHere = insertNewsItem(db, {
+      news_type: 'event_published', entity_type: 'event', entity_id: doomed, source_entity_id: kept,
+    });
+    expect(newsMod.newsService.deleteItemsForEntity('event', doomed)).toBe(1);
+    const standing = (id: string) => db.prepare('SELECT 1 FROM news_items WHERE id = ?').get(id) !== undefined;
+    expect(standing(movedAway)).toBe(false);
+    expect(standing(movedHere)).toBe(true);
+  });
 });
 
 describe('the schema', () => {

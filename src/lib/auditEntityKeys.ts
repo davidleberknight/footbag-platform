@@ -16,7 +16,7 @@ export const AUDIT_ENTITY_KEYS: Readonly<Record<string, readonly string[]>> = {
     'host_club_id',
   ],
   club_leader: ['club_leader_id'],
-  club_bootstrap_leader: ['bootstrap_leader_id'],
+  club_bootstrap_leader: ['bootstrap_leader_id', 'moved_old_leader_ids', 'closed_old_leader_ids'],
   legacy_club_candidate: [
     'legacy_club_candidate_id', 'candidate_id', 'adopted_candidate_id', 'moved_old_record_ids',
     'host_legacy_club_candidate_id',
@@ -32,7 +32,10 @@ export const AUDIT_ENTITY_KEYS: Readonly<Record<string, readonly string[]>> = {
   stripe_payment_intent: ['stripe_payment_intent_id', 'payment_intent_id'],
   stripe_payout: ['stripe_payout_id'],
   stripe_refund: ['stripe_refund_id'],
-  media_item: ['media_id', 'previous_media_id', 'mediaId', 'mediaIds', 'moved_media_ids', 'media_ids_already_held'],
+  media_item: [
+    'media_id', 'previous_media_id', 'mediaId', 'mediaIds', 'moved_media_ids', 'media_ids_already_held',
+    'carried_cover_media_id',
+  ],
   gallery: ['galleryId', 'criteriaGalleryIds', 'excludeGalleryIds', 'gallery_ids', 'galleries_no_longer_excluding'],
   news_item: ['newsItemId'],
   mailing_list: ['list_slug'],

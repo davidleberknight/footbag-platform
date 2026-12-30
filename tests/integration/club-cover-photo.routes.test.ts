@@ -200,6 +200,23 @@ describe('creating a club with a cover photo', () => {
     expect(refusedFlash.length).toBeGreaterThan(cleanFlash.length);
   });
 
+  // Defect caught: a create form that comes back has silently dropped the chosen
+  // photo, so the club is made without the cover its creator picked.
+  it('says to choose the photo again when a refused form had one, and only then', async () => {
+    const again = 'Choose your photo again before you press Create Club.';
+    const bad = createFields('Lost Photo Bags', '', 'lost_photo');
+    const withPhoto = await postCreate(CREATOR_C, bad, { buffer: await jpeg(30), filename: 'park.jpg' });
+    expect(withPhoto.status).toBe(422);
+    expect(withPhoto.text).toContain(again);
+    const tooLarge = await postCreate(CREATOR_C, bad, { buffer: Buffer.alloc(26 * 1024 * 1024), filename: 'huge.jpg' });
+    expect(tooLarge.status).toBe(422);
+    expect(tooLarge.text).toContain(again);
+    const without = await postCreate(CREATOR_C, bad);
+    expect(without.status).toBe(422);
+    expect(without.text).toContain('name="cover_photo"');
+    expect(without.text).not.toContain(again);
+  });
+
   it('photo storage that does not answer leaves the club created and names the photo as what failed; the cover form answers as an outage', async () => {
     // Defect caught: the creator is shown an error page for a club that was in
     // fact created, or half a photo is left stored with nothing pointing at it.

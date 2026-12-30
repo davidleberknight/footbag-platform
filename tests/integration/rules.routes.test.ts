@@ -65,9 +65,12 @@ describe('GET /rules/x-square/2-square', () => {
       // A tournament director would otherwise take rules IFPA never adopted
       // for official ones.
       expect(res.text.match(/<h1>([^<]+)<\/h1>/)?.[1], path).toMatch(/unofficial/i);
-      const meta = res.text.match(/<p class="rules-meta">([^<]+)<\/p>/)?.[1];
-      expect(meta, path).toMatch(/unofficial/i);
-      expect(meta, path).not.toMatch(/\d{4}/);
+      // Drawn as a notice, not as the plain reference line an official page
+      // carries, so the caution is not read past as an article number.
+      const notice = res.text.match(/<p class="notice-card notice-card--info[^"]*">([^<]+)<\/p>/)?.[1];
+      expect(notice, path).toMatch(/unofficial/i);
+      expect(notice, path).not.toMatch(/\d{4}/);
+      expect(res.text, path).not.toContain('class="rules-meta"');
     }
   });
 

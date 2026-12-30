@@ -7,7 +7,9 @@
  * linking to its event page, with its gallery when the event's hashtag carries
  * media. A pending or canceled registration is not an upcoming event, and an
  * event the member only organizes is listed with their organizer controls, not
- * as one they are registered for. Their past events with results are the
+ * as one they are registered for. Every event they organize stays listed,
+ * completed and canceled ones included, and offers a step-down only where the
+ * event would take one. Their past events with results are the
  * Competitive Results table, which names where each event was held and links
  * its gallery; the same table on the public profile and the historical player
  * page does the same. The event page shows the member their own registration:
@@ -73,7 +75,7 @@ interface Seeded { id: string; key: string; division: string }
 
 let seq = 0;
 function seedEvent(o: {
-  status?: 'reg_open' | 'closed' | 'completed' | 'draft';
+  status?: 'reg_open' | 'closed' | 'completed' | 'draft' | 'canceled';
   start: string;
   end?: string;
   city?: string;
@@ -189,6 +191,41 @@ describe("the owner's upcoming events", () => {
   it('keeps an organized event with its organizer controls', async () => {
     const res = await get(mia, '/members/own_mia');
     expect(section(res.text, 'organized-events')).toContain(`/events/${organizedOnly.key}/manage`);
+  });
+
+  // Defect caught: an organizer whose event is over or canceled has no way back
+  // to its manage page, where its results, attendance and co-organizers are.
+  it('keeps completed and canceled events they organize, after the ones still to come', async () => {
+    const owner = makeMember('own-otto');
+    const past = seedEvent({ status: 'completed', start: '2017-05-06' });
+    const called = seedEvent({ status: 'canceled', start: day(isoDaysFromNow(40)) });
+    const next = seedEvent({ start: day(isoDaysFromNow(41)) });
+    withDb((db) => { for (const e of [past, called, next]) insertEventOrganizer(db, e.id, owner); });
+    const listed = section((await get(owner, '/members/own_otto')).text, 'organized-events');
+    const at = [next, called, past].map((e) => listed.indexOf(`/events/${e.key}/manage`));
+    expect(at.every((i) => i > -1)).toBe(true);
+    // ordering-is-the-contract: what is still to run comes first, then the newest.
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+  });
+
+  // Defect caught: the page offers a step-down the event would refuse, to its
+  // only organizer or on a canceled event.
+  it('offers a step-down only where another organizer stays and the event is not canceled', async () => {
+    const owner = makeMember('own-orla');
+    const other = makeMember('own-omar');
+    const alone = seedEvent({ start: day(isoDaysFromNow(42)) });
+    const shared = seedEvent({ start: day(isoDaysFromNow(43)) });
+    const sharedPast = seedEvent({ status: 'completed', start: '2016-05-06' });
+    const sharedCanceled = seedEvent({ status: 'canceled', start: day(isoDaysFromNow(44)) });
+    withDb((db) => {
+      for (const e of [alone, shared, sharedPast, sharedCanceled]) insertEventOrganizer(db, e.id, owner);
+      for (const e of [shared, sharedPast, sharedCanceled]) insertEventOrganizer(db, e.id, other);
+    });
+    const listed = section((await get(owner, '/members/own_orla')).text, 'organized-events');
+    const offered = (e: Seeded) => listed.includes(`action="/events/${e.key}/step-down"`);
+    expect({
+      alone: offered(alone), shared: offered(shared), sharedPast: offered(sharedPast), sharedCanceled: offered(sharedCanceled),
+    }).toEqual({ alone: false, shared: true, sharedPast: true, sharedCanceled: false });
   });
 
   // Defect caught: the member is sent to an empty gallery, or cannot reach

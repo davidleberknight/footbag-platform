@@ -27,7 +27,8 @@ export const newsController = {
       const nowIso = new Date().toISOString();
       const year = Number(rawYear);
       if (year === newsService.currentNewsYear(nowIso)) {
-        res.redirect(301, '/news');
+        // Temporary: next year this address shows this year's own page.
+        res.redirect(303, '/news');
         return;
       }
       res.render('news/year', newsService.getNewsYearPage(year, nowIso));

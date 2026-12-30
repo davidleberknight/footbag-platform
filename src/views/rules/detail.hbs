@@ -9,7 +9,13 @@
 
 <div class="wrapper rules-detail">
 
+  {{! Rules IFPA has not adopted open with a notice; an official page's article
+      number is a reference, so it stays a plain line. }}
+  {{#if content.page.unofficial}}
+  <p class="notice-card notice-card--info mb-8">{{content.page.authority}}{{#if content.page.effective}}, {{content.page.effective}}{{/if}}</p>
+  {{else}}
   <p class="rules-meta">{{content.page.authority}}{{#if content.page.effective}}, {{content.page.effective}}{{/if}}</p>
+  {{/if}}
 
   {{#if content.page.headings.length}}
   <nav class="rules-toc" aria-label="On this page">

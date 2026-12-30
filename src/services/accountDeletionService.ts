@@ -6,7 +6,9 @@
  * Owns:
  *   - The deletion request itself: the administrator refusal, the end of any
  *     recurring gift (PaymentService performs it), the hard deletion of the member's media and galleries, the
- *     withdrawal from upcoming events, the withdrawal of open suggested matches
+ *     withdrawal from upcoming events (never from a completed or canceled one,
+ *     or one the member is marked attended at that has not since moved to a
+ *     later date), the withdrawal of open suggested matches
  *     (performed by IdentityAccessService in the same transaction), the
  *     stopping of queued mail, the withdrawal of a community announcement still
  *     awaiting review (its review item closed, no email), the permanent

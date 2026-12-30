@@ -19,7 +19,8 @@
  *   - Tier grants or ledger calculation (MembershipTieringService)
  *   - Active Player rules (ActivePlayerService). `vouchForActivePlayer` is the
  *     member-facing entry point for a Tier 2 or Tier 3 member's vouch: it
- *     resolves the target slug, refuses a target with no profile, and delegates
+ *     resolves the target slug, refuses a target with no profile, one whose
+ *     account has ended and one under a board suspension, and delegates
  *     the vouch itself unchanged. Every rule of the vouch, its rate limit, its
  *     ledger rows and its confirmation email belong to that service.
  *   - Purge eligibility orchestration (OperationsPlatformService decides which
@@ -106,7 +107,8 @@
  *   - The Active Player vouch is the one control another member's profile
  *     carries, and it renders only for a viewer who may use it: a signed-in
  *     Tier 2 or Tier 3 member, on the profile of a Tier 0 member who is not
- *     themselves and whose onboarding is finished. That is why
+ *     themselves, whose onboarding is finished, who is living and who is not
+ *     under a board suspension. That is why
  *     getMemberProfilePage takes the viewer's member id alongside the privacy
  *     flags. Eligibility is read from the tier grant rather than from the tier
  *     predicates, which grant an administrator every entitlement: the vouch
@@ -202,7 +204,7 @@
  * The profile Media section is delegated to `mediaService.getMemberProfileMedia`.
  */
 import { randomUUID } from 'crypto';
-import { account, publicPlayers, memberClubAffiliations, memberLinks, clubBootstrapLeaders, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, legacyPersonClubAffiliations, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, historicalRecordCorrection, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
+import { account, publicPlayers, memberClubAffiliations, memberLinks, clubBootstrapLeaders, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, legacyPersonClubAffiliations, mailingListSubscriptions, memberAnnouncements, memberDiscipline, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, historicalRecordCorrection, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
 import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
 import { eventStatusBadge, toEventDatedItem, type EventListingRow, type EventStatusRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
@@ -234,7 +236,7 @@ import { PageViewModel, TierBenefitNotice } from '../types/page';
 import type { PersonLinkViewer } from './personLink';
 import { groupPlayerResults, resultsHaveDetail, withEventGalleries } from './playerShaping';
 import type { PlayerEventGroup, PlayerHeroData } from '../types/playerProfile';
-import { assertAdministrator, isAdministrator } from './adminActGuards';
+import { assertAdministrator, boardSuspensionRuns, isAdministrator } from './adminActGuards';
 import { getTierStatus, tierAfterBoardStanding, tierBadgeShort, TIER_NAMES, type MemberTier, type UnderlyingTier } from './membershipTieringService';
 import { getStatus as getActivePlayerStatus, applyVouch } from './activePlayerService';
 import { memberActionService, type MemberActions } from './memberActionService';
@@ -400,6 +402,9 @@ export interface IdentityLinkView {
   archive: MemberArchiveLinksView | null;
 }
 
+/** The tier benefit that opens the roster, named so a page can link it for a member the roster admits. */
+export const ROSTER_ACCESS_BENEFIT = 'Access the Official IFPA Roster for organizer purposes';
+
 export interface MemberWelcomeTier {
   label: string;
   price: string;
@@ -410,13 +415,14 @@ export interface MemberWelcomeTier {
 // A held co-leader/organizer role forces 'members' (enforced in updateOwnProfile).
 const VALID_EMAIL_VISIBILITY = new Set(['private', 'members']);
 
-/** One event the member organizes now, on their own profile. */
+/** One event the member organizes, on their own profile. */
 export interface MyEventView {
   title: string;
   dates: string;
   statusLabel: string;
   manageHref: string;
-  stepDownAction: string;
+  /** Null where the event would refuse it: its only organizer cannot step down, nor anyone from a canceled event. */
+  stepDownAction: string | null;
 }
 
 /**
@@ -644,7 +650,8 @@ export interface ProfileClubView {
 /**
  * The vouch control on another member's profile. Present only for a viewer who
  * may actually give the vouch: a signed-in Tier 2 or Tier 3 member looking at a
- * Tier 0 member who is not themselves. Null for everyone else, because a member
+ * living Tier 0 member who is not themselves and not under a board suspension.
+ * Null for everyone else, because a member
  * is never handed a control and then refused when they use it.
  */
 export interface VouchActionView {
@@ -703,6 +710,17 @@ export function isVouchOutcome(value: string): value is VouchOutcome {
 function holdsVouchingTier(memberId: string): boolean {
   const tier = getTierStatus(memberId).tier_status;
   return tier === 'tier2' || tier === 'tier3';
+}
+
+/**
+ * Whether a board suspension of this member still runs. The bylaws say a
+ * suspended person is not a member meanwhile, so nobody can vouch for them; any
+ * Active Player time they already hold stays. A restriction an administrator set
+ * without the board carries no end date and does not count.
+ */
+function isUnderBoardSuspension(memberId: string): boolean {
+  const row = memberDiscipline.readMember.get(memberId) as { restricted_until: string | null } | undefined;
+  return row !== undefined && boardSuspensionRuns(row);
 }
 
 // One idea per sentence, and no claim the code does not keep. An administrator
@@ -1790,13 +1808,15 @@ export const memberService = {
     // Who may vouch, and for whom: a signed-in Tier 2 or Tier 3 member, for a
     // living Tier 0 member other than themselves. Active Player status applies to
     // Tier 0 alone, so offering the control anywhere else would promise a
-    // change the vouch would refuse to make. A pending account never reaches
+    // change the vouch would refuse to make. Nor can anyone vouch for a member
+    // while a board suspension of theirs runs. A pending account never reaches
     // here, because the early return above gives it no profile at all.
     const viewerMemberId = showsMemberDetails ? (viewer.memberId ?? null) : null;
     const vouch: VouchActionView | null =
       viewerMemberId && viewerMemberId !== row.id
         && tierStatus === 'tier0' && row.is_deceased !== 1
         && holdsVouchingTier(viewerMemberId)
+        && !isUnderBoardSuspension(row.id)
         ? {
           href: `/members/${encodeURIComponent(slug)}/vouch`,
           label: 'Vouch for This Member',
@@ -1857,14 +1877,16 @@ export const memberService = {
    * one, and the not-found answer keeps a pending account unenumerable. An
    * honoree's page outlives the account, so its slug still resolves after the
    * account is deleted or its owner has died; there is no standing left to give
-   * then, and the answer is the same. Every
+   * then, and the answer is the same. It is the same while a board suspension
+   * runs, because a suspended person is not a member until it ends. Every
    * rule of the vouch itself belongs to ActivePlayerService and is delegated to
    * unchanged; what comes back is the outcome as a code, so the controller
    * hands it to the flash cookie without reading domain state.
    */
   vouchForActivePlayer(voucherMemberId: string, targetSlug: string): VouchOutcome {
     const row = fetchMemberBySlug(targetSlug);
-    if (row.deleted_at !== null || row.is_deceased === 1 || !memberOnboardingService.isOnboardingComplete(row.id)) {
+    if (row.deleted_at !== null || row.is_deceased === 1 || !memberOnboardingService.isOnboardingComplete(row.id)
+      || isUnderBoardSuspension(row.id)) {
       throw new NotFoundError(`Member not found: ${targetSlug}`);
     }
     const result = applyVouch(voucherMemberId, row.id, null);
@@ -2715,7 +2737,7 @@ function welcomeTierContent(): MemberWelcomeTier[] {
         'Create sanctioned events and enable paid event registration',
         'Request IFPA sponsorship and send community announcements via announce@footbag.org',
         'Vouch for Tier 0 Registered Members to earn or extend Active Player status',
-        'Access the Official IFPA Roster for organizer purposes',
+        ROSTER_ACCESS_BENEFIT,
         'Granted automatically by Hall of Fame or Big Add Posse induction (if you hold one and it is not shown, contact the IFPA admin to have it reviewed)',
       ],
     },
@@ -2934,13 +2956,14 @@ const MY_EVENT_STATUS_LABELS: Record<string, string> = {
   pending_approval: 'Sanction pending',
 };
 
-// The events the member organizes, each with its manage page and the step-down
-// control the organizer story places on the member's own dashboard, and the way
-// to create one. A member without Tier 1 IFPA Member benefits reads what the benefit is and
+// The events the member organizes, completed and canceled ones included, each
+// with its manage page and, where the event would take it, the step-down control
+// the organizer story places on the member's own dashboard; and the way to
+// create one. A member without Tier 1 IFPA Member benefits reads what the benefit is and
 // how to earn it instead.
 function buildMyEventsView(memberId: string, slug: string): MyEventsView {
-  const rows = eventOrganizers.listOpenEventsForMember.all(memberId) as Array<EventStatusRow & {
-    id: string; title: string; tag_normalized: string;
+  const rows = eventOrganizers.listEventsForMember.all(memberId) as Array<EventStatusRow & {
+    id: string; title: string; tag_normalized: string; organizer_count: number;
   }>;
   const canCreate = hasTier1Benefits(memberId);
   const todayIso = new Date().toISOString();
@@ -2957,7 +2980,7 @@ function buildMyEventsView(memberId: string, slug: string): MyEventsView {
         dates: formatDateRange(r.start_date === r.end_date ? r.start_date : `${r.start_date}/${r.end_date}`),
         statusLabel: MY_EVENT_STATUS_LABELS[r.status] ?? eventStatusBadge(r, todayIso).text,
         manageHref: `${base}/manage`,
-        stepDownAction: `${base}/step-down`,
+        stepDownAction: r.organizer_count > 1 && r.status !== 'canceled' ? `${base}/step-down` : null,
       };
     }),
     createEventHref: canCreate ? '/events/create' : null,

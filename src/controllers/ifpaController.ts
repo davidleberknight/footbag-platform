@@ -9,7 +9,7 @@ export const ifpaController = {
     try {
       // Member enhancement keys off membership, not bare authentication: a
       // pending registrant reads this page as an anonymous visitor.
-      const vm = ifpaService.getIfpaIndexPage({ isAuthenticated: req.isMember });
+      const vm = ifpaService.getIfpaIndexPage({ viewerMemberId: req.isMember ? req.user?.userId ?? null : null });
       res.render('ifpa/index', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'ifpa controller');

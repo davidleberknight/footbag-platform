@@ -15,6 +15,13 @@
     {{> outcome-notice tone='no' text=content.errorMessage}}
   {{/if}}
 
+  {{#if content.isClosed}}
+  {{#unless content.errorMessage}}
+  <section>
+    <p>{{content.sendBlockedText}}</p>
+  </section>
+  {{/unless}}
+  {{else}}
   <section>
     <p>It goes to every confirmed participant, with a line saying you sent it as an organizer of this event. Confirmed participants: {{content.recipientCount}}.</p>
 
@@ -50,6 +57,7 @@
       {{/if}}
     </form>
   </section>
+  {{/if}}
 
   <section id="sent-emails">
     <div class="section-heading"><h2>Sent Emails</h2></div>

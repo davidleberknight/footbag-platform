@@ -2,8 +2,8 @@
  * Marking a member deceased from the administrator member record.
  *
  * Covers the marking and its cascade to a linked historical record, the
- * withdrawal from events that have not happened yet alongside the completed
- * event that must survive it, the reversal inside the grace period and its
+ * withdrawal from events that have not happened yet alongside the registrations
+ * that must survive it (a completed event's, and one marked attended), the reversal inside the grace period and its
  * refusal outside one, and the contributions the marking is required to leave
  * untouched: honours, uploaded media attribution, and competition history.
  * Covers a sitting director too, whose board standing ends with the marking and
@@ -22,7 +22,7 @@ import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   insertMember, insertHistoricalPerson, insertEvent, createTestSessionJwt,
-  insertRegistration, insertOutboxEmail, insertRecurringDonationSubscription,
+  insertRegistration, insertRegistrationDisciplineSelection, insertDiscipline, insertOutboxEmail, insertRecurringDonationSubscription,
   insertSystemConfig, insertEventOrganizer, insertErasureLog, createTier3WithUnderlying,
   createMemberAtTier,
 } from '../fixtures/factories';
@@ -194,6 +194,41 @@ describe('marking a member deceased', () => {
     expect(past.status).toBe('confirmed');
 
     expect(auditCount('member.deceased_marked', PLAIN_ID)).toBe(1);
+  });
+
+  // Defect caught: a member who competed and then died is struck from the list of
+  // who was there, because where the event is its last day is not over by the UTC
+  // date; or their partner is told they were left without one.
+  it('keeps the registration at an event with results, and one marked attended, whatever the date', async () => {
+    const tomorrow = isoDaysFromNow(1).slice(0, 10);
+    const [gone, partner] = ['dm_was_there', 'dm_their_partner'];
+    db((conn) => {
+      for (const id of [gone, partner]) {
+        insertMember(conn, { id, slug: id, display_name: id, real_name: id, login_email: `${id}@example.com` });
+      }
+      for (const [name, status, attended] of [
+        ['completed', 'completed', null], ['attended', 'closed', isoDaysFromNow(0)], ['coming', 'reg_open', null],
+      ] as const) {
+        const event = insertEvent(conn, {
+          id: `dm_event_${name}`, title: `Zone Ahead ${name}`, status, start_date: tomorrow, end_date: tomorrow, time_zone: 'Pacific/Kiritimati',
+        });
+        const doubles = insertDiscipline(conn, event, { name: 'Open Doubles Footbag Net', discipline_category: 'net', team_type: 'doubles' });
+        for (const [member, other] of [[gone, partner], [partner, gone]]) {
+          insertRegistration(conn, event, member, { id: `dm_reg_${name}_${member}`, attended_at: member === gone ? attended : null });
+          insertRegistrationDisciplineSelection(conn, `dm_reg_${name}_${member}`, doubles, { partner_member_id: other });
+        }
+      }
+    });
+    expect(await mark(gone)).toBe(303);
+
+    const statusOf = (name: string) => db((conn) => conn.prepare('SELECT status FROM registrations WHERE id = ?').pluck().get(`dm_reg_${name}_${gone}`));
+    const partnerIn = (name: string) => db((conn) => conn.prepare(
+      'SELECT partner_member_id FROM registration_discipline_selections WHERE registration_id = ?').pluck().get(`dm_reg_${name}_${partner}`));
+    expect({ completed: statusOf('completed'), attended: statusOf('attended'), coming: statusOf('coming') })
+      .toEqual({ completed: 'confirmed', attended: 'confirmed', coming: 'canceled' });
+    expect({ completed: partnerIn('completed'), attended: partnerIn('attended'), coming: partnerIn('coming') })
+      .toEqual({ completed: gone, attended: gone, coming: null });
+    expect(JSON.parse(auditRows(gone)[0]!.metadata_json ?? '{}')).toMatchObject({ registrations_withdrawn: 1 });
   });
 
   // Defect caught: mail queued before the marking (a club notice held behind an

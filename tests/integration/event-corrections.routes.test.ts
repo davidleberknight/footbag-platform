@@ -547,6 +547,29 @@ describe('Paid at the event', () => {
     expect(res.status).toBe(303);
     expect(registrationOf(ev.id, ada)).toMatchObject({ id: old, status: 'confirmed', paid_at_event_at: null });
   });
+
+  it('records the entry an added-back member had withdrawn, which the new one replaces', async () => {
+    // Defect caught: the old divisions and partner are deleted from the row the
+    // member comes back on, and nothing on record says what they were.
+    const ev = seedEvent({ fee: true });
+    const old = enter(ev, ada, ev.doubles, bo);
+    withDb((db) => db.prepare(`
+      UPDATE registrations SET status = 'canceled', canceled_at = ?, cancel_reason = 'Withdrawn by the member',
+        paid_at_event_at = ?, paid_at_event_marked_by_member_id = ? WHERE id = ?`).run(isoDaysFromNow(-2), isoDaysFromNow(-3), olive, old));
+    expect((await post(olive, `${ev.base}/participants/add`, { member_id: ada, division: ev.singles, paid_at_event: '0' })).status).toBe(303);
+    expect((await post(olive, `${ev.base}/participants/add`, { member_id: cy, division: ev.singles, paid_at_event: '0' })).status).toBe(303);
+
+    const added = (memberId: string) => JSON.parse(one<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.registration_added' AND json_extract(metadata_json, '$.member_id') = ?",
+      ev.id, memberId).metadata_json) as { before: unknown; after: unknown };
+    const fresh = { division_ids: [ev.singles], partners: { [ev.singles]: null }, amateur_division_ids: [], paid_at_event: false };
+    expect(added(ada)).toMatchObject({
+      before: { division_ids: [ev.doubles], partners: { [ev.doubles]: bo }, amateur_division_ids: [], paid_at_event: true },
+      after: fresh,
+    });
+    // Someone never registered before replaces nothing.
+    expect(added(cy)).toMatchObject({ before: null, after: fresh });
+  });
 });
 
 describe('Edit Entry', () => {

@@ -15,8 +15,8 @@
  *     The H1 names the game ("2-Square"); the displayed title, index link and tab title add
  *     " Rules" ("Footbag Net Rules"), led by "Unofficial" for unofficial rules ("Unofficial
  *     2-Square Rules"). Rule detail: title hero with a one-sentence intro, authority and
- *     effective-date meta line, optional on-this-page TOC, markdown bodyHtml; each H2 gets a
- *     slugified anchor id.
+ *     effective-date meta line (drawn as a notice box on unofficial rules), optional on-this-page
+ *     TOC, markdown bodyHtml; each H2 gets a slugified anchor id.
  *
  * Governance:
  *   - Rules content is IFPA-governed: IFPA authors and maintains it, and these pages publish it as

@@ -231,33 +231,122 @@ describe('canceling an event', () => {
   // Defect caught: the page of an event that takes no more changes still offers
   // the controls for them, so its organizer fills in a form that is refused.
   it('offers the controls that change an event only while it can change', async () => {
-    const controls = (ev: SeededEvent): string[] => [
+    const always = (ev: SeededEvent): string[] => [
       `action="${ev.base}/edit"`,
-      `action="${ev.base}/divisions/${ev.singles}/remove"`,
-      `editDivision=${ev.singles}`,
-      `action="${ev.base}/manage#division-form"`,
       `action="${ev.base}/organizers"`,
       `action="${ev.base}/organizers/remove"`,
       `action="${ev.base}/step-down"`,
     ];
+    const competitions = (ev: SeededEvent): string[] => [
+      `action="${ev.base}/divisions/${ev.singles}/remove"`,
+      `editDivision=${ev.singles}`,
+      `action="${ev.base}/manage#division-form"`,
+    ];
     const open = seedEvent({ organizers: [olive, otto] });
     const openPage = (await get(olive, `${open.base}/manage`)).text;
-    for (const control of controls(open)) expect(openPage).toContain(control);
+    for (const control of [...always(open), ...competitions(open)]) expect(openPage).toContain(control);
 
+    // Its published results fix a completed event's competitions, and nothing
+    // else its organizers may set right.
     const completed = seedEvent({ organizers: [olive, otto], status: 'completed' });
+    const completedPage = (await get(olive, `${completed.base}/manage`)).text;
+    for (const control of always(completed)) expect(completedPage).toContain(control);
+
     await post(olive, `${open.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' });
-    for (const ev of [open, completed]) {
+    for (const [ev, gone] of [[open, [...always(open), ...competitions(open)]], [completed, competitions(completed)]] as Array<[SeededEvent, string[]]>) {
       // The address of a competition's own form is no way back to its controls.
       for (const path of ['manage', `manage?editDivision=${ev.singles}`]) {
         const res = await get(olive, `${ev.base}/${path}`);
         expect(res.status).toBe(200);
-        for (const control of controls(ev)) expect(res.text).not.toContain(control);
+        for (const control of gone) expect(res.text).not.toContain(control);
         expect(res.text).not.toContain('name="division_class"');
         // The record itself still shows.
         expect(res.text).toContain('Open Singles Footbag Net');
         expect(res.text).toContain('Member om-otto');
       }
     }
+  });
+
+  // Defect caught: a canceled event's organizer has no way from its Manage page
+  // to who had entered or what they had paid, or is offered a tool that acts on
+  // an event nothing more happens at.
+  it('leads the organizer of a canceled event to its participants and its registration summary', async () => {
+    const ev = seedEvent();
+    register(ev, ada);
+    const links = (html: string) => Object.fromEntries([...html.matchAll(/<a href="([^"]+)" class="btn [^"]*">([^<]+)<\/a>/g)].map((m) => [m[2], m[1]]));
+    const live = links((await get(olive, `${ev.base}/manage`)).text);
+    expect(live).toMatchObject({ 'Email Participants': `${ev.base}/email` });
+    expect((await post(olive, `${ev.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' })).status).toBe(303);
+
+    const canceled = links((await get(olive, `${ev.base}/manage`)).text);
+    expect(canceled).toEqual({ 'View Participants': `${ev.base}/participants`, 'Registration Summary': `${ev.base}/summary` });
+    expect(live).toMatchObject(canceled);
+    const list = await get(olive, canceled['View Participants']);
+    expect(list.text).toContain('Ada Ångström');
+    // Nothing on the list it leads to changes a registration.
+    expect(list.text).not.toContain(`action="${ev.base}`);
+    expect((await get(olive, canceled['Registration Summary'])).status).toBe(200);
+  });
+
+  // Defect caught: once the first results are published, an organizer who still
+  // owes the rest cannot bring in help, leave, or correct a wrong city, though
+  // the event goes on being theirs; or a canceled event takes any of it.
+  it('lets organizers change a completed event\'s details and organizers, and nothing on a canceled one', async () => {
+    const formOf = (html: string, action: string): Record<string, string> => {
+      const form = html.slice(html.indexOf(`action="${action}"`), html.indexOf('</form>', html.indexOf(`action="${action}"`)));
+      const attr = (tag: string, name: string) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? '';
+      const fields = Object.fromEntries([...form.matchAll(/<input [^>]*>/g)].map((m) => m[0])
+        .filter((tag) => attr(tag, 'name') !== '' && (attr(tag, 'type') !== 'checkbox' || / checked/.test(tag)))
+        .map((tag) => [attr(tag, 'name'), attr(tag, 'value')]));
+      for (const [, name, body] of form.matchAll(/<select [^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
+        fields[name] = body.match(/value="([^"]*)"[^>]*selected/)?.[1] ?? '';
+      }
+      for (const [, name, body] of form.matchAll(/<textarea [^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) fields[name] = body;
+      return fields;
+    };
+    const cityOf = (ev: SeededEvent) => one<{ city: string }>('SELECT city FROM events WHERE id = ?', ev.id).city;
+    const organizersOf = (ev: SeededEvent) => withDb((db) => (db.prepare(
+      'SELECT member_id FROM event_organizers WHERE event_id = ? ORDER BY member_id').all(ev.id) as Array<{ member_id: string }>).map((r) => r.member_id));
+
+    const completed = seedEvent({ status: 'completed' });
+    const page = (await get(olive, `${completed.base}/manage`)).text;
+    // The only organizer is not offered the way out until there is another.
+    expect(page).not.toContain(`action="${completed.base}/step-down"`);
+    const details = { ...formOf(page, `${completed.base}/edit`), city: 'Corrected City' };
+    expect((await post(olive, `${completed.base}/edit`, details)).status).toBe(303);
+    expect(cityOf(completed)).toBe('Corrected City');
+    expect(auditCount(completed.id, 'event.details_edited')).toBe(1);
+
+    await post(olive, `${completed.base}/organizers`, { member_id: ada });
+    expect(organizersOf(completed)).toEqual([ada, olive]);
+    await post(olive, `${completed.base}/organizers/remove`, { member_id: ada, confirmed: '1' });
+    expect(organizersOf(completed)).toEqual([olive]);
+    await post(olive, `${completed.base}/organizers`, { member_id: ada });
+    await post(olive, `${completed.base}/step-down`, { confirmed: '1' });
+    expect(organizersOf(completed)).toEqual([ada]);
+    // What its results rest on stays as it was.
+    const changeCompetitions = async (who: string, ev: SeededEvent): Promise<string[]> => {
+      await post(who, `${ev.base}/divisions/${ev.prize}/remove`, { confirmed: '1' });
+      await post(who, `${ev.base}/divisions`, {
+        game_id: '', custom_name: 'Hacky Relay', custom_discipline: 'freestyle', team_type: 'singles', gender: 'open', division_class: 'novice', offers_prize_money: '0',
+      });
+      return withDb((db) => (db.prepare('SELECT name FROM event_disciplines WHERE event_id = ? ORDER BY sort_order')
+        .all(ev.id) as Array<{ name: string }>).map((r) => r.name));
+    };
+    const listed = ['Open Singles Footbag Net', 'Open Singles Routines'];
+    expect(await changeCompetitions(ada, completed)).toEqual(listed);
+    // The positive control: an open event takes both changes.
+    expect(await changeCompetitions(olive, seedEvent())).toEqual([listed[0], expect.stringContaining('Hacky Relay')]);
+
+    const canceled = seedEvent({ organizers: [olive, otto] });
+    await post(olive, `${canceled.base}/cancel`, { confirmed: '1', reason: 'Venue flooded' });
+    const before = cityOf(canceled);
+    await post(olive, `${canceled.base}/edit`, details);
+    await post(olive, `${canceled.base}/organizers`, { member_id: ada });
+    await post(olive, `${canceled.base}/organizers/remove`, { member_id: otto, confirmed: '1' });
+    await post(olive, `${canceled.base}/step-down`, { confirmed: '1' });
+    expect([cityOf(canceled), organizersOf(canceled)]).toEqual([before, [olive, otto]]);
+    expect(await changeCompetitions(olive, canceled)).toEqual(listed);
   });
 
   // Defect caught: an event canceled while awaiting its sanction decision
@@ -550,13 +639,29 @@ describe('the participant list and its exports', () => {
     const svc = eventServiceModule.eventService;
     const page = svc.getRegistrationSummaryPage(ev.key, olive);
     expect(page.content.confirmedCount).toBe(2);
-    expect(page.content.pendingCount).toBe(1);
+    expect(page.content.pendingCount).toBe(2);
     expect(page.content.byDivision).toEqual([
       { name: 'Open Singles Footbag Net', count: 1 },
       { name: 'Open Singles Routines', count: 1 },
     ]);
     expect(page.content.byType.find((t) => t.count === 2)?.label).toBe('Competitor');
     expect((await get(olive, `${ev.base}/summary`)).status).toBe(200);
+  });
+
+  // Defect caught: a volunteer at the door looks for Émile among the E's and
+  // finds him after Zoe, or not at all.
+  it('sorts names the way a person reads them, accented letters among their plain ones', async () => {
+    const ev = seedEvent();
+    for (const [id, name] of [['om-zoe', 'Zoe Zulu'], ['om-emile', 'Émile Zed'], ['om-eric', 'eric Young'], ['om-ann', 'Ann Alpha']]) {
+      register(ev, makeMember(id, { name }));
+    }
+    const table = eventServiceModule.eventService.getCheckInSheet(ev.key, olive, undefined).document.blocks[0];
+    const sheet = table.kind === 'table' ? table.rows.map((r) => (r.kind === 'row' ? r.cells[0] : null)) : [];
+    const list = eventServiceModule.eventService.getParticipantsPage(ev.key, olive, undefined).content.rows.map((r) => r.name);
+    // ordering-is-the-contract: both are read by name at the desk.
+    expect(sheet).toEqual(['Ann Alpha', 'Émile Zed', 'eric Young', 'Zoe Zulu']);
+    // ordering-is-the-contract: both are read by name at the desk.
+    expect(list).toEqual(['Ann Alpha', 'Émile Zed', 'eric Young', 'Zoe Zulu']);
   });
 
   // Defect caught: the check-in sheet lists people who are not coming, loses a
@@ -761,8 +866,13 @@ describe('emailing participants', () => {
     expect(canceledPage.text).toContain('event was canceled');
     expect(canceledPage.text).not.toContain('once the event is open');
     expect(canceledPage.text).not.toContain('name="step"');
+    // Nothing to fill in, and no button leading here from the participant list.
+    expect(canceledPage.text).not.toContain('name="body_text"');
+    expect((await get(olive, `${ev.base}/participants`)).text).not.toContain(`href="${ev.base}/email"`);
 
     const draftPage = await get(olive, `${draft.base}/email`);
+    expect(draftPage.text).toContain('name="body_text"');
+    expect((await get(olive, `${draft.base}/participants`)).text).toContain(`href="${draft.base}/email"`);
     expect(draftPage.text).toContain('once the event is open');
     expect(draftPage.text).not.toContain('event was canceled');
 

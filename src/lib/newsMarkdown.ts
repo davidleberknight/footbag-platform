@@ -13,8 +13,9 @@
  *   renders as its text alone. A link's Markdown title is not rendered.
  *   Every link carries `noopener noreferrer`; a
  *   member's post adds `ugc nofollow`, Google's marking for user-generated
- *   links. A link to another site opens in a new tab with the external-link
- *   class and icon, as every link that leaves the site does.
+ *   links. A link to another site opens in a new tab with its address on hover
+ *   and the external-link class and icon, as every link that leaves the site
+ *   does.
  * - Images render as their alt text and tables as their source text: posts
  *   carry text only.
  * - A level-1 heading renders as level 2, because the page's title is its one
@@ -89,8 +90,8 @@ function buildRenderer(memberAuthored: boolean): Marked {
       html({ text }: Tokens.HTML | Tokens.Tag): string {
         return escapeHtml(text);
       },
-      // A link's Markdown title is dropped: a tooltip adds nothing to a text
-      // post, and one attribute fewer is one less place for markup to hide.
+      // A link's Markdown title is dropped: hovering shows where an outside link
+      // leads, never words its author chose instead.
       link({ href, tokens }: Tokens.Link): string {
         const inner = this.parser.parseInline(tokens);
         const target = safeHref(href);
@@ -119,22 +120,6 @@ function buildRenderer(memberAuthored: boolean): Marked {
 
 const newsRenderer = buildRenderer(false);
 const communityRenderer = buildRenderer(true);
-
-// Every ASCII punctuation character Markdown can read as syntax, including
-// the dots, colons and at signs a bare web or mail address is recognised by.
-const MARKDOWN_PUNCTUATION = /[\\`*_{}[\]()<>#+\-.!|~&:@^=$%"']/g;
-
-/**
- * Text a person typed elsewhere (an event's title or location), escaped for
- * placing inside a news body, so it renders exactly as typed: never as
- * emphasis, a heading, a list, raw HTML or a link. Markdown reads each
- * escape back as its own character, so the rendered body and its plain-text
- * form show the original text. Line breaks become spaces, keeping the text
- * inside its sentence.
- */
-export function escapeNewsMarkdown(text: string): string {
-  return text.replace(/\s+/g, ' ').replace(MARKDOWN_PUNCTUATION, (ch) => `\\${ch}`);
-}
 
 export function renderNewsMarkdown(markdown: string, options: NewsMarkdownOptions): string {
   const renderer = options.memberAuthored ? communityRenderer : newsRenderer;

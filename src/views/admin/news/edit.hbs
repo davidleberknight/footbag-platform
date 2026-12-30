@@ -31,6 +31,9 @@
         <h3 class="card-title">{{content.preview.title}}</h3>
         <p class="card-meta">{{content.preview.label}} &middot; {{content.preview.dateText}}</p>
         {{{content.preview.bodyHtml}}}
+        {{#if content.preview.entityLink}}
+          <p><a class="action-link" id="admin-news-preview-link" href="{{content.preview.entityLink.href}}">{{content.preview.entityLink.label}}</a></p>
+        {{/if}}
       </div>
     {{/if}}
 

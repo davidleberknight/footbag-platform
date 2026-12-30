@@ -580,8 +580,10 @@ describe('email catalog', () => {
       // is among the benefits that ended, which is a loss, not an offer.
       expect(body, key).not.toMatch(/Joining your first club/i);
       expect(body, key).not.toMatch(/club-join/i);
-      // The routes that do reach this reader are still offered.
-      expect(body, key).toMatch(/qualifying IFPA-sanctioned event/);
+      // The routes that do reach this reader are still offered, and a free event
+      // counts as well as a sanctioned one.
+      expect(body, key).toMatch(/qualifying event/);
+      expect(body, key).not.toMatch(/sanctioned/i);
       expect(body, key).toMatch(/vouched for/);
     }
   });

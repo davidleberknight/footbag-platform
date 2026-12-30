@@ -3,7 +3,7 @@
  * database access, so the persona seed can word the item an event it seeds
  * would have produced through the real flow exactly as the news service does.
  */
-import { escapeNewsMarkdown } from '../lib/newsMarkdown';
+import { escapeNewsMarkdown } from '../lib/newsMarkdownEscape';
 import { personLocation } from './countryUtils';
 import { eventDateRange } from './eventListing';
 

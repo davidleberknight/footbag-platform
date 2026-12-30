@@ -5,10 +5,11 @@
  * what is still owed.
  *
  * Every event that has ended owes its results, on a best-efforts basis. An
- * unsanctioned event meets it with any committed results, or with its
- * organizer's "Event Not Held". A sanctioned event meets it only once every one
+ * unsanctioned event meets it with any committed results, with its
+ * organizer's "Event Not Held", or by listing no divisions, because results that
+ * cannot exist are not owed. A sanctioned event meets it only once every one
  * of its divisions has results or a granted exception, and it has at least one
- * of either, so an event that lists no divisions never passes empty.
+ * of either, so a sanctioned event that lists no divisions never passes empty.
  *
  * Pure: no database, no clock. Callers read the counts and pass them in.
  */
@@ -33,7 +34,7 @@ export function resultsObligationMet(isSanctioned: boolean, state: EventResultsS
   if (isSanctioned) {
     return state.missingDivisionCount === 0 && (state.hasResults || state.excusedDivisionCount > 0);
   }
-  return state.hasResults || state.notHeld;
+  return state.hasResults || state.notHeld || state.missingDivisionCount + state.excusedDivisionCount === 0;
 }
 
 /** The calendar day `days` after an ISO date (YYYY-MM-DD), in UTC. */

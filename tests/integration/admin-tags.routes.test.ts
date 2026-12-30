@@ -19,7 +19,7 @@ import request from '../fixtures/supertestWithOrigin';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
-  insertMember, insertClub, insertTag, insertFreeformTag, insertMediaItem,
+  insertMember, insertClub, insertEvent, insertTag, insertFreeformTag, insertMediaItem,
   attachMediaTag, insertMemberGallery, insertGalleryCriterionTag, insertGalleryExcludeTag,
   insertTagStat, insertMemberTierGrant, completeOnboarding, createTestSessionJwt,
 } from '../fixtures/factories';
@@ -130,6 +130,15 @@ beforeAll(async () => {
     city: 'Auckland',
     country: 'New Zealand',
   });
+  // An event hashtag: standard too, and never changed once made.
+  insertEvent(conn, {
+    id: 'event-test-at-one',
+    hashtag_tag_id: insertTag(conn, {
+      id: 'tag-at-event', tag_normalized: '#event_2031_at_one', tag_display: '#event_2031_at_one',
+      standard_type: 'event',
+    }),
+    title: 'Auckland Open',
+  });
 
   // Two items carry the abusive tag, and each carries a caption of its owner's
   // own words, which retirement must leave exactly as written.
@@ -210,6 +219,15 @@ describe('the hashtag lookup reaches one tag by its exact text', () => {
 });
 
 describe('the tags this act must never reach', () => {
+  // Defect caught: the page sends an administrator to an event to correct a
+  // hashtag that nothing on the site can change.
+  it("points to a club's record for its hashtag, and says an event's never changes", async () => {
+    const res = await request(createApp()).get('/admin/tags').set('Cookie', adminCookie());
+    expect(res.status).toBe(200);
+    const text = res.text.replace(/&#x27;/g, "'");
+    expect(text).toContain("A club's hashtag is corrected on that club's record, not here. An event's hashtag never changes.");
+  });
+
   it("refuses a club's hashtag, and says where that correction belongs", async () => {
     const res = await request(createApp())
       .get('/admin/tags?q=club_at_one').set('Cookie', adminCookie());
@@ -218,6 +236,18 @@ describe('the tags this act must never reach', () => {
     // half of it that survives escaping rather than on the whole phrase.
     expect(res.text).toContain('s address, not a member');
     expect(res.text).not.toContain('Retire This Hashtag');
+  });
+
+  // Defect caught: an administrator is offered the retirement of an event's
+  // address, or is told to correct it somewhere.
+  it("refuses an event's hashtag, and says it is permanent", async () => {
+    const res = await request(createApp())
+      .get('/admin/tags?q=event_2031_at_one').set('Cookie', adminCookie());
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('#event_2031_at_one');
+    expect(res.text.replace(/&#x27;/g, "'")).toContain("an event's address is permanent.");
+    expect(res.text).not.toContain('Retire This Hashtag');
+    expect(res.text).not.toContain('action="/admin/tags/retire"');
   });
 
   it("refuses the platform's own uploader attribution tag", async () => {

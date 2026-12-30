@@ -4,7 +4,8 @@
  * Owns: the results reminders to every current organizer of an event whose
  * results are still owed, as the shared results test (resultsObligationMet)
  * decides, the same test the organizers' badge and dashboard item read. Every
- * event that ran owes its results:
+ * event that ran owes its results, but for an unsanctioned one that lists no
+ * competitions, which owes none:
  *   - a sanctioned event's organizers are reminded once from
  *     `event_results_reminder_days` (default 5) days before its 20-day deadline
  *     through the deadline itself, and once more from the day after it;
@@ -22,11 +23,13 @@
  * event_results_reminder_sent is written in the same transaction as the outbox
  * enqueue, so a failed enqueue rolls the row back and the next pass retries, a
  * pass that missed a day still sends while the reminder is due, and a repeat
- * pass sends nothing.
+ * pass sends nothing and counts what was already sent.
  *
  * Email: transactional, with no mailing list. The reminder is part of the
  * organizer's obligation to the event, so no subscription governs it; the
- * outbox still suppresses an address that bounced or complained.
+ * outbox still suppresses an address that bounced or complained. A reminder
+ * held back that way is not recorded as sent, so it goes out once the address
+ * is good again, while it is still due.
  *
  * Deceased members: the platform sends nothing to an organizer it has marked
  * deceased; they are counted in the run record and skipped.
@@ -103,36 +106,18 @@ export function resultsReminderDue(
   return daysLeft >= 0 && daysLeft <= days ? 'due' : null;
 }
 
-function tryRecordSent(c: EventResultsReminderCandidateRow, kind: ResultsReminderKind, nowIso: string): boolean {
-  try {
-    eventResultsReminders.insertSent.run(
-      `ersr_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
-      nowIso,
-      c.event_id,
-      c.member_id,
-      kind,
-      nowIso,
-    );
-    return true;
-  } catch (err) {
-    if (
-      err && typeof err === 'object' && 'code' in err
-      && (err as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE'
-    ) {
-      return false;
-    }
-    throw err;
-  }
-}
-
 /**
- * Records the reminder and enqueues it in one transaction. Returns false when
- * the ledger already holds it.
+ * Enqueues the reminder and records it in one transaction, unless the ledger
+ * already holds it. One the outbox holds back, for an address that bounced or a
+ * template switched off, reached nobody, so it is not recorded and is tried
+ * again on the next pass.
  */
-function remind(c: EventResultsReminderCandidateRow, kind: ResultsReminderKind, isSanctioned: boolean, nowIso: string): boolean {
+function remind(
+  c: EventResultsReminderCandidateRow, kind: ResultsReminderKind, isSanctioned: boolean, nowIso: string,
+): 'enqueued' | 'already_sent' | 'held_back' {
   return transaction(() => {
-    if (!tryRecordSent(c, kind, nowIso)) return false;
-    emailService.send({
+    if (eventResultsReminders.findSent.get(c.event_id, c.member_id, kind)) return 'already_sent';
+    const sent = emailService.send({
       template: 'event_results_reminder',
       params: {
         eventTitle:   c.title,
@@ -145,7 +130,16 @@ function remind(c: EventResultsReminderCandidateRow, kind: ResultsReminderKind, 
       recipientMemberId: c.member_id,
       idempotencyKey:    `event-results-reminder:${c.event_id}:${c.member_id}:${kind}`,
     });
-    return true;
+    if (sent.status === 'suppressed') return 'held_back';
+    eventResultsReminders.insertSent.run(
+      `ersr_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+      nowIso,
+      c.event_id,
+      c.member_id,
+      kind,
+      nowIso,
+    );
+    return 'enqueued';
   });
 }
 
@@ -202,8 +196,9 @@ export function runDailyPass(opts: RunOpts = {}): RunDailyPassResult {
         result.skipped_missing_email += 1;
         continue;
       }
-      if (remind(c, kind, isSanctioned, nowIso)) result.reminders_enqueued += 1;
-      else result.skipped_already_sent += 1;
+      const outcome = remind(c, kind, isSanctioned, nowIso);
+      if (outcome === 'enqueued') result.reminders_enqueued += 1;
+      if (outcome === 'already_sent') result.skipped_already_sent += 1;
     } catch (err) {
       result.failed += 1;
       logger.error('SYS_Send_Event_Results_Reminders: candidate failed', {

@@ -286,6 +286,23 @@ describe('creating an event with a cover photo', () => {
     expect(refusedFlash.length).toBeGreaterThan(cleanFlash.length);
   });
 
+  // Defect caught: a create form that comes back has silently dropped the chosen
+  // photo, so the event is made without the cover its organizer picked.
+  it('says to choose the photo again when a refused form had one, and only then', async () => {
+    const again = 'Choose your photo again before you press Create Event.';
+    const bad = { ...createFields('Lost Photo Open', 'lost_photo'), city: '' };
+    const withPhoto = await postCreate(CO_ORGANIZER, bad, { buffer: await jpeg(30), filename: 'net.jpg' });
+    expect(withPhoto.status).toBe(422);
+    expect(withPhoto.text).toContain(again);
+    const tooLarge = await postCreate(CO_ORGANIZER, bad, { buffer: Buffer.alloc(26 * 1024 * 1024), filename: 'huge.jpg' });
+    expect(tooLarge.status).toBe(422);
+    expect(tooLarge.text).toContain(again);
+    const without = await postCreate(CO_ORGANIZER, bad);
+    expect(without.status).toBe(422);
+    expect(without.text).toContain('name="cover_photo"');
+    expect(without.text).not.toContain(again);
+  });
+
   it('photo storage that does not answer leaves the event created and names the photo as what failed; the cover form answers as an outage', async () => {
     // Defect caught: the organizer is shown an error page for an event that was
     // in fact created, so they make it a second time; or half a photo is left

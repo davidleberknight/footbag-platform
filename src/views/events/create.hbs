@@ -59,6 +59,7 @@
         <label for="cover_photo">Cover photo (optional)</label>
         <input type="file" id="cover_photo" name="cover_photo" accept="image/jpeg,image/png" />
         <small class="form-hint">A photo for the top of the event's page. It is tagged with the event's hashtag, so it also appears in the event's gallery.</small>
+        {{#if choosePhotoAgain}}<p class="form-hint">{{choosePhotoAgain}}</p>{{/if}}
       </div>
 
       {{#if content.contactConsent}}{{> contact-consent content.contactConsent}}{{/if}}

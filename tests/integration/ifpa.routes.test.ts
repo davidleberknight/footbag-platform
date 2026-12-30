@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
 import { cachedGet } from '../fixtures/cachedGet';
-
+import { isoDaysFromNow } from '../fixtures/clock';
+import { createMemberAtTier, createTestSessionJwt, createTier0WithActivePlayer, insertMember } from '../fixtures/factories';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 
 const { dbPath } = setTestEnv('3115');
@@ -10,11 +12,46 @@ const page = cachedGet(() => createApp());
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
+  createMemberAtTier(db, { id: 'ifpa-t1', slug: 'ifpa_t1', tier: 'tier1' });
+  createMemberAtTier(db, { id: 'ifpa-t2', slug: 'ifpa_t2', tier: 'tier2' });
+  createMemberAtTier(db, { id: 'ifpa-t3', slug: 'ifpa_t3', tier: 'tier3', underlying_tier_status: 'tier2' });
+  createTier0WithActivePlayer(db, { id: 'ifpa-ap', slug: 'ifpa_ap', expiresAt: isoDaysFromNow(300) });
+  insertMember(db, { id: 'ifpa-admin', slug: 'ifpa_admin', is_admin: 1 });
   db.close();
   createApp = await importApp();
 });
 
 afterAll(() => cleanupTestDb(dbPath));
+
+describe('the way to the roster from the IFPA page', () => {
+  // Defect caught: a member who may open the roster finds no way to it in the
+  // IFPA section, or somebody it would refuse is sent there.
+  it('is offered to Tier 2, Tier 3 and administrators, and to nobody else', async () => {
+    const app = createApp();
+    const pageFor = async (id: string | null, role: 'member' | 'admin' = 'member') => {
+      const req = request(app).get('/ifpa');
+      if (id) req.set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: id, role })}`);
+      const res = await req;
+      expect(res.status).toBe(200);
+      return res.text;
+    };
+    const tiers = (html: string) => /<ul class="tier-explainer">[\s\S]*?<\/section>/.exec(html)![0];
+    const links = (html: string) => tiers(html).split('href="/ifpa/roster"').length - 1;
+    const words = (html: string) => tiers(html).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+
+    const visitor = await pageFor(null);
+    expect(links(visitor), 'visitor').toBe(0);
+    expect(links(await pageFor('ifpa-t1')), 'Tier 1').toBe(0);
+    expect(links(await pageFor('ifpa-ap')), 'Active Player').toBe(0);
+    const tier2 = await pageFor('ifpa-t2');
+    expect(links(tier2), 'Tier 2').toBe(1);
+    expect(links(await pageFor('ifpa-t3')), 'Tier 3').toBe(1);
+    expect(links(await pageFor('ifpa-admin', 'admin')), 'administrator').toBe(1);
+    // Everybody reads the same benefits, whether or not one of them is a link.
+    expect(words(visitor)).not.toBe('');
+    expect(words(tier2)).toBe(words(visitor));
+  });
+});
 
 describe('GET /ifpa — IFPA governance hub', () => {
   it('renders every governance doc card with hrefs', async () => {
@@ -39,7 +76,8 @@ describe('GET /ifpa — IFPA governance hub', () => {
 
   // Defect: a link in a governing document opens in place of the page, has
   // no mark that it leaves the site, or is marked nofollow as if IFPA's own
-  // words were a stranger's.
+  // words were a stranger's. The bylaws' footbag.org link counts as another
+  // site here because the site under test answers on localhost.
   it('renders a governing document\'s link to another site as an external link', async () => {
     const res = await page('/ifpa/bylaws');
     expect(res.status).toBe(200);

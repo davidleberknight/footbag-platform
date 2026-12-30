@@ -258,7 +258,7 @@ describe('an organizer and the event\'s participants', () => {
     const soFar = ses.sentMessages.length;
     expect(isRefusal(await organizer.submit(form(nextDay), { step: 'send' }))).toBe(true);
     const closed = await follow(organizer, canceledPage, new RegExp(`^${emailAt}(#|$)`));
-    expect(canSend(closed)).toBe(false);
+    expect(closed.html, 'no form to write in').not.toContain(`action="${emailAt}"`);
     expect(verbatim(closed), 'the earlier email is still on record').toEqual([previewed]);
     await drain();
     expect(ses.sentMessages).toHaveLength(soFar);

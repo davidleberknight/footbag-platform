@@ -101,6 +101,9 @@ describe('admin-home backlog badge', () => {
     expect(res.text).toContain('1 club could use a leader');
     expect(res.text).toContain('oldest ');
     expect(res.text).not.toContain('Backlog Club A');
+    // How long the oldest decision has waited is what tells an administrator
+    // whether to open the queue, so it leads.
+    expect(res.text).toMatch(/oldest [^,<]+, 1 club could use a leader/);
   });
 
   it('badge count matches what the cleanup queue renders', async () => {

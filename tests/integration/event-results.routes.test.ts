@@ -9,13 +9,18 @@
  * Active Player status and telling them so. Every named competitor must match
  * a confirmed registration: a name that does not refuses the upload, naming its
  * row, and nothing is written. A division that
- * already has results takes no more rows. The attendance screen marks the
- * rest, once each. An administrator marks or unmarks attendance with a
- * reason, and unmarking leaves the Active Player grant. A sanctioned event
+ * already has results takes no more rows. A shared name goes to the registrant
+ * entered in that competition; a competitor placed twice, or a place nobody
+ * holds, waits for the organizer's tick. Attendance or results take back
+ * "Event Not Held", and an unsanctioned event listing no competitions is never
+ * asked for results. The attendance screen marks the rest, once each. An administrator marks or unmarks attendance with a
+ * reason, and unmarking leaves the Active Player grant. Nobody marks anyone at
+ * a canceled event. An event with results never ends later than today where it
+ * is, whoever edits it. A sanctioned event
  * whose results are overdue shows the "sanctioning requirements not met"
  * badge, and its organizers have a dashboard item until what is owed is done.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
@@ -529,6 +534,62 @@ describe('attendance', () => {
 
     expect((await post(eve, path, { attended: 'yes', reason: 'x' })).status).toBe(403);
   });
+
+  // Defect caught: a canceled event's organizer is offered a form that is
+  // always refused, and told to wait for a last day that has already come.
+  it('takes no mark at a canceled event, and says that is why', async () => {
+    const refusal = 'Attendance cannot be marked, because this event was canceled.';
+    const times = (html: string) => html.split(refusal).length - 1;
+    const ev = seedEvent();
+    const marked = register(ev, cara);
+    await post(olive, `${ev.base}/attendance`, { registration: [marked] });
+    const unmarked = register(ev, tia);
+    const form = `action="${ev.base}/attendance"`;
+    const before = (await get(olive, `${ev.base}/attendance`)).text;
+    expect(before).toContain(form);
+    expect(before).toContain(`value="${unmarked}"`);
+    const grantsBefore = grants(tia);
+    withDb((db) => db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(ev.id));
+
+    const page = await get(olive, `${ev.base}/attendance`);
+    expect(page.status).toBe(200);
+    expect(page.text).not.toContain(form);
+    expect(page.text).not.toContain('name="registration"');
+    expect(times(page.text)).toBe(1);
+    // Who was marked before the cancellation is still on record.
+    expect(page.text).toContain('Cara Diaz');
+
+    const landed = await landedOn(olive, await post(olive, `${ev.base}/attendance`, { registration: [unmarked] }));
+    expect(landed.text).toMatch(new RegExp(`class="form-error-banner"[^>]*>${refusal}`));
+    expect(times(landed.text)).toBe(1);
+
+    const correction = `/admin/events/${ev.id}/registrations/${unmarked}/attendance`;
+    for (const path of [correction, `${correction}/confirm`]) {
+      const res = await post(admin, path, { attended: 'yes', reason: 'Was there' });
+      expect(res.status, path).toBe(422);
+      expect(res.text, path).toContain(refusal);
+    }
+    expect(one<{ attended_at: string | null }>('SELECT attended_at FROM registrations WHERE id = ?', unmarked).attended_at).toBeNull();
+    expect(grants(tia)).toBe(grantsBefore);
+    // A mark made in error can still be taken back.
+    expect((await post(admin, `/admin/events/${ev.id}/registrations/${marked}/attendance/confirm`, { attended: 'no', reason: '' })).status).toBe(303);
+    expect(one<{ attended_at: string | null }>('SELECT attended_at FROM registrations WHERE id = ?', marked).attended_at).toBeNull();
+  });
+
+  // Defect caught: the participant list of a canceled event still offers the
+  // boxes and button that mark attendance, which are always refused.
+  it('is not offered on a canceled event\'s participant list', async () => {
+    const ev = seedEvent();
+    const reg = register(ev, cara);
+    const controls = async () => {
+      const page = (await get(olive, `${ev.base}/participants`)).text;
+      expect(page).toContain('Cara Diaz');
+      return [page.includes('id="attendance-form"'), page.includes(`name="registration" value="${reg}"`)];
+    };
+    expect(await controls()).toEqual([true, true]);
+    withDb((db) => db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(ev.id));
+    expect(await controls()).toEqual([false, false]);
+  });
 });
 
 describe('the twenty-day rule', () => {
@@ -740,6 +801,400 @@ describe('Event Not Held', () => {
     expect(auditRows(plain.id)).toBe(0);
     // The positive control: its own organizer may.
     expect((await post(olive, `${plain.base}/not-held`, { confirmed: '1' })).status).toBe(303);
+  });
+
+  const heldState = (eventId: string) =>
+    one<{ at: string | null; by: string | null }>('SELECT not_held_at at, not_held_by_member_id by FROM events WHERE id = ?', eventId);
+  const clearings = (eventId: string) => withDb((db) => db.prepare(
+    "SELECT actor_type, actor_member_id, metadata_json FROM audit_entries WHERE action_type = 'event.not_held_cleared' AND entity_id = ?",
+  ).all(eventId) as Array<{ actor_type: string; actor_member_id: string; metadata_json: string }>);
+
+  // Defect caught: an event whose attendance or results prove it took place
+  // still reads as not held, its results are never asked for, or nothing says
+  // who said it and when.
+  it.each([
+    ['an organizer marks attendance', () => olive, 'member', (ev: SeededEvent, regs: string[]) =>
+      post(olive, `${ev.base}/attendance`, { registration: regs })],
+    ['results are uploaded', () => olive, 'member', (ev: SeededEvent) =>
+      commitStep(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\nOpen Singles Footbag Net,,2,Tia Tamm,,\n`, 'commit')],
+    ['the results uploaded name nobody registered', () => olive, 'member', (ev: SeededEvent) =>
+      commitStep(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Una Unregistered,,\n`, 'commit', { 'accept:0': '2|una unregistered' })],
+    ['an administrator marks attendance', () => admin, 'admin', async (ev: SeededEvent, regs: string[]) => {
+      eventServiceModule.eventService.correctAttendance(admin, ev.id, regs[0], true, '', { preview: false });
+      return { status: 303 };
+    }],
+  ] as Array<[string, () => string, string, (ev: SeededEvent, regs: string[]) => PromiseLike<{ status: number }>]>)(
+    'is cleared once, and recorded with what it was, when %s', async (_how, actor, actorType, act) => {
+      const ev = seedEvent({ endDaysAgo: 3 });
+      const regs = [register(ev, ben), register(ev, tia)];
+      expect((await post(olive, `${ev.base}/not-held`, { confirmed: '1' })).status).toBe(303);
+      const said = heldState(ev.id);
+      expect(said.by).toBe(olive);
+
+      expect((await act(ev, regs)).status).toBe(303);
+      expect(heldState(ev.id)).toEqual({ at: null, by: null });
+      const rows = clearings(ev.id);
+      expect(rows).toHaveLength(1);
+      expect([rows[0].actor_type, rows[0].actor_member_id]).toEqual([actorType, actor()]);
+      expect((JSON.parse(rows[0].metadata_json) as { changes: unknown }).changes).toEqual({
+        not_held_at: { before: said.at, after: null },
+        not_held_by_member_id: { before: olive, after: null },
+      });
+    });
+
+  // Defect caught: attendance on an event nobody called off writes a clearing
+  // that never happened; or saying it again after a clearing is answered as a
+  // repeat of the statement that no longer stands, or records nothing.
+  it('is a new statement when made again after being cleared, and clears nothing where none stands', async () => {
+    const ev = seedEvent({ endDaysAgo: 3 });
+    const [first, second] = [register(ev, ben), register(ev, tia)];
+    const tag = ev.base.slice('/events/'.length);
+    expect(eventServiceModule.eventService.markEventNotHeld(olive, tag).branch).toBe('marked');
+    const calledOff = seedEvent({ endDaysAgo: 3 });
+    eventServiceModule.eventService.markEventNotHeld(olive, calledOff.base.slice('/events/'.length));
+    await post(olive, `${ev.base}/attendance`, { registration: first });
+    await post(olive, `${ev.base}/attendance`, { registration: second });
+    expect(clearings(ev.id)).toHaveLength(1);
+    // What was said of another event still stands.
+    expect(heldState(calledOff.id).by).toBe(olive);
+    expect(eventServiceModule.eventService.markEventNotHeld(olive, tag).branch).toBe('marked');
+    expect(auditRows(ev.id)).toBe(2);
+    expect(eventServiceModule.eventService.markEventNotHeld(olive, tag).branch).toBe('own_repeat');
+  });
+
+  // Defect caught: an attendance mark or an upload that fails part way still
+  // takes the statement back, so the event reads as held with nothing to show it.
+  it.each([
+    ['attendance', 'event.attendance_marked', (tag: string, reg: string) => eventServiceModule.eventService.markAttended(olive, tag, [reg])],
+    ['results', 'event.results_uploaded', (tag: string) => eventServiceModule.eventService.commitResults(olive, tag, {
+      text: `${HEADER}Open Singles Footbag Net,,1,Una Unregistered,,\n`, filename: 'r.csv', ties: [], contested: [], accepted: ['2|una unregistered'],
+    })],
+  ] as Array<[string, string, (tag: string, reg: string) => unknown]>)('stands when the %s that would clear it is not saved', (_what, action, act) => {
+    const ev = seedEvent({ endDaysAgo: 3 });
+    const reg = register(ev, ben);
+    const tag = ev.base.slice('/events/'.length);
+    eventServiceModule.eventService.markEventNotHeld(olive, tag);
+    const said = heldState(ev.id);
+    withDb((db) => db.exec(`CREATE TRIGGER er_refuse_audit BEFORE INSERT ON audit_entries
+      WHEN NEW.action_type = '${action}' BEGIN SELECT RAISE(ABORT, 'audit refused'); END`));
+    try {
+      expect(() => act(tag, reg)).toThrow('audit refused');
+    } finally {
+      withDb((db) => db.exec('DROP TRIGGER er_refuse_audit'));
+    }
+    expect(heldState(ev.id)).toEqual(said);
+    expect(clearings(ev.id)).toEqual([]);
+  });
+
+  // Defect caught: the organizer of a free jam with no competitions is asked
+  // for results it cannot have, or visitors are promised them; or that
+  // organizer can no longer say the jam did not take place.
+  it('is offered beside no demand for results on an ended free event that lists no competitions', async () => {
+    const jam = seedEvent({ endDaysAgo: 3 });
+    const contest = seedEvent({ endDaysAgo: 3 });
+    // A sanctioned event owes its results whatever it lists.
+    const sanctioned = seedEvent({ endDaysAgo: 3, sanctioned: true });
+    withDb((db) => db.prepare('DELETE FROM event_disciplines WHERE event_id IN (?, ?)').run(jam.id, sanctioned.id));
+    const managePending = async (ev: SeededEvent) => (await get(olive, `${ev.base}/manage`)).text.includes('Results pending');
+    expect([await managePending(jam), await managePending(contest), await managePending(sanctioned)]).toEqual([false, true, true]);
+    expect(notHeldItems(olive, 'er_olive', jam)).toEqual([]);
+    expect(notHeldItems(olive, 'er_olive', contest)).toHaveLength(1);
+    expect((await get(olive, `${jam.base}/manage`)).text).toContain(`href="${jam.base}/not-held"`);
+    expect((await get(null, jam.base)).text).not.toContain('id="results"');
+    expect((await get(null, contest.base)).text).toContain('id="results"');
+    expect((await get(null, sanctioned.base)).text).toContain('id="results"');
+
+    // It stays among the past events of its year, with nothing about results.
+    const year = one<{ y: string }>("SELECT substr(start_date, 1, 4) y FROM events WHERE id = ?", jam.id).y;
+    const rows = (await get(null, `/events/year/${year}`)).text.split('class="event-list-row"');
+    const row = (ev: SeededEvent) => rows.find((r) => r.includes(`href="${ev.base}"`));
+    expect(row(contest)).toContain('data-results-pending');
+    expect(row(sanctioned)).toContain('data-results-pending');
+    expect(row(jam)).toBeDefined();
+    expect(row(jam)).not.toContain('data-results-pending');
+
+    // Said not to have taken place, its page says so.
+    expect((await post(olive, `${jam.base}/not-held`, { confirmed: '1' })).status).toBe(303);
+    expect((await get(null, jam.base)).text).toContain('data-not-held');
+  });
+});
+
+describe('a canceled event\'s results page', () => {
+  // Defect caught: the organizer of a canceled event is told its competitions
+  // still owe results, is sent to an exception form or an attendance page that
+  // refuses it, or carries the overdue badge.
+  it('asks for nothing and offers nothing', async () => {
+    const ev = seedEvent({ sanctioned: true, endDaysAgo: 25 });
+    const before = (await get(olive, `${ev.base}/results`)).text;
+    for (const s of [`href="${ev.base}/results/exception"`, `href="${ev.base}/attendance"`, 'name="results_file"', '<span class="badge">']) {
+      expect(before, s).toContain(s);
+    }
+    withDb((db) => db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(ev.id));
+    const page = await get(olive, `${ev.base}/results`);
+    expect(page.status).toBe(200);
+    for (const s of [`href="${ev.base}/results/exception"`, `href="${ev.base}/attendance"`, 'name="results_file"', '<span class="badge">']) {
+      expect(page.text, s).not.toContain(s);
+    }
+    expect(eventServiceModule.eventService.getResultsUploadPage(ev.base.slice('/events/'.length), olive).content.missingDivisionsNotice).toBeNull();
+    expect((await get(olive, `${ev.base}/manage`)).text).not.toContain('Sanctioning requirements not met');
+  });
+
+  // Defect caught: an event canceled while its organizer checked the preview
+  // answers the publish with a bare error page instead of the reason.
+  it('answers a publish with the reason, on the page it came from', async () => {
+    const ev = seedEvent({ singlesOnly: true });
+    register(ev, ben);
+    withDb((db) => db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(ev.id));
+    const { notYetText } = eventServiceModule.eventService.getResultsUploadPage(ev.base.slice('/events/'.length), olive).content;
+    const res = await commitStep(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\n`, 'commit');
+    expect(res.status).toBe(422);
+    expect(res.text).toMatch(new RegExp(`class="form-error-banner"[^>]*>${notYetText}`));
+    expect(res.text).toContain(`href="${ev.base}/manage"`);
+    expect(count('SELECT COUNT(*) c FROM event_result_entries WHERE event_id = ?', ev.id)).toBe(0);
+  });
+
+  // Defect caught: the refused publish gives its reason twice on one page, as
+  // though two things had gone wrong.
+  it('gives the reason for a refused publish once', async () => {
+    const reason = 'Results cannot be uploaded, because this event was canceled.';
+    const times = (html: string) => html.split(reason).length - 1;
+    const ev = seedEvent({ singlesOnly: true });
+    register(ev, ben);
+    withDb((db) => db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(ev.id));
+    expect(times((await get(olive, `${ev.base}/results`)).text)).toBe(1);
+    const csv = `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\n`;
+    for (const res of [await commitStep(olive, ev, csv, 'commit'), await upload(olive, ev, csv)]) {
+      expect(res.status).toBe(422);
+      expect(times(res.text)).toBe(1);
+    }
+  });
+});
+
+describe('results that look like a slip', () => {
+  /** The tick boxes the page offers: field name, value and whether each is ticked. */
+  const ticks = (html: string) => [...html.matchAll(/<input type="checkbox" name="(accept:[^"]+)" value="([^"]*)"( checked)? \/>/g)]
+    .map((m) => ({ field: m[1], value: m[2], checked: m[3] !== undefined }));
+
+  // Defect caught: a competitor placed twice, or a place nobody holds, is
+  // published with nobody told; or the box is ticked for the organizer; or
+  // ticking it as the page draws it still refuses results that are right.
+  it('are published only once the organizer ticks each, from an unticked box', async () => {
+    const ev = seedEvent({ singlesOnly: true });
+    register(ev, ben);
+    const csv = `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\nOpen Singles Footbag Net,,4,Ben Ito,,\n`;
+    const preview = await upload(olive, ev, csv);
+    const offered = ticks(preview.text);
+    expect(offered).toHaveLength(2);
+    expect(offered.every((t) => !t.checked)).toBe(true);
+    expect(preview.text).not.toContain('name="step" value="commit"');
+
+    const halfSettled = await commitStep(olive, ev, csv, 'commit', { [offered[0].field]: offered[0].value });
+    expect(halfSettled.status).toBe(422);
+    expect(ticks(halfSettled.text).map((t) => t.checked).filter(Boolean)).toHaveLength(1);
+    expect(count('SELECT COUNT(*) c FROM event_result_entries WHERE event_id = ?', ev.id)).toBe(0);
+
+    const all = Object.fromEntries(offered.map((t) => [t.field, t.value]));
+    expect((await commitStep(olive, ev, csv, 'commit', all)).status).toBe(303);
+    expect(count('SELECT COUNT(*) c FROM event_result_entries WHERE event_id = ?', ev.id)).toBe(2);
+  });
+
+  // Defect caught: the result of a competitor who shares a name with another
+  // registrant is refused although only one of them entered, or goes to the other.
+  it('take a shared name for the registrant entered in that competition', async () => {
+    const singer = makeMember('er-kim-1', 'Kim Twin');
+    const spare = makeMember('er-kim-2', 'Kim Twin');
+    const ev = seedEvent();
+    register(ev, singer);
+    withDb((db) => {
+      const reg = insertRegistration(db, ev.id, spare, { status: 'confirmed' });
+      insertRegistrationDisciplineSelection(db, reg, ev.doubles, {});
+    });
+    expect((await commitStep(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Kim Twin,,\n`, 'commit')).status).toBe(303);
+    expect(one<{ m: string }>(`SELECT p.member_id m FROM event_result_entry_participants p
+      JOIN event_result_entries e ON e.id = p.result_entry_id WHERE e.event_id = ?`, ev.id).m).toBe(singer);
+  });
+
+  // Defect caught: the box for a competitor on three or more rows names the
+  // rows and not what ticking it does.
+  it('say on each repeated competitor\'s box how many rows it publishes', async () => {
+    const ev = seedEvent({ singlesOnly: true });
+    register(ev, ben);
+    register(ev, pat);
+    const rows = [['1', 'Ben Ito'], ['2', 'Ben Ito'], ['3', 'Ben Ito'], ['4', 'Pat Partner'], ['5', 'Pat Partner']];
+    const page = await upload(olive, ev, HEADER + rows.map(([place, name]) => `Open Singles Footbag Net,,${place},${name},,\n`).join(''));
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('Ben Ito, Open Singles Footbag Net, rows 2, 3 and 4: publish all 3\n');
+    expect(page.text).toContain('Pat Partner, Open Singles Footbag Net, rows 5 and 6: publish both\n');
+  });
+
+  // Defect caught: a name two registrants share is labelled as though nobody of
+  // that name had registered, beside a message saying two had.
+  it('tell a name several registrants share from one nobody registered under', async () => {
+    const ev = seedEvent({ singlesOnly: true });
+    register(ev, makeMember('er-lou-1', 'Lou Twin'));
+    register(ev, makeMember('er-lou-2', 'Lou Twin'));
+    const page = await upload(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Lou Twin,,\nOpen Singles Footbag Net,,2,Nora Noone,,\n`);
+    const labelOf = (name: string) => page.text.match(new RegExp(`<div>${name} <span[^>]*>([^<]*)</span>`))?.[1];
+    expect(labelOf('Lou Twin')).toBe('More than one registration found');
+    expect(labelOf('Nora Noone')).toBe('No registration found');
+  });
+});
+
+describe('the last day of an event whose results are published', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** What a browser would post from the page's form with this action, as rendered. */
+  const formOf = (html: string, action: string): Record<string, string> => {
+    const start = html.indexOf(`action="${action}"`);
+    expect(start, action).toBeGreaterThan(-1);
+    const form = html.slice(start, html.indexOf('</form>', start));
+    const attr = (tag: string, name: string) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? '';
+    const fields = Object.fromEntries([...form.matchAll(/<input [^>]*>/g)].map((m) => m[0])
+      .filter((tag) => attr(tag, 'name') !== '' && (attr(tag, 'type') !== 'checkbox' || / checked/.test(tag)))
+      .map((tag) => [attr(tag, 'name'), attr(tag, 'value')]));
+    for (const [, name, body] of form.matchAll(/<select [^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) {
+      fields[name] = body.match(/value="([^"]*)"[^>]*selected/)?.[1] ?? '';
+    }
+    for (const [, name, body] of form.matchAll(/<textarea [^>]*name="([^"]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) fields[name] = body;
+    return fields;
+  };
+  const lastDay = (ev: SeededEvent) => one<{ end_date: string }>('SELECT end_date FROM events WHERE id = ?', ev.id).end_date;
+  const REFUSED = /This event(?:'|&#x27;|&#39;)s results are published, so its last day cannot be after today\./g;
+  const withResults = (ev: SeededEvent): SeededEvent => withDb((db) => {
+    insertResultEntry(db, ev.id, insertResultsUpload(db, ev.id, olive), ev.singles);
+    db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(ev.id);
+    return ev;
+  });
+
+  // Defect caught: an event with results is moved to a day that has not come
+  // and reads as an event that has taken place in the future; or "today" is
+  // the UTC date, so an organizer far from it is refused a true last day.
+  it('is never later than today where the event is, for its organizer or an administrator', async () => {
+    // Half past ten in the morning UTC is already tomorrow in Kiritimati and
+    // still yesterday in Pago Pago, so neither zone's date is the UTC one.
+    const utcDay = day(isoDaysFromNow(0));
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${utcDay}T10:30:00.000Z`) });
+    const offset = (days: number) => day(new Date(Date.parse(`${utcDay}T00:00:00.000Z`) + days * 86_400_000).toISOString());
+    for (const [zone, today, tomorrow] of [
+      ['Pacific/Kiritimati', offset(1), offset(2)], ['Pacific/Pago_Pago', offset(-1), offset(0)],
+    ] as const) {
+      const ev = withResults(seedEvent({ endDaysAgo: 5 }));
+      withDb((db) => db.prepare('UPDATE events SET time_zone = ? WHERE id = ?').run(zone, ev.id));
+      const before = lastDay(ev);
+      const edit = formOf((await get(olive, `${ev.base}/manage`)).text, `${ev.base}/edit`);
+
+      const refused = await post(olive, `${ev.base}/edit`, { ...edit, end_date: tomorrow });
+      expect(refused.status, zone).toBe(422);
+      const field = refused.text.slice(refused.text.indexOf('id="end_date"')).match(/<p class="form-field-error"[^>]*>([^<]*)</)?.[1] ?? '';
+      expect(field).toMatch(REFUSED);
+      expect(refused.text.match(REFUSED)).toHaveLength(1);
+      expect(lastDay(ev)).toBe(before);
+
+      const record = `/admin/events/${ev.id}`;
+      const correct = formOf((await get(admin, record)).text, `${record}/details`);
+      for (const path of ['details', 'details/confirm']) {
+        const res = await post(admin, `${record}/${path}`, { ...correct, end_date: tomorrow });
+        expect(res.status, `${zone} ${path}`).toBe(422);
+        expect(res.text.match(REFUSED), path).toHaveLength(1);
+      }
+      expect(lastDay(ev)).toBe(before);
+      expect(count("SELECT COUNT(*) c FROM audit_entries WHERE entity_id = ? AND action_type IN ('event.details_edited', 'event.corrected')", ev.id)).toBe(0);
+
+      // Sent again with today, the refused form saves.
+      expect((await post(olive, `${ev.base}/edit`, { ...formOf(refused.text, `${ev.base}/edit`), end_date: today })).status, zone).toBe(303);
+      expect(lastDay(ev)).toBe(today);
+    }
+
+    // Moving the event to another time zone in the same edit, its own day is the new zone's.
+    for (const [from, to, endDate, status] of [
+      ['Pacific/Kiritimati', 'Pacific/Pago_Pago', offset(0), 422], ['Pacific/Pago_Pago', 'Pacific/Kiritimati', offset(1), 303],
+    ] as const) {
+      const ev = withResults(seedEvent({ endDaysAgo: 5 }));
+      withDb((db) => db.prepare('UPDATE events SET time_zone = ? WHERE id = ?').run(from, ev.id));
+      const before = lastDay(ev);
+      const edit = formOf((await get(olive, `${ev.base}/manage`)).text, `${ev.base}/edit`);
+      expect((await post(olive, `${ev.base}/edit`, { ...edit, time_zone: to, end_date: endDate })).status, to).toBe(status);
+      expect(lastDay(ev)).toBe(status === 303 ? endDate : before);
+    }
+  });
+
+  // Defect caught: the refusal reaches an event with no results, which may
+  // still be put off, or blocks an unrelated correction of one whose stored
+  // last day is already ahead.
+  it('holds back no other edit', async () => {
+    const later = day(isoDaysFromNow(40));
+    const open = seedEvent();
+    const edit = formOf((await get(olive, `${open.base}/manage`)).text, `${open.base}/edit`);
+    expect((await post(olive, `${open.base}/edit`, { ...edit, end_date: later })).status).toBe(303);
+    expect(lastDay(open)).toBe(later);
+
+    withResults(open);
+    const ahead = formOf((await get(olive, `${open.base}/manage`)).text, `${open.base}/edit`);
+    expect((await post(olive, `${open.base}/edit`, { ...ahead, city: 'Corrected City' })).status).toBe(303);
+    expect(one<{ city: string }>('SELECT city FROM events WHERE id = ?', open.id).city).toBe('Corrected City');
+    const record = `/admin/events/${open.id}`;
+    const correct = formOf((await get(admin, record)).text, `${record}/details`);
+    expect((await post(admin, `${record}/details/confirm`, { ...correct, city: 'Second City' })).status).toBe(303);
+    expect(one<{ city: string }>('SELECT city FROM events WHERE id = ?', open.id).city).toBe('Second City');
+
+    // A wrong last day is put right to another day that has passed, by either of them.
+    const past = withResults(seedEvent({ endDaysAgo: 5 }));
+    const own = formOf((await get(olive, `${past.base}/manage`)).text, `${past.base}/edit`);
+    expect((await post(olive, `${past.base}/edit`, { ...own, end_date: day(isoDaysFromNow(-3)) })).status).toBe(303);
+    expect(lastDay(past)).toBe(day(isoDaysFromNow(-3)));
+    const theirs = formOf((await get(admin, `/admin/events/${past.id}`)).text, `/admin/events/${past.id}/details`);
+    expect((await post(admin, `/admin/events/${past.id}/details/confirm`, { ...theirs, end_date: day(isoDaysFromNow(-4)) })).status).toBe(303);
+    expect(lastDay(past)).toBe(day(isoDaysFromNow(-4)));
+  });
+
+  // Defect caught: a member who has already played is told, when their partner
+  // dies later that day, that they are left without one, and the entry loses
+  // who they played with; or the record of a canceled event is changed.
+  it('leaves an entry marked attended, and a canceled event, as they stood when a member dies', async () => {
+    const gone = makeMember('er-second-gone', 'Second Gone');
+    const left = makeMember('er-second-left', 'Second Left');
+    const ev = seedEvent({ endDaysAgo: 0 });
+    const calledOff = seedEvent({ endDaysAgo: 0 });
+    const record = register(calledOff, gone);
+    withDb((db) => db.prepare("UPDATE events SET status = 'canceled' WHERE id = ?").run(calledOff.id));
+    const reg = withDb((db) => {
+      const [a, b] = [gone, left].map((m) => insertRegistration(db, ev.id, m, { status: 'confirmed' }));
+      insertRegistrationDisciplineSelection(db, b, ev.doubles, { partner_member_id: gone });
+      return { a, b };
+    });
+    await post(olive, `${ev.base}/attendance`, { registration: [reg.b] });
+    expect((await post(admin, `/admin/members/${gone}/deceased/confirm`)).status).toBe(303);
+    expect({
+      partnerEntry: one<{ p: string | null }>('SELECT partner_member_id p FROM registration_discipline_selections WHERE registration_id = ?', reg.b).p,
+      told: mailTo('event_partner_left', left),
+    }).toEqual({ partnerEntry: gone, told: 0 });
+    const statusOf = (id: string) => one<{ s: string }>('SELECT status s FROM registrations WHERE id = ?', id).s;
+    expect([statusOf(reg.a), statusOf(record)]).toEqual(['canceled', 'confirmed']);
+  });
+
+  // Defect caught: a mark made before an event was put off keeps a member who
+  // has since died entered for the new date, and their partner waits for
+  // someone who will not come.
+  it('an attendance mark holds no place at an event since moved to a later date', async () => {
+    const gone = makeMember('er-first-gone', 'First Gone');
+    const left = makeMember('er-first-left', 'First Left');
+    const ev = seedEvent({ endDaysAgo: 1 });
+    const reg = withDb((db) => {
+      const [a, b] = [gone, left].map((m) => insertRegistration(db, ev.id, m, { status: 'confirmed' }));
+      insertRegistrationDisciplineSelection(db, a, ev.doubles, { partner_member_id: left });
+      insertRegistrationDisciplineSelection(db, b, ev.doubles, { partner_member_id: gone });
+      return { a, b };
+    });
+    await post(olive, `${ev.base}/attendance`, { registration: [reg.a] });
+    const later = day(isoDaysFromNow(40));
+    const edit = formOf((await get(olive, `${ev.base}/manage`)).text, `${ev.base}/edit`);
+    expect((await post(olive, `${ev.base}/edit`, { ...edit, start_date: later, end_date: later })).status).toBe(303);
+    expect((await post(admin, `/admin/members/${gone}/deceased/confirm`)).status).toBe(303);
+    expect({
+      own: one<{ s: string }>('SELECT status s FROM registrations WHERE id = ?', reg.a).s,
+      partnerEntry: one<{ p: string | null }>('SELECT partner_member_id p FROM registration_discipline_selections WHERE registration_id = ?', reg.b).p,
+      told: mailTo('event_partner_left', left),
+    }).toEqual({ own: 'canceled', partnerEntry: null, told: 1 });
   });
 });
 

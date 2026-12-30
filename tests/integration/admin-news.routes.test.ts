@@ -11,7 +11,7 @@
  * reason, which the member is emailed; on any other item it is optional. Every act writes one audit
  * row; an edit records each changed value before and after.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { newsItemPath } from '../fixtures/newsItemPath';
 import request from '../fixtures/supertestWithOrigin';
@@ -139,6 +139,56 @@ describe('GET /admin/news', () => {
     expect(res.text).toContain('Page 1 of 2');
   });
 
+  // Defect caught: an item visitors cannot see, because its event is not
+  // public, reads as public to the administrator who has to act on it.
+  it('says an item is not shown while its event is not public, in the list and on its page', async () => {
+    const NOT_SHOWN = 'Not shown: its event is not public';
+    const eventIn = (status: 'draft' | 'pending_approval' | 'reg_open' | 'closed' | 'completed' | 'canceled') => {
+      const tag = `#event_2027_state_${status}`;
+      return insertEvent(db, {
+        hashtag_tag_id: insertTag(db, { tag_normalized: tag, tag_display: tag }), status, title: `State ${status}`,
+        start_date: '2027-03-05', end_date: '2027-03-06',
+      });
+    };
+    const events = {
+      draft: eventIn('draft'), pending: eventIn('pending_approval'), open: eventIn('reg_open'),
+      closed: eventIn('closed'), completed: eventIn('completed'), canceled: eventIn('canceled'),
+    };
+    const past = '2026-04-01T00:00:00.000Z';
+    const about = (entityId: string) => ({ entity_type: 'event', entity_id: entityId, published_at: past });
+    const cases: Array<[id: string, item: Parameters<typeof insertNewsItem>[1], state: string]> = [
+      ['draft', about(events.draft), NOT_SHOWN],
+      ['pending', about(events.pending), NOT_SHOWN],
+      ['canceled', about(events.canceled), NOT_SHOWN],
+      ['canceled_opening', { ...about(events.canceled), news_type: 'event_published' }, NOT_SHOWN],
+      ['cancellation', { ...about(events.canceled), news_type: 'event_canceled' }, 'Public'],
+      // Linked elsewhere by an administrator, a cancellation follows that event.
+      ['cancellation_of_draft', { ...about(events.draft), news_type: 'event_canceled' }, NOT_SHOWN],
+      ['open', about(events.open), 'Public'],
+      ['closed', about(events.closed), 'Public'],
+      ['completed', about(events.completed), 'Public'],
+      ['club', { entity_type: 'club', entity_id: clubId, published_at: past }, 'Public'],
+      ['unlinked', { published_at: past }, 'Public'],
+      ['blog', { news_type: 'blog_post', author_member_id: AUTHOR_ID, published_at: past }, 'Public'],
+      ['hidden', { ...about(events.draft), is_public: 0 }, 'Hidden'],
+      ['scheduled', { ...about(events.draft), published_at: '2099-01-02T00:00:00.000Z' }, 'Scheduled'],
+    ];
+    for (const [id, item] of cases) insertNewsItem(db, { ...item, id: `news_state_${id}`, title: `State item ${id}` });
+
+    const list = (await get('/admin/news', admin())).text;
+    for (const [id, , state] of cases) {
+      const row = list.split('<tr>').find((r) => r.includes(`href="/admin/news/news_state_${id}"`)) ?? '';
+      const cells = [...row.matchAll(/<td[^>]*>(.*?)<\/td>/gs)].map((m) => m[1].trim());
+      expect(cells.filter((c) => ['Public', 'Hidden', 'Scheduled', NOT_SHOWN].includes(c)), id).toEqual([state]);
+      const facts = [...(await get(`/admin/news/news_state_${id}`, admin())).text.matchAll(/<span>(.*?)<\/span>/g)].map((m) => m[1]);
+      expect(facts.filter((c) => ['Public', 'Hidden', 'Scheduled', NOT_SHOWN].includes(c)), id).toEqual([state]);
+      // What visitors meet agrees with the label. A blog post has its own pages.
+      if (id === 'blog') continue;
+      const address = newsItemPath(db, `news_state_${id}`);
+      expect((await get(address)).status, id).toBe(state === 'Public' ? 200 : 404);
+    }
+  });
+
   it('pages the older items and answers not found past the last page', async () => {
     const second = await get('/admin/news?page=2', admin());
     expect(second.status).toBe(200);
@@ -158,6 +208,37 @@ describe('writing a News item', () => {
     expect(res.text).toMatch(/id="admin-news-preview"[\s\S]*<strong>Sunday<\/strong>/);
     expect(res.text).toContain('value="Preview Only Title"');
     expect((db.prepare('SELECT COUNT(*) AS n FROM news_items').get() as { n: number }).n).toBe(before);
+  });
+
+  // Defect caught: a wrong hashtag goes unnoticed until the item is public,
+  // because the preview leaves out the event or club the item's page links to;
+  // or the preview offers a link the item's page never shows.
+  it('previews the link to the event or club the item\'s page will show, and no other', async () => {
+    const canceledTag = '#event_2027_news_desk_off';
+    insertEvent(db, {
+      hashtag_tag_id: insertTag(db, { tag_normalized: canceledTag, tag_display: canceledTag }), status: 'canceled',
+    });
+    const closedTag = '#club_news_desk_closed';
+    insertClub(db, {
+      hashtag_tag_id: insertTag(db, { standard_type: 'club', tag_normalized: closedTag, tag_display: closedTag }), status: 'archived',
+    });
+    const linkIn = (html: string) => {
+      if (!html.includes('id="admin-news-preview"')) throw new Error('no preview on the page');
+      return /<a [^>]*id="admin-news-preview-link"[^>]*href="([^"]*)"/.exec(html)?.[1] ?? null;
+    };
+    const preview = async (path: string, hashtag: string) =>
+      linkIn((await post(path, admin(), validBody({ step: 'preview', hashtag }))).text);
+
+    expect(await preview('/admin/news', EVENT_TAG)).toBe('/events/event_2027_news_desk_jam');
+    expect(await preview('/admin/news', 'club_news_desk_portland')).toBe('/clubs/club_news_desk_portland');
+    expect(await preview('/admin/news', '')).toBeNull();
+    expect(await preview('/admin/news', canceledTag)).toBeNull();
+    expect(await preview('/admin/news', closedTag)).toBeNull();
+
+    // An edit previews what its form names: the stored link, then a changed one.
+    const id = insertNewsItem(db, { title: 'Linked already', entity_type: 'event', entity_id: eventId, author_member_id: ADMIN_ID });
+    expect(await preview(`/admin/news/${id}`, EVENT_TAG)).toBe('/events/event_2027_news_desk_jam');
+    expect(await preview(`/admin/news/${id}`, CLUB_TAG)).toBe('/clubs/club_news_desk_portland');
   });
 
   it('saves a News item linked to a club by its hashtag, with its administrator as author', async () => {
@@ -254,6 +335,49 @@ describe('editing an item', () => {
     expect(newsItemPath(db, id)).toBe('/news/2099_02_03_address_to_come');
     await post(`/admin/news/${id}`, admin(), validBody({ title: 'A later title', body: 'A new body.', publishedAt: '2099-02-03 04:05' }));
     expect(newsItemPath(db, id)).toBe('/news/2099_02_03_a_later_title');
+  });
+
+  // Defect caught: a published item is put off to a later time and retitled while
+  // it waits, and every link shared while it was public stops working. The later
+  // time may be another day, or later the same day, where the address still
+  // carries the item's own date.
+  it('keeps the address of an item that was public, then rescheduled, then retitled', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-05-10T09:00:00.000Z') });
+    try {
+      for (const [later, slug] of [['2026-05-12 20:00', 'shared_then_moved_a_day'], ['2026-05-10 20:00', 'shared_then_moved_an_hour']]) {
+        const title = slug.replace(/_/g, ' ');
+        const created = await post('/admin/news', admin(), validBody({ title, publishedAt: '2026-05-10 08:00' }));
+        const id = newsIdFrom(created.headers.location);
+        const shared = newsItemPath(db, id);
+        expect(shared).toBe(`/news/2026_05_10_${slug}`);
+        expect((await get(shared)).status).toBe(200);
+
+        await post(`/admin/news/${id}`, admin(), validBody({ title, publishedAt: later }));
+        expect((await get(shared)).status, later).toBe(404);
+        await post(`/admin/news/${id}`, admin(), validBody({ title: `${title} retitled`, publishedAt: later }));
+        expect(newsRow(id)!.title).toBe(`${title} retitled`);
+        expect(newsItemPath(db, id), later).toBe(shared);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Defect caught: an item never public yet keeps the address of a date it no
+  // longer has, because being rescheduled is taken for having been public.
+  it('lets an item rescheduled before it was ever public follow its new date and title', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-05-10T09:00:00.000Z') });
+    try {
+      const created = await post('/admin/news', admin(), validBody({ title: 'Never yet seen', publishedAt: '2026-05-10 18:00' }));
+      const id = newsIdFrom(created.headers.location);
+      await post(`/admin/news/${id}`, admin(), validBody({ title: 'Never yet seen', publishedAt: '2026-05-10 20:00' }));
+      await post(`/admin/news/${id}`, admin(), validBody({ title: 'Still unseen', publishedAt: '2026-05-10 20:00' }));
+      expect(newsItemPath(db, id)).toBe('/news/2026_05_10_still_unseen');
+      await post(`/admin/news/${id}`, admin(), validBody({ title: 'Still unseen', publishedAt: '2026-05-13 20:00' }));
+      expect(newsItemPath(db, id)).toBe('/news/2026_05_13_still_unseen');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Defect caught: an administrator cannot correct what an automatic item links
@@ -528,6 +652,28 @@ describe('a member post\'s after-publication review', () => {
     expect((await post(`/admin/news/${id}/delete`, admin(), { reason: 'Spam.' })).status).toBe(303);
     expect(reviewOf(id)).toEqual({ status: 'resolved', resolved_by_member_id: ADMIN_ID, decision_label: 'deleted' });
   });
+
+  // Defect caught: an administrator hides their own post and restores it, which
+  // closes its review, so it stays public though nobody else ever read it.
+  it('stays open when the post\'s own author, an administrator, hides and restores it', async () => {
+    const id = insertNewsItem(db, { news_type: 'blog_post', title: 'My own hidden post', author_member_id: ADMIN_ID });
+    insertWorkQueueItem(db, { task_type: 'member_post_review', entity_type: 'news_item', entity_id: id, created_by: ADMIN_ID });
+    expect((await post(`/admin/news/${id}/reject`, admin(), { reason: 'Second thoughts.' })).status).toBe(303);
+    expect(newsRow(id)!.is_public).toBe(0);
+    expect(audits(id, 'news.item.rejected')).toHaveLength(1);
+    expect((await post(`/admin/news/${id}/restore`, admin(), {})).status).toBe(303);
+    expect(newsRow(id)!.is_public).toBe(1);
+    expect(reviewOf(id)).toEqual({ status: 'open', resolved_by_member_id: null, decision_label: null });
+  });
+
+  // Defect caught: a review of a post its administrator author deleted stays
+  // open, with nothing left to read.
+  it('closes when the post\'s own author, an administrator, deletes it', async () => {
+    const id = insertNewsItem(db, { news_type: 'community_post', title: 'My own deleted post', author_member_id: ADMIN_ID });
+    insertWorkQueueItem(db, { task_type: 'member_post_review', entity_type: 'news_item', entity_id: id, created_by: ADMIN_ID });
+    expect((await post(`/admin/news/${id}/delete`, admin(), { reason: 'Not needed.' })).status).toBe(303);
+    expect(reviewOf(id)).toEqual({ status: 'resolved', resolved_by_member_id: ADMIN_ID, decision_label: 'deleted' });
+  });
 });
 
 describe('deleting an item', () => {
@@ -552,12 +698,25 @@ describe('deleting an item', () => {
     expect(newsRow(id)).toBeUndefined();
     const deleted = audits(id, 'news.item.deleted');
     expect(deleted).toEqual([expect.objectContaining({ reason_text: 'Spam.' })]);
-    // The ledger outlives erasure, so the member's words never enter it.
-    expect(deleted[0].metadata_json).not.toContain('Delete me');
     expect(noticesTo(AUTHOR_ID, 'news_post_deleted')).toBe(1);
     // The announcement it came from stays, no longer pointing at a post.
     expect(db.prepare('SELECT news_item_id FROM member_announcements WHERE id = ?').get(announcementId))
       .toEqual({ news_item_id: null });
+  });
+
+  // Defect caught: a member appeals a deletion and the administrator who takes
+  // the appeal finds no text to judge, because the log dropped the post's words.
+  it('keeps a deleted member post\'s title and body in the audit log, Community and blog alike', async () => {
+    for (const news_type of ['community_post', 'blog_post'] as const) {
+      const words = { title: `Appealed ${news_type}`, body: `The words of the **${news_type}**.` };
+      const id = insertNewsItem(db, { news_type, ...words, author_member_id: AUTHOR_ID });
+      expect((await post(`/admin/news/${id}/delete`, admin(), { reason: 'Spam.' })).status, news_type).toBe(303);
+      expect(newsRow(id), news_type).toBeUndefined();
+      const deleted = audits(id, 'news.item.deleted');
+      expect(deleted, news_type).toHaveLength(1);
+      expect(JSON.parse(deleted[0].metadata_json), news_type)
+        .toMatchObject({ newsType: news_type, authorMemberId: AUTHOR_ID, ...words });
+    }
   });
 
   it('refuses a reason over 500 characters and accepts exactly 500', async () => {

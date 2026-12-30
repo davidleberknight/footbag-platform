@@ -114,6 +114,14 @@ export function readCoverForm(
 }
 
 /**
+ * Said beside the photo field of a create form that came back, because a
+ * browser never keeps the chosen file; null when the submit carried none.
+ */
+export function choosePhotoAgain(form: CoverForm, button: string): string | null {
+  return form.file || form.tooLargeMessage ? `Choose your photo again before you press ${button}.` : null;
+}
+
+/**
  * Attempt the cover photo of an entity just created, and return what to add to
  * the creation's success message: nothing when the photo was saved or none was
  * chosen, otherwise the sentence naming the upload's own refusal and where to

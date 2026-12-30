@@ -142,6 +142,15 @@ function nextYear(): { end: string; at: (monthDay: string) => Date } {
   };
 }
 
+/**
+ * Takes every event seeded so far out of the job's reach. A sanctioned event
+ * whose results never came stays a candidate, so a case that counts what a
+ * whole pass met starts from its own events alone.
+ */
+function retireEarlierEvents(): void {
+  withDb((db) => db.prepare("UPDATE events SET status = 'canceled'").run());
+}
+
 describe('the reminder pass', () => {
   it('reminds every organizer of a sanctioned event once when the configured days remain, as transactional mail linking to its results page', () => {
     const y = nextYear();
@@ -325,6 +334,7 @@ describe('the reminder pass', () => {
   });
 
   it('does not send twice when the ledger already holds the reminder', () => {
+    retireEarlierEvents();
     const y = nextYear();
     const a = organizer();
     const s = seed({ endDate: y.end, organizers: [a], sanctioned: true });
@@ -334,6 +344,30 @@ describe('the reminder pass', () => {
     const result = reminders.runDailyPass({ now: y.at('06-18') });
     expect(outboxFor(a)).toHaveLength(0);
     expect(result.skipped_already_sent).toBe(1);
+  });
+
+  it('holds a reminder back from a bounced address without recording it, sends it once the address is good, and counts it as sent after', () => {
+    retireEarlierEvents();
+    const y = nextYear();
+    const a = organizer();
+    const s = seed({ endDate: y.end, organizers: [a], sanctioned: true });
+    const setEmail = (status: string) => withDb((db) => db.prepare('UPDATE members SET email_status = ? WHERE id = ?').run(status, a));
+
+    // A held-back reminder recorded as sent leaves the organizer to miss the deadline unwarned.
+    setEmail('bounced');
+    expect(reminders.runDailyPass({ now: y.at('06-22') }))
+      .toMatchObject({ events_scanned: 1, reminders_enqueued: 0, skipped_already_sent: 0, failed: 0 });
+    expect(outboxFor(a)).toHaveLength(0);
+    expect(ledgerFor(s.eventId, a)).toEqual([]);
+
+    setEmail('ok');
+    expect(reminders.runDailyPass({ now: y.at('06-23') })).toMatchObject({ reminders_enqueued: 1 });
+    expect(ledgerFor(s.eventId, a)).toEqual(['overdue']);
+
+    // The run record tells "all already sent" from "nobody was due".
+    expect(reminders.runDailyPass({ now: y.at('06-24') }))
+      .toMatchObject({ events_scanned: 1, reminders_enqueued: 0, skipped_already_sent: 1 });
+    expect(outboxFor(a)).toHaveLength(1);
   });
 
   it('rolls back a failed send so the next pass retries it, and serves the other organizers meanwhile', async () => {
@@ -370,6 +404,7 @@ describe('the scheduled run', () => {
   const jobRuns = rowPin('system_job_runs', `job_name = 'SYS_Send_Event_Results_Reminders'`);
 
   it('runs through its registry entry and records the counts on its run row', async () => {
+    retireEarlierEvents();
     const y = nextYear();
     const a = organizer();
     const b = organizer();

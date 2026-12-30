@@ -90,6 +90,8 @@ describe('email template sidecars conform to the registry', () => {
     // It must also name what the member can no longer do, not merely announce
     // the ending.
     expect(dayOf.bodyTemplate).toContain('Official IFPA Roster');
+    // Sharing media is refused from this day on, so it is among them.
+    expect(dayOf.bodyTemplate).toMatch(/no longer share photos and videos/);
   });
 
   it('no sidecar carries conditional-syntax artifacts', () => {

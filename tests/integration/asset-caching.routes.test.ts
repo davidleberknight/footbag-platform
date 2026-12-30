@@ -84,7 +84,7 @@ describe('static asset caching + fingerprinting', () => {
     expect(res.text).toMatch(/<link rel="icon" type="image\/svg\+xml" href="\/img\/favicon\.svg\?v=[0-9a-f]{10}"/);
     // A phone saving the site to its home screen finds the icon only through this link.
     expect(res.text).toMatch(/<link rel="apple-touch-icon" href="\/img\/apple-touch-icon\.png\?v=[0-9a-f]{10}"/);
-    expect(res.text).toMatch(/\/img\/ifpa-logo\.png\?v=[0-9a-f]{10}/);
+    expect(res.text).toMatch(/\/img\/ifpa-logo-footer\.png\?v=[0-9a-f]{10}/);
   });
 
   it('renders a service-shaped landing image (mascot) with a version token', async () => {

@@ -16,11 +16,14 @@
  * event_registration_reminder_sent is written in the same transaction as the
  * outbox enqueue, so a failed enqueue rolls the row back and the next pass
  * retries, a pass that missed a day still sends once, a repeat pass sends
- * nothing, and an event moved to a new date reminds its registrants again.
+ * nothing and counts what was already sent, and an event moved to a new date
+ * reminds its registrants again.
  *
  * Email: transactional, with no mailing list. The reminder is part of the
  * member's registration, as the confirmation is, so no subscription governs
- * it; the outbox still suppresses an address that bounced or complained.
+ * it; the outbox still suppresses an address that bounced or complained. A
+ * reminder held back that way is not recorded as sent, so it goes out once the
+ * address is good again, while it is still due.
  *
  * Deceased members: the platform sends nothing to a member it has marked
  * deceased; they are counted in the run record and skipped.
@@ -80,37 +83,18 @@ function utcDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-function tryRecordSent(c: EventRegistrationReminderCandidateRow, nowIso: string): boolean {
-  try {
-    eventRegistrationReminders.insertSent.run(
-      `errs_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
-      nowIso,
-      c.registration_id,
-      c.start_date,
-      nowIso,
-    );
-    return true;
-  } catch (err) {
-    if (
-      err && typeof err === 'object' && 'code' in err
-      && (err as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE'
-    ) {
-      return false;
-    }
-    throw err;
-  }
-}
-
 /**
- * Records the reminder and enqueues it in one transaction. Returns false when
- * the ledger already holds it.
+ * Enqueues the reminder and records it in one transaction, unless the ledger
+ * already holds it. One the outbox holds back, for an address that bounced or a
+ * template switched off, reached nobody, so it is not recorded and is tried
+ * again on the next pass.
  */
-function remind(c: EventRegistrationReminderCandidateRow, nowIso: string): boolean {
+function remind(c: EventRegistrationReminderCandidateRow, nowIso: string): 'enqueued' | 'already_sent' | 'held_back' {
   return transaction(() => {
-    if (!tryRecordSent(c, nowIso)) return false;
+    if (eventRegistrationReminders.findSent.get(c.registration_id, c.start_date)) return 'already_sent';
     const entries = (eventRegistrations.listSelectionsForRegistration.all(c.registration_id) as
       Parameters<typeof toEntryView>[0][]).map(toEntryView);
-    emailService.send({
+    const sent = emailService.send({
       template: 'event_registration_reminder',
       params: {
         eventTitle: c.event_title,
@@ -121,7 +105,15 @@ function remind(c: EventRegistrationReminderCandidateRow, nowIso: string): boole
       recipientMemberId: c.member_id,
       idempotencyKey:    `event-reminder:${c.registration_id}:${c.start_date}`,
     });
-    return true;
+    if (sent.status === 'suppressed') return 'held_back';
+    eventRegistrationReminders.insertSent.run(
+      `errs_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+      nowIso,
+      c.registration_id,
+      c.start_date,
+      nowIso,
+    );
+    return 'enqueued';
   });
 }
 
@@ -159,8 +151,9 @@ export function runDailyPass(opts: RunOpts = {}): RunDailyPassResult {
         result.skipped_missing_email += 1;
         continue;
       }
-      if (remind(c, nowIso)) result.reminders_enqueued += 1;
-      else result.skipped_already_sent += 1;
+      const outcome = remind(c, nowIso);
+      if (outcome === 'enqueued') result.reminders_enqueued += 1;
+      if (outcome === 'already_sent') result.skipped_already_sent += 1;
     } catch (err) {
       result.failed += 1;
       logger.error('SYS_Send_Event_Registration_Reminders: candidate failed', {

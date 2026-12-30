@@ -7,6 +7,8 @@
  *
  * Rendering contract:
  *   - getIfpaIndexPage() / getIfpaDocPage() return PageViewModel<IfpaIndexContent | IfpaDocContent>.
+ *   - The index explains the membership tiers in the same words to everybody. The benefit that names
+ *     the Official IFPA Roster is a link for the members the roster page admits, by the same check.
  *   - Documents render from the committed IFPA markdown via the ifpa loader.
  *
  * Governance:
@@ -16,7 +18,15 @@
 import { PageViewModel } from '../types/page';
 import { NotFoundError } from './serviceErrors';
 import { getIfpaDoc, getIfpaDocs, ParsedIfpaDoc } from '../lib/ifpaLoader';
-import { memberService, type MemberWelcomeTier } from './memberService';
+import { memberService, ROSTER_ACCESS_BENEFIT } from './memberService';
+import { isTier2Plus } from './tierPredicates';
+
+interface TierExplainerRow {
+  label: string;
+  price: string;
+  /** `href` is set only on a benefit this reader can open now. */
+  benefits: Array<{ text: string; href: string | null }>;
+}
 
 interface IfpaIndexCard {
   slug: string;
@@ -27,7 +37,7 @@ interface IfpaIndexCard {
 
 interface IfpaIndexContent {
   docs: IfpaIndexCard[];
-  tiers: ReadonlyArray<MemberWelcomeTier>;
+  tiers: TierExplainerRow[];
   /** The Become-a-Member / Log-In cards render only for unauthenticated visitors. */
   showJoinCtas: boolean;
   /** IFPA's Worlds host-bid template; bids are taken and decided off the platform. */
@@ -54,8 +64,19 @@ const SUMMARIES: Record<string, string> = {
     'What IFPA sanctioning gives an event, who can apply, and what every organizer agrees to before and after the event.',
 };
 
+/** The tier benefits, the roster's one linked for a member the roster page admits. */
+function tierExplainerRows(viewerMemberId: string | null): TierExplainerRow[] {
+  const rosterHref = viewerMemberId !== null && isTier2Plus(viewerMemberId) ? '/ifpa/roster' : null;
+  return memberService.getMembershipTiers().map((tier) => ({
+    label: tier.label,
+    price: tier.price,
+    benefits: tier.benefits.map((text) => ({ text, href: text === ROSTER_ACCESS_BENEFIT ? rosterHref : null })),
+  }));
+}
+
 export const ifpaService = {
-  getIfpaIndexPage(opts: { isAuthenticated: boolean }): PageViewModel<IfpaIndexContent> {
+  /** `viewerMemberId` is the signed-in member reading the page, or null for a visitor. */
+  getIfpaIndexPage(opts: { viewerMemberId: string | null }): PageViewModel<IfpaIndexContent> {
     const docs = getIfpaDocs().map((d) => ({
       slug: d.slug,
       title: d.title,
@@ -72,8 +93,8 @@ export const ifpaService = {
       },
       content: {
         docs,
-        tiers: memberService.getMembershipTiers(),
-        showJoinCtas: !opts.isAuthenticated,
+        tiers: tierExplainerRows(opts.viewerMemberId),
+        showJoinCtas: opts.viewerMemberId === null,
         worldsBidHref: WORLDS_BID_TEMPLATE_URL,
       },
     };

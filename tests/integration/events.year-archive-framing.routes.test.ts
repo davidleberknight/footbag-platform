@@ -164,6 +164,23 @@ describe('the page of an event that is over', () => {
     expect((await visit(`/events/${lastDay.key}`)).text).not.toContain('id="results"');
   });
 
+  // Defect caught: results an organizer has just published are headed as
+  // incomplete history; or imported results lose the line that says so.
+  it('says results may be missing only where they are all imported', () => {
+    const published = (uploads: Array<'organizer' | 'import'>) => {
+      const ev = seedEvent({ status: 'completed', on: '2018-03-01' });
+      withDb((db) => uploads.forEach((from, i) => {
+        const division = insertDiscipline(db, ev.id, { name: `Net ${i}`, discipline_category: 'net' });
+        const upload = from === 'organizer' ? insertResultsUpload(db, ev.id, MEMBER) : null;
+        insertResultParticipant(db, insertResultEntry(db, ev.id, upload, division, { placement: 1 }), 'Winner One');
+      }));
+      return eventService.getPublicEventPage(ev.key).content.isSparse;
+    };
+    expect(published(['import'])).toBe(true);
+    expect(published(['organizer'])).toBe(false);
+    expect(published(['import', 'organizer'])).toBe(false);
+  });
+
   // Defect caught: an event that never took place promises results that will
   // never come, or leads back to a year page that does not list it.
   it('says an event was not held, and leads back to the events page', async () => {
@@ -174,12 +191,22 @@ describe('the page of an event that is over', () => {
     expect(page).toMatch(/class="page-back-link"><a href="\/events"/);
   });
 
-  // Defect caught: a news item about a finished event says its registration is closed or open.
-  it('gives a news item about it the same badge', async () => {
-    withDb((db) => insertNewsItem(db, { title: 'Ended event news', entity_type: 'event', entity_id: ended.id }));
+  // Defect caught: a news item about a finished event still carries a status,
+  // or one about an event still to come loses its own.
+  it('gives a news item about it no status, unlike one about an event to come', async () => {
+    withDb((db) => {
+      insertNewsItem(db, { title: 'Ended event news', entity_type: 'event', entity_id: ended.id });
+      insertNewsItem(db, { title: 'Coming event news', entity_type: 'event', entity_id: toCome.id });
+    });
     const { text } = await visit('/news');
-    const item = text.slice(text.lastIndexOf('<article', text.indexOf('Ended event news')), text.indexOf('</article>', text.indexOf('Ended event news')));
-    expect(item).toContain('Results pending');
-    expect(item).not.toContain('badge-closed');
+    const badgesOf = (title: string) => {
+      const at = text.indexOf(title);
+      expect(at, title).toBeGreaterThan(-1);
+      const item = text.slice(text.lastIndexOf('<article', at), text.indexOf('</article>', at));
+      return item.match(/class="badge[^"]*"/g) ?? [];
+    };
+    // The one badge left on the ended event's item is its News label.
+    expect(badgesOf('Ended event news')).toHaveLength(1);
+    expect(badgesOf('Coming event news')).toHaveLength(2);
   });
 });

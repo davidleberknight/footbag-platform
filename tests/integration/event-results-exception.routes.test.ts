@@ -18,7 +18,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { isoDaysFromNow } from '../fixtures/clock';
-import { flashValueOf } from '../fixtures/flashCookie';
+import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 import {
   createMemberAtTier,
   completeOnboarding,
@@ -368,6 +368,63 @@ describe('a request whose competition or event goes away', () => {
       expect((await post(admin, `/admin/work-queue/${singlesItem}/results-exception/grant`, {}, true)).status).toBe(303);
       expect(one<{ status: string }>('SELECT status FROM event_results_exceptions WHERE discipline_id = ?', ev.singles).status).toBe('granted');
     });
+
+  // Defect caught: a request stays in the queue though the competition now has
+  // its results, so an administrator is asked to excuse what was sent; or
+  // publishing one competition's results drops the request waiting on another;
+  // or nothing on record says which request went.
+  it('deletes only the request of a competition whose results are published, naming it by id alone', async () => {
+    const { ev, singlesItem, doublesItem } = await twoWaiting();
+    const requestOf = (division: string) => one<{ id: string } | undefined>('SELECT id FROM event_results_exceptions WHERE discipline_id = ?', division)?.id;
+    const [singlesRequest, doublesRequest] = [requestOf(ev.singles), requestOf(ev.doubles)];
+    const title = one<{ name: string }>('SELECT name FROM event_disciplines WHERE id = ?', ev.doubles).name;
+    const csv = `competition,sport,place,player\n${title},,1,Una Unregistered\n`;
+    const res = await request(createApp()).post(`${ev.base}/results`).set('Cookie', cookieFor(olive))
+      .field('results_text', csv).field('filename', 'r.csv').field('step', 'commit').field('accept:0', '2|una unregistered');
+    expect(res.status).toBe(303);
+    expect([requestOf(ev.singles), requestOf(ev.doubles)]).toEqual([singlesRequest, undefined]);
+    expect(itemRow(singlesItem).status).toBe('open');
+    expect(itemRow(doublesItem).status).not.toBe('open');
+    expect(itemRow(doublesItem).resolved_by_member_id).toBe(olive);
+
+    const uploaded = one<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'event.results_uploaded' AND entity_id = ?", ev.id).metadata_json;
+    expect((JSON.parse(uploaded) as { exceptions_deleted: unknown }).exceptions_deleted)
+      .toEqual([{ exception_id: doublesRequest, discipline_id: ev.doubles }]);
+    expect(uploaded).not.toContain('Nobody entered.');
+    // The closed item still opens, and the other request is still decided.
+    const closed = await get(admin, `/admin/work-queue/${doublesItem}`, true);
+    expect(closed.status).toBe(200);
+    expect(closed.text).not.toContain(doublesRequest!);
+    expect((await post(admin, `/admin/work-queue/${singlesItem}/results-exception/grant`, {}, true)).status).toBe(303);
+
+    // A decided one stays on record when that competition's results come after all.
+    const singlesTitle = one<{ name: string }>('SELECT name FROM event_disciplines WHERE id = ?', ev.singles).name;
+    const late = await request(createApp()).post(`${ev.base}/results`).set('Cookie', cookieFor(olive))
+      .field('results_text', `competition,sport,place,player\n${singlesTitle},,1,Una Unregistered\n`)
+      .field('filename', 'late.csv').field('step', 'commit').field('accept:0', '2|una unregistered');
+    expect(late.status).toBe(303);
+    expect(one('SELECT status, decided_by_member_id FROM event_results_exceptions WHERE discipline_id = ?', ev.singles))
+      .toEqual({ status: 'granted', decided_by_member_id: admin });
+  });
+
+  // Defect caught: an organizer whose form was open while a co-organizer
+  // published the last results is moved on in silence, believing the request
+  // was sent.
+  it('tells an organizer whose request was not sent because nothing is owed any more', async () => {
+    const ev = seedEvent();
+    expect((await get(olive, `${ev.base}/results/exception`)).status).toBe(200);
+    withDb((db) => {
+      const up = insertResultsUpload(db, ev.id, otto);
+      insertResultEntry(db, ev.id, up, ev.doubles);
+    });
+    const res = await post(olive, `${ev.base}/results/exception`, { discipline_id: ev.doubles, reason: 'Nobody entered.' });
+    expect([res.status, res.headers.location]).toEqual([303, `${ev.base}/results`]);
+    const landed = await request(createApp()).get(`${ev.base}/results`)
+      .set('Cookie', [cookieFor(olive), flashCookieOf(res)].join('; '));
+    expect(landed.text).toContain('class="form-error-banner"');
+    expect(count('SELECT COUNT(*) c FROM event_results_exceptions WHERE event_id = ?', ev.id)).toBe(0);
+  });
 
   // Defect caught: once a competition is removed, nothing on record says which
   // request went with it; or the organizer's own reason is copied into a log

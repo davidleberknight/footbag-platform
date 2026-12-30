@@ -317,9 +317,11 @@ describe('an earlier year\'s news page', () => {
     expect(nav).not.toContain('/news/year/2023');
   });
 
-  it('redirects the current year\'s year address to the landing page', async () => {
+  // Defect caught: a permanent redirect stays in the visitor's browser, so next
+  // year this year's page can no longer be reached.
+  it('redirects the current year\'s year address to the landing page, for now only', async () => {
     const res = await page('/news/year/2026');
-    expect(res.status).toBe(301);
+    expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/news');
   });
 

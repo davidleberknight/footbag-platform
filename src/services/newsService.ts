@@ -22,8 +22,11 @@
  *     facts changes, `rewordEventItems` rewrites the event's items to match,
  *     leaving any title or body an administrator has changed, and the item's
  *     address and publication date, as they are.
- *   - Removal of an entity's items with it: deleting an event deletes every
- *     item about it.
+ *   - Removal of an entity's items with it: deleting an event deletes the
+ *     automatic items created for it, wherever they link now, and every item a
+ *     person wrote that links to it. An automatic item created for another
+ *     event stays. `recordsOfItemsForEntity` gives what the deletion's audit row
+ *     keeps of each, its title and body included, a member's post too.
  *   - The authored-item rules: a title of at most 200 characters, in letters
  *     an address can be made from, and a Markdown body, both required, and a publication date that defaults to
  *     the moment of writing.
@@ -47,7 +50,7 @@
  *         a dated item card (date, label, headline, excerpt; an event
  *         item's cover as its thumbnail). An item about an event describes
  *         the event: its dates as the card's date, its registration status
- *         beside the label until its results are complete, its location and host club
+ *         beside the label while it is upcoming, its location and host club
  *         on the meta line, and its description as the excerpt when it has
  *         one and no person wrote the item's text: an announcement, or an
  *         automatic item whose body an administrator changed, gives the
@@ -87,8 +90,8 @@
  *     authored-item rules here.
  *
  * Required patterns:
- *   - `emitAutomaticItem`, `rewordEventItems` and `deleteItemsForEntity` are
- *     synchronous and open no transaction of their own, so they run inside the
+ *   - `emitAutomaticItem`, `rewordEventItems`, `recordsOfItemsForEntity` and
+ *     `deleteItemsForEntity` are synchronous and open no transaction of their own, so they run inside the
  *     caller's: an item never outlives a rolled-back change, and a change never
  *     lands without its item.
  *   - An automatic item is created with no author: it speaks for the platform.
@@ -108,7 +111,7 @@
  *   item's event through `events` and `tags`, and its club through
  *   `clubs_open` and `tags`.
  * Side effects: none of its own; the calling flow writes the audit row for
- *   the act that emitted the item.
+ *   the act that emitted or removed the item.
  */
 import { randomUUID } from 'node:crypto';
 import { newsItems } from '../db/db';
@@ -118,7 +121,7 @@ import type { DatedItemMeta, DatedItemView } from '../types/datedItem';
 import type { PageViewModel } from '../types/page';
 import { coverPhotoImage, eventCoverPhotos, type CoverPhotoImage, type CoverPhotoView } from './entityCoverPhoto';
 import { personLocation } from './countryUtils';
-import { eventDateRange, eventStatusBadge, getAdjacentArchiveYears } from './eventListing';
+import { eventDateRange, eventStatusBadge, getAdjacentArchiveYears, isEventOver } from './eventListing';
 import { eventItemText, type EventNewsFacts, type EventNewsKind } from './eventNewsText';
 import { mediaService } from './mediaService';
 import { eventNameOfTag, newsAddress } from './newsAddress';
@@ -157,6 +160,18 @@ const EVENT_ITEM_KINDS: Record<EventAutomaticNewsType, readonly EventNewsKind[]>
 export type NewsLabel = 'News' | 'Community' | 'Blog';
 
 export const NEWS_TITLE_MAX_LENGTH = 200;
+
+/** What an audit row keeps of an item deleted with its entity. */
+export interface DeletedNewsItemRecord {
+  newsItemId: string;
+  newsType: NewsType;
+  publishedAt: string;
+  entityType: string | null;
+  entityId: string | null;
+  authorMemberId: string | null;
+  title: string;
+  body: string;
+}
 
 export interface EmitAutomaticItemInput {
   newsType: AutomaticNewsType;
@@ -349,7 +364,7 @@ function eventHrefFromTag(tagNormalized: string): string {
  * One item as a list entry: its label, headline linking to its page, excerpt,
  * and an event item's cover as the thumbnail. An item about an event describes
  * the event rather than the post: the event's dates in place of the publication
- * date, its status beside the label until its results are complete, its
+ * date, its registration status beside the label while it is upcoming, its
  * location and host club on the meta line, and its description as the excerpt
  * when it has one, unless a person wrote the item's text. The hashtag is left
  * to the event's own page. An item about a canceled event is a plain entry.
@@ -366,7 +381,10 @@ export function toNewsDatedItem(
   let excerpt = bodyExcerpt === '' ? null : bodyExcerpt;
   if (showsItsEvent(row) && row.event_start_date && row.event_end_date && row.event_status) {
     date = eventDateRange(row.event_start_date, row.event_end_date);
-    if (row.event_status !== 'completed') {
+    const over = isEventOver(
+      { status: row.event_status, end_date: row.event_end_date, time_zone: row.event_time_zone }, opts.nowIso,
+    );
+    if (!over) {
       status = eventStatusBadge({
         status: row.event_status,
         registration_status: row.event_registration_status ?? '',
@@ -408,6 +426,56 @@ function toNewsDatedItems(rows: PublicNewsItemRow[], nowIso: string): DatedItemV
     thumbUrl: row.event_id ? covers.get(row.event_id)?.thumbUrl ?? null : null,
     nowIso,
   }));
+}
+
+const MONTH_WORDS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_WORD = new RegExp(`(?<![a-z])(${MONTH_WORDS.join('|')})`, 'i');
+const CLOCK_TIME = /\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:[ap]m)?/i;
+// The zones the date parser knows by name, with any offset from them, or an
+// offset straight after a time of day.
+const NAMED_ZONE = /(?<![a-z])(?:utc?|gmt|z|[ecmp][sd]t)(?![a-z])(?:\s*[+-]\d{1,2}(?::?\d{2})?)?/i;
+const OFFSET_AFTER_TIME = /(:\d{2}(?:\.\d+)?\s*(?:[ap]m\s*)?)[+-]\d{1,2}(?::?\d{2})?(?!\d)/i;
+
+/** Whether a `YYYY-MM-DD` day is on the calendar. */
+function isCalendarDay(day: string): boolean {
+  const parsed = Date.parse(`${day}T00:00Z`);
+  return !Number.isNaN(parsed) && new Date(parsed).toISOString().slice(0, 10) === day;
+}
+
+/**
+ * Whether a date in words or slashes, given without its time or zone, names a
+ * day on the calendar. The parser moves a day its month does not have into the
+ * next month, so the month typed is no longer the month read.
+ */
+function isWrittenCalendarDay(dayText: string): boolean {
+  const word = MONTH_WORD.exec(dayText)?.[1].toLowerCase();
+  const [first, second] = (dayText.match(/\d+/g) ?? []).map(Number);
+  // In figures alone the month comes first, or second after a year.
+  const typedMonth = word ? MONTH_WORDS.indexOf(word) + 1 : first > 31 ? second : first;
+  return new Date(Date.parse(`${dayText} UTC`)).getUTCMonth() + 1 === typedMonth;
+}
+
+/**
+ * The instant a typed date names, or null for one that names none: text the
+ * parser cannot read, a bare number, or a day not on the calendar. A date, or a
+ * date and time, written with no zone is UTC, as every stored time is; the
+ * server's own zone never shifts it.
+ */
+function typedInstant(typed: string): string | null {
+  // The parser reads a bare number as a month or a year.
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(typed)) return null;
+  // A remark in brackets, such as a zone's long name, says nothing the parser reads.
+  const text = typed.replace(/\([^)]*\)/g, ' ').trim();
+  const zoneless = text.replace(NAMED_ZONE, ' ').replace(OFFSET_AFTER_TIME, '$1');
+  const isoDay = /^\d{4}-\d{2}-\d{2}/.exec(text)?.[0];
+  const iso = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}\S*))?$/.exec(text);
+  const inUtc = iso ? `${iso[1]}T${iso[2] ?? '00:00'}Z` : `${text} UTC`;
+  const parsed = Date.parse(zoneless === text ? inUtc : text);
+  if (Number.isNaN(parsed)) return null;
+  const isRealDay = isoDay !== undefined
+    ? isCalendarDay(isoDay)
+    : isWrittenCalendarDay(zoneless.replace(CLOCK_TIME, ' '));
+  return isRealDay ? new Date(parsed).toISOString() : null;
 }
 
 export const newsService = {
@@ -462,9 +530,34 @@ export const newsService = {
     }
   },
 
-  /** Deletes every item about one entity. Runs inside the caller's transaction. */
+  /**
+   * What the audit row of an entity's deletion keeps of each item that goes with
+   * it, read before `deleteItemsForEntity` removes them.
+   */
+  recordsOfItemsForEntity(entityType: string, entityId: string): DeletedNewsItemRecord[] {
+    const rows = newsItems.listForDeletedEntity.all(entityId, entityType, entityId) as Array<{
+      id: string; news_type: NewsType; published_at: string; entity_type: string | null; entity_id: string | null;
+      author_member_id: string | null; title: string; body: string;
+    }>;
+    return rows.map((row) => ({
+      newsItemId: row.id,
+      newsType: row.news_type,
+      publishedAt: row.published_at,
+      entityType: row.entity_type,
+      entityId: row.entity_id,
+      authorMemberId: row.author_member_id,
+      title: row.title,
+      body: row.body,
+    }));
+  },
+
+  /**
+   * Deletes the automatic items created for one entity, wherever they link now,
+   * and every item a person wrote that links to it. Runs inside the caller's
+   * transaction.
+   */
   deleteItemsForEntity(entityType: string, entityId: string): number {
-    return newsItems.deleteForEntity.run(entityType, entityId).changes;
+    return newsItems.deleteForEntity.run(entityId, entityType, entityId).changes;
   },
 
   /**
@@ -503,16 +596,11 @@ export const newsService = {
     let publishedAt = nowIso;
     const rawDate = typeof input.publishedAt === 'string' ? input.publishedAt.trim() : '';
     if (rawDate !== '') {
-      // A date, or a date and time, written with no zone is UTC, as every
-      // stored time is; the server's own zone never shifts it.
-      const zoneless = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2})?))?$/.exec(rawDate);
-      const parsed = zoneless
-        ? Date.parse(`${zoneless[1]}T${zoneless[2] ?? '00:00'}Z`)
-        : Date.parse(rawDate);
-      if (Number.isNaN(parsed)) {
+      const instant = typedInstant(rawDate);
+      if (instant === null) {
         fieldErrors.publishedAt = 'Publish date must be a valid date and time.';
       } else {
-        publishedAt = new Date(parsed).toISOString();
+        publishedAt = instant;
       }
     }
 

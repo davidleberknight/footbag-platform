@@ -7,8 +7,11 @@
  * to administrators, and to no other member. It counts confirmed
  * registrations per competition category, each registration once per category,
  * as well as per division; it lists every day from registration opening to
- * today, a day without a registration as zero; and for an event that charges
- * it always lists paid, pending and failed payments, zero or not. A free
+ * today, a day without a registration as zero; every count holds the same
+ * registrations, a deleted or deceased member's included; and for an event that
+ * charges it accounts for every entry fee once: paid, awaiting payment, paid at
+ * the event and not paid, zero or not, and the fees of canceled registrations
+ * on lines of their own only when there are some. A free
  * event's export carries no payment column. A sanction review names each
  * organizer's other events. When an administrator removes a division, every
  * member who entered it is emailed.
@@ -109,8 +112,8 @@ beforeAll(async () => {
     const payB = insertPayment(db, { member_id: b, payment_type: 'event_registration', amount_cents: 2500, currency: 'USD', status: 'pending' });
     const regA = insertRegistration(db, paid.id, a, { payment_id: payA });
     const regB = insertRegistration(db, paid.id, b, { payment_id: payB });
-    // A competitor who paid and then withdrew: their payment is not part of
-    // how registration stands.
+    // A competitor who paid and then withdrew: their fee is counted apart from
+    // the fees of those still entered.
     const c = makeMemberIn(db, 'sum-cy');
     const payC = insertPayment(db, { member_id: c, payment_type: 'event_registration', amount_cents: 2500, currency: 'USD', status: 'succeeded' });
     insertRegistration(db, paid.id, c, { payment_id: payC, status: 'canceled', canceled_at: new Date().toISOString(), cancel_reason: 'withdrew' });
@@ -158,13 +161,88 @@ describe('what the summary counts', () => {
     expect(rows.map((r) => r[1])).toEqual(['0', '0', '0', '2']);
   });
 
-  // Defect caught: a canceled registration's payment is counted as paid; a
-  // status no payment of the event is in shows as a row; or a free event shows
-  // payments.
-  it('lists paid and pending for a charging event, and nothing for a free one', async () => {
+  // Defect caught: a canceled registration's payment is counted among the paid
+  // or goes missing; a status no payment of the event is in shows as a row; or
+  // a free event shows payments.
+  it('lists what a charging event always may owe, and nothing for a free one', async () => {
     const rows = rowsOf((await get(olive, `/events/${paid.key}/summary`)).text, 'summary-payments');
-    expect(rows.map((r) => r[1])).toEqual(['1', '1']);
+    expect(rows).toEqual([
+      ['Paid', '1', '$25.00 USD'],
+      ['Awaiting payment', '1', '$25.00 USD'],
+      ['Paid at the event', '0', '$0.00 USD'],
+      ['Not paid', '0', '$0.00 USD'],
+      ['Paid, registration canceled', '1', '$25.00 USD'],
+    ]);
     expect((await get(olive, `/events/${free.key}/summary`)).text).not.toContain('id="summary-payments"');
+  });
+
+  // Defect caught: an organizer adding up the entry fees misses those collected
+  // at the desk, those nobody has paid, or those taken from someone who then
+  // withdrew, whether kept, refunded, or replaced by another payment.
+  it('accounts for the fee of every registration once, whatever became of it', async () => {
+    const ev = seedEvent({ fee: true });
+    withDb((db) => {
+      const fee = (member: string, status: 'succeeded' | 'refunded', metadata = {}, cents = 2500) => insertPayment(db, {
+        member_id: member, payment_type: 'event_registration', amount_cents: cents, currency: 'USD', status,
+        metadata_json: JSON.stringify(metadata),
+      });
+      const reg = (id: string, o: Parameters<typeof insertRegistration>[3] = {}) => insertRegistration(db, ev.id, makeMemberIn(db, id), o);
+      const atTheDesk = { paid_at_event_at: isoDaysAgo(1), paid_at_event_marked_by_member_id: olive };
+      const canceled = { status: 'canceled' as const, canceled_at: isoDaysAgo(1), cancel_reason: 'withdrew' };
+      reg('sum-desk', atTheDesk);
+      reg('sum-owes');
+      reg('sum-owes-too');
+      // Entries cost 25 dollars; watching is free, so a spectator owes nothing.
+      reg('sum-watch', { registration_type: 'attendee_supporter' });
+      reg('sum-desk-gone', { ...atTheDesk, ...canceled });
+      reg('sum-unpaid-gone', canceled);
+      const refunded = reg('sum-refund', canceled);
+      db.prepare('UPDATE registrations SET payment_id = ? WHERE id = ?').run(fee('sum-refund', 'refunded'), refunded);
+      // What was paid is what counts, though the event's fee reads differently.
+      const paidLess = reg('sum-paid');
+      db.prepare('UPDATE registrations SET payment_id = ? WHERE id = ?').run(fee('sum-paid', 'succeeded', {}, 2000), paidLess);
+      // Paid, canceled, and entered again by an organizer: the old payment is
+      // on record for the event, linked to no registration.
+      reg('sum-back', atTheDesk);
+      fee('sum-back', 'succeeded', { event_id: ev.id, registration_type: 'attendee_supporter' });
+      // Another event's payment is not this one's.
+      fee('sum-back', 'succeeded', { event_id: free.id, registration_type: 'competitor' });
+    });
+    expect(rowsOf((await get(olive, `/events/${ev.key}/summary`)).text, 'summary-payments')).toEqual([
+      ['Paid', '1', '$20.00 USD'],
+      ['Awaiting payment', '0', '$0.00 USD'],
+      ['Paid at the event', '2', '$50.00 USD'],
+      ['Not paid', '2', '$50.00 USD'],
+      ['Paid, registration canceled', '2', '$50.00 USD'],
+      ['Refunded, registration canceled', '1', '$25.00 USD'],
+    ]);
+  });
+
+  // Defect caught: after a past event, someone who entered deletes their
+  // account or dies, and the total no longer matches the competitions and days
+  // beneath it, so the organizer cannot tell how many took part.
+  it('counts the same registrations throughout once an entrant has deleted their account or died', async () => {
+    const ev = seedEvent();
+    withDb((db) => {
+      const entrants = ['sum-stays', 'sum-deleted', 'sum-died'].map((id) => {
+        const reg = insertRegistration(db, ev.id, makeMemberIn(db, id), { tshirt_size: 'M' });
+        insertRegistrationDisciplineSelection(db, reg, ev.net1);
+        return id;
+      });
+      db.prepare('UPDATE members SET deleted_at = ? WHERE id = ?').run(isoDaysAgo(1), entrants[1]);
+      db.prepare('UPDATE members SET is_deceased = 1 WHERE id = ?').run(entrants[2]);
+      db.prepare('UPDATE events SET is_tshirt_size_collected = 1 WHERE id = ?').run(ev.id);
+    });
+    const { eventService } = await import('../../src/services/eventService');
+    const { content } = eventService.getRegistrationSummaryPage(ev.key, olive);
+    const sum = (rows: Array<{ count: number }>) => rows.reduce((n, r) => n + r.count, 0);
+    expect({
+      total: content.confirmedCount, types: sum(content.byType), sports: sum(content.byCategory),
+      competitions: sum(content.byDivision), days: sum(content.timeline), shirts: sum(content.tshirts!),
+    }).toEqual({ total: 3, types: 3, sports: 3, competitions: 3, days: 3, shirts: 3 });
+    // The page counts them and names none of them.
+    const html = (await get(olive, `/events/${ev.key}/summary`)).text;
+    for (const id of ['sum-stays', 'sum-deleted', 'sum-died']) expect(html).not.toContain(id);
   });
 });
 
