@@ -858,6 +858,23 @@ describe('POST /admin/media-flags/:mediaId/flag', () => {
       .send({ reason_text: 'No code given.' });
     expect(res.status).toBe(422);
   });
+
+  // Defect caught: an administrator's report on an item already taken down puts
+  // it back on the queue with a card that Remove cannot close.
+  it('refuses a report on an item already taken down, and records nothing', async () => {
+    const db = new BetterSqlite3(dbPath);
+    const item = insertMediaItem(db, { uploader_member_id: UPLOADER_ID, moderation_status: 'removed_by_admin' });
+    db.close();
+    const res = await request(createApp())
+      .post(`/admin/media-flags/${item}/flag`)
+      .set('Cookie', admin())
+      .type('form')
+      .send({ reason_code: 'spam' });
+    expect(res.status).toBe(404);
+    expect(flagsFor(item)).toHaveLength(0);
+    expect(queueFor(item)).toHaveLength(0);
+    expect(auditFor(item)).toHaveLength(0);
+  });
 });
 
 /**

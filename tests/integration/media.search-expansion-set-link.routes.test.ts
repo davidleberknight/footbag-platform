@@ -1,5 +1,5 @@
 /**
- * GET /media/browse — two localized media patches.
+ * GET /media/browse — two localized media patches, and the item page a result opens.
  *
  * 1. Search expansion: a handful of bare style/set names match their bare tag
  *    and its `#<term>_*` compounds. A prefixed tag (`#set_*`, `#concept_*`) is an
@@ -62,6 +62,11 @@ beforeAll(async () => {
     attachMediaTag(db, m, tagId);
   };
 
+  // A hashtag whose only item was taken down, so no live media carries it.
+  const downOnly = insertTagRow(db, '#taken_down_only');
+  const down = insertMediaItem(db, { uploader_member_id: SYSTEM_ID, moderation_status: 'removed_by_admin' });
+  attachMediaTag(db, down, downOnly);
+
   // The bare pixie tag, which a "pixie" search matches.
   seed('#pixie',         'm_pixie',         'pixie-bare-item',    '2026-12-31T00:00:00.000Z');
   // Prefixed tags, which are ordinary freeform tags no search term expands to.
@@ -105,6 +110,17 @@ beforeAll(async () => {
   seed('#passback_tutorials',        'm_u_pbtut',   'passback-tutorial-item',    '2027-04-03T00:00:00.000Z');
   seed('#concept_learning',          'm_u_learn',   'learning-concept-item',     '2027-04-04T00:00:00.000Z');
   seed('#concept_naming',            'm_u_naming',  'naming-concept-item',       '2027-04-05T00:00:00.000Z');
+
+  // A style word with no bare tag of its own: only a compound carries media.
+  seed('#fairy_whirl',   'm_fairy_whirl', 'fairy-whirl-item',        '2027-05-01T00:00:00.000Z');
+
+  // Co-tags on part of the pixie results: one tag on two of the three items,
+  // and the curated marker on one.
+  const jamTag = insertTagRow(db, '#seattle_jam');
+  const curatedTag = insertTagRow(db, '#curated');
+  attachMediaTag(db, 'm_pixie', jamTag);
+  attachMediaTag(db, 'm_pigbeater', jamTag);
+  attachMediaTag(db, 'm_pigbeater', curatedTag);
 
   db.close();
   createApp = await importApp();
@@ -207,5 +223,85 @@ describe('GET /media/browse — search reaches folk names via the ontology', () 
     expect(res.text).toContain('pigbeater-trick-video');   // reached via modifier_links
     // The earlier-asserted token-prefix match still holds.
     expect(res.text).toContain('pixie-barrage-trick');
+  });
+});
+
+/** The hashtags offered as one-click narrowing in the filter. */
+function suggestedTags(html: string): string[] {
+  return [...html.matchAll(/<button[^>]*name="tag"[^>]*value="([^"]+)"/g)].map((m) => m[1]);
+}
+
+/** The item ids the results page lists, in the order it lists them. */
+function listedItems(html: string): string[] {
+  return [...new Set([...html.matchAll(/href="\/media\/item\/([^"?]+)\?/g)].map((m) => m[1]))];
+}
+
+function pagerHref(html: string, rel: 'prev' | 'next'): string | null {
+  const link = [...html.matchAll(/<a [^>]*>/g)].map((m) => m[0])
+    .find((a) => a.includes(`rel="${rel}"`) && a.includes('class="btn'));
+  return link?.match(/href="([^"]*)"/)?.[1].replace(/&#x3D;/g, '=').replace(/&amp;/g, '&') ?? null;
+}
+
+describe('GET /media/item/:mediaId — an item opened from an expanded search', () => {
+  // Newest first: the folk-named trick, the compound, then the bare tag.
+  const PIXIE_ORDER = ['m_pigbeater', 'm_pixie_barrage', 'm_pixie'];
+
+  // Defect caught: a viewer who opens a result finds no way to the next one, or
+  // walks only the items carrying the bare hashtag.
+  it('walks every result the search listed, in the same order, and wraps', async () => {
+    const app = createApp();
+    const results = await request(app).get('/media/browse?tag=pixie');
+    expect(listedItems(results.text)).toEqual(PIXIE_ORDER);
+    for (const [i, id] of PIXIE_ORDER.entries()) {
+      const res = await request(app).get(`/media/item/${id}?tag=pixie`);
+      expect(res.status, id).toBe(200);
+      expect(res.text, id).toMatch(new RegExp(`${i + 1} of 3\\b`));
+      expect(pagerHref(res.text, 'next'), id).toBe(`/media/item/${PIXIE_ORDER[(i + 1) % 3]}?tag=pixie`);
+      expect(pagerHref(res.text, 'prev'), id).toBe(`/media/item/${PIXIE_ORDER[(i + 2) % 3]}?tag=pixie`);
+    }
+  });
+});
+
+describe('GET /media/browse — the filter on an expanded search', () => {
+  // Defect caught: a style search offers nothing to narrow it by, because the
+  // suggestions look for items carrying every hashtag the word expands to.
+  it('suggests the hashtags its results carry, the curated marker included', async () => {
+    const res = await request(createApp()).get('/media/browse?tag=pixie');
+    const offered = suggestedTags(res.text);
+    expect(offered[0]).toBe('curated');
+    expect(offered).toContain('seattle_jam');
+    // A compound narrows the results, so it is offered; the word searched is not.
+    expect(offered).toContain('pixie_barrage');
+    expect(offered).not.toContain('pixie');
+  });
+});
+
+describe('GET /media/browse — a style word with no bare hashtag', () => {
+  // Defect caught: the page says nothing was found above the media it found,
+  // and applying the filter silently drops the word that was searched.
+  it('names the word in the header and the filter, and never says it found nothing', async () => {
+    const res = await request(createApp()).get('/media/browse?tag=fairy');
+    expect(listedItems(res.text)).toEqual(['m_fairy_whirl']);
+    expect(res.text).not.toContain('<code>#fairy</code>');
+    expect(res.text).toMatch(/Showing 1 item\s+tagged: #fairy\s/);
+    expect(res.text).toContain('name="tag" value="#fairy" data-tag-chips');
+  });
+});
+
+describe('GET /media/browse — every hashtag asked for must match', () => {
+  // Defect caught: a mistyped hashtag is ignored, so a visitor takes the other
+  // hashtag's whole set for the narrowed result they asked for.
+  it('shows no results when one hashtag is on no media, and names that one', async () => {
+    // One hashtag nobody has used, and one whose only item was taken down.
+    for (const missing of ['no_such_tag_xyz', 'taken_down_only']) {
+      for (const query of [`tag=spike&tag=${missing}`, `context=${missing}&tag=spike`]) {
+        const res = await request(createApp()).get(`/media/browse?${query}`);
+        expect(res.status, query).toBe(200);
+        expect(listedItems(res.text), query).toEqual([]);
+        expect(res.text, query).toContain(`<code>#${missing}</code>`);
+        expect(res.text, query).not.toContain('<code>#spike</code>');
+        expect(res.text, query).toMatch(new RegExp(`name="tag" value="#(spike #${missing}|${missing} #spike)"`));
+      }
+    }
   });
 });

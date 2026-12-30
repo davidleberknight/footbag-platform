@@ -16,6 +16,10 @@
  * leader.
  *
  * Non-negotiable invariants:
+ *   - Assigning and removing each ask, at the write, whether the actor is an
+ *     administrator.
+ *   - A co-leader's row outlives their account, so one who has died or deleted
+ *     it can still be removed, and the confirm page names them.
  *   - A member appears at most once per club (ux_club_leaders). A member
  *     co-leads at most three clubs, counted before insert, so assigning a
  *     member who already co-leads three is refused with direction.
@@ -32,6 +36,8 @@
  *     member held no other current club, and removing the primary promotes
  *     the earliest-joined survivor, so neither admin path can leave a member
  *     with a club but no primary club.
+ *   - Removing a member from the club entirely also retires the imported rows
+ *     that name them on its roster, so the club page stops listing them.
  *   - Every action writes one audit row with actor_type='admin',
  *     before/after values, and any reason given; an assignment that revives a club
  *     writes a second row recording the revival. The audit trail is the
@@ -56,16 +62,20 @@
  * supersede) is one transaction(() => ...).
  *
  * Persistence: clubs, club_leaders, member_club_affiliations,
- * club_bootstrap_leaders, members (read), audit_entries.
+ * club_bootstrap_leaders, legacy_person_club_affiliations, members (read),
+ * audit_entries.
  *
  * Side effects: audit_entries append only.
  *
  * Service shape: singleton object.
  */
 import { randomUUID } from 'crypto';
-import { account, clubLeaders, clubs as clubsDb, memberClubAffiliations, transaction } from '../db/db';
+import {
+  clubLeaders, clubs as clubsDb, legacyPersonClubAffiliations, memberClubAffiliations, transaction,
+} from '../db/db';
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { MAX_COLEADERS_PER_CLUB, MAX_CURRENT_CLUBS_PER_MEMBER, memberAtColeadCap } from './clubCaps';
+import { assertAdministrator } from './adminActGuards';
 import { promotePrimarySuccessorInTx } from './clubService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { optionalReason } from '../lib/textSanitizer';
@@ -246,9 +256,9 @@ function getClubLeadershipPage(
   };
 }
 
-// Every leadership write here is an admin action: the routes that call into
-// this service sit behind requireAdmin, so the actor is always the
-// authenticated admin and the audit row records actor_type 'admin'.
+// Every leadership write here is an admin action: each asks whether the actor is
+// an administrator before it writes, and the audit row records actor_type
+// 'admin'.
 function audit(
   adminMemberId: string,
   actionType: string,
@@ -286,6 +296,7 @@ function assignLeader(
   memberId: string,
   reason: string,
 ): LeadershipChangeOutcome {
+  assertAdministrator(adminMemberId);
   const trimmedReason = optionalReason(reason, REASON_MAX);
   const club = loadClub(clubId);
   // Archiving is final: anyone wanting the club again creates a new one.
@@ -427,11 +438,8 @@ function previewDemote(
 ): PageViewModel<ClubDemoteConfirmContent> {
   const trimmedReason = optionalReason(reason, REASON_MAX);
   const club = loadClub(clubId);
-  const row = clubLeaders.findLeaderRow.get(clubId, memberId) as { id: string; role: string } | undefined;
+  const row = clubLeaders.findLeaderRow.get(clubId, memberId) as { display_name: string } | undefined;
   if (!row) throw new NotFoundError('That member holds no leadership row at this club.');
-  const member = account.findContactInfoById.get(memberId) as
-    | { display_name: string }
-    | undefined;
   const title = mode === 'remove_affiliation'
     ? 'Confirm: Remove Them From This Club'
     : 'Confirm: Demote to Ordinary Member';
@@ -445,7 +453,7 @@ function previewDemote(
       clubId:           club.id,
       clubName:         club.name,
       memberId,
-      memberName:       member?.display_name ?? memberId,
+      memberName:       row.display_name,
       memberRecordHref: `/admin/members/${memberId}`,
       mode,
       reason:           trimmedReason,
@@ -472,6 +480,7 @@ function demoteLeader(
   mode: 'to_member' | 'remove_affiliation',
   reason: string,
 ): LeadershipChangeOutcome {
+  assertAdministrator(adminMemberId);
   const trimmedReason = optionalReason(reason, REASON_MAX);
   loadClub(clubId);
   const row = clubLeaders.findLeaderRow.get(clubId, memberId) as { id: string; role: string } | undefined;
@@ -486,9 +495,15 @@ function demoteLeader(
     // an append-only ledger saying an affiliation was removed when none was is
     // a false entry, and it is the only record anyone reads afterwards.
     let affiliationEnded = false;
+    let legacyRetired = 0;
     if (mode === 'remove_affiliation') {
       affiliationEnded = clubLeaders.endAffiliation
         .run(now, adminMemberId, memberId, clubId).changes > 0;
+
+      // The roster also reads the imported rows naming them here, so those are
+      // retired too, exactly as the member's own leave does.
+      legacyRetired = legacyPersonClubAffiliations
+        .retireRosterRowsForMemberAtClub.run(now, adminMemberId, clubId, memberId).changes;
 
       // Ending an affiliation clears its primary flag. When it was the
       // member's primary, the surviving club joined earliest becomes primary,
@@ -500,6 +515,7 @@ function demoteLeader(
       previous_role: row.role,
       mode,
       affiliation_ended: affiliationEnded,
+      legacy_affiliations_retired: legacyRetired,
     });
   });
   return {

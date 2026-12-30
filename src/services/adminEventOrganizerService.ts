@@ -2,8 +2,9 @@
  * AdminEventOrganizerService -- an administrator deciding who runs an event.
  *
  * Owns:
- *   - The list of events with nobody running them, and the per-event screen that
- *     assigns or removes an organizer.
+ *   - The list of events that need an organizer (a completed event that never
+ *     had one does not), and the per-event screen that assigns or removes an
+ *     organizer.
  *   - The audit rows for both writes, and closing or raising the work-queue item
  *     that tells an administrator the event needs attention.
  *
@@ -40,6 +41,9 @@
  *     validated, so the length check measures what is stored.
  *   - Assignment and removal each keep the work-queue item honest in the same
  *     transaction as the change, so the queue can never disagree with the event.
+ *   - The closed work-queue item never names the member assigned: it is filed
+ *     under the event, so erasing the member would not reach it. The audit row
+ *     records who, by id.
  *   - Assigning someone who already organizes the event, or removing someone
  *     who no longer does, is a repeat and writes nothing: this admin's own
  *     standing act ends as the first submit did, and a state someone else left
@@ -194,7 +198,7 @@ export const adminEventOrganizerService = {
           manageHref:  `/admin/events/${e.id}/organizers`,
         })),
         hasEvents:    rows.length > 0,
-        emptyMessage: 'Every event has someone running it.',
+        emptyMessage: 'No event needs an organizer.',
       },
     };
   },
@@ -339,7 +343,7 @@ export const adminEventOrganizerService = {
         eventId, member.id, 'organizer', now,
       );
       workQueue.resolveOpenByEntity.run(
-        now, adminMemberId, 'assigned', `Organizer assigned: ${member.display_name}.`,
+        now, adminMemberId, 'assigned', 'An organizer was assigned.',
         now, adminMemberId,
         NEEDS_ORGANIZER_TASK, 'event', eventId,
       );

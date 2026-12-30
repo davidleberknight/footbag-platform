@@ -18,17 +18,23 @@
   // The server's limit on one hashtag's length, '#' included (TOKEN_RULES.tagMaxLength).
   var MAX_TAG_LENGTH = 100;
 
-  // A typed tag's body as it is stored: folded by the site's one rule
-  // (fold-token.js), with no leading '#'. Until that rule's letter table is in,
-  // the tag is kept as typed, its spaces made underscores as the rule makes
-  // them, and the server folds the rest on save, so a chip never shows a token
-  // the server would store differently.
+  // A typed tag's body as the field sends it: folded by the site's one rule
+  // (fold-token.js), with no leading '#'. A field that saves hashtags keeps the
+  // capitals a member typed, because their own hashtag is shown as they wrote
+  // it; a search field matches in lowercase and shows it so. Until that rule's
+  // letter table is in, the tag is kept as typed, its spaces made underscores as
+  // the rule makes them, and the server folds the rest on save, so a chip never
+  // shows a token the server would store differently.
   function canFold() {
     return !!(window.footbagFold && window.footbagFold.isLoaded());
   }
-  function tagBody(raw) {
+  function tagBody(container, raw) {
     var stripped = String(raw).trim().replace(/^#+/, '');
-    return canFold() ? window.footbagFold.slugify(stripped) : stripped.replace(/\s+/g, '_');
+    if (!canFold()) return stripped.replace(/\s+/g, '_');
+    var kind = container.getAttribute('data-hashtag-kind');
+    return kind === 'tags' || kind === 'query'
+      ? window.footbagFold.keptTag(stripped).slice(1)
+      : window.footbagFold.slugify(stripped);
   }
 
   // The hashtags in a text, by the site's one rule (fold-token.js): what was
@@ -109,21 +115,29 @@
 
     var tokens = parseTokens(hidden.value);
     for (var t = 0; t < tokens.length; t++) {
-      var stored = tagBody(tokens[t]);
+      var stored = tagBody(container, tokens[t]);
       if (stored) addChip(container, textInput, hidden, stored);
     }
 
     // A suggested tag clicked elsewhere on the form (tag-suggestions.js) becomes a chip.
     hidden.addEventListener('tag-chips:add', function (e) {
       e.preventDefault();
-      commitTag(container, textInput, hidden, e.detail);
+      // It goes in beside whatever is still being typed. The site offered it, so
+      // it is not checked against the events and clubs the public can see: an
+      // organizer is offered their own draft event's hashtag.
+      commitTag(container, textInput, hidden, e.detail, true);
     });
 
-    // Keyboard events on the text input. Enter and Tab commit what is in the
-    // box; a space is part of the hashtag being typed and commits nothing.
+    // Keyboard events on the text input. Enter and Tab commit the suggestion
+    // lit with the arrow keys, else what is in the box; a space is part of the
+    // hashtag being typed and commits nothing.
     textInput.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' || e.key === 'Tab') {
-        if (splitHashtags(textInput.value).length > 0) {
+        var lit = dropdown.querySelector('.tag-chip-autocomplete-item--active');
+        if (lit) {
+          e.preventDefault();
+          takeSuggestion(container, textInput, hidden, lit);
+        } else if (splitHashtags(textInput.value).length > 0) {
           var left = commitText(container, textInput, hidden, textInput.value);
           textInput.value = left;
           // Tab still leaves a box holding a refused hashtag, so it never traps focus.
@@ -151,6 +165,9 @@
     // Debounced autocomplete fetch
     var timer = null;
     textInput.addEventListener('input', function () {
+      // The lit suggestion answered the text before this edit.
+      var lit = dropdown.querySelector('.tag-chip-autocomplete-item--active');
+      if (lit) lit.classList.remove('tag-chip-autocomplete-item--active');
       // A '#' typed after other text ends that hashtag: the text before it
       // becomes a chip at once and the box keeps the '#', ready for the next.
       // A pasted list becomes chips the same way, its last hashtag left in the box.
@@ -161,7 +178,7 @@
         textInput.value = (kept ? kept + ' ' : '') + typed.slice(at);
       }
       clearTimeout(timer);
-      var q = textInput.value.trim().replace(/^#/, '');
+      var q = suggestQuery(textInput);
       if (q.length === 0) {
         hideDropdown(dropdown);
         return;
@@ -173,6 +190,7 @@
 
     // Hide dropdown on blur (with slight delay for click to register)
     textInput.addEventListener('blur', function () {
+      clearTimeout(timer);
       setTimeout(function () { hideDropdown(dropdown); }, 200);
     });
 
@@ -188,8 +206,17 @@
     // without pressing Enter) is still included in the submitted value.
     var form = original.closest('form');
     if (form) {
-      form.addEventListener('submit', function () {
-        textInput.value = commitText(container, textInput, hidden, textInput.value);
+      form.addEventListener('submit', function (e) {
+        var left = commitText(container, textInput, hidden, textInput.value);
+        textInput.value = left;
+        if (left === '') return;
+        // A refused hashtag has no chip, so the server would never hear of it
+        // and the form would be saved without it. The form waits, with the line
+        // under the field saying why.
+        e.preventDefault();
+        var closed = container.closest('details:not([open])');
+        if (closed) closed.open = true;
+        textInput.focus();
       });
     }
   }
@@ -200,14 +227,24 @@
 
   // Commits every hashtag in the text as a chip and returns the ones that could
   // not be added (letters with no a to z form, the chip limit reached), for the
-  // box to keep so the member can change them.
+  // box to keep so the member can change them. The line under the field gives
+  // the reason for each one left, whatever was added after it.
   function commitText(container, textInput, hidden, text) {
     var pieces = splitHashtags(text);
     var left = [];
+    var reasons = [];
     for (var i = 0; i < pieces.length; i++) {
-      if (!commitTag(container, textInput, hidden, pieces[i])) left.push(pieces[i]);
+      if (commitTag(container, textInput, hidden, pieces[i])) continue;
+      left.push(pieces[i]);
+      var reason = refusal(container, pieces[i]);
+      if (reason && reasons.indexOf(reason) === -1) reasons.push(reason);
     }
+    if (reasons.length > 0 && container.foldNote) container.foldNote.set(reasons.join(' '));
     return left.join(' ');
+  }
+
+  function suggestQuery(textInput) {
+    return textInput.value.trim().replace(/^#/, '');
   }
 
   function syncHidden(container, hidden) {
@@ -221,7 +258,7 @@
 
   // Says what folding did to the tag just added, under the field, so the member
   // sees the stored tag before saving. It speaks only of a chip actually added;
-  // capitals alone are lowered without a line, and a clean tag clears it.
+  // lowering capitals alone gets no line, and a clean tag clears it.
   function showFoldNote(container, typed, token) {
     var note = container.foldNote;
     if (!note) return;
@@ -232,66 +269,77 @@
       return;
     }
     var asTyped = String(typed).trim().replace(/^#+/, '');
-    if (asTyped.toLowerCase() === token) {
+    if (asTyped.toLowerCase() === token.toLowerCase()) {
       note.clear();
       return;
     }
     note.set('Added #' + token + ' for the #' + asTyped + ' you typed. Hashtags use only the letters a to z, digits and underscores, so accented letters become plain ones and other characters become underscores.');
   }
 
-  // Adds one hashtag as a chip; true when the field now carries it.
-  function commitTag(container, textInput, hidden, typed) {
-    // A hashtag with letters the rule cannot convert is refused, as the server
-    // refuses it: no chip, the text stays for the member to change, and the line
-    // under the field says why.
+  // The chip already holding this hashtag, whatever capitals either has.
+  function chipFor(container, token) {
+    var chips = container.querySelectorAll('.tag-chip-input-chip');
+    for (var i = 0; i < chips.length; i++) {
+      if (chips[i].getAttribute('data-tag').toLowerCase() === token.toLowerCase()) return chips[i];
+    }
+    return null;
+  }
+
+  // Why the field cannot take a hashtag, in the server's words (tagRuleRefusal),
+  // or '' when it can. Nothing is dropped without a word.
+  function refusal(container, typed) {
+    // Letters the rule cannot convert are refused, as the server refuses them.
     var asTyped = String(typed).trim().replace(/^#+/, '');
     if (canFold() && window.footbagFold.hasUnconvertible(asTyped)) {
-      if (container.foldNote) container.foldNote.set('#' + asTyped + ' cannot be used: a hashtag needs letters a to z or digits, and these letters have no a to z form.');
-      return false;
+      return '#' + asTyped + ' cannot be used: a hashtag needs letters a to z or digits, and these letters have no a to z form.';
     }
-
-    // Folded by the site's one rule, the form the server stores. Text that folds
-    // to nothing, or a hashtag past the server's length limit, is refused in the
-    // server's words (tagRuleRefusal), never dropped without a word.
-    var token = tagBody(typed);
+    var token = tagBody(container, typed);
     if (token.length === 0) {
-      if (asTyped !== '' && container.foldNote) container.foldNote.set('#' + asTyped + ' cannot be used: a hashtag uses only the letters a to z, digits and underscores.');
-      return false;
+      return asTyped === '' ? '' : '#' + asTyped + ' cannot be used: a hashtag uses only the letters a to z, digits and underscores.';
     }
     if (('#' + token).length > MAX_TAG_LENGTH) {
-      if (container.foldNote) container.foldNote.set(('#' + token).slice(0, 40) + '… is longer than ' + MAX_TAG_LENGTH + ' characters, the most a hashtag can be.');
-      return false;
+      return ('#' + token).slice(0, 40) + '… is longer than ' + MAX_TAG_LENGTH + ' characters, the most a hashtag can be.';
     }
-
     // The uploader and curator markers are added by the platform, so a media
-    // tag field refuses them as the server does, and the text stays in the box.
-    if (container.getAttribute('data-hashtag-kind') === 'tags' && isPlatformTag(token)) {
-      if (container.foldNote) container.foldNote.set('#by_ and #curated are added automatically, so you do not type them.');
-      return false;
+    // tag field refuses them as the server does.
+    if (container.getAttribute('data-hashtag-kind') === 'tags' && isPlatformTag(token.toLowerCase())) {
+      return '#by_ and #curated are added automatically, so you do not type them.';
     }
+    if (!chipFor(container, token) && container.querySelectorAll('.tag-chip-input-chip').length >= MAX_CHIPS) {
+      return 'At most ' + MAX_CHIPS + ' hashtags can be added at once.';
+    }
+    return '';
+  }
 
-    var existing = container.querySelectorAll('.tag-chip-input-chip');
-    for (var i = 0; i < existing.length; i++) {
-      if (existing[i].getAttribute('data-tag') === token) {
-        textInput.value = '';
-        return true;
-      }
-    }
-    if (existing.length >= MAX_CHIPS) {
-      if (container.foldNote) container.foldNote.set('At most ' + MAX_CHIPS + ' hashtags can be added at once.');
+  // Adds one hashtag as a chip; true when the field now carries it. The text box
+  // is the caller's: a refused hashtag stays there for the member to change, and
+  // one still being typed is untouched. `offered` marks a hashtag the site itself
+  // suggested.
+  function commitTag(container, textInput, hidden, typed, offered) {
+    var why = refusal(container, typed);
+    if (why) {
+      if (container.foldNote) container.foldNote.set(why);
       return false;
     }
+    var token = tagBody(container, typed);
+    if (token.length === 0) return false;
+    hideDropdown(container.querySelector('.tag-chip-autocomplete'));
+    if (chipFor(container, token)) return true;
 
     var chip = addChip(container, textInput, hidden, token);
     showFoldNote(container, typed, token);
-    textInput.value = '';
-    hideDropdown(container.querySelector('.tag-chip-autocomplete'));
-    if (container.getAttribute('data-hashtag-kind') === 'tags' && /^(event|club)_/.test(token)) {
-      checkStandardTag(container, textInput, hidden, token, chip);
+    if (container.getAttribute('data-hashtag-kind') === 'tags' && /^(event|club)_/i.test(token)) {
+      if (!offered) checkStandardTag(container, textInput, hidden, token, chip);
     } else if (container.hasAttribute('data-tag-entry')) {
       offerStandardTag(container, textInput, hidden, token, chip);
     }
     return true;
+  }
+
+  // Takes one entry of the suggestion list in place of the text that found it.
+  function takeSuggestion(container, textInput, hidden, item) {
+    if (commitTag(container, textInput, hidden, item.getAttribute('data-normalized'))) textInput.value = '';
+    textInput.focus();
   }
 
   // A tag only the platform applies: an uploader's #by_ or the curator's #curated.
@@ -327,7 +375,7 @@
   // a one-click swap for that event's or club's standard hashtag. It only
   // offers: the typed hashtag stays unless the member presses Use It.
   function offerStandardTag(container, textInput, hidden, token, chip) {
-    if (/^(event|club|player|by|set|concept)_/.test(token)) return;
+    if (/^(event|club|player|by|set|concept)_/i.test(token)) return;
     var xhr = new XMLHttpRequest();
     xhr.open('GET', '/tags/suggest?didYouMean=' + encodeURIComponent(token));
     xhr.setRequestHeader('Accept', 'application/json');
@@ -406,6 +454,9 @@
     xhr.open('GET', url);
     xhr.setRequestHeader('Accept', 'application/json');
     xhr.onload = function () {
+      // An answer for text since committed or changed, or for a field since
+      // left, would open a list nobody is waiting for.
+      if (suggestQuery(textInput) !== query || document.activeElement !== textInput) return;
       if (xhr.status !== 200) {
         hideDropdown(dropdown);
         return;
@@ -428,16 +479,10 @@
       return;
     }
 
-    // Filter out tags already added
-    var existing = new Set();
-    var chips = container.querySelectorAll('.tag-chip-input-chip');
-    for (var i = 0; i < chips.length; i++) {
-      existing.add('#' + chips[i].getAttribute('data-tag'));
-    }
-
     var shown = 0;
     for (var j = 0; j < results.length && shown < MAX_RESULTS; j++) {
-      if (existing.has(results[j].normalized)) continue;
+      // Leave out tags already added.
+      if (chipFor(container, results[j].normalized.replace(/^#/, ''))) continue;
 
       var li = document.createElement('li');
       li.className = 'tag-chip-autocomplete-item';
@@ -453,14 +498,10 @@
       } else {
         li.textContent = results[j].display;
       }
-      (function (token) {
-        li.addEventListener('mousedown', function (e) {
-          e.preventDefault();
-          var clean = token.replace(/^#/, '');
-          commitTag(container, textInput, hidden, clean);
-          textInput.focus();
-        });
-      })(results[j].normalized);
+      li.addEventListener('mousedown', function (e) {
+        e.preventDefault();
+        takeSuggestion(container, textInput, hidden, e.currentTarget);
+      });
 
       dropdown.appendChild(li);
       shown++;
@@ -497,21 +538,5 @@
 
     items[idx].classList.add('tag-chip-autocomplete-item--active');
     items[idx].scrollIntoView({ block: 'nearest' });
-
-    // Enter on focused item selects it
-    var input = dropdown.parentNode.querySelector('.tag-chip-input-field');
-    if (input) {
-      input.onkeydown = null;
-      input.addEventListener('keydown', function handler(e) {
-        if (e.key === 'Enter') {
-          var active = dropdown.querySelector('.tag-chip-autocomplete-item--active');
-          if (active) {
-            e.preventDefault();
-            active.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-            input.removeEventListener('keydown', handler);
-          }
-        }
-      });
-    }
   }
 })();

@@ -23,7 +23,8 @@
  *     owns the browse page view-model that carries it.
  *   - The /media/browse href for a single tag, shared with mediaService so one
  *     builder fixes every hashtag destination on the site.
- *   - Tag prefix suggest (autocomplete), which also finds events and clubs by
+ *   - Tag prefix suggest (autocomplete) over the tags live media carries and
+ *     those of public events and open clubs, which also finds events and clubs by
  *     name with or without accents and answers text in another script by those
  *     names alone, the did-you-mean offer for a freeform
  *     hashtag, and the check of whether a typed event or club hashtag belongs
@@ -101,7 +102,8 @@ function recentEventWindow(now: Date): { from: string; to: string } {
 
 function recentEventTagRows(now: Date): MemberTagRow[] {
   const { from, to } = recentEventWindow(now);
-  return tagStats.listRecentPublicEventTags.all(from, to, RECENT_EVENT_LIMIT) as MemberTagRow[];
+  const today = now.toISOString().slice(0, 10);
+  return tagStats.listRecentPublicEventTags.all(from, to, today, today, RECENT_EVENT_LIMIT) as MemberTagRow[];
 }
 
 // The member's own events inside the same window: placed in, registered for, or
@@ -203,7 +205,7 @@ export interface HashtagIndexContent {
   hasCommunityTags: boolean;
   /** Shown in place of the list while no tag has been shared by two members. */
   communityEmptyNote: string;
-  /** Recent event hashtags that have media, newest first. */
+  /** Hashtags of public events that have media, newest first. */
   recentEventTags: TagChipShape[];
   hasRecentEvents: boolean;
 }
@@ -492,8 +494,9 @@ export const hashtagDiscoveryService = {
     });
   },
 
-  // Public events that started within the last year or start within the next,
-  // newest first, whether or not media carries their hashtags yet: an event's
+  // Public events that started within the last year, newest first, then those
+  // starting within the next, soonest first, whether or not media carries their
+  // hashtags yet: an event's
   // hashtag is offered before anyone has used it, so the first member to share
   // from an event finds it rather than inventing a near-miss.
   listRecentEventTags(now: Date = new Date()): TagChipShape[] {

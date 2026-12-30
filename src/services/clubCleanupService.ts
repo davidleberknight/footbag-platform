@@ -8,7 +8,7 @@
  *     member (latest signal per member wins); queue items name the members
  *     whose latest signal was negative (admin-only authorship exposure)
  *   - `leaderless_active_club` predicate
- *   - `quiet_club` predicate: an active club with a co-leader able to act and
+ *   - `quiet_club` predicate: an active club with a current co-leader and
  *     no sign of life for 730 days (hosted events, joins, co-leaders added,
  *     members' own acts on the club, "active" signals, co-leader sign-ins).
  *     Never applied by the rules; a park or dismissal holds until a newer sign
@@ -80,10 +80,17 @@
  *     also cascaded when a club is demoted or archived; a de-list that finds
  *     nothing pending writes no audit row
  *   - Archiving is refused while a club still has a current member or
- *     co-leader, because an archived club can be neither reached nor left; demotion is the action for those
+ *     co-leader, because an archived club can be neither reached nor left; demotion is the action for those.
+ *     Somebody who has died or deleted their account is not one of a club's
+ *     current people, here or anywhere the queue counts or names them
+ *   - The audit row of a status change holds the status before and after, and
+ *     the row of anything that retires residue holds the ids of the rows retired
+ *   - A refusal says what did not happen, why and what to do next, because the
+ *     queue page shows it as written
  *   - Group-level bulk actions: bulk park across a predicate group or the
  *     candidate-flag group (one shared reason, one audit row per item). Bulk
- *     covers the items currently in the group; promotable and junk candidates
+ *     covers the items of the group the page's category and region filter
+ *     shows; promotable and junk candidates
  *     have no bulk action because their resolutions are per-item judgment
  *     calls. De-listing residue is per-club only: retiring a club's unconfirmed
  *     legacy roster is a judgment about that club, so there is no queue-wide
@@ -338,6 +345,13 @@ function isStaleDemotion(res: ResolutionRow, clubStatus: string): boolean {
   return res.resolution === 'demoted' && clubStatus === 'active';
 }
 
+// Retires every unconfirmed old name on a club's roster, returning the ids of
+// the rows changed so the audit entry can name them.
+function retireResidue(adminMemberId: string, clubId: string): string[] {
+  return (legacyPersonClubAffiliations.delistResidueByClub.all(adminMemberId, clubId) as Array<{ id: string }>)
+    .map((r) => r.id);
+}
+
 // Applies the rules' demotions, only when an admin presses Apply the Rules, and
 // records that admin as the actor: opening the queue changes nothing. The set is
 // recomputed from current evidence rather than taken from the page, so a second
@@ -357,8 +371,7 @@ function applyRuleDemotions(adminMemberId: string): { demotedCount: number } {
       clubsDb.updateStatus.run('inactive', now, adminMemberId, row.club_id);
       // A demoted club's unconfirmed legacy roster goes with it, exactly as it
       // does when an admin demotes by hand.
-      const residueDelisted = legacyPersonClubAffiliations
-        .delistResidueByClub.run(adminMemberId, row.club_id).changes;
+      const residueIds = retireResidue(adminMemberId, row.club_id);
 
       appendAuditEntry({
         actionType: 'club.auto_demoted',
@@ -378,7 +391,10 @@ function applyRuleDemotions(adminMemberId: string): { demotedCount: number } {
           current_member_count: row.current_member_count,
           active_votes: verdict.activeVotes,
           inactive_votes: verdict.inactiveVotes,
-          residue_delisted: residueDelisted,
+          status_before: row.status,
+          status_after: 'inactive',
+          residue_delisted: residueIds.length,
+          roster_row_ids: residueIds,
         },
       });
     });
@@ -1136,6 +1152,8 @@ function assembleQueue(prefetched?: {
   // the Apply the Rules button or deliberately left alone, so nothing here is
   // paperwork.
   for (const row of evidenceByClub.values()) {
+    // An inactive club has already had the decision this item asks for.
+    if (row.status === 'inactive') continue;
     if (isResolved(resolutions, row.club_id, 'crowdsource_viability', newestEvidenceFor(row.club_id), row.status)) continue;
     const verdict = evaluateClubVerdict(row);
     if (verdict.verdict !== 'needs_review') continue;
@@ -1804,6 +1822,11 @@ function cleanReason(reasonText: string | null): string | null {
   return cleanUserText(reasonText, 'single_line', 'reasonText') || null;
 }
 
+// A choice the queue page does not offer, which a stale page or a hand-made
+// request sends. The queue page shows it as its refusal.
+const NOT_OFFERED_REFUSAL = 'Nothing changed, because that choice is not one this page offers for this item. '
+  + 'Reload the page and choose again.';
+
 function resolveClub(
   adminMemberId: string,
   clubId: string,
@@ -1815,11 +1838,8 @@ function resolveClub(
   const validActions: ReadonlySet<string> = new Set([
     'demote_inactive', 'archive', 'dismiss', 'park',
   ]);
-  if (!validActions.has(action)) {
-    throw new ValidationError(`Invalid action: ${action}`);
-  }
-  if (!CLUB_PREDICATES.has(predicate)) {
-    throw new ValidationError(`Invalid predicate: ${predicate}`);
+  if (!validActions.has(action) || !CLUB_PREDICATES.has(predicate)) {
+    throw new ValidationError(NOT_OFFERED_REFUSAL);
   }
 
   const club = clubsDb.findById.get(clubId) as
@@ -1836,7 +1856,7 @@ function resolveClub(
   // write.
   if (club.status === 'archived') {
     throw new ValidationError(
-      'This club is archived, which is final. No further cleanup action applies to it.',
+      'Nothing changed, because this club is archived, which is final. It needs no further cleanup.',
     );
   }
 
@@ -1846,7 +1866,7 @@ function resolveClub(
   // action for a club that looks junk but still has people; it takes the
   // club off the public list and any member joining or claiming it revives it.
   if (action === 'archive') {
-    const people = memberClubAffiliations.countCurrentPeopleForClub.get(clubId, clubId) as
+    const people = memberClubAffiliations.countCurrentPeopleForClub.get(clubId) as
       { member_count: number; leader_count: number };
     if (people.member_count > 0 || people.leader_count > 0) {
       throw new ValidationError(
@@ -1858,17 +1878,12 @@ function resolveClub(
   transaction(() => {
     const now = new Date().toISOString();
 
-    let residueDelisted = 0;
-    if (action === 'demote_inactive') {
-      clubsDb.updateStatus.run('inactive', now, adminMemberId, clubId);
-    } else if (action === 'archive') {
-      clubsDb.updateStatus.run('archived', now, adminMemberId, clubId);
-    }
+    const statusAfter = action === 'demote_inactive' ? 'inactive' : action === 'archive' ? 'archived' : null;
+    let residueIds: string[] = [];
+    if (statusAfter) clubsDb.updateStatus.run(statusAfter, now, adminMemberId, clubId);
     // Scrubbing a junk club also retires its unconfirmed legacy residue so a
     // demoted/archived club's roster does not linger as "possible members".
-    if (action === 'demote_inactive' || action === 'archive') {
-      residueDelisted = legacyPersonClubAffiliations.delistResidueByClub.run(adminMemberId, clubId).changes;
-    }
+    if (statusAfter) residueIds = retireResidue(adminMemberId, clubId);
     // Dismissing the member-report item closes the reports themselves, so a
     // report judged false stops counting at once; a report filed afterwards,
     // by anyone, is new and brings the club back.
@@ -1909,7 +1924,9 @@ function resolveClub(
       metadata: {
         action,
         predicate,
-        residue_delisted: residueDelisted,
+        ...(statusAfter ? { status_before: club.status, status_after: statusAfter } : {}),
+        residue_delisted: residueIds.length,
+        ...(residueIds.length > 0 ? { roster_row_ids: residueIds } : {}),
       },
     });
   });
@@ -2041,7 +2058,7 @@ function claimItem(
   itemId: string,
 ): void {
   if (itemType !== 'club' && itemType !== 'candidate') {
-    throw new ValidationError(`Invalid item type: ${itemType}`);
+    throw new ValidationError(NOT_OFFERED_REFUSAL);
   }
   const exists = itemType === 'club'
     ? clubsDb.findById.get(itemId)
@@ -2093,18 +2110,15 @@ function resolveCandidate(
     'park', 'dismiss',
     'demote', 'archive', 'confirm_junk', 'promote_dormant',
   ]);
-  if (!validActions.has(action)) {
-    throw new ValidationError(`Invalid action: ${action}`);
-  }
-  if (predicate !== PROMOTABLE_PREDICATE && predicate !== CANDIDATE_FLAG_PREDICATE) {
-    throw new ValidationError(`Invalid predicate: ${predicate}`);
-  }
+  const isFlagItem = predicate === CANDIDATE_FLAG_PREDICATE;
   const isFlagStyle = action === 'park' || action === 'dismiss';
-  if (action === 'dismiss' && predicate !== CANDIDATE_FLAG_PREDICATE) {
-    throw new ValidationError('Dismiss applies only to wizard-flag items.');
-  }
-  if (predicate === CANDIDATE_FLAG_PREDICATE && !isFlagStyle) {
-    throw new ValidationError(`Invalid action for wizard-flag items: ${action}`);
+  if (
+    !validActions.has(action)
+    || (predicate !== PROMOTABLE_PREDICATE && !isFlagItem)
+    || (action === 'dismiss' && !isFlagItem)
+    || (isFlagItem && !isFlagStyle)
+  ) {
+    throw new ValidationError(NOT_OFFERED_REFUSAL);
   }
   const candidate = legacyClubCandidates.findById.get(candidateId);
   if (!candidate) {
@@ -2187,7 +2201,7 @@ function resolveDuplicatePair(
 ): { status: 'applied' | 'noop' } {
   const reason = cleanReason(reasonText);
   if (action !== 'different' && action !== 'park') {
-    throw new ValidationError(`Invalid action: ${action}`);
+    throw new ValidationError(NOT_OFFERED_REFUSAL);
   }
   if (!assembleQueue().duplicates.some((d) => d.pairKey === pairKey)) return { status: 'noop' };
   const pair = listPossibleDuplicatePairs().find(
@@ -2246,7 +2260,8 @@ function delistUnconfirmedResidue(
   }
   let delistedCount = 0;
   transaction(() => {
-    delistedCount = legacyPersonClubAffiliations.delistResidueByClub.run(adminMemberId, clubId).changes;
+    const residueIds = retireResidue(adminMemberId, clubId);
+    delistedCount = residueIds.length;
     clubCleanupClaims.releaseClaim.run('club', clubId);
     if (delistedCount === 0) return;
     appendAuditEntry({
@@ -2260,6 +2275,7 @@ function delistUnconfirmedResidue(
         action: 'delist_residue',
         predicate: 'unconfirmed_residue',
         delisted_count: delistedCount,
+        roster_row_ids: residueIds,
       },
     });
   });
@@ -2270,8 +2286,9 @@ function delistUnconfirmedResidue(
 // Group-level bulk actions
 // ---------------------------------------------------------------------------
 
-// Bulk park a whole queue group: every item currently in the group gets its
-// own parked resolution, claim release, and audit row, under one shared
+// Bulk park a queue group: every item of the group the administrator was shown,
+// so the page's category and region filter comes with the press, gets its own
+// parked resolution, claim release, and audit row, under one shared
 // reason. Parking is the only bulk-safe action because a bulk mistake is
 // recoverable: parked items stay listed with who parked them and why, and any
 // club whose evidence changes afterwards returns to the working queue on its
@@ -2283,20 +2300,18 @@ function bulkParkGroup(
   group: string,
   action: string,
   reasonText: string | null,
+  filter: Pick<CleanupQueueFilter, 'category' | 'region'> = {},
 ): { parkedCount: number } {
   reasonText = cleanReason(reasonText);
   const validGroups: ReadonlySet<string> = new Set([
     'crowdsource_viability', 'leaderless_active', 'quiet', 'member_report',
     'candidate_flag',
   ]);
-  if (!validGroups.has(group)) {
-    throw new ValidationError(`Invalid bulk group: ${group}`);
-  }
-  if (action !== 'park') {
-    throw new ValidationError(`Invalid bulk action: ${action}`);
+  if (!validGroups.has(group) || action !== 'park') {
+    throw new ValidationError(NOT_OFFERED_REFUSAL);
   }
 
-  const queue = assembleQueue();
+  const queue = applyFilterAndSort(assembleQueue(), normalizeFilter(filter));
   let parkedCount = 0;
 
   transaction(() => {

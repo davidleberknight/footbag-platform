@@ -98,7 +98,10 @@
         {{> kick-times-fields kick=content.club.editForm.kick errors=content.club.editForm.errors}}
         <div class="form-field">
           <label for="club_external_url">External URL (verified before it appears publicly; leave blank to remove)</label>
-          <input id="club_external_url" name="external_url" maxlength="2048" value="{{content.club.editForm.values.externalUrl}}" />
+          <input id="club_external_url" name="external_url" maxlength="2048" value="{{content.club.editForm.values.externalUrl}}"{{#if content.club.editForm.websiteHidden}} aria-describedby="club-website-hidden"{{/if}} />
+          {{#if content.club.editForm.websiteHidden}}
+          <p class="form-hint" id="club-website-hidden">This website is hidden from the club page because it has not passed our check. Saving checks it again.</p>
+          {{/if}}
           {{#if content.club.editForm.errors.external_url}}
           <p class="form-field-error" role="alert">{{content.club.editForm.errors.external_url}}</p>
           {{/if}}

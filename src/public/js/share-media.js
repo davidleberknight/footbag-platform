@@ -113,8 +113,8 @@
   // The hashtags as the submit will send them. With the chip field, the named
   // input holds only the finished chips; a hashtag still being typed sits in
   // the chip field's own text box until it becomes a chip, and the chip script
-  // adds it on submit, split at each '#' and each folded into one lowercase
-  // token the way it folds any chip, so it counts here in that same form. Text
+  // adds it on submit, split at each '#' and each folded into one token the
+  // way it folds any chip, so it counts here in that same form. Text
   // the chip script would refuse (letters with no a to z form) is not sent, so
   // it does not count.
   function tagsText() {
@@ -124,8 +124,8 @@
     if (fold && typing) fold.splitHashtags(typing.value).forEach(function (piece) {
       var pending = piece.replace(/^#+/, '');
       if (fold.hasUnconvertible(pending)) return;
-      var token = fold.slugify(pending);
-      if (token) raw += ' #' + token;
+      var token = fold.keptTag(pending);
+      if (token) raw += ' ' + token;
     });
     return raw.trim();
   }
@@ -154,6 +154,21 @@
     var slug = fold.slugify(source).slice(0, 60).replace(/_+$/, '');
     if (!slug) return '';
     return data.galleryIdPrefix + slug + (attempt > 0 ? '_' + (attempt + 1) : '');
+  }
+
+  // A hashtag in the capitals the server saves it with. A trick's is lowercase,
+  // and only the server knows the tricks, so the page carries their hashtags.
+  function savedTag(tag) {
+    var kept = fold.keptTag(tag);
+    var lowered = kept.toLowerCase();
+    return (data.trickTags || []).indexOf(lowered) !== -1 ? lowered : kept;
+  }
+
+  function sameTags(a, b) {
+    function key(tags) {
+      return tags.map(function (t) { return t.toLowerCase(); }).sort().join(' ');
+    }
+    return key(a) === key(b);
   }
 
   // An empty preview takes no room, so the form's spacing holds until there is
@@ -207,16 +222,25 @@
       render(['Another gallery already has the address /media/' + id + '. Choose another name, or another address under Advanced.']);
       return;
     }
+    var tags = typedTags();
+    var madeFromName = tags.length === 0;
+    if (madeFromName) tags = [name];
+    tags = tags.map(savedTag);
+    // The automatic hashtag (`#by_<slug>` or `#curated`) leads, as the server's preview has it.
+    var all = [data.automaticTag].concat(tags);
+    // A gallery the member already has under this name is the one shared into
+    // when the hashtags are its own, and is refused when they are not.
+    var held = (data.ownGalleries || []).filter(function (g) { return g.name === name; })[0];
+    if (held && !sameTags(held.tags, all)) {
+      render([held.refusal]);
+      return;
+    }
     var attempt = 0;
-    while (!data.takenRefused && data.takenIds.indexOf(id) !== -1 && attempt < 100) {
+    while (!held && !data.takenRefused && data.takenIds.indexOf(id) !== -1 && attempt < 100) {
       attempt += 1;
       id = galleryId(source, attempt);
     }
-    var tags = typedTags();
-    var madeFromName = tags.length === 0;
-    if (madeFromName) tags = [fold.typedTagForDisplay(name)];
-    // The automatic hashtag (`#by_<slug>` or `#curated`) leads, as the server's preview has it.
-    var all = [data.automaticTag].concat(tags);
+    if (held) id = held.id;
     render([
       'Its hashtags: ' + all.join(' ') + (madeFromName ? ' (made from the name, because no hashtags are given above)' : ''),
       'Its address: /media/' + id + ' (it stays the same if you rename the gallery)',

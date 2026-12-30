@@ -160,6 +160,33 @@ describe('the queue of events with nobody running them', () => {
     expect(res.text).toContain('Memorial Jam');
   });
 
+  it('leaves out a completed event that never had an organizer, and keeps one that lost its last', async () => {
+    // Defect caught: every imported past event is listed, burying the events
+    // whose organizer left; or a completed event that lost its organizer, by
+    // deletion or by an administrator's removal, drops off the list.
+    const gone = makeMember('org_gone_completed', { deletedAt: new Date().toISOString() });
+    const removed = makeMember('org_removed_completed');
+    const ids = withDb((db) => {
+      const completed = (title: string) => insertEvent(db, {
+        title, start_date: '1997-06-21', end_date: '1997-06-22', status: 'completed',
+      });
+      const never = completed('Imported Archive Cup');
+      const lost = completed('Lost Organizer Cup');
+      insertEventOrganizer(db, lost, gone);
+      const takenOff = completed('Taken Off Cup');
+      insertEventOrganizer(db, takenOff, removed);
+      const upcoming = insertEvent(db, { title: 'Upcoming Unrun Cup', start_date: '2099-07-07' });
+      return { never, lost, takenOff, upcoming };
+    });
+    expect((await remove(ids.takenOff, removed, '')).status).toBe(303);
+
+    const res = await request(createApp()).get('/admin/events/organizers').set('Cookie', adminCookie());
+    const listed = Object.entries(ids)
+      .filter(([, id]) => res.text.includes(`/admin/events/${id}/organizers`))
+      .map(([key]) => key);
+    expect(listed.sort()).toEqual(['lost', 'takenOff', 'upcoming']);
+  });
+
   it('does not list an event that has a live organizer', async () => {
     const live = makeMember('org_live');
     withDb((db) => {
@@ -190,6 +217,29 @@ describe('assigning an organizer', () => {
       "SELECT reason_text FROM audit_entries WHERE action_type = 'event.organizer_assigned' AND entity_id = ?",
     ).get(eventId) as { reason_text: string } | undefined);
     expect(audit?.reason_text).toBe('Volunteered at the club meeting.');
+  });
+
+  it('closes the queue item without storing the name of the member assigned', async () => {
+    // Defect caught: the item is filed under the event, so erasing the member
+    // later leaves their name readable in the closed item.
+    const member = makeMember('org_named_nowhere');
+    const { eventId, itemId } = withDb((db) => {
+      const e = insertEvent(db, { title: 'Nameless Closing', start_date: '2099-08-08' });
+      const item = insertWorkQueueItem(db, {
+        task_type: 'needs_organizer', entity_type: 'event', entity_id: e, reason_text: 'Nameless Closing has no organizer.',
+      });
+      return { eventId: e, itemId: item };
+    });
+    expect((await assignById(eventId, member, '')).status).toBe(303);
+
+    const item = withDb((db) => db.prepare('SELECT * FROM work_queue_items WHERE id = ?').get(itemId) as { status: string });
+    expect(item.status).toBe('resolved');
+    expect(JSON.stringify(item)).not.toContain('org_named_nowhere');
+    // Who was assigned stays on the audit entry, by id.
+    const audit = withDb((db) => db.prepare(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'event.organizer_assigned' AND entity_id = ?",
+    ).get(eventId) as { metadata_json: string });
+    expect(JSON.parse(audit.metadata_json)).toMatchObject({ organizer_member_id: member });
   });
 
   it('gives a later assignee the same standing as the first', async () => {

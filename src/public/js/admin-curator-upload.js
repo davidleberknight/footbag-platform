@@ -143,6 +143,8 @@
     }
 
     form.addEventListener('submit', async function (event) {
+      // The hashtag box has stopped the form over a hashtag it cannot take.
+      if (event.defaultPrevented) return;
       // Ahead of the media-type gate below, so the multipart path is guarded
       // too: that is the path where an oversized file would otherwise be sent
       // in full before the server could answer.

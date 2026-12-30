@@ -94,8 +94,12 @@
  *     ones), so no two results share a title. Each sets `seo.canonicalPath` to the
  *     address its pager gives the current page, so every page and every hashtag
  *     result names itself as canonical. Item-detail prev/next locate the item
- *     in the whole ordered set (`queryGalleryItemNeighbours`), never in a capped
- *     window.
+ *     in the whole ordered set, never in a capped window.
+ *   - A hashtag query is resolved in one place, `resolveTagQuery`, for the
+ *     results page, its filter and the item opened from it: every hashtag asked
+ *     for is one group that must match, and a set or style word's group holds
+ *     every hashtag that names it. A hashtag no media carries empties the result
+ *     and is named on the page.
  *   - `/media/browse` accepts repeatable `?tag=` and `?exclude=`, normalized to
  *     `#<lowercase>`, deduplicated; include wins over same-token exclude. Mode is
  *     `browse` (form pane only) when no token resolves, otherwise `results`
@@ -121,13 +125,14 @@
  *     `#by_*` (deleted or purged member) falls back to the query header rather
  *     than naming anyone. Otherwise the header's `byMember` chip lifts from any
  *     `#by_<slug>` criterion, linked to that member's public gallery, so the
- *     prose reads "by *Member Name*" distinct from gallery ownership.
+ *     prose reads "by *Member Name*"; on a named gallery the owner's name leads
+ *     to their profile instead when the viewer can open it.
  *   - Viewer-aware shaping (`viewer: ViewerContext`): the member-galleries list
  *     and the identity set header link a member's display name to their member
  *     profile when the viewer can open it (`personHref`): a member viewer
  *     always, and everyone when the member is an honoree, whose profile is
  *     public. A registrant still onboarding reads these pages as a signed-out
- *     visitor does; the name shows unlinked otherwise. A `#by_*` chip is a different control and always
+ *     visitor does; the name shows unlinked otherwise. Any other `#by_*` chip is a different control and
  *     links to that member's public gallery, for every viewer, so a signed-out
  *     visitor never meets a dead name. The item viewer's uploader credit carries
  *     the uploader's badges on the same principle: the membership tier and
@@ -177,6 +182,7 @@ import {
   queryGalleryItemsByTagGroups,
   queryGalleryItemsByCriteriaGrouped,
   queryGalleryItemNeighbours,
+  queryTagGroupItemNeighbours,
   queryRecentCommunityMedia,
   queryMemberDisplayNamesBySlugs,
   mediaPlayerCredits,
@@ -498,9 +504,10 @@ export interface SetHeaderView {
  *
  * The display name is public, so it heads the page for every viewer; the link
  * to the member profile is added for a member viewer, and for everyone when the
- * member is an honoree, whose profile is public. The heading is the one place a member's name reaches their
- * profile: a `#by_*` chip anywhere else still links to that member's public
- * gallery, so a signed-out visitor never meets a dead name.
+ * member is an honoree, whose profile is public. A named gallery's caller links
+ * its owner's name in the query prose the same way. A `#by_*` chip anywhere else
+ * links to that member's public gallery, so a signed-out visitor never meets a
+ * dead name.
  *
  * A `#by_*` tag whose member does not resolve (soft deleted, or personal data
  * purged) yields no identity at all, and the header falls back to the plain
@@ -951,6 +958,7 @@ function galleryShareNotices(outcome: ShareOutcome): ShareNotices {
 // only when no tag context resolves (validated as a safe in-site path).
 export interface MediaItemArgs {
   mediaId: string;
+  rawContext?: string[];
   rawTags: string[];
   rawExcludes: string[];
   rawSort: unknown;
@@ -967,9 +975,8 @@ export interface MediaItemArgs {
 //
 // `formIncludeText` / `formExcludeText` are the space-joined echo of what
 // the user submitted (after normalization), so the form re-fills correctly.
-// `unresolvedTokens` lists submitted criteria tokens that did not resolve
-// to a `tags` row, so the page can show a "no items match those tags"
-// hint without 404-ing the URL.
+// `unresolvedTokens` lists submitted criteria tokens that no live media carries, so
+// the page can name what emptied the result without 404-ing the URL.
 export interface MediaBrowseArgs {
   rawTags: string[];
   rawExcludes: string[];
@@ -1292,7 +1299,7 @@ function shapeGalleryListPage(opts: {
 // Upper bound on resolved include/exclude tags carried into the standalone item
 // viewer. The viewer route is public; each tag adds a query placeholder, so the
 // list is bounded. Overflow is
-// dropped, matching how unresolved tokens are silently dropped on browse.
+// dropped, so an overlong link still opens its item.
 const ITEM_CONTEXT_TAG_CAP = 12;
 
 // A gallery is a query over media items. The item viewer takes that query as a
@@ -1302,7 +1309,13 @@ const ITEM_CONTEXT_TAG_CAP = 12;
 //   single — no rebuildable set: one item, no pager, a caller-supplied back link
 type GalleryContext =
   | { kind: 'named'; galleryId: string }
-  | { kind: 'query'; includeNormalized: string[]; excludeNormalized: string[]; sort: GallerySortOrder }
+  | {
+      kind: 'query';
+      contextNormalized: string[];
+      includeNormalized: string[];
+      excludeNormalized: string[];
+      sort: GallerySortOrder;
+    }
   | { kind: 'single'; backHref: string; backLabel: string };
 
 function sanitizeSort(raw: unknown): GallerySortOrder {
@@ -1316,14 +1329,19 @@ function titleFor(row: CuratorGalleryRow): string {
 }
 
 // Re-encode a tag-query context onto the standalone viewer URL so the set the
-// user clicked into is byte-identical to the set the viewer rebuilds. The
-// default sort is omitted so the common browse link stays `?tag=…`.
+// user clicked into is byte-identical to the set the viewer rebuilds. Context
+// tokens stay `?context=`, so a locked uploader hashtag is still locked on the
+// way back. The default sort is omitted so the common browse link stays `?tag=…`.
 function buildItemContextQueryString(
+  contextNormalized: string[],
   includeNormalized: string[],
   excludeNormalized: string[],
   sort: GallerySortOrder,
 ): string {
-  const base = buildBrowseQueryString(includeNormalized, excludeNormalized);
+  const base = [
+    buildContextQueryString(contextNormalized),
+    buildBrowseQueryString(includeNormalized, excludeNormalized),
+  ].filter((s) => s.length > 0).join('&');
   if (sort === 'upload_desc') return base;
   const sortParam = `sort=${encodeURIComponent(sort)}`;
   return base.length > 0 ? `${base}&${sortParam}` : sortParam;
@@ -1409,30 +1427,17 @@ function resolveItemSet(ctx: GalleryContext, mediaId: string): ResolvedItemSet {
   }
 
   // kind === 'query'
-  const browseBack = `/media/browse?${buildBrowseQueryString(ctx.includeNormalized, ctx.excludeNormalized)}`;
-  const allNormalized = [...ctx.includeNormalized, ...ctx.excludeNormalized];
-  const tagRows = allNormalized.length === 0 ? [] : queryTagIdsByNormalized(allNormalized);
-  const byNorm = new Map(tagRows.map((r) => [r.tag_normalized, r]));
-  const criteriaTagIds = ctx.includeNormalized
-    .map((n) => byNorm.get(n)?.id)
-    .filter((id): id is string => id != null);
-  const excludeTagIds = ctx.excludeNormalized
-    .map((n) => byNorm.get(n)?.id)
-    .filter((id): id is string => id != null);
-
-  // No criteria token resolved to a real tag: nothing to walk, so show the
-  // single item with a back link to the (empty) browse results.
-  if (criteriaTagIds.length === 0) {
-    return singleItemSet(mediaId, browseBack, 'Back to Results');
-  }
-
-  const place = queryGalleryItemNeighbours(criteriaTagIds, ctx.sort, excludeTagIds, mediaId);
+  const { contextNormalized, includeNormalized, excludeNormalized, sort } = ctx;
+  const browseBack = buildFilterPath('/media/browse', contextNormalized, includeNormalized, excludeNormalized);
+  const { groups, excludeTagIds } = resolveTagQuery(contextNormalized, includeNormalized, excludeNormalized);
+  const place = queryTagGroupItemNeighbours(groups, sort, excludeTagIds, mediaId);
   if (!place) {
-    // The item no longer carries the criteria: the tile was just rendered, so
-    // never dead-end; show it on its own, back to results.
+    // The query matches nothing, or the item no longer carries what it asks for:
+    // the tile was just rendered, so never dead-end; show it on its own, back to
+    // results.
     return singleItemSet(mediaId, browseBack, 'Back to Results');
   }
-  const ctxQuery = buildItemContextQueryString(ctx.includeNormalized, ctx.excludeNormalized, ctx.sort);
+  const ctxQuery = buildItemContextQueryString(contextNormalized, includeNormalized, excludeNormalized, sort);
   return {
     row: loadPublicItem(mediaId),
     ...place,
@@ -1984,10 +1989,10 @@ export const mediaService = {
       const galleryExcludeTagRefs: TagRef[] = excludeTagRows
         .map((t) => ({ normalized: t.tag_display.toLowerCase(), display: t.tag_display }));
       const baseSetSize = countGalleryItemsByCriteria(tagIds, excludeTagIds);
-      const suggRows = queryCooccurringTags(tagIds, excludeTagIds, FILTER_SUGGESTION_LIMIT);
+      const suggRows = queryCooccurringTags(tagIds.map((id) => [id]), tagIds, excludeTagIds, FILTER_SUGGESTION_LIMIT);
       const curatedTagRow = queryTagIdsByNormalized([CURATED_TAG])[0];
       const curatedTagId = curatedTagRow?.id ?? null;
-      const curatedCount = countCuratedInSet(effectiveTagIds, effectiveExcludeTagIds, curatedTagId);
+      const curatedCount = countCuratedInSet(effectiveTagIds.map((id) => [id]), effectiveExcludeTagIds, curatedTagId);
       const filter = buildTagFilterView({
         basePath: '/media/browse',
         contextTags: ownerContextTags,
@@ -2011,6 +2016,16 @@ export const mediaService = {
         ...itemTagRows.map((r) => r.tag_display),
       ]);
       const chips = shapeGalleryChips(tagRows, excludeTagRows, viewer, memberNamesBySlug);
+      // The owner's own name leads to their profile when the viewer can open it.
+      const ownerSlug = gallery.owner_slug;
+      if (ownerSlug && chips.byMember?.href === tagToBrowseHref(`${UPLOADER_TAG_PREFIX}${ownerSlug}`)) {
+        const badges = memberBadgesBySlug.get(ownerSlug);
+        const profileHref = personHref({ isMember: viewer.authenticated }, {
+          memberSlug: ownerSlug, memberIsHonoree: badges?.isHof === true || badges?.isBap === true,
+          personId: null, personHasPublicPage: null,
+        });
+        if (profileHref) chips.byMember = { ...chips.byMember, href: profileHref };
+      }
 
       const tagsByMediaId = new Map<string, TagChip[]>();
       for (const tr of itemTagRows) {
@@ -2122,22 +2137,26 @@ export const mediaService = {
     outcome: ShareOutcome | null = null,
   ): PageViewModel<MediaItemContent> {
     return runSqliteRead('mediaService.getMediaItemPage', () => {
-      const include = uniqStrings(args.rawTags.map(normalizeTagToken).filter(notEmpty))
+      const context = uniqStrings((args.rawContext ?? []).map(normalizeTagToken).filter(notEmpty))
         .slice(0, ITEM_CONTEXT_TAG_CAP);
-      // Include wins over exclude on the same token (an item cannot both carry
-      // and lack a tag); strip the conflict before capping, mirroring browse.
+      const include = uniqStrings(args.rawTags.map(normalizeTagToken).filter(notEmpty))
+        .filter((t) => !context.includes(t))
+        .slice(0, ITEM_CONTEXT_TAG_CAP);
+      // Context and include win over exclude on the same token (an item cannot
+      // both carry and lack a tag); strip the conflict before capping, mirroring
+      // browse.
       const exclude = uniqStrings(args.rawExcludes.map(normalizeTagToken).filter(notEmpty))
-        .filter((t) => !include.includes(t))
+        .filter((t) => !include.includes(t) && !context.includes(t))
         .slice(0, ITEM_CONTEXT_TAG_CAP);
       const sort = sanitizeSort(args.rawSort);
 
-      if (include.length === 0) {
+      if (include.length === 0 && context.length === 0) {
         const back = isSafePath(args.rawBack) ? args.rawBack : '/media/browse';
         const label = isSafePath(args.rawBack) ? 'Back' : 'Browse media';
         return buildItemPage({ kind: 'single', backHref: back, backLabel: label }, args.mediaId, viewer, outcome);
       }
       return buildItemPage(
-        { kind: 'query', includeNormalized: include, excludeNormalized: exclude, sort },
+        { kind: 'query', contextNormalized: context, includeNormalized: include, excludeNormalized: exclude, sort },
         args.mediaId,
         viewer,
         outcome,
@@ -2169,20 +2188,11 @@ export const mediaService = {
       const formIncludeText = includeNormalized.join(' ');
       const formExcludeText = excludeNormalized.join(' ');
 
-      const allNormalized = uniqStrings([...contextNormalized, ...includeNormalized, ...excludeNormalized]);
-      const tagRows = allNormalized.length === 0 ? [] : queryTagIdsByNormalized(allNormalized);
-      const tagRowByNormalized = new Map(tagRows.map((r) => [r.tag_normalized, r]));
-
-      const resolveRows = (ns: string[]) => ns
-        .map((n) => tagRowByNormalized.get(n))
-        .filter((r): r is { id: string; tag_normalized: string; tag_display: string } => r != null);
-      const contextRows = resolveRows(contextNormalized);
-      const includeRows = resolveRows(includeNormalized);
-      const excludeRows = resolveRows(excludeNormalized);
-
-      const unresolvedTokens = [...contextNormalized, ...includeNormalized]
-        .filter((n) => !tagRowByNormalized.has(n))
-        .map(stripHash);
+      // Every hashtag asked for is one group that must match; the display chips
+      // stay on the submitted tokens, whatever a style word expands to.
+      const {
+        contextRows, includeRows, excludeRows, groups, submittedTagIds, excludeTagIds,
+      } = resolveTagQuery(contextNormalized, includeNormalized, excludeNormalized);
 
       // Member-name lookup for `#by_*` lift across hero criteria/exclude
       // chips AND any per-item chips we surface in the results pane.
@@ -2192,35 +2202,16 @@ export const mediaService = {
         ...excludeRows.map((r) => r.tag_display),
       ];
 
-      // The match set: each context token is a single-tag group; each visitor
-      // include token is an OR-group of tag ids. A recognized set/style term
-      // matches its bare tag and its #<term>_* compounds (token-based); any
-      // other token matches exactly. Groups AND together;
-      // criteriaTagIds (flat) drives the results-mode gate and the co-occurring
-      // suggestions. The display chips above stay on the submitted tokens, so the
-      // shown hashtags are unchanged.
-      const expandIncludeTokenTagIds = (normalized: string): string[] => {
-        const term = stripHash(normalized);
-        if (SET_STYLE_TERMS.has(term)) {
-          const { exacts, prefix } = styleTermTagPatterns(term);
-          // The term doubles as the modifier slug for the ontology link (pixie,
-          // atomic, ...), so trick tags of #<slug> tricks carrying that modifier
-          // (e.g. #pigbeater for pixie) are matched too.
-          return queryStyleTermTagIds(exacts, prefix, term);
-        }
-        const row = tagRowByNormalized.get(normalized);
-        return row ? [row.id] : [];
-      };
-      const criteriaGroups = [
-        ...contextNormalized.map((n) => { const r = tagRowByNormalized.get(n); return r ? [r.id] : []; }),
-        ...includeNormalized.map(expandIncludeTokenTagIds),
-      ].filter((g) => g.length > 0);
-      const criteriaTagIds = criteriaGroups.flat();
-      const excludeTagIds = excludeRows.map((r) => r.id);
+      // What emptied the result, as opposed to hashtags that merely never meet
+      // on one item. Only an empty result can hold a hashtag no live media carries.
+      const total = countGalleryItemsByTagGroups(groups, excludeTagIds);
+      const unresolvedTokens = total > 0 ? [] : [...contextNormalized, ...includeNormalized]
+        .filter((_, i) => countGalleryItemsByTagGroups([groups[i]]) === 0)
+        .map(stripHash);
 
-      // Browse mode: no resolved criteria → no results pane. Hero echoes
+      // Browse mode: no criterion matches any hashtag → no results pane. Hero echoes
       // submitted tokens via formInclude/ExcludeText only; chip lists empty.
-      if (criteriaTagIds.length === 0) {
+      if (groups.every((g) => g.length === 0)) {
         // The landing is the site's one hashtag index: the search form, then the
         // popular tags, the recent-events and tutorials highlight, and the
         // alphabetical community index. There is no second index page.
@@ -2254,11 +2245,10 @@ export const mediaService = {
       }
 
       // Results mode.
-      const total = countGalleryItemsByTagGroups(criteriaGroups, excludeTagIds);
       const pageSize = mediaPageSize();
       const { page, totalPages } = resolvePage(args.rawPage, total, pageSize);
       const offset = (page - 1) * pageSize;
-      const rows = queryGalleryItemsByTagGroups(criteriaGroups, pageSize, offset, excludeTagIds);
+      const rows = queryGalleryItemsByTagGroups(groups, pageSize, offset, excludeTagIds);
 
       const itemTagRows = rows.length > 0 ? queryCuratorMediaTags(rows.map((r) => r.id)) : [];
 
@@ -2285,7 +2275,7 @@ export const mediaService = {
       // Each tile opens the standalone viewer carrying this browse query, so the
       // viewer rebuilds the same ordered set for wrapping prev/next. Browse has
       // no sort control, so the set follows the default upload-desc order.
-      const itemContextQuery = buildItemContextQueryString([...contextNormalized, ...includeNormalized], excludeNormalized, 'upload_desc');
+      const itemContextQuery = buildItemContextQueryString(contextNormalized, includeNormalized, excludeNormalized, 'upload_desc');
       const items: GalleryItem[] = rows.map((row) => {
         const item = shapeItem(row, tagsByMediaId.get(row.id) ?? [], (k) => adapter.constructURL(k));
         item.itemHref = `/media/item/${encodeURIComponent(item.mediaId)}?${itemContextQuery}`;
@@ -2311,13 +2301,11 @@ export const mediaService = {
       // Suggestion row drawn from tags that co-occur in the current result set,
       // so the viewer narrows by tags actually present rather than a static
       // popular list. Empty when the set yields nothing to co-occur with.
-      const suggestionRows = queryCooccurringTags(criteriaTagIds, excludeTagIds, FILTER_SUGGESTION_LIMIT);
+      const suggestionRows = queryCooccurringTags(groups, submittedTagIds, excludeTagIds, FILTER_SUGGESTION_LIMIT);
       // Curated opt-in: how many of the current results are curator-published,
       // so the "Curated" suggestion appears only when it would narrow them.
-      const curatedTagRow = tagRowByNormalized.get(CURATED_TAG)
-        ?? queryTagIdsByNormalized([CURATED_TAG])[0];
-      const curatedTagId = curatedTagRow?.id ?? null;
-      const curatedCount = countCuratedInSet(criteriaTagIds, excludeTagIds, curatedTagId);
+      const curatedTagId = queryTagIdsByNormalized([CURATED_TAG])[0]?.id ?? null;
+      const curatedCount = countCuratedInSet(groups, excludeTagIds, curatedTagId);
       const filter = shapeBrowseFilter({
         contextNormalized,
         includeNormalized,
@@ -2442,12 +2430,11 @@ function stripHash(t: string): string {
 
 // Token-based search expansion for /media/browse. A handful of recognized
 // set/style terms expand to ALL the tags that name them, so a visitor who
-// searches "pixie" finds every pixie video in one go: the bare tag and its
-// `#<term>_*` compounds (e.g. #pixie_barrage). NOT a synonym engine and NOT
-// folk-name resolution (pigbeater = pixie eggbeater belongs to a later
-// ontology-backed phase); it does not rename tags, retag media, or change
-// displayed hashtags. Any token not in this list matches exactly, so other
-// searches behave as before.
+// searches "pixie" finds every pixie video in one go: the bare tag, its
+// `#<term>_*` compounds (e.g. #pixie_barrage) and the tag of every trick that
+// carries the modifier, a folk name included (#pigbeater). NOT a general synonym
+// engine; it does not rename tags, retag media, or change displayed hashtags.
+// Any token not in this list matches exactly.
 const SET_STYLE_TERMS: ReadonlySet<string> = new Set<string>([
   'pixie', 'fairy', 'atomic', 'miraging', 'stepping', 'barraging', 'furious',
 ]);
@@ -2455,6 +2442,63 @@ const SET_STYLE_TERMS: ReadonlySet<string> = new Set<string>([
 // The exact tag and the `#<term>_*` compound prefix a set/style term matches.
 function styleTermTagPatterns(term: string): { exacts: string[]; prefix: string } {
   return { exacts: [`#${term}`], prefix: `#${term}` };
+}
+
+interface QueryTagRow {
+  tag_normalized: string;
+  tag_display: string;
+}
+
+/** What a hashtag query asks for, resolved once for every surface that runs it. */
+interface ResolvedTagQuery {
+  /** One row per context and include token, in the order given. A token with no
+   *  hashtag of its own stands as typed, so the page still names it. */
+  contextRows: QueryTagRow[];
+  includeRows: QueryTagRow[];
+  /** Only the excluded tokens that name a hashtag; the rest exclude nothing. */
+  excludeRows: QueryTagRow[];
+  /** One group of tag ids per required token; an item must match every group. */
+  groups: string[][];
+  /** The ids of the tokens' own hashtags, without what a style word expands to. */
+  submittedTagIds: string[];
+  excludeTagIds: string[];
+}
+
+// Context tokens match exactly. An include token that is a set or style word
+// matches its bare tag, its `#<term>_*` compounds and the tag of every trick
+// carrying that modifier; any other include token matches exactly.
+function resolveTagQuery(
+  contextNormalized: string[],
+  includeNormalized: string[],
+  excludeNormalized: string[],
+): ResolvedTagQuery {
+  const required = [...contextNormalized, ...includeNormalized];
+  const all = uniqStrings([...required, ...excludeNormalized]);
+  const byNormalized = new Map(
+    (all.length === 0 ? [] : queryTagIdsByNormalized(all)).map((r) => [r.tag_normalized, r]),
+  );
+  const exactIds = (n: string): string[] => {
+    const row = byNormalized.get(n);
+    return row ? [row.id] : [];
+  };
+  const expandedIds = (n: string): string[] => {
+    const term = stripHash(n);
+    if (!SET_STYLE_TERMS.has(term)) return exactIds(n);
+    const { exacts, prefix } = styleTermTagPatterns(term);
+    // The term doubles as the modifier slug for the ontology link, so tags of
+    // folk-named tricks carrying it (#pigbeater for pixie) are matched too.
+    return queryStyleTermTagIds(exacts, prefix, term);
+  };
+  const groups = [...contextNormalized.map(exactIds), ...includeNormalized.map(expandedIds)];
+  const shown = (n: string): QueryTagRow => byNormalized.get(n) ?? { tag_normalized: n, tag_display: n };
+  return {
+    contextRows: contextNormalized.map(shown),
+    includeRows: includeNormalized.map(shown),
+    excludeRows: excludeNormalized.filter((n) => byNormalized.has(n)).map(shown),
+    groups,
+    submittedTagIds: required.flatMap(exactIds),
+    excludeTagIds: excludeNormalized.flatMap(exactIds),
+  };
 }
 
 function notEmpty(s: string): boolean {
@@ -2710,15 +2754,15 @@ export function canonicalFilterPath(args: {
 // `suggestionRows` carry per-tag counts, so the shared builder keeps only
 // splitting tags and suppresses the bar on thin context-only sets.
 // How many items in the given set carry `#curated`, for the "Curated" opt-in.
-// The set is `setTagIds`/`setExcludeIds`; adding the curated id (deduped) and
-// counting yields the curated subset size.
+// The set is the hashtag groups and excludes its page queried; requiring the
+// curated id as one more group and counting yields the curated subset size.
 function countCuratedInSet(
-  setTagIds: string[],
+  setTagIdGroups: string[][],
   setExcludeIds: string[],
   curatedTagId: string | null,
 ): number {
   if (!curatedTagId) return 0;
-  return countGalleryItemsByCriteria([...new Set([...setTagIds, curatedTagId])], setExcludeIds);
+  return countGalleryItemsByTagGroups([...setTagIdGroups, [curatedTagId]], setExcludeIds);
 }
 
 function shapeBrowseFilter(args: {

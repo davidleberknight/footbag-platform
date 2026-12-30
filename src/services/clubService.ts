@@ -26,7 +26,9 @@
  *     record: in one transaction everything naming the extra record moves to
  *     the kept one and the extra one is archived. Its hashtag stays reserved
  *     and nothing redirects from it. The Active Player ledger is append-only
- *     and goes on naming the old club
+ *     and goes on naming the old club. The rows of somebody who has died or
+ *     deleted their account move too, but only a club's current people are
+ *     counted, take a co-leader's place, or reopen an inactive kept club
  *   - Co-leader management: a flat, equal set of co-leaders (creator is the
  *     first; self-volunteer adds more; step-down and leave
  *     remove one's own)
@@ -60,7 +62,8 @@
  *   - Standard hashtag (`#club_{slug}`) persisted via `mediaTags.insertStandardTag` at
  *     creation; permanent (not HD). A standardized hashtag is reserved for
  *     good: an administrator's move gives the club a new tag row and leaves the
- *     old one in place, so no later club can take the old hashtag.
+ *     old one in place, so no other club can take the old hashtag. The club that
+ *     gave it up can move back to it, onto the same row.
  *   - Every club hashtag opens with the club's country token, on every path that
  *     makes one: country, city, then the club's own name where it has one
  *     (`defaultClubSlug`), and a creator or an
@@ -101,7 +104,15 @@
  *   - A club may say the days, time and place it kicks, all optional and
  *     written on creation and content edit. The time is local to the zone the
  *     leader chose, so a time needs a zone and at least one day; the club page
- *     shows it with the UTC time of the next session.
+ *     shows it with the UTC time of the next session. A place that holds a
+ *     contact detail is withheld from a non-member by the description's own
+ *     test, and the days and time still show.
+ *   - A content edit checks the club's website only when the address changed or
+ *     is hidden. A changed address that fails refuses the save; an unchanged one
+ *     never does, and a hidden one that passes is shown again, which is audited
+ *     as `external_url_shown`. The check is network I/O and runs before the
+ *     transaction, so the write reads the row and the co-leader's role again
+ *     and changes only the fields the submission moved.
  *   - Every club row names a country: creation requires one, and promotion
  *     refuses a candidate that carries none, since nobody triggering it can
  *     supply one. The clubs index lists only countries that name a country
@@ -121,7 +132,8 @@
  *     no override on creation, edit and promotion alike; a club's own row never
  *     collides with itself, so a co-leader can recase or repunctuate their own
  *     name. An old record holding the name stops creation until the creator
- *     says it is their club or chooses another name. A club in the same city
+ *     says it is their club or chooses another name; on an edit it asks and never
+ *     refuses, since an editor cannot take the record over. A club in the same city
  *     never blocks: the creator or co-leader says theirs is different, and an
  *     administrator sees the matches before saving. An archived club, and an
  *     archived or junk candidate, never matches, because archiving frees the
@@ -189,8 +201,8 @@
  *     on a club card and on the world map, covers only living members who
  *     joined here, each once per club and once per country, and a country counts
  *     only the clubs its directory lists; a club or a country with none shows
- *     no number. Leaving retires the imported row alongside the live one, so the
- *     roster reflects the member's own action rather than the import alone.
+ *     no number. Leaving, or an administrator's removal, retires every imported row
+ *     the roster shows as that member's, so nobody stays listed at a club they left.
  *   - Cover photo: the creator, and later any current co-leader from the club
  *     page, may upload a cover photo; removing it takes no Tier 1 benefits; a
  *     member who does not co-lead the club is refused both as not-found. An
@@ -272,6 +284,7 @@ import { mediaService, type EntityHashtag, type EntityMediaBlock } from './media
 import { historyHref } from './personLink';
 import { logger } from '../config/logger';
 import { describeError } from '../lib/logRedaction';
+import { assertAdministrator } from './adminActGuards';
 import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
 import { hit as rateLimitHit } from './rateLimitService';
 import { readIntConfig } from './configReader';
@@ -506,7 +519,9 @@ function planPromotion(
     throw new NotFoundError('Candidate not found.');
   }
   if (candidate.classification === 'junk') {
-    throw new ValidationError('Junk candidates cannot be promoted.');
+    throw new ValidationError(
+      'This old record is marked junk, so it was not made a club. An administrator can promote it to dormant first.',
+    );
   }
   // Archiving a candidate is terminal. The guard sits here rather than only
   // on the listings so it holds for every route into promotion at once: the
@@ -525,7 +540,10 @@ function planPromotion(
   // renders a nameless link. Promotion creates a club row and holds the same
   // rule; nobody triggering it can supply a country, so it refuses.
   if (!candidate.country || !candidate.country.trim()) {
-    throw new ValidationError('Country is required.');
+    throw new ValidationError(
+      'This old record names no country, and every club needs one, so it was not made a club. '
+      + 'An administrator can combine it with a listed club or archive it.',
+    );
   }
   // The new club carries the canonical name, as every club row does. A
   // curated country no spelling of which the picker knows is kept as
@@ -730,6 +748,26 @@ function cleanReportNote(raw: string | null | undefined): string | null {
 /** Shown to a member who already co-leads as many clubs as a member may lead. */
 export const COLEAD_CAP_VOLUNTEER_REFUSAL =
   'You already co-lead three clubs, the most a member can lead. To lead this one, step down at one of them first.';
+
+/** Shown to a member whose edit of a club is refused because they do not co-lead it. */
+export const CLUB_EDIT_REFUSAL =
+  "Your changes were not saved. Only a club's co-leaders can edit its details, and you do not co-lead this one. "
+  + 'Ask a co-leader to make the change, or an IFPA admin if the club has none.';
+
+const CLUB_CAP_JOIN_LEAD =
+  'You are already in three clubs, the most a member can hold. To join this one, leave one of them first from ';
+
+/** The refusal of a join by a member already in three clubs. */
+export const CLUB_CAP_JOIN_REFUSAL = `${CLUB_CAP_JOIN_LEAD}your profile.`;
+
+/** The same words on the club page, in place of the Join control, with the profile linked. */
+function clubCapJoinNote(viewerSlug: string | null): ClubNoteSegment[] {
+  return [
+    { text: CLUB_CAP_JOIN_LEAD },
+    viewerSlug ? { text: 'your profile', href: `/members/${viewerSlug}` } : { text: 'your profile' },
+    { text: '.' },
+  ];
+}
 
 /** A run of the note's text; one carrying `href` renders as a link. */
 export interface ClubNoteSegment {
@@ -956,6 +994,8 @@ export interface ClubEditForm {
   errors: Record<string, string>;
   // Pre-shaped so the template renders the error summary without counting keys.
   hasErrors: boolean;
+  /** The website in the box is one the club page does not show, which the form says. */
+  websiteHidden: boolean;
   kick: KickTimesFormView;
   duplicates: ClubMatchList;
 }
@@ -1014,6 +1054,86 @@ export type ClubWriteActor =
   | { kind: 'leader'; memberId: string }
   | { kind: 'administrator'; memberId: string; reason: string | null };
 
+/** A club's own fields as an edit submits them; one left out is left as it is. */
+export interface ClubContentInput {
+  name?: string;
+  description?: string;
+  city?: string;
+  region?: string;
+  country?: string;
+  externalUrl?: string;
+  kickTimes?: KickTimesInput;
+}
+
+/** The editable fields of a club as they are stored. */
+interface ClubContentRow extends StoredKickTimes {
+  id: string;
+  name: string;
+  description: string | null;
+  city: string;
+  region: string | null;
+  country: string;
+  external_url: string | null;
+  external_url_validated_at: string | null;
+  external_url_quarantine_reason: string | null;
+}
+
+/** What the field rules make of a submission: every value to store, and which of them moved. */
+interface ClubContentEdit {
+  values: Pick<ClubContentRow, 'name' | 'description' | 'city' | 'region' | 'country'> & StoredKickTimes;
+  changed: ClubFieldChange[];
+}
+
+/**
+ * What a save does with the club's website: `enter` stores an address that has
+ * just passed its check, or none; `show` releases the hidden one that has just
+ * passed; `leave` touches nothing.
+ */
+type ClubWebsiteDecision =
+  | { act: 'leave' }
+  | { act: 'show'; url: string }
+  | { act: 'enter'; url: string | null };
+
+/** The club holds an address its page does not show, because it has not passed its check. */
+function clubWebsiteHidden(row: ClubContentRow): boolean {
+  return row.external_url !== null
+    && !(row.external_url_validated_at !== null && row.external_url_quarantine_reason === null);
+}
+
+/**
+ * Whether two addresses are the same one, however each is written: one stored
+ * without its final slash is not changed by the check's own spelling of it.
+ */
+function sameWebsite(a: string, b: string): boolean {
+  const spelled = (url: string): string => {
+    const trimmed = url.trim();
+    return URL.canParse(trimmed) ? new URL(trimmed).toString() : trimmed;
+  };
+  return spelled(a) === spelled(b);
+}
+
+/** What a website decision moves on this row, read when the write happens. */
+function websiteChanges(row: ClubContentRow, website: ClubWebsiteDecision): ClubFieldChange[] {
+  if (website.act === 'leave') return [];
+  if (row.external_url === website.url) {
+    return clubWebsiteHidden(row) ? [{ field: 'external_url_shown', before: false, after: true }] : [];
+  }
+  // Only the address that was checked is ever shown, so one entered since is left alone.
+  return website.act === 'enter' ? [{ field: 'external_url', before: row.external_url, after: website.url }] : [];
+}
+
+/** The submission cut down to the fields it moved, so writing it touches no other. */
+function movedInput(input: ClubContentInput, changed: ClubFieldChange[]): ClubContentInput {
+  const moved = new Set(changed.map((c) => c.field));
+  const kept: ClubContentInput = {};
+  for (const field of ['name', 'description', 'city', 'region', 'country'] as const) {
+    if (moved.has(field)) kept[field] = input[field];
+  }
+  // The kicking fields are judged together, so they move together.
+  if (KICK_FIELDS.some((field) => moved.has(field))) kept.kickTimes = input.kickTimes;
+  return kept;
+}
+
 /** One field a club write moved, with the value before and the value after. */
 export interface ClubFieldChange {
   field: string;
@@ -1039,6 +1159,7 @@ const CLUB_CHANGE_PHRASE: Record<string, string> = {
   time_zone:    "the club's time zone",
   kick_place:   'the place the club kicks',
   external_url: "the club's website address",
+  external_url_shown: "the club's website address, which now shows on the club's page",
   hashtag:     "the club's hashtag, which is the address its page sits at",
 };
 
@@ -1550,16 +1671,7 @@ function buildClubEditForm(
   clubId: string,
   opts?: Pick<ClubPageOptions, 'editErrors' | 'editValues' | 'editDuplicates'>,
 ): ClubEditForm | null {
-  const row = clubContent.findClubContentForEdit.get(clubId) as
-    | {
-        name: string;
-        description: string | null;
-        city: string;
-        region: string | null;
-        country: string;
-        external_url: string | null;
-      } & StoredKickTimes
-    | undefined;
+  const row = clubContent.findClubContentForEdit.get(clubId) as ClubContentRow | undefined;
   if (!row) return null;
 
   const submitted = opts?.editValues ?? null;
@@ -1568,6 +1680,7 @@ function buildClubEditForm(
 
   const errors = opts?.editErrors ?? {};
   return {
+    websiteHidden: clubWebsiteHidden(row) && pick('external_url', row.external_url) === row.external_url,
     values: {
       name:        pick('name', row.name),
       description: pick('description', row.description),
@@ -1886,6 +1999,11 @@ export class ClubService {
         club.description = '';
         club.descriptionGated = true;
       }
+      // The kicking place is free text too, so one holding a contact detail is
+      // withheld the same way; the days and time still show.
+      if (!isAuthenticated && row.kick_place && descriptionMentionsIndividuals(row.kick_place)) {
+        club.kicks = kickTimesPhrase({ ...row, kick_place: null }, new Date());
+      }
 
       club.isLeaderless = leaders.length === 0;
 
@@ -1921,11 +2039,14 @@ export class ClubService {
         club.viewerIsMember = viewerAff != null;
         if (!viewerAff) {
           const viewerCount = (memberClubAffiliations.countCurrentByMemberId.get(viewerMemberId) as { c: number }).c;
-          if (club.isLeaderless && !actorHasTier1Benefits(viewerMemberId)) {
+          const atClubCap = viewerCount >= MAX_CURRENT_CLUBS_PER_MEMBER;
+          const needsLeader = club.isLeaderless && !actorHasTier1Benefits(viewerMemberId);
+          if (needsLeader || atClubCap) {
             const viewer = account.findOwnSlugById.get(viewerMemberId) as { slug: string | null } | undefined;
-            club.joinBlockedNote = noLeaderJoinNote(viewer?.slug ?? null, viewerCount >= MAX_CURRENT_CLUBS_PER_MEMBER);
+            const slug = viewer?.slug ?? null;
+            club.joinBlockedNote = needsLeader ? noLeaderJoinNote(slug, atClubCap) : clubCapJoinNote(slug);
           } else {
-            club.viewerCanJoin = viewerCount < MAX_CURRENT_CLUBS_PER_MEMBER;
+            club.viewerCanJoin = true;
           }
         }
         if (club.viewerCanJoin) {
@@ -1964,23 +2085,24 @@ export class ClubService {
         // benefits; co-leading fewer than three clubs; club under the
         // 5-co-leader cap; and not already a co-leader here.
         const canBecomeMember = club.viewerIsMember || club.viewerCanJoin;
-        if (canBecomeMember && !club.viewerIsLeader && leaders.length < MAX_COLEADERS_PER_CLUB) {
+        if (!club.viewerIsLeader && leaders.length < MAX_COLEADERS_PER_CLUB) {
           const tier = getTierStatus(viewerMemberId);
           const ap = getActivePlayerStatus(viewerMemberId);
           const hasTier1Benefits = (tier != null && tier.tier_status !== 'tier0') || ap.is_active_player === 1;
           const atColeadCap = memberAtColeadCap(viewerMemberId);
-          if (hasTier1Benefits && !atColeadCap) {
+          if (canBecomeMember && hasTier1Benefits && !atColeadCap) {
             club.viewerCanVolunteer = true;
             club.volunteerHref = `/clubs/${encodeURIComponent(clubKey)}/volunteer`;
             club.volunteerConsent = contactConsentView(
               viewerMemberId, 'club leader',
               opts?.volunteerRefused ?? NO_CONTACT_CONSENT, opts?.volunteerRefused ? CONTACT_CONSENT_REFUSAL.volunteer : null,
             );
-          } else if (club.viewerIsMember && hasTier1Benefits && atColeadCap) {
-            // The co-lead cap is the only thing standing in the way, so say
-            // so. The other blockers (tier benefits, the five-co-leader cap)
-            // are deliberately not explained here: a note naming the wrong
-            // reason is worse than none.
+          } else if (hasTier1Benefits && atColeadCap) {
+            // The co-lead cap stops them whether or not they are in this club,
+            // so say so; someone co-leading three clubs is usually in those
+            // three and not in this one. The other blockers (tier benefits, the
+            // five-co-leader cap) are deliberately not explained here: a note
+            // naming the wrong reason is worse than none.
             club.volunteerBlockedNote = COLEAD_CAP_VOLUNTEER_REFUSAL;
           }
         }
@@ -3225,13 +3347,12 @@ export class ClubService {
         clubLeaders.removeByMemberAndClub.run(actorMemberId, clubId);
       }
 
-      // The imported affiliation this member once confirmed is retired with
-      // the live one. It is a second row saying the same thing, and the club
-      // roster reads it, so leaving it behind would keep the member on the
-      // roster of a club they have just left. 'former_only' keeps the
-      // historical fact that they were once in it.
+      // The imported rows naming this member at the club are retired with the
+      // live one. The club roster reads them, so leaving any behind would keep
+      // the member on the roster of a club they have just left. 'former_only'
+      // keeps the historical fact that they were once in it.
       const legacyRetired = legacyPersonClubAffiliations
-        .delistConfirmedForMemberClub.run('club_service', clubId, actorMemberId).changes;
+        .retireRosterRowsForMemberAtClub.run(now, 'club_service', clubId, actorMemberId).changes;
 
       // Leaving clears the departing row's flag. A member holding any current
       // club holds exactly one primary, so when the primary was the club left,
@@ -3436,7 +3557,7 @@ export class ClubService {
    */
   async editClubContentAsLeader(
     clubId: string,
-    input: Parameters<ClubService['editClubContent']>[1],
+    input: ClubContentInput,
     memberId: string,
     opts: { confirmDifferent?: boolean } = {},
   ): Promise<'advance' | 'own_repeat' | 'already_held'> {
@@ -3446,6 +3567,20 @@ export class ClubService {
       'club', clubId, 'club.content_edited', 'club.content_corrected',
     ) as { actor_member_id: string | null } | undefined;
     return latest?.actor_member_id === memberId ? 'own_repeat' : 'already_held';
+  }
+
+  /** Refuse, with the reason, a save by a member who does not co-lead the club. */
+  assertMayEditContent(clubId: string, memberId: string): void {
+    if (!clubLeaders.memberInClubLeadership.get(clubId, memberId)) throw new ForbiddenError(CLUB_EDIT_REFUSAL);
+  }
+
+  // The row an edit is judged against, and a co-leader's right to edit it. Both
+  // are read again when the write happens, since either can change meanwhile.
+  private contentRowForEdit(clubId: string, actor: ClubWriteActor): ClubContentRow {
+    const row = clubContent.findClubContentForEdit.get(clubId) as ClubContentRow | undefined;
+    if (!row) throw new NotFoundError('Club not found.');
+    if (actor.kind === 'leader') this.assertMayEditContent(clubId, actor.memberId);
+    return row;
   }
 
   /**
@@ -3459,9 +3594,17 @@ export class ClubService {
    * cannot drift apart between the two doors onto it.
    *
    * A field the submission omits is left alone, so a partial form never blanks
-   * the rest of the row. External URLs pass URL verification before touching
-   * the live row; a failed verification changes nothing and surfaces the
-   * validator's error.
+   * the rest of the row. A changed website passes URL verification before
+   * touching the live row; a failed verification changes nothing and surfaces
+   * the validator's error. A website nobody changed never stops a save: one
+   * already shown is not checked, and a hidden one is checked again and shown
+   * if it passes.
+   *
+   * That check waits on the network, so the rules run twice: on the row as
+   * first read, which refuses bad input before anything is fetched and finds
+   * the fields the submission moves; then inside the write, on the row as it
+   * reads by then, with those fields alone. What someone else saved meanwhile
+   * is kept, and each recorded "before" is the value really replaced.
    *
    * The actors differ in these ways. The leadership check binds a co-leader
    * alone. Only an administrator's write reaches the country, because a club
@@ -3481,39 +3624,115 @@ export class ClubService {
    */
   async editClubContent(
     clubId: string,
-    input: {
-      name?: string;
-      description?: string;
-      city?: string;
-      region?: string;
-      country?: string;
-      externalUrl?: string;
-      kickTimes?: KickTimesInput;
-    },
+    input: ClubContentInput,
     actor: ClubWriteActor,
     opts: { preview?: boolean; confirmDifferent?: boolean } = {},
   ): Promise<ClubFieldChange[]> {
-    const club = clubContent.findClubContentForEdit.get(clubId) as
-      | {
-          id: string;
-          name: string;
-          description: string | null;
-          city: string;
-          region: string | null;
-          country: string;
-          external_url: string | null;
-        } & StoredKickTimes
-      | undefined;
-    if (!club) throw new NotFoundError('Club not found.');
-    if (actor.kind === 'leader') {
-      const leadership = clubLeaders.memberInClubLeadership.get(clubId, actor.memberId) as
-        | { id: string }
-        | undefined;
-      if (!leadership) {
-        throw new ValidationError("Only the club's leaders can edit club content directly.");
-      }
-    }
+    const club = this.contentRowForEdit(clubId, actor);
+    const submitted = this.applyContentRules(club, input, actor, opts);
+    const website = await this.decideWebsite(club, input.externalUrl);
 
+    // A submission that changes nothing writes nothing and comes back empty.
+    // For a co-leader that is usually their own save submitted twice, which
+    // `editClubContentAsLeader` reports; for an administrator it is a preview
+    // that found nothing to correct, and the surface says so.
+    const wanted = [...submitted.changed, ...websiteChanges(club, website)];
+    if (opts.preview || wanted.length === 0) return wanted;
+
+    const moved = movedInput(input, submitted.changed);
+    const actorMemberId = actor.memberId;
+    const now = new Date().toISOString();
+    return transaction((): ClubFieldChange[] => {
+      // The website check above can take a while, and the role can go meanwhile.
+      if (actor.kind === 'administrator') assertAdministrator(actorMemberId);
+      const current = this.contentRowForEdit(clubId, actor);
+      const { values, changed: fieldsChanged } = this.applyContentRules(current, moved, actor, opts);
+      const websiteChanged = websiteChanges(current, website);
+      const changed = [...fieldsChanged, ...websiteChanged];
+      if (changed.length === 0) return changed;
+
+      clubContent.updateClubProfile.run(
+        values.name, values.description ?? '', values.city, values.region, values.country,
+        values.kick_days, values.kick_time, values.kick_place, values.time_zone,
+        now,
+        actorMemberId,
+        clubId,
+      );
+      if (website.act !== 'leave' && websiteChanged.length > 0) {
+        clubContent.updateClubExternalUrl.run(
+          website.url, website.url ? now : null, now, actorMemberId, clubId,
+        );
+      }
+      // Either actor records each changed field's value before and after. A
+      // club is a shared record its co-leaders all edit, and the ledger is how
+      // a value one of them overwrote is recovered. An administrator's
+      // correction adds any reason given.
+      const changes = Object.fromEntries(
+        changed.map((c) => [c.field, { before: c.before, after: c.after }]),
+      );
+      const auditId = appendAuditEntry(actor.kind === 'administrator'
+        ? {
+          actionType:    'club.content_corrected',
+          actorType:     'admin',
+          actorMemberId,
+          entityType:    'club',
+          entityId:      clubId,
+          reasonText:    actor.reason,
+          metadata:      { changes },
+        }
+        : {
+          actionType:    'club.content_edited',
+          actorType:     'member',
+          actorMemberId,
+          entityType:    'club',
+          entityId:      clubId,
+          reasonText:    null,
+          metadata:      { changes },
+        });
+      // A correction is a past event on a record the co-leaders are
+      // responsible for, which is what the notification rule sends by mail;
+      // the dashboard carries obligations the platform is waiting on, and this
+      // is not one.
+      if (actor.kind === 'administrator') {
+        this.notifyLeadersOfCorrection(
+          clubId,
+          current.name,
+          describeClubChanges(changed),
+          actor.reason,
+          auditId,
+        );
+      }
+      return changed;
+    });
+  }
+
+  // What this save does with the website, checking the address where it must.
+  private async decideWebsite(club: ClubContentRow, submitted: string | undefined): Promise<ClubWebsiteDecision> {
+    if (submitted === undefined) return { act: 'leave' };
+    const typed = submitted.trim();
+    if (typed === '') return { act: 'enter', url: null };
+    if (club.external_url !== null && sameWebsite(typed, club.external_url)) {
+      if (!clubWebsiteHidden(club)) return { act: 'leave' };
+      const recheck = await validateExternalUrl(club.external_url);
+      return recheck.valid ? { act: 'show', url: club.external_url } : { act: 'leave' };
+    }
+    const validated = await validateExternalUrl(typed);
+    if (!validated.valid) {
+      throw new ValidationError('Please fix the errors below.', {
+        fieldErrors: { external_url: validated.error ?? 'That URL did not pass verification.' },
+      });
+    }
+    return { act: 'enter', url: validated.normalizedUrl };
+  }
+
+  // Every field rule but the website's, judged against the row given. Refuses a
+  // submission that breaks one; otherwise says what to store and what moved.
+  private applyContentRules(
+    club: ClubContentRow,
+    input: ClubContentInput,
+    actor: ClubWriteActor,
+    opts: { confirmDifferent?: boolean },
+  ): ClubContentEdit {
     const fieldErrors: Record<string, string> = {};
 
     // The typed text is cleaned before every check below, as on creation. A
@@ -3620,38 +3839,25 @@ export class ClubService {
       country: effectiveCountry,
     };
     if (!sameClubIdentity(proposed, club)) {
-      const matches = findPossibleDuplicates({ ...proposed, excludeClubId: clubId });
+      const matches = findPossibleDuplicates({ ...proposed, excludeClubId: club.id });
       const taken = matches.filter((m) => m.kind === 'club' && m.strength === 'certain');
       if (taken[0]) {
         throw new PossibleDuplicateError(nameTakenMessage(taken[0], false), taken, true);
       }
-      if (matches.length > 0 && actor.kind === 'leader' && !opts.confirmDifferent) {
+      if (matches[0] && actor.kind === 'leader' && !opts.confirmDifferent) {
+        // No listed club holds the name here, so a first match that is certain is an old record.
+        const clash = matches[0].strength === 'certain'
+          ? `An old footbag.org record named "${matches[0].name}" already exists in `
+            + `${formatCandidateLocation([matches[0].city, matches[0].region, matches[0].country])}.`
+          : `There is another club in ${proposed.city}.`;
         throw new PossibleDuplicateError(
-          `There is another club in ${proposed.city}. If yours is a different club, `
-          + 'tick the box and save again.',
+          `${clash} If yours is a different club, tick the box and save again.`,
           matches,
           false,
         );
       }
     }
 
-    let normalizedUrl: string | null | undefined;
-    if (input.externalUrl !== undefined) {
-      const trimmed = input.externalUrl.trim();
-      if (trimmed === '') {
-        normalizedUrl = null;
-      } else {
-        const validated = await validateExternalUrl(trimmed);
-        if (!validated.valid) {
-          throw new ValidationError('Please fix the errors below.', {
-            fieldErrors: {
-              external_url: validated.error ?? 'That URL did not pass verification.',
-            },
-          });
-        }
-        normalizedUrl = validated.normalizedUrl;
-      }
-    }
     // In the order the edit form presents them, because this list is what the
     // administrator's confirmation screen reads back before committing, and a
     // review screen whose rows arrive in an order nobody chose is harder to
@@ -3660,84 +3866,15 @@ export class ClubService {
     const note = (field: string, before: unknown, after: unknown): void => {
       if (before !== after) changed.push({ field, before, after });
     };
-    note('name', club.name, name ?? club.name);
-    note('description', club.description, description ?? club.description);
-    note('city', club.city, city ?? club.city);
-    note('region', club.region, storedRegion !== undefined ? storedRegion : club.region);
-    note('country', club.country, country ?? club.country);
-    for (const field of KICK_FIELDS) note(field, club[field], kick[field]);
-    if (normalizedUrl !== undefined) {
-      note('external_url', club.external_url, normalizedUrl);
+    const values: ClubContentEdit['values'] = {
+      ...proposed,
+      description: description ?? club.description,
+      kick_days: kick.kick_days, kick_time: kick.kick_time, kick_place: kick.kick_place, time_zone: kick.time_zone,
+    };
+    for (const field of ['name', 'description', 'city', 'region', 'country', ...KICK_FIELDS] as const) {
+      note(field, club[field], values[field]);
     }
-
-    // A submission that changes nothing writes nothing and comes back empty.
-    // For a co-leader that is usually their own save submitted twice, which
-    // `editClubContentAsLeader` reports; for an administrator it is a preview
-    // that found nothing to correct, and the surface says so.
-    if (opts.preview || changed.length === 0) return changed;
-
-    const actorMemberId = actor.memberId;
-    const changes = Object.fromEntries(
-      changed.map((c) => [c.field, { before: c.before, after: c.after }]),
-    );
-    const urlMoved = changed.some((c) => c.field === 'external_url');
-    const now = new Date().toISOString();
-    let auditId = '';
-    transaction(() => {
-      clubContent.updateClubProfile.run(
-        name ?? club.name,
-        description ?? club.description ?? '',
-        city ?? club.city,
-        storedRegion !== undefined ? storedRegion : club.region,
-        country ?? club.country,
-        kick.kick_days, kick.kick_time, kick.kick_place, kick.time_zone,
-        now,
-        actorMemberId,
-        clubId,
-      );
-      if (urlMoved) {
-        clubContent.updateClubExternalUrl.run(
-          normalizedUrl ?? null, normalizedUrl ? now : null, now, actorMemberId, clubId,
-        );
-      }
-      // Either actor records each changed field's value before and after. A
-      // club is a shared record its co-leaders all edit, and the ledger is how
-      // a value one of them overwrote is recovered. An administrator's
-      // correction adds any reason given.
-      auditId = appendAuditEntry(actor.kind === 'administrator'
-        ? {
-          actionType:    'club.content_corrected',
-          actorType:     'admin',
-          actorMemberId,
-          entityType:    'club',
-          entityId:      clubId,
-          reasonText:    actor.reason,
-          metadata:      { changes },
-        }
-        : {
-          actionType:    'club.content_edited',
-          actorType:     'member',
-          actorMemberId,
-          entityType:    'club',
-          entityId:      clubId,
-          reasonText:    null,
-          metadata:      { changes },
-        });
-      // A correction is a past event on a record the co-leaders are
-      // responsible for, which is what the notification rule sends by mail;
-      // the dashboard carries obligations the platform is waiting on, and this
-      // is not one.
-      if (actor.kind === 'administrator') {
-        this.notifyLeadersOfCorrection(
-          clubId,
-          club.name,
-          describeClubChanges(changed),
-          actor.reason,
-          auditId,
-        );
-      }
-    });
-    return changed;
+    return { values, changed };
   }
 
   /**
@@ -4113,9 +4250,10 @@ export class ClubService {
    * it, correcting one that is wrong. The move gives the
    * club a new tag row and carries every media item, gallery criterion and
    * usage count carrying the old hashtag onto it, so they follow the club. The
-   * old tag row stays: a standardized hashtag is reserved permanently and never
-   * reused, so no later club can take it, and with no club holding it nobody
-   * can apply it to media either. The new hashtag meets the rules creation holds
+   * old tag row stays: a standardized hashtag is reserved permanently, so no
+   * other club can take it, and with no club holding it nobody
+   * can apply it to media either. The club that gave it up can move back to it,
+   * onto that same row, which its own audit entry proves. The new hashtag meets the rules creation holds
    * it to, at most 100 characters included.
    *
    * The old address dies at that moment and nothing redirects from it, which is
@@ -4149,9 +4287,13 @@ export class ClubService {
     const tagNormalized = `#${newClubKey}`;
     const tagDisplay = tagNormalized;
 
-    const existing = mediaTags.findTagByNormalized.get(tagNormalized) as { id: string } | undefined;
+    const existing = mediaTags.findTagByNormalized.get(tagNormalized) as
+      { id: string; unheld: number } | undefined;
 
-    if (existing && existing.id !== club.hashtag_tag_id) {
+    // A hashtag this club gave up is the one taken tag it may move to.
+    const heldBefore = existing?.unheld === 1
+      && auditEntries.clubGaveUpHashtag.get(clubId, tagNormalized) !== undefined;
+    if (existing && existing.id !== club.hashtag_tag_id && !heldBefore) {
       return { branch: 'tag_conflict' };
     }
 
@@ -4169,16 +4311,18 @@ export class ClubService {
     const now = new Date().toISOString();
 
     // Moving to the hashtag the club already holds is a no-op its caller
-    // reports before reaching here; the new row would collide with it.
-    if (existing) {
+    // reports before reaching here.
+    if (existing?.id === club.hashtag_tag_id) {
       throw new Error(`updateClubHashtag called with the club's own hashtag: ${clubId}`);
     }
 
     transaction(() => {
-      const newTagId = `tag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-      mediaTags.insertStandardTag.run(
-        newTagId, now, actorMemberId, now, actorMemberId, tagNormalized, tagDisplay, 'club',
-      );
+      const newTagId = existing?.id ?? `tag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+      if (!existing) {
+        mediaTags.insertStandardTag.run(
+          newTagId, now, actorMemberId, now, actorMemberId, tagNormalized, tagDisplay, 'club',
+        );
+      }
       clubs.updateHashtagTagId.run(newTagId, now, actorMemberId, clubId);
       mediaTags.moveMediaTagsToTag.run(newTagId, tagDisplay, now, actorMemberId, club.hashtag_tag_id);
       mediaTags.moveGalleryCriteriaToTag.run(newTagId, club.hashtag_tag_id);
@@ -4354,9 +4498,10 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
   // The outgoing row gives up its primary mark before the kept one takes it,
   // because one member never holds two.
   const people = clubCombine.listCurrentMembers.all(keptId, extraId) as Array<{
-    member_id: string; is_primary: number; display_name: string;
+    member_id: string; is_primary: number; display_name: string; is_current_person: number;
     kept_affiliation_id: string | null; kept_is_current: number | null;
   }>;
+  const currentPeople = people.filter((p) => p.is_current_person === 1);
   for (const person of people) {
     if (!person.kept_affiliation_id) continue;
     memberClubAffiliations.deactivate.run(now, by, person.member_id, extraId);
@@ -4370,8 +4515,18 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
 
   const leadership = new Map<string, 'co_leader' | 'stepped_down'>();
   let coLeaders = 0;
-  for (const leader of clubCombine.listLeaders.all(extraId) as Array<{ id: string; member_id: string }>) {
+  for (const leader of clubCombine.listLeaders.all(extraId) as Array<{
+    id: string; member_id: string; is_current_person: number;
+  }>) {
     const alreadyLeads = clubLeaders.memberInClubLeadership.get(keptId, leader.member_id) !== undefined;
+    // Somebody who has died or deleted their account takes no place under the
+    // limit, so their row always moves and they are not counted.
+    if (leader.is_current_person === 0) {
+      if (alreadyLeads) clubLeaders.deleteLeaderRow.run(extraId, leader.member_id);
+      else clubCombine.moveLeader.run(keptId, now, by, leader.id);
+      leadership.set(leader.member_id, 'co_leader');
+      continue;
+    }
     const held = (clubLeaders.countByClubId.get(keptId) as { c: number }).c;
     if (!alreadyLeads && held < MAX_COLEADERS_PER_CLUB) {
       clubCombine.moveLeader.run(keptId, now, by, leader.id);
@@ -4426,18 +4581,18 @@ function moveClubInto(extraId: string, keptId: string, now: string, by: string):
 
   // A club that was listed must not vanish because the record kept was the
   // inactive one.
-  const reactivated = statusOf(keptId) === 'inactive' && (statusOf(extraId) === 'active' || people.length > 0);
+  const reactivated = statusOf(keptId) === 'inactive' && (statusOf(extraId) === 'active' || currentPeople.length > 0);
   if (reactivated) clubs.updateStatus.run('active', now, by, keptId);
   clubs.updateStatus.run('archived', now, by, extraId);
 
   return {
     counts: {
-      members: people.length,
+      members: currentPeople.length,
       coLeaders,
       coLeadersSteppedDown: [...leadership.values()].filter((l) => l === 'stepped_down').length,
       events, photos, oldRecords,
     },
-    people: people.map((p) => ({
+    people: currentPeople.map((p) => ({
       memberId: p.member_id, displayName: p.display_name, leadership: leadership.get(p.member_id) ?? 'none',
     })),
     reactivated,

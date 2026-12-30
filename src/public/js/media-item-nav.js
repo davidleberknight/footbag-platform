@@ -18,9 +18,10 @@
   }
 
   document.addEventListener('keydown', function (e) {
-    // Never hijack keys while the visitor is typing in a field.
+    // Never hijack keys while the visitor is typing in a field, or from a control
+    // with its own use for them: a video seeks and a select changes its choice.
     var t = e.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (t && (/^(INPUT|TEXTAREA|SELECT|VIDEO)$/.test(t.tagName) || t.isContentEditable)) return;
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
     // While a clip is fullscreen, arrows and Escape belong to the player /
     // fullscreen exit, not to item navigation.
@@ -49,7 +50,9 @@
   var startX = null;
   var startY = null;
   el.addEventListener('touchstart', function (e) {
-    if (e.touches.length !== 1) { startX = null; return; }
+    // A drag that starts on a playing video seeks it, and one in the report form
+    // selects text, so neither is a swipe.
+    if (e.touches.length !== 1 || e.target.closest('video, form')) { startX = null; return; }
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
   }, { passive: true });

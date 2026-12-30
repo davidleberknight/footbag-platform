@@ -48,6 +48,7 @@ export interface RegistrationEntryView {
   divisionName: string;
   partnerName: string | null;
   partnerHref: string | null;
+  /** Entered as an Amateur, which only a competition offering prize money asks. */
   isAmateur: boolean;
   /** A doubles entry naming no partner: the competitor is looking for one. */
   lookingForPartner: boolean;
@@ -60,7 +61,7 @@ export function eventDatesPhrase(startDate: string, endDate: string): string {
 }
 
 export function toEntryView(row: {
-  division_name: string; enters_as_amateur?: number; team_type?: string;
+  division_name: string; enters_as_amateur: number; offers_prize_money: number; team_type?: string;
   partner_member_id?: string | null;
   partner_member_name: string | null; partner_member_slug: string | null;
 }): RegistrationEntryView {
@@ -68,7 +69,7 @@ export function toEntryView(row: {
     divisionName: row.division_name,
     partnerName: row.partner_member_name,
     partnerHref: row.partner_member_slug ? `/members/${encodeURIComponent(row.partner_member_slug)}` : null,
-    isAmateur: row.enters_as_amateur === 1,
+    isAmateur: row.enters_as_amateur === 1 && row.offers_prize_money === 1,
     lookingForPartner: row.team_type === 'doubles' && row.partner_member_id === null,
     pairingNote: null,
   };

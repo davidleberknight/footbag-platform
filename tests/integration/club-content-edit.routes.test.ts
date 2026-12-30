@@ -100,7 +100,7 @@ describe('direct edit (authoritative editors)', () => {
       .set('Cookie', cookieFor(memberId))
       .type('form')
       .send({ description: 'Hijacked.' });
-    expect(refused.status).toBe(422);
+    expect(refused.status).toBe(403);
     expect(clubRow(clubId).description).toBe('Old description.');
 
     const res = await request(createApp())
@@ -367,6 +367,8 @@ describe('the edit form itself', () => {
       .send(fullForm(name, { city: 'Portland', external_url: 'https://club.example.com/' }));
     expect(res.status).toBe(303);
     expect(clubRow(clubId).external_url).toBe('https://club.example.com/');
+    // The save checked it again and it answered, so the page shows it now.
+    expect(clubRow(clubId).external_url_validated_at).not.toBeNull();
   });
 });
 

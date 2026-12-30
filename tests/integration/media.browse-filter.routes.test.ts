@@ -71,6 +71,10 @@ beforeAll(async () => {
   const byme = insertPhoto(db, { id: 'media_filter_byme_001', caption: 'photo-byme', uploader: REGULAR_ID, uploaded_at: '2027-01-04T00:00:00.000Z' });
   attachMediaTag(db, byme, BUTTERFLY_TAG_ID);
   attachMediaTag(db, byme, BY_REGULAR_TAG_ID);
+  // A second, older upload by the same member, so their set has a pager.
+  const bymeOlder = insertPhoto(db, { id: 'media_filter_byme_002', caption: 'photo-byme-older', uploader: REGULAR_ID, uploaded_at: '2026-12-01T00:00:00.000Z' });
+  attachMediaTag(db, bymeOlder, BUTTERFLY_TAG_ID);
+  attachMediaTag(db, bymeOlder, BY_REGULAR_TAG_ID);
 
   db.close();
   createApp = await importApp();
@@ -206,5 +210,27 @@ describe('GET /media/browse — Apply folds the submitted set into one canonical
     const res = await page('/media/browse?apply=1&tag=butterfly&tag=%23Spike');
     expect(res.status).toBe(301);
     expect(res.headers.location).toBe('/media/browse?tag=butterfly&tag=spike');
+  });
+});
+
+describe('GET /media/item/:mediaId — the locked uploader hashtag survives opening an item', () => {
+  // Defect caught: a visitor who opens an item from one member's media and goes
+  // back finds the member's hashtag editable, so the set is no longer theirs.
+  it('keeps the hashtag as context on the tile, the pager and the way back', async () => {
+    const query = 'context&#x3D;by_filter_regular&amp;tag&#x3D;butterfly';
+    const browse = await page('/media/browse?context=by_filter_regular&tag=butterfly');
+    expect(browse.text).toContain(`href="/media/item/media_filter_byme_001?${query}"`);
+
+    const item = await page('/media/item/media_filter_byme_002?context=by_filter_regular&tag=butterfly');
+    expect(item.status).toBe(200);
+    expect(item.text).toContain(`href="/media/browse?${query}"`);
+    expect(item.text).toContain(`href="/media/item/media_filter_byme_001?${query}"`);
+    expect(item.text).toMatch(/2 of 2\b/);
+  });
+
+  it('walks a set the hashtag alone selects', async () => {
+    const item = await page('/media/item/media_filter_byme_001?context=by_filter_regular');
+    expect(item.text).toMatch(/1 of 2\b/);
+    expect(item.text).toContain('href="/media/browse?context&#x3D;by_filter_regular"');
   });
 });

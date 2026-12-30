@@ -337,7 +337,7 @@ describe('club routes: leave confirmation and reactivate', () => {
       .send({});
     expect(res.status).toBe(200);
     expect(res.text).toContain('only co-leader');
-    // The "Manage co-leaders" affordance points back at the club page.
+    // The way back to the club page, before deciding.
     expect(res.text).toContain('/clubs/club_leave_confirm');
     // Still a current member: the warning did not leave the club.
     expect(affiliationIsCurrent(memberId, clubId)).toBe(1);

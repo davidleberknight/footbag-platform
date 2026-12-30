@@ -21,7 +21,7 @@
       </form>
     </div>
 
-    <p>{{content.resultSummary}}</p>
+    {{#if content.resultSummary}}<p>{{content.resultSummary}}</p>{{/if}}
 
     {{#each content.results}}
       <div class="card">

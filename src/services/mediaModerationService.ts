@@ -96,12 +96,14 @@
  *   - work-queue insert of `media_flag_review`, and its close on a decision; a
  *     reported item deleted outright has it closed by the path that deletes it
  *   - work-queue insert of `media_takedown_storage_removal` on a failed object
- *     removal, and its close on a removal that succeeds
+ *     removal, and its close on a removal that succeeds or when the item is
+ *     deleted outright
  *   - outbox enqueue of a receipt to a member who files a report
  *   - outbox enqueue of the uploader's decision mail, naming the item
  *   - outbox enqueue of the outcome (removed, or left up) to each member whose
  *     report the decision closes, never carrying the administrator's reason;
- *     an administrator who reported and then decided the item is not mailed
+ *     an administrator who reported and then decided the item is not mailed.
+ *     Clearing the last open report on an item tells its reporter it stays up
  *   - object-storage delete on a Delete decision
  *
  * Service shape: factory `createMediaModerationService(deps)`, which takes the
@@ -120,7 +122,7 @@ import { runSqliteRead } from './sqliteRetry';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText, type TextShape } from '../lib/textSanitizer';
 import { waitInMinutes } from '../lib/waitText';
 import { UPLOADER_TAG_PREFIX } from './curatorMediaService';
-import { MEDIA_FLAG_REVIEW_TASK } from './deletedMediaReports';
+import { MEDIA_FLAG_REVIEW_TASK, MEDIA_STORAGE_REMOVAL_TASK } from './deletedMediaReports';
 import { emailService } from './emailService';
 import { hashtagDiscoveryService } from './hashtagDiscoveryService';
 import { workQueueService } from './workQueueService';
@@ -163,7 +165,7 @@ const PATTERN_WINDOW_DAYS = 30;
 /** The task type whose card points at this surface. */
 const TASK_TYPE = MEDIA_FLAG_REVIEW_TASK;
 /** The card raised when a takedown's stored files outlive the decision. */
-const STORAGE_TASK_TYPE = 'media_takedown_storage_removal';
+const STORAGE_TASK_TYPE = MEDIA_STORAGE_REMOVAL_TASK;
 
 export type FlagResult =
   | { status: 'recorded'; flagId: string }
@@ -805,17 +807,16 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       if (!hasTier1Benefits(input.actorMemberId)) {
         throw new ForbiddenError('Reporting media is a Tier 1 benefit.');
       }
-      const max = readIntConfig('media_flag_rate_limit_per_hour', 10);
-      const rl = rateLimitHit(`media-flag:${input.actorMemberId}`, max, 60);
-      if (!rl.allowed) {
-        throw new RateLimitedError(
-          `Too many reports. Try again in ${waitInMinutes(rl.retryAfterSeconds)}.`,
-          rl.retryAfterSeconds,
-        );
-      }
     }
 
     const row = loadItemForModeration(input.mediaId);
+
+    // An item already taken down is decided and shown to nobody, so there is
+    // nothing left to report: it answers as one that does not exist, whoever
+    // asks.
+    if (row.moderation_status !== 'active') {
+      throw new NotFoundError(`Media item not found: ${input.mediaId}`);
+    }
 
     // An administrator may flag any item, including a profile picture, which is
     // how one reaches the takedown queue. A member cannot: no public surface
@@ -832,6 +833,19 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
       mediaFlags.findFlagByMediaAndReporter.get(input.mediaId, input.actorMemberId),
     ) as { id: string } | undefined;
     if (existing) return { status: 'already_flagged' };
+
+    // Counted once the report is known to be a new one, so a repeat spends none
+    // of the allowance.
+    if (!input.actorIsAdmin) {
+      const max = readIntConfig('media_flag_rate_limit_per_hour', 10);
+      const rl = rateLimitHit(`media-flag:${input.actorMemberId}`, max, 60);
+      if (!rl.allowed) {
+        throw new RateLimitedError(
+          `Too many reports. Try again in ${waitInMinutes(rl.retryAfterSeconds)}.`,
+          rl.retryAfterSeconds,
+        );
+      }
+    }
 
     const flagId = `mediaflag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
     const nowIso = new Date().toISOString();
@@ -1018,16 +1032,18 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
     },
 
     /** An administrator withdraws one report without deciding the item. The
-     *  reason is optional: the item stays and nobody is told. */
+     *  reason is optional and stays internal. Clearing the last open report
+     *  ends the case, so its reporter is told the item stays up. */
     clearFlag(input: { flagId: string; adminMemberId: string; reason: unknown }): ClearFlagResult {
       const reason = optionalDecisionReason(input.reason);
       const flag = runSqliteRead('findFlagById', () =>
         mediaFlags.findFlagById.get(input.flagId),
-      ) as { id: string; media_id: string; status: string } | undefined;
+      ) as { id: string; media_id: string; reporter_member_id: string; status: string } | undefined;
       if (!flag) throw new NotFoundError(`Media flag not found: ${input.flagId}`);
       // Clearing the last report closes the card, which ends the case as surely
       // as a decision does.
-      assertNotDecidingOwnUpload(loadItemForModeration(flag.media_id), input.adminMemberId);
+      const row = loadItemForModeration(flag.media_id);
+      assertNotDecidingOwnUpload(row, input.adminMemberId);
 
       const nowIso = new Date().toISOString();
       let cleared = false;
@@ -1050,7 +1066,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
           );
         }
 
-        appendAuditEntry({
+        const auditId = appendAuditEntry({
           actionType: 'media.flag_cleared',
           actorType:  'admin',
           actorMemberId: input.adminMemberId,
@@ -1059,6 +1075,17 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
           reasonText: reason,
           metadata:   { flagId: input.flagId },
         });
+        // An administrator clearing their own report already knows, and an item
+        // that is not up cannot be said to stay up.
+        if (remaining.n === 0 && row.moderation_status === 'active'
+          && flag.reporter_member_id !== input.adminMemberId) {
+          emailService.sendActNotice({
+            template: 'media_report_outcome_reporter',
+            params:   { removed: false },
+            memberId: flag.reporter_member_id,
+            actId:    auditId,
+          });
+        }
         cleared = true;
       });
 
@@ -1328,6 +1355,7 @@ export function createMediaModerationService(deps: MediaModerationServiceDeps) {
               'Removing an item deletes its files for good.',
               'The reason for removing an item, or any reason you give for closing it with no action, is sent to the uploader.',
               'Any reason you give for clearing a single report stays internal.',
+              'Clearing the last open report on an item emails the member who made it that the item stays up.',
               'You cannot decide a report on your own upload.',
             ],
           },

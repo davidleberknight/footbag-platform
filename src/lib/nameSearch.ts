@@ -42,6 +42,14 @@ function toPlain(lowered: string): string {
   return out.toLowerCase().replace(/'/g, '');
 }
 
+/**
+ * The key that puts text in A to Z order whatever its capitals or accents, so "Édition"
+ * and "éclair" both sort among the E's instead of after Z.
+ */
+export function letterSortKey(text: string): string {
+  return formsOf(text).plain;
+}
+
 function formsOf(text: string): Forms {
   if (PLAIN_ASCII.test(text)) {
     const typed = text.toLowerCase();

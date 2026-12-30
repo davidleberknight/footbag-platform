@@ -733,7 +733,7 @@ describe('owner gate — club content edit (adjacent-owner BOLA)', () => {
       .send(body);
     // The leader of a different club holds a leadership row, just not for this
     // club: the gate must key on the specific club, not on "any leadership".
-    expect(res.status, 'club_leader_b -> adjacent club (BOLA deny)').toBe(422);
+    expect(res.status, 'club_leader_b -> adjacent club (BOLA deny)').toBe(403);
   });
 
   it('denies an authenticated non-leader and redirects the unauthenticated', async () => {
@@ -741,7 +741,7 @@ describe('owner gate — club content edit (adjacent-owner BOLA)', () => {
       .post(`/clubs/${leaderClubKey}/content/edit`)
       .set('Cookie', cookies.get('t1_paid')!)
       .send(body);
-    expect(nonLeader.status, 't1_paid -> club content (non-leader deny)').toBe(422);
+    expect(nonLeader.status, 't1_paid -> club content (non-leader deny)').toBe(403);
 
     const anon = await request(createApp())
       .post(`/clubs/${leaderClubKey}/content/edit`)

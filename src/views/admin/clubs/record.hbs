@@ -47,7 +47,7 @@
   <section>
     <div class="section-heading"><h2>Corrections</h2></div>
 
-    <details class="admin-action-disclosure">
+    <details class="admin-action-disclosure"{{#if content.form.contentOpen}} open{{/if}}>
       <summary>Correct the Club's Details</summary>
       <p class="fs-sm">The club's own co-leaders are the ordinary path for these fields. Every value is held to the rules their own form applies, including that two clubs never share a name within one country, ignoring capitals, accents, punctuation and spacing.</p>
       <form method="POST" action="{{content.contentAction}}" class="form-block">
@@ -78,13 +78,13 @@
         </div>
         <div class="form-field">
           <label for="content_reason">Reason (optional)</label>
-          <input type="text" id="content_reason" name="reason" maxlength="500" />
+          <input type="text" id="content_reason" name="reason" value="{{content.form.contentReason}}" maxlength="500" />
         </div>
         <button type="submit" class="btn btn-primary">Review the Club Correction</button>
       </form>
     </details>
 
-    <details class="admin-action-disclosure">
+    <details class="admin-action-disclosure"{{#if content.form.hashtagOpen}} open{{/if}}>
       <summary>Correct the Club's Hashtag</summary>
       <p class="fs-sm">The hashtag is the club's address as well as its hashtag, so the club's page moves with it and every photo already carrying the hashtag follows. The old address stops working and nothing redirects from it, so any link already shared will lead nowhere.</p>
       <form method="POST" action="{{content.hashtagAction}}" class="form-block">
@@ -98,7 +98,7 @@
         </div>
         <div class="form-field">
           <label for="hashtag_reason">Reason (optional)</label>
-          <input type="text" id="hashtag_reason" name="reason" maxlength="500" />
+          <input type="text" id="hashtag_reason" name="reason" value="{{content.form.hashtagReason}}" maxlength="500" />
         </div>
         <button type="submit" class="btn btn-primary">Review the Hashtag Correction</button>
       </form>

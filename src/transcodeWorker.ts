@@ -5,9 +5,14 @@
  * src/worker.ts. This module adds an HTTP server alongside it so the web
  * container can push admin curator video transcode jobs over the docker
  * internal network. Web POSTs /transcode/dispatch with a job id; the worker
- * claims the media_jobs row, runs ffmpeg in the background (via the existing
- * image worker over HTTP), writes the final media_items row, and POSTs state
- * transitions back to web's /ipc/job-events.
+ * queues it for the transcode slot, claims the media_jobs row once it holds the
+ * slot, runs ffmpeg in the background (via the existing image worker over
+ * HTTP), writes the final media_items row, and POSTs state transitions back to
+ * web's /ipc/job-events.
+ *
+ * Waiting for the slot is pressure, not failure. A waiting job stays unclaimed
+ * in pending_transcode for as long as the wait takes: it spends no attempt, and
+ * its lease starts only when its own work does.
  *
  * Recovery scans: recoverOnBoot runs once at worker startup and resets rows
  * orphaned by a previous crash, and reapExpiredProcessing repeats the
@@ -191,6 +196,9 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
   const maxRetries = opts.maxRetries ?? config.mediaJobMaxRetries;
   const semaphore = new Semaphore(maxConcurrent, semaphoreWaitMs);
   const inFlight = new Set<Promise<void>>();
+  // Jobs waiting here for the slot. Their rows still read pending_transcode, so
+  // this is what stops a second dispatch from queueing one twice.
+  const queuedIds = new Set<string>();
 
   function leaseExpiresAt(): string {
     return new Date(Date.now() + config.mediaJobLeaseSeconds * 1000).toISOString();
@@ -205,37 +213,41 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
     p.finally(() => inFlight.delete(p));
   }
 
-  async function runJob(job: MediaJobRow): Promise<void> {
-    let acquired = false;
-    try {
-      await semaphore.acquire();
-      acquired = true;
-    } catch {
-      const message = 'transcode worker semaphore acquire timed out';
-      logger.warn('transcodeWorker: semaphore timeout', { jobId: job.id });
-      let terminal = true;
+  async function waitForSlot(jobId: string): Promise<void> {
+    for (;;) {
       try {
-        const r = mediaJobs.markFailed(job.id, message, maxRetries);
-        terminal = r.state === 'failed';
-      } catch (err) {
-        logger.error('transcodeWorker: markFailed after semaphore timeout failed', {
-          jobId: job.id,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        await semaphore.acquire();
+        return;
+      } catch {
+        // An operator should see a long queue; the job itself just waits on.
+        logger.warn('transcodeWorker: job still waiting for the transcode slot', { jobId });
       }
-      // No in-process re-run here: the semaphore is saturated, so a
-      // retry-eligible row waits for the next boot recovery or finalize
-      // dispatch instead of re-queueing on the same contended slot.
-      await postEvent({
-        jobId: job.id,
-        state: terminal ? 'failed' : 'retrying',
-        errorMessage: message,
-        occurredAtIso: nowIso(),
-      });
-      return;
     }
+  }
+
+  // Takes a queued job off the queue and claims its row. Called holding the
+  // slot, so the lease covers this job's own work and none of its wait. Null
+  // when the row is no longer waiting, or could not be claimed at all.
+  function claimQueued(jobId: string): MediaJobRow | null {
+    queuedIds.delete(jobId);
     try {
-      let current: MediaJobRow | null = job;
+      return mediaJobs.claimForProcessing(jobId, leaseExpiresAt());
+    } catch (err) {
+      logger.error('transcodeWorker: could not claim a queued job', { jobId, ...describeError(err) });
+      return null;
+    }
+  }
+
+  async function runJob(jobId: string): Promise<void> {
+    await waitForSlot(jobId);
+    try {
+      let current = claimQueued(jobId);
+      if (current) {
+        // Tracked rather than awaited, so telling the web never delays the work.
+        trackInFlight(
+          postEvent({ jobId, state: 'claimed', occurredAtIso: nowIso() }).catch(() => undefined),
+        );
+      }
       let busyWaits = 0;
       while (current) {
         const attempt = current;
@@ -358,17 +370,16 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
         return;
       }
     } finally {
-      if (acquired) semaphore.release();
+      semaphore.release();
     }
   }
 
-  function dispatchClaimed(jobId: string, claimed: MediaJobRow): void {
-    const claimedAt = nowIso();
-    const claimedEvent = postEvent({ jobId, state: 'claimed', occurredAtIso: claimedAt }).catch(
-      () => undefined,
-    );
-    const finalizeRun = runJob(claimed);
-    trackInFlight(Promise.all([claimedEvent, finalizeRun]).then(() => undefined));
+  // Queues a waiting job for the slot. False when it is already queued here.
+  function enqueue(jobId: string): boolean {
+    if (queuedIds.has(jobId)) return false;
+    queuedIds.add(jobId);
+    trackInFlight(runJob(jobId));
+    return true;
   }
 
   const app = express();
@@ -398,14 +409,13 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
         res.status(400).json({ error: 'jobId required' });
         return;
       }
-      const claimed = mediaJobs.claimForProcessing(jobId, leaseExpiresAt());
-      if (!claimed) {
+      if (!mediaJobs.isAwaitingTranscode(jobId) || !enqueue(jobId)) {
         res.status(409).json({ error: 'job not in pending_transcode state' });
         return;
       }
-      // Respond 202 immediately; finalize runs in the background.
+      // Respond 202 immediately; the job waits for the slot and runs in the
+      // background.
       res.status(202).json({ accepted: true, jobId });
-      dispatchClaimed(jobId, claimed);
     } catch (err) {
       next(err);
     }
@@ -439,20 +449,14 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
     res.status(500).json({ error: err.message || 'transcode worker error' });
   });
 
-  // Reset every processing row whose lease has expired, then re-claim and
-  // re-dispatch each one. Runs at boot and again on a cycle, because a row
+  // Reset every processing row whose lease has expired, then queue each one
+  // again. Runs at boot and again on a cycle, because a row
   // claimed shortly before a restart holds a live lease when the boot pass
   // runs and its lease then expires with no further boot coming. A live lease
   // is never touched: expiry is the proof that the process holding it is gone.
   async function reapExpiredProcessing(): Promise<{ reclaimedIds: string[] }> {
     const recovered = mediaJobs.recoverOrphanedProcessingJobs(nowIso());
-    const reclaimedIds: string[] = [];
-    for (const id of recovered.recoveredIds) {
-      const claimed = mediaJobs.claimForProcessing(id, leaseExpiresAt());
-      if (!claimed) continue;
-      reclaimedIds.push(id);
-      dispatchClaimed(id, claimed);
-    }
+    const reclaimedIds = recovered.recoveredIds.filter((id) => enqueue(id));
     if (reclaimedIds.length > 0) {
       // warn, not info: an expired lease means a job was stranded mid-run,
       // which an operator should see in production logs.
@@ -473,19 +477,13 @@ export function createTranscodeWorker(opts: TranscodeWorkerOptions = {}): Transc
     // leases — so without this it waits forever while its status page says the
     // transcode is about to start. Boot-only: during steady state the
     // in-process retry loop re-claims a parked row itself, and a recurring
-    // pass could race it. The guarded claim keeps a row that the orphan pass
-    // already reclaimed from being dispatched twice.
+    // pass could race it. A row the orphan pass has already queued is refused
+    // by the queue, so it is not dispatched twice.
     const awaitingTranscodeIds = mediaJobs
       .findDispatchablePendingTranscode()
       .map((row) => row.id)
-      .filter((id) => !orphanReclaims.reclaimedIds.includes(id));
-    const reclaimedIds = [...orphanReclaims.reclaimedIds];
-    for (const id of awaitingTranscodeIds) {
-      const claimed = mediaJobs.claimForProcessing(id, leaseExpiresAt());
-      if (!claimed) continue;
-      reclaimedIds.push(id);
-      dispatchClaimed(id, claimed);
-    }
+      .filter((id) => enqueue(id));
+    const reclaimedIds = [...orphanReclaims.reclaimedIds, ...awaitingTranscodeIds];
     if (reclaimedIds.length > 0) {
       logger.info('transcodeWorker: re-enqueued orphaned jobs on boot', {
         count: reclaimedIds.length,

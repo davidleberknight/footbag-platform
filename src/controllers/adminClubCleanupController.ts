@@ -6,7 +6,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../services/servi
 import { redirectWithOutcome } from '../lib/actionOutcome';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
 import { outcomeNotice, outcomePayload, type OutcomeNoticeView } from '../lib/outcomeNotice';
-import { handleControllerError, renderInvalidRequest, renderNotFound } from '../lib/controllerErrors';
+import { handleControllerError, renderNotFound } from '../lib/controllerErrors';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
 
@@ -59,15 +59,24 @@ const bulkForm = z.object({
   group: formText('Group'),
   action: formText('Action'),
   reasonText: formText('Shared reason'),
+  // The filter of the page the button was on, which decides what it acts on.
+  category: formOptionalText('Category'),
+  region: formOptionalText('Region or country'),
 });
 
-// The queue's forms are single rows of buttons with nothing typed worth
-// keeping, so a shape the form never sends answers the plain 422 page, naming
-// the field.
+// A refused action comes back on the whole queue, as a successful one does,
+// saying what did not happen and why. The queue's forms are single rows of
+// buttons with nothing typed worth keeping.
+function renderQueueRefusal(res: Response, message: string): void {
+  res.status(422).render('admin/club-cleanup', clubCleanupService.getCleanupQueuePage({
+    actionNotice: { text: message, tone: 'no' },
+  }));
+}
+
 function readOrRefuse<S extends z.ZodType>(schema: S, req: Request, res: Response): z.output<S> | null {
   const parsed = parseFormBody(schema, req.body);
   if (parsed.ok) return parsed.data;
-  renderInvalidRequest(res, { title: parsed.message });
+  renderQueueRefusal(res, parsed.message);
   return null;
 }
 
@@ -114,8 +123,8 @@ export const adminClubCleanupController = {
     const reasonText = reasonOrNull(form.reasonText);
 
     // The service owns the valid action and predicate sets and throws
-    // ValidationError for an unknown one; the catch below maps that to the same
-    // 422 render, so the controller does not duplicate either list. A club id
+    // ValidationError for an unknown one, which comes back on the queue page at
+    // 422, so the controller does not duplicate either list. A club id
     // that names nothing is a NotFoundError and renders 404.
     try {
       clubCleanupService.resolveClub(
@@ -130,7 +139,7 @@ export const adminClubCleanupController = {
         return;
       }
       if (err instanceof ValidationError) {
-        renderInvalidRequest(res, { title: 'Invalid Request' });
+        renderQueueRefusal(res, err.message);
         return;
       }
       next(err);
@@ -186,7 +195,7 @@ export const adminClubCleanupController = {
         return;
       }
       if (err instanceof ValidationError) {
-        renderInvalidRequest(res, { title: 'Invalid Request' });
+        renderQueueRefusal(res, err.message);
         return;
       }
       if (err instanceof NotFoundError) {
@@ -252,7 +261,7 @@ export const adminClubCleanupController = {
       res.redirect(303, '/admin/club-cleanup');
     } catch (err) {
       if (err instanceof ValidationError) {
-        renderInvalidRequest(res, { title: 'Invalid Request' });
+        renderQueueRefusal(res, err.message);
         return;
       }
       next(err);
@@ -273,7 +282,7 @@ export const adminClubCleanupController = {
       res.redirect(303, '/admin/club-cleanup');
     } catch (err) {
       if (err instanceof ValidationError) {
-        renderInvalidRequest(res, { title: 'Invalid Request' });
+        renderQueueRefusal(res, err.message);
         return;
       }
       if (err instanceof NotFoundError) {
@@ -293,7 +302,7 @@ export const adminClubCleanupController = {
     const reasonText = reasonOrNull(form.reasonText);
 
     // The service owns the valid-action set and throws ValidationError for an
-    // unknown action; the catch below maps that to the same 422 render, so the
+    // unknown action, which comes back on the queue page at 422, so the
     // controller does not duplicate the action list.
     try {
       const result = clubCleanupService.resolveCandidate(
@@ -311,7 +320,7 @@ export const adminClubCleanupController = {
       res.redirect(303, '/admin/club-cleanup');
     } catch (err) {
       if (err instanceof ValidationError) {
-        renderInvalidRequest(res, { title: 'Invalid Request' });
+        renderQueueRefusal(res, err.message);
         return;
       }
       if (err instanceof NotFoundError) {
@@ -333,7 +342,7 @@ export const adminClubCleanupController = {
       res.redirect(303, '/admin/club-cleanup');
     } catch (err) {
       if (err instanceof ValidationError) {
-        renderInvalidRequest(res, { title: 'Invalid Request' });
+        renderQueueRefusal(res, err.message);
         return;
       }
       next(err);
@@ -347,14 +356,15 @@ export const adminClubCleanupController = {
     const reasonText = reasonOrNull(form.reasonText);
 
     // The service owns the valid group and action sets and throws
-    // ValidationError for unknown values; the catch below maps that to the
-    // same 422 render.
+    // ValidationError for unknown values, which comes back on the queue page.
     try {
-      clubCleanupService.bulkParkGroup(req.user!.userId, group, action, reasonText);
+      clubCleanupService.bulkParkGroup(req.user!.userId, group, action, reasonText, {
+        category: form.category, region: form.region,
+      });
       res.redirect(303, '/admin/club-cleanup');
     } catch (err) {
       if (err instanceof ValidationError) {
-        renderInvalidRequest(res, { title: 'Invalid Request' });
+        renderQueueRefusal(res, err.message);
         return;
       }
       next(err);

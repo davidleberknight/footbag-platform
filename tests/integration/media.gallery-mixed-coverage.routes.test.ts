@@ -353,3 +353,29 @@ describe('Mixed-set prev/next navigation', () => {
     expect(res.text).toMatch(/href="\/media\/gallery_nav\/nav_video"/);
   });
 });
+
+describe('caption order on a named gallery', () => {
+  // Defect caught: a gallery ordered by caption puts every caption that starts
+  // with an accented letter after Z, its capitals apart from its small letters.
+  it('sorts accented letters with their plain letter, ignoring case, after numbered captions by value', async () => {
+    const expected = ['2 - second', '10 - tenth', 'apple', 'Banana', 'éclair', 'Édition', 'egg', 'Zebra'];
+    const db = openDb();
+    const tag = insertFreeformTag(db, '#caption_order_set');
+    // Seeded out of order, so no order but the caption's can pass.
+    for (const [i, caption] of ['Zebra', 'egg', 'Édition', '10 - tenth', 'Banana', 'éclair', 'apple', '2 - second'].entries()) {
+      attachMediaTag(db, insertPhoto(db, { id: `caption-order-${i}`, caption }), tag);
+    }
+    insertMemberGallery(db, {
+      id: 'gallery_caption_order', owner_member_id: SYSTEM_ID, created_by: SYSTEM_ID, name: 'Caption Order', sort_order: 'caption_asc',
+    });
+    insertGalleryCriterionTag(db, 'gallery_caption_order', tag);
+    db.close();
+
+    const res = await request(createApp()).get('/media/gallery_caption_order');
+    expect(res.status).toBe(200);
+    const shown = [...expected].sort((a, b) => res.text.indexOf(`alt="${a}"`) - res.text.indexOf(`alt="${b}"`));
+    for (const caption of expected) expect(res.text, caption).toContain(`alt="${caption}"`);
+    // ordering-is-the-contract: the gallery's caption order.
+    expect(shown).toEqual(expected);
+  });
+});

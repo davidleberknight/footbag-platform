@@ -30,7 +30,7 @@ const DATA = {
 
 // The page as the chip script leaves it: the named input holds the finished
 // chips, and the chip box holds what is still being typed.
-function mount(chips: string, typing: string): { name: HTMLInputElement; token: HTMLInputElement } {
+function mount(chips: string, typing: string, data: object = DATA): { name: HTMLInputElement; token: HTMLInputElement } {
   document.body.innerHTML = `
     <form data-share-form>
       <input type="hidden" name="tags" value="${chips}">
@@ -39,7 +39,7 @@ function mount(chips: string, typing: string): { name: HTMLInputElement; token: 
       <div data-share-preview hidden></div>
       <input type="hidden" name="galleryPreview" value="" data-share-preview-token>
     </form>
-    <script type="application/json" id="share-media-data">${JSON.stringify(DATA)}</script>`;
+    <script type="application/json" id="share-media-data">${JSON.stringify(data)}</script>`;
   // eslint-disable-next-line no-new-func
   new Function(FOLD_SRC)();
   (window as unknown as { footbagFold: { useTable(m: Record<string, string>): void } }).footbagFold.useTable(TABLE.map);
@@ -80,13 +80,13 @@ describe('share-media.js gallery preview', () => {
     expect(page.token.value).toBe('gallery_dave_funky_footbags #by_dave #funky');
   });
 
-  // Defect caught: an unfinished hashtag with capitals is previewed as typed,
-  // but the chip script lowercases it on submit, so the server's preview
-  // differs and the member is sent back to confirm and choose photos again.
+  // Defect caught: an unfinished hashtag is previewed in other capitals than
+  // the chip script sends, so the server's preview differs and the member is
+  // sent back to confirm and choose photos again.
   it('folds a hashtag still being typed the way the chip script commits it', async () => {
     const page = mount('', 'Zurich Trip');
     await typeName(page.name, 'Travel');
-    expect(page.token.value).toBe('gallery_dave_travel #by_dave #zurich_trip');
+    expect(page.token.value).toBe('gallery_dave_travel #by_dave #Zurich_Trip');
   });
 
   // Defect caught: finished chips and the one being typed are not both kept.
@@ -117,6 +117,55 @@ describe('share-media.js gallery preview', () => {
     const page = mount('', '');
     await typeName(page.name, 'Funky Footbags');
     expect(page.token.value).toBe('gallery_dave_funky_footbags #by_dave #Funky_Footbags');
+  });
+});
+
+describe('share-media.js showing the capitals a gallery is saved with', () => {
+  // Defect caught: the preview shows #Ripwalk where #ripwalk is saved, and the
+  // server, which makes the preview it saves, sends the member back to confirm
+  // and choose the photos again.
+  it('lowers a trick\'s and an event\'s hashtag, typed or made from the name, and no other', async () => {
+    const data = { ...DATA, trickTags: ['#ripwalk'] };
+    const typed = mount('#Ripwalk #MyDay #Event_2026_Worlds', '', data);
+    await typeName(typed.name, 'Travel');
+    expect(typed.token.value).toBe('gallery_dave_travel #by_dave #ripwalk #MyDay #event_2026_worlds');
+
+    const named = mount('', '', data);
+    await typeName(named.name, 'Ripwalk');
+    expect(named.token.value).toBe('gallery_dave_ripwalk #by_dave #ripwalk');
+    await typeName(named.name, 'Beach Day');
+    expect(named.token.value).toBe('gallery_dave_beach_day #by_dave #Beach_Day');
+  });
+});
+
+describe('share-media.js naming a gallery the member already has', () => {
+  const HELD = {
+    ...DATA,
+    takenIds: ['gallery_dave_beach'],
+    ownGalleries: [{
+      name: 'Beach', id: 'gallery_dave_beach', tags: ['#by_dave', '#Beach_Day'], refusal: 'server: that name is taken',
+    }],
+  };
+  const shown = () => (document.querySelector('[data-share-preview]') as HTMLElement).textContent ?? '';
+
+  // Defect caught: the page shows a new _2 address that is never created, and
+  // the photo lands in the gallery the member already had.
+  it('shows that gallery\'s own address when the hashtags are its own', async () => {
+    const page = mount('#beach_day', '', HELD);
+    await typeName(page.name, 'Beach');
+    expect(shown()).toContain('/media/gallery_dave_beach ');
+    expect(shown()).not.toContain('gallery_dave_beach_2');
+    // Another name that makes the same address is a new gallery, and takes the next.
+    await typeName(page.name, 'beach');
+    expect(shown()).toContain('/media/gallery_dave_beach_2');
+  });
+
+  // Defect caught: the page shows an address for a name the server will refuse.
+  it('shows the server\'s refusal, and no address, when the hashtags are others', async () => {
+    const page = mount('#golf', '', HELD);
+    await typeName(page.name, 'Beach');
+    expect(shown()).toBe('server: that name is taken');
+    expect(page.token.value).toBe('');
   });
 });
 

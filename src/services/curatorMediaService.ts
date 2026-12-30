@@ -48,6 +48,11 @@
  *   - A link whose platform could not be reached to check it is refused like any
  *     other, before anything is written, with a sentence that blames the outage
  *     rather than the video (`videoLinkRefusal`).
+ *   - Every check of a member's video link or External URL that reaches outside
+ *     the site runs behind a counted attempt. Where a gallery is named too, those
+ *     checks run before the gallery is made (`precheckMemberVideo`,
+ *     `precheckMemberPhotoLink`), so a refused one leaves no gallery behind, and
+ *     the share that follows takes no second attempt.
  *   - Every curated video, a link or a file, carries at least one hashtag naming
  *     what it shows, asked for before anything is written, stored or queued, and
  *     an edit cannot remove the last one. A photo may have none.
@@ -70,6 +75,9 @@
  *     so each trick has one gallery. A tag naming no trick stays a free-text
  *     hashtag, an alias of an inactive trick is left as typed, and gallery tags
  *     and criteria are not converted.
+ *   - A saved hashtag keeps the capitals typed, on an item and on a gallery alike,
+ *     except one the site defines (an event's, club's, player's, uploader's,
+ *     curator's or trick's), which is saved in lowercase (`withSavedCapitals`).
  *   - Member gallery ids fold the gallery name by the same rule.
  *   - URL-reference uploads insert the `media_items` row directly (parallel to
  *     photo/video, minus S3 since url-refs host no bytes), keyed on the
@@ -163,8 +171,11 @@
  *     recognised on every field the form carries, before the throttle and with
  *     no network call (a link is compared in the parsed form the full check
  *     stores), and recognised again where the write meets the first submit's
- *     row: inside the video insert's transaction, and in the unique-name failure
- *     of a photo or a gallery. One recognised there gives back the slot it took.
+ *     row: inside a photo or video insert's transaction, and in the unique-name
+ *     failure of a gallery. One recognised there gives back the slot it took. A
+ *     member photo is matched on the hash of its bytes, never its file name, so
+ *     different photos may share a name; a curated item's file name is its
+ *     identity and stays unique. The same item with any field changed is new.
  *   - Every write that touches the authoring tree is gated on the
  *     curated-authoring adapter's `writesAuthoringFiles` capability, decided in this service
  *     rather than by any caller: URL-reference, photo and video uploads, edits,
@@ -222,8 +233,11 @@
  *     description are that member's own words, so the administrator's only move
  *     on them is to clear them: the new values are derived from the clear flags
  *     and whatever the request carried in those two fields is discarded, which
- *     makes a rewrite impossible rather than merely refused. Ordering and the
- *     tag sets are structure, not words, and an administrator may set them.
+ *     makes a rewrite impossible rather than merely refused. An external link
+ *     can be removed the same way but never added or changed: the ticked links'
+ *     rows go, the others stay untouched and are not checked again, and any link
+ *     the request carried is discarded. Ordering and the tag sets are
+ *     structure, not words, and an administrator may set them.
  *     A cleared name becomes a neutral placeholder, numbered where the owner
  *     already holds one, because the column is NOT NULL and unique per owner.
  *   - A tag an administrator has retired is refused at the one resolve-or-create
@@ -266,7 +280,7 @@
  */
 import { createHash, randomUUID } from 'crypto';
 import path from 'path';
-import { GALLERY_ITEMS_QUERY_CAP, countGalleryItemsByCriteria, freestyleTrickAliases, isGalleryCoverCandidate, listGalleryCovers, listGalleryItemsForDisplay, media, mediaTags as mediaTagsDb, queryCuratorMediaTags, queryGalleryItemNeighbours, tagStats, transaction, type GallerySortOrder, type MediaJobRow } from '../db/db';
+import { GALLERY_ITEMS_QUERY_CAP, countGalleryItemsByCriteria, freestyleTrickAliases, freestyleTricks, isGalleryCoverCandidate, listGalleryCovers, listGalleryItemsForDisplay, media, mediaTags as mediaTagsDb, queryCuratorMediaTags, queryGalleryItemNeighbours, tagStats, transaction, type GallerySortOrder, type MediaJobRow } from '../db/db';
 import { config } from '../config/env';
 import { logger } from '../config/logger';
 import { detectImageType, photoShapeRefusal, RENDITION_IMAGE_MIME } from '../lib/imageProcessing';
@@ -790,6 +804,9 @@ export interface MemberPhotoInput {
   // semantics as CuratorPhotoInput.externalUrl. Persisted to
   // media_items.external_url and stamped at validation time.
   externalUrl?: string | null;
+  // True when the check made before a named gallery already counted this
+  // upload against the hourly limit, so it is not counted twice.
+  attemptCounted?: boolean;
 }
 
 export interface MemberVideoInput {
@@ -808,6 +825,8 @@ export interface MemberVideoInput {
   tags: string[];
   // See MemberPhotoInput.externalUrl. Optional, validated at boundary.
   externalUrl?: string | null;
+  // See MemberPhotoInput.attemptCounted.
+  attemptCounted?: boolean;
 }
 
 export interface MemberUploadResult {
@@ -904,6 +923,41 @@ function throttlePerActor(
  */
 function refundPerActor(bucket: string, actorId: string): void {
   rateLimitRefund(`${bucket}:${actorId}`);
+}
+
+// A member's hourly photo and video limits. An administrator uploading is not
+// held to them.
+function throttleMemberPhoto(input: MemberPhotoInput): void {
+  if (input.actorIsAdmin) return;
+  throttlePerActor(
+    'member-photo-upload', input.memberId,
+    'photo_upload_rate_limit_per_hour', 30,
+    'Upload rate limit reached.',
+  );
+}
+
+function throttleMemberVideo(input: MemberVideoInput): void {
+  if (input.actorIsAdmin) return;
+  throttlePerActor(
+    'member-video-submit', input.memberId,
+    'video_submission_rate_limit_per_hour', 20,
+    'Submission rate limit reached.',
+  );
+}
+
+/**
+ * Take a slot for a check made ahead of the write. False when the limit is
+ * already spent: the check is then skipped, so nothing outside the site is
+ * asked, and the write that follows meets the same limit and names it.
+ */
+function takeSlotForCheck(throttle: () => void): boolean {
+  try {
+    throttle();
+    return true;
+  } catch (err) {
+    if (err instanceof RateLimitedError) return false;
+    throw err;
+  }
 }
 
 /**
@@ -1023,7 +1077,8 @@ function validateCaption(caption: string | null): string | null {
   if (caption === null) return null;
   const cleaned = cleanUserText(caption, 'multi_line', 'caption');
   if (cleaned.length > CAPTION_MAX_LEN) {
-    throw new ValidationError(`Caption must be ${CAPTION_MAX_LEN} characters or fewer.`);
+    const m = `Caption must be ${CAPTION_MAX_LEN} characters or fewer.`;
+    throw new ValidationError(m, { fieldErrors: { caption: m } });
   }
   return cleaned;
 }
@@ -1107,6 +1162,22 @@ function checkedTags(tags: string[]): string[] {
   return stored;
 }
 
+// A hashtag in the capitals it is saved with. A member's own hashtag keeps theirs;
+// one of the kinds the site defines (an event's, a club's, a player's, an
+// uploader's, the curator's, or a trick's) is lowercase everywhere.
+function withSavedCapitals(tag: string): string {
+  const lowered = tag.toLowerCase();
+  const definedBySite = /^#(?:(?:event|club|player|by)_|curated$)/.test(lowered)
+    || freestyleTricks.getBySlug.get(lowered.slice(1)) !== undefined;
+  return definedBySite ? lowered : tag;
+}
+
+// Every active trick's hashtag, for the Share page: its live gallery preview
+// lowers these as `withSavedCapitals` does, and cannot tell a trick by itself.
+function trickTagsForPreview(): string[] {
+  return (freestyleTricks.listAll.all() as Array<{ slug: string }>).map((t) => `#${t.slug}`);
+}
+
 // The tags a media item is saved with: checked as above, with a trick alias stored
 // under its trick, because a gallery filters on one literal tag and a clip saved
 // under an alias would be missing from the trick's own gallery. A tag that names no
@@ -1115,7 +1186,7 @@ function checkedMediaTags(tags: string[]): string[] {
   return checkedTags(tags).map((tag) => {
     const alias = freestyleTrickAliases.getCanonicalForAlias.get(tag.slice(1).toLowerCase()) as
       { trick_slug: string } | undefined;
-    return alias ? `#${alias.trick_slug}` : tag;
+    return alias ? `#${alias.trick_slug}` : withSavedCapitals(tag);
   });
 }
 
@@ -1133,7 +1204,8 @@ function sidecarTags(tags: string[]): string[] {
 async function normalizeExternalUrlOrThrow(input: string | null | undefined): Promise<string | null> {
   const result = await validateExternalUrl(input);
   if (!result.valid) {
-    throw new ValidationError(result.error ?? 'Invalid URL.');
+    const m = result.error ?? 'Invalid URL.';
+    throw new ValidationError(m, { fieldErrors: { externalUrl: m } });
   }
   return result.normalizedUrl;
 }
@@ -1345,6 +1417,32 @@ function storedItemMatches(
   } catch {
     return false;
   }
+}
+
+/** The member's stored photo that a submit repeats, if there is one. */
+function standingMemberPhoto(
+  input: MemberPhotoInput,
+  sourceSha256: string,
+): { id: string; s3_key_display: string } | undefined {
+  const madeFromTheseBytes = media.listActiveMemberPhotosBySha256.all(input.memberId, sourceSha256) as
+    Array<{ id: string; s3_key_display: string | null }>;
+  return madeFromTheseBytes.find((row): row is { id: string; s3_key_display: string } =>
+    row.s3_key_display !== null && storedItemMatches(row.id, input.memberId, input.slug, input));
+}
+
+/** The member's stored video that a submit repeats, if there is one. */
+function standingMemberVideo(
+  input: MemberVideoInput,
+  videoId: string,
+): { id: string; thumbnail_url: string | null } | undefined {
+  const same = media.findActiveMemberVideo.get(input.memberId, input.videoPlatform, videoId) as
+    | { id: string; thumbnail_url: string | null }
+    | undefined;
+  return same && storedItemMatches(same.id, input.memberId, input.slug, input) ? same : undefined;
+}
+
+function sha256Hex(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 // Default per-member gallery materialized on first upload. It is not a gallery
@@ -1609,6 +1707,7 @@ export interface CuratorGalleryEditView {
   // Browsing match) at data-prep or submit time; the admin form surfaces these inline with a
   // warning so the operator can replace the URL or remove the link.
   externalLinks: Array<{
+    id: string;
     label: string;
     url: string;
     quarantineReason: string | null;
@@ -1739,6 +1838,14 @@ export interface CuratorGalleryUpdates {
   coverMediaId?: string | null;
 }
 
+/** What an administrator ticked to take off a member's gallery. */
+export interface GalleryModerationInput {
+  clearName: boolean;
+  clearDescription: boolean;
+  /** Ids of the gallery's external links to remove; any other id does nothing. */
+  removeLinkIds?: string[];
+}
+
 export interface CuratorGalleryUpdateInput {
   actorMemberId: string;
   // Set true when the actor holds the admin role (req.user.role === 'admin'
@@ -1762,7 +1869,7 @@ export interface CuratorGalleryUpdateInput {
    * these flags and discards whatever the request carried, which makes a
    * rewrite impossible rather than merely refused.
    */
-  moderation?: { clearName: boolean; clearDescription: boolean };
+  moderation?: GalleryModerationInput;
 }
 
 export interface CuratorGalleryCreateInput {
@@ -2530,7 +2637,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       } catch (err) {
         if (!(err instanceof TranscodeDispatchError)) throw err;
         if (err.status === 409) {
-          logger.info('finalize: worker already claimed this job', { jobId });
+          logger.info('finalize: worker already has this job', { jobId });
         } else {
           logger.error('finalize: worker dispatch failed', {
             jobId,
@@ -3301,6 +3408,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           sort_order: number;
         }>;
         const externalLinks = linkRows.map((r) => ({
+          id: r.id,
           label: r.label,
           url: r.url,
           quarantineReason: r.quarantine_reason,
@@ -3344,12 +3452,6 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       const { actorMemberId, actorIsAdmin, galleryId, updates } = input;
       assertTier1Benefits(actorMemberId);
 
-      // Validate, then recognise an unchanged save, then count, then act. The
-      // links are only parsed here, not checked at the network, so an
-      // unchanged save costs nothing outbound; the full check runs behind the
-      // throttle below.
-      const validated = await validateGalleryUpdates(updates, { checkLinks: false });
-
       const existing = media.getNamedGalleryById.get(galleryId) as
         | {
           id: string; owner_member_id: string; is_system: number; is_default: number;
@@ -3371,9 +3473,26 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       // description are that member's own words: the administrator's only move
       // on them is to take them off, so the new values come from the clear
       // flags and whatever the request carried in those two fields is dropped.
+      // The external links go the same way: a ticked one comes off, the rest
+      // stay as stored, and any link the request carried is dropped unread.
       const isModeration = actorIsAdmin
         && existing.is_system === 0
         && existing.owner_member_id !== actorMemberId;
+
+      // Validate, then recognise an unchanged save, then count, then act. The
+      // links are only parsed here, not checked at the network, so an
+      // unchanged save costs nothing outbound; the full check runs behind the
+      // throttle below.
+      const validated = await validateGalleryUpdates(
+        isModeration ? { ...updates, externalLinks: [] } : updates,
+        { checkLinks: false },
+      );
+      const storedLinks = media.listGalleryExternalLinks.all(galleryId) as Array<{
+        id: string; label: string; url: string;
+      }>;
+      const removeLinkIds = new Set(isModeration ? input.moderation?.removeLinkIds : []);
+      if (isModeration) validated.externalLinks = storedLinks.filter((l) => !removeLinkIds.has(l.id));
+
       let moderationReason: string | null = null;
       if (isModeration) {
         moderationReason = moderationReasonFor(input);
@@ -3450,7 +3569,6 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       // saved untouched) is the outcome already holding: it reports success
       // and writes, records and counts nothing. Links are compared in order,
       // because their order is what the gallery shows.
-      const storedLinks = media.listGalleryExternalLinks.all(galleryId) as Array<{ label: string; url: string }>;
       const sameLinkOrder = storedLinks.length === validated.externalLinks.length
         && storedLinks.every((l, i) =>
           comparableText(l.label, 'single_line') === comparableText(validated.externalLinks[i].label, 'single_line')
@@ -3470,7 +3588,11 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       }
 
       throttleGalleryWrite(actorMemberId, actorIsAdmin);
-      validated.externalLinks = (await validateGalleryUpdates(updates)).externalLinks;
+      // A moderation adds no link, so it has none to check: a member's own dead
+      // link must not stand in the way of taking something else off.
+      if (!isModeration) {
+        validated.externalLinks = (await validateGalleryUpdates(updates)).externalLinks;
+      }
 
       const now = new Date().toISOString();
 
@@ -3516,7 +3638,11 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
           galleryId,
         );
         rewriteGalleryTagSets(galleryId, validated, now, actorMemberId);
-        rewriteGalleryExternalLinks(galleryId, validated.externalLinks, now, actorMemberId);
+        if (isModeration) {
+          for (const linkId of removeLinkIds) media.deleteGalleryExternalLink.run(linkId, galleryId);
+        } else {
+          rewriteGalleryExternalLinks(galleryId, validated.externalLinks, now, actorMemberId);
+        }
         if (isModeration) {
           // No row when nothing moved. A ledger entry saying an administrator
           // acted on a member's gallery, listing no change, is a false record
@@ -3962,39 +4088,27 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
     // caller's perspective: image processing, S3 put, DB insert, and
     // Personal Gallery materialization all complete before return.
     async uploadPhotoForMember(input: MemberPhotoInput): Promise<MemberUploadResult> {
-      // The same upload submitted twice carries the same file under the same
-      // name, with the same caption, tags and link, which the first submit
-      // already stored. Matched on the hash of the bytes and those fields
-      // before anything is processed, stored or counted; a different photo
-      // under that name, or the same one with any field changed, still meets
-      // the rename message below.
+      // The same upload submitted twice carries the same bytes with the same
+      // caption, tags and link, which the first submit already stored. Matched
+      // on the hash of the bytes and those fields before anything is
+      // processed, stored or counted. The file's name plays no part, because
+      // phones give different photos one name; the same photo with any field
+      // changed is shared as a new item.
       assertTier1Benefits(input.memberId);
-      const sourceSha256 = createHash('sha256').update(input.photoBuffer).digest('hex');
-      // Matched again where the write meets the file name's uniqueness below,
-      // because two submits of one double click both pass this check while
-      // the photo is processed and stored.
+      const sourceSha256 = sha256Hex(input.photoBuffer);
+      // Matched again inside the write's transaction below, because two submits
+      // of one double click both pass this check while the photo is processed
+      // and stored.
       const findSamePhoto = (): MemberUploadResult | undefined => {
-        if (!input.sourceFilename) return undefined;
-        const same = media.findActiveMemberPhotoByFilename.get(input.memberId, input.sourceFilename) as
-          | { id: string; source_sha256: string | null; s3_key_display: string | null }
-          | undefined;
-        if (
-          same && same.source_sha256 === sourceSha256 && same.s3_key_display
-          && storedItemMatches(same.id, input.memberId, input.slug, input)
-        ) {
-          return { mediaId: same.id, displayUrl: storage.constructURL(same.s3_key_display), repeat: true };
-        }
-        return undefined;
+        const same = standingMemberPhoto(input, sourceSha256);
+        return same && { mediaId: same.id, displayUrl: storage.constructURL(same.s3_key_display), repeat: true };
       };
       const samePhoto = findSamePhoto();
-      if (samePhoto) return samePhoto;
-      if (!input.actorIsAdmin) {
-        throttlePerActor(
-          'member-photo-upload', input.memberId,
-          'photo_upload_rate_limit_per_hour', 30,
-          'Upload rate limit reached.',
-        );
+      if (samePhoto) {
+        if (input.attemptCounted && !input.actorIsAdmin) refundPerActor('member-photo-upload', input.memberId);
+        return samePhoto;
       }
+      if (!input.attemptCounted) throttleMemberPhoto(input);
       input = { ...input, caption: validateCaption(input.caption) };
       input = { ...input, tags: checkedMediaTags(input.tags) };
       const normalizedExternalUrl = await normalizeExternalUrlOrThrow(input.externalUrl);
@@ -4023,11 +4137,15 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       const now = new Date().toISOString();
 
       // Compensating-delete on tx failure: storage objects already committed
-      // above; on UNIQUE / FK / CHECK violation we delete them so they don't
-      // orphan. Same pattern as uploadPhoto / uploadVideo.
+      // above; on FK / CHECK violation we delete them so they don't orphan.
+      // Same pattern as uploadPhoto / uploadVideo. A twin writes no row, so its
+      // objects are deleted as well.
       let appliedTagIds: string[] = [];
+      let twin: MemberUploadResult | undefined;
       try {
         transaction(() => {
+          twin = findSamePhoto();
+          if (twin) return;
           media.insertMemberPhoto.run(
             mediaId, now, now,
             input.memberId, input.caption, now,
@@ -4052,16 +4170,12 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         });
       } catch (err) {
         await compensatingStorageDelete(storage, [thumbKey, displayKey]);
-        const msg = (err as Error).message ?? '';
-        if (msg.includes('UNIQUE') && msg.includes('source_filename')) {
-          const twin = findSamePhoto();
-          if (twin) {
-            if (!input.actorIsAdmin) refundPerActor('member-photo-upload', input.memberId);
-            return twin;
-          }
-          throw new ValidationError(fileNameTakenMessage(input.sourceFilename));
-        }
         throw err;
+      }
+      if (twin) {
+        await compensatingStorageDelete(storage, [thumbKey, displayKey]);
+        if (!input.actorIsAdmin) refundPerActor('member-photo-upload', input.memberId);
+        return twin;
       }
       hashtagDiscoveryService.incrementTagStats(appliedTagIds);
 
@@ -4320,17 +4434,38 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
     // body (Vimeo thumbnails are not derivable from id; YouTube ids
     // are derived at render time).
     /**
-     * Whether a member's video link plays at its platform, asked before a
-     * Share Media submit writes anything, so a dead link refuses the whole
-     * submit rather than leaving a gallery behind it. Null when it plays; the
-     * refusal sentence otherwise, a different one when the platform could not
-     * be reached to say. The submit itself asks again, because the
-     * answer can change between the two.
+     * A member's video checked before a Share Media submit writes the gallery
+     * named beside it, so a video that would be refused (a dead link, a
+     * refused External URL, a caption too long) refuses the whole submit
+     * rather than leaving a gallery behind it. Throws the refusal, with the
+     * field it belongs to.
+     *
+     * It asks other sites, so it is counted as the attempt it is, before
+     * anything is asked; the submit is then told so (`attemptCounted`). A
+     * repeat, or a limit already spent, asks nothing and counts nothing. The
+     * submit itself asks again, because the answer can change between the two.
      */
-    async checkMemberVideoLink(videoUrl: string, videoPlatform: VideoPlatform): Promise<string | null> {
-      const verify = await videoUrlVerifier(videoUrl, videoPlatform);
-      if (verify.ok) return null;
-      return videoLinkRefusal(verify, videoPlatform);
+    async precheckMemberVideo(input: MemberVideoInput): Promise<{ attemptCounted: boolean }> {
+      const videoId = parseVideoLink(input.videoUrl)?.videoId;
+      if (videoId && standingMemberVideo(input, videoId)) return { attemptCounted: false };
+      if (!takeSlotForCheck(() => throttleMemberVideo(input))) return { attemptCounted: false };
+      validateCaption(input.caption);
+      await normalizeExternalUrlOrThrow(input.externalUrl);
+      const verify = await videoUrlVerifier(input.videoUrl, input.videoPlatform);
+      if (!verify.ok) throw new ValidationError(videoLinkRefusal(verify, input.videoPlatform));
+      return { attemptCounted: true };
+    },
+
+    /**
+     * The External URL a submit's photos all carry, checked before the gallery
+     * named beside them is written, on the terms of `precheckMemberVideo`. The
+     * photo given is the first of the submit, whose attempt it counts.
+     */
+    async precheckMemberPhotoLink(input: MemberPhotoInput): Promise<{ attemptCounted: boolean }> {
+      if (standingMemberPhoto(input, sha256Hex(input.photoBuffer))) return { attemptCounted: false };
+      if (!takeSlotForCheck(() => throttleMemberPhoto(input))) return { attemptCounted: false };
+      await normalizeExternalUrlOrThrow(input.externalUrl);
+      return { attemptCounted: true };
     },
 
     async submitVideoForMember(input: MemberVideoInput): Promise<MemberUploadResult> {
@@ -4356,12 +4491,7 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
       // a field changed is submitted as a new item.
       // Matched again inside the write's transaction below, because two submits
       // of one double click both pass this check while the platform is asked.
-      const findSameVideo = () => {
-        const same = media.findActiveMemberVideo.get(input.memberId, input.videoPlatform, videoId) as
-          | { id: string; thumbnail_url: string | null }
-          | undefined;
-        return same && storedItemMatches(same.id, input.memberId, input.slug, input) ? same : undefined;
-      };
+      const findSameVideo = () => standingMemberVideo(input, videoId);
       const repeatResult = (same: { id: string; thumbnail_url: string | null }): MemberUploadResult => ({
         mediaId: same.id,
         displayUrl: input.videoPlatform === 'youtube'
@@ -4370,15 +4500,12 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
         repeat: true,
       });
       const same = findSameVideo();
-      if (same) return repeatResult(same);
-
-      if (!input.actorIsAdmin) {
-        throttlePerActor(
-          'member-video-submit', input.memberId,
-          'video_submission_rate_limit_per_hour', 20,
-          'Submission rate limit reached.',
-        );
+      if (same) {
+        if (input.attemptCounted && !input.actorIsAdmin) refundPerActor('member-video-submit', input.memberId);
+        return repeatResult(same);
       }
+
+      if (!input.attemptCounted) throttleMemberVideo(input);
       input = { ...input, caption: validateCaption(input.caption) };
       input = { ...input, tags: checkedMediaTags(input.tags) };
       const normalizedExternalUrl = await normalizeExternalUrlOrThrow(input.externalUrl);
@@ -4522,9 +4649,9 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
     // #Freestyle and #freestyle are the same criterion.
     // Both sets are folded by the one rule and held to the tag rules first, so a
     // set reaching here by any path is stored the same way as a typed one.
-    const criteriaTags = foldTypedHashtags(...updates.criteriaTags).map((t) => t.stored);
+    const criteriaTags = foldTypedHashtags(...updates.criteriaTags).map((t) => withSavedCapitals(t.stored));
     assertTypedTags(criteriaTags, { field: 'criteriaTags' });
-    const excludeTags = foldTypedHashtags(...updates.excludeTags).map((t) => t.stored);
+    const excludeTags = foldTypedHashtags(...updates.excludeTags).map((t) => withSavedCapitals(t.stored));
     assertTypedTags(excludeTags, { field: 'excludeTags' });
     const seenCriteria = new Set<string>();
     for (const tag of criteriaTags) {
@@ -4648,8 +4775,8 @@ export function createCuratorMediaService(deps: CuratorMediaServiceDeps) {
 
 /**
  * The reason for a moderation. Clearing the name or the description takes the
- * member's own words away, so they are owed a reason; the order and the
- * hashtags are structure, and a reason there is the administrator's choice.
+ * member's own words away, so they are owed a reason; for the order, the
+ * hashtags and a removed link, a reason is the administrator's choice.
  */
 function moderationReasonFor(
   input: Pick<CuratorGalleryUpdateInput, 'reason' | 'moderation'>,
@@ -4939,7 +5066,7 @@ export async function updateCuratorGallery(
     galleryId: string;
     updates: CuratorGalleryUpdates;
     reason: string;
-    moderation: { clearName: boolean; clearDescription: boolean };
+    moderation: GalleryModerationInput;
   },
 ): Promise<GallerySaveResult> {
   try {
@@ -5004,14 +5131,14 @@ export type NewGalleryPreviewResult = NewGalleryPreview | { refusal: string; fie
 /**
  * The hashtags a gallery named on a Share Media form saves besides the
  * automatic one: those typed, or, with none typed, the hashtag made from its
- * name by the slug rule (the author's capitals kept), refused when the site
- * reserves it. One home for the member's and the curator's previews.
+ * name by the slug rule, refused when the site reserves it. Each is in the
+ * capitals it is saved with (`withSavedCapitals`). One home for the member's and the curator's previews.
  */
 function galleryTagsFromTypedOrName(
   name: string,
   typedTags: string[],
 ): { tags: string[]; defaultTagUsed: boolean } | { refusal: string } {
-  if (typedTags.length > 0) return { tags: typedTags, defaultTagUsed: false };
+  if (typedTags.length > 0) return { tags: typedTags.map(withSavedCapitals), defaultTagUsed: false };
   const made = typedTagForDisplay(name);
   const lowered = made.toLowerCase();
   if (made === '' || lowered === CURATED_TAG || lowered.startsWith(UPLOADER_TAG_PREFIX) || tagRuleRefusal(made)) {
@@ -5019,7 +5146,7 @@ function galleryTagsFromTypedOrName(
       refusal: `The hashtag made from this name, ${made || `#${name}`}, is reserved for the site. Add your own hashtags above, or choose another name.`,
     };
   }
-  return { tags: [made], defaultTagUsed: true };
+  return { tags: [withSavedCapitals(made)], defaultTagUsed: true };
 }
 
 /**
@@ -5028,8 +5155,8 @@ function galleryTagsFromTypedOrName(
  * so what the member was shown and what is saved cannot disagree.
  *
  * The gallery saves exactly the typed hashtags plus the owner's `#by_`; with
- * none typed it saves the hashtag made from its name by the slug rule, the
- * author's capitals kept. Its id takes the next free `_2`, `_3` suffix when
+ * none typed it saves the hashtag made from its name by the slug rule, both in
+ * the capitals they are saved with. Its id takes the next free `_2`, `_3` suffix when
  * `isTaken` says the plain one is held.
  */
 export function previewNewMemberGallery(
@@ -5164,6 +5291,14 @@ type FoldedTypedTag = { typed: string; stored: string };
 
 export const SHARE_CHOOSE_AGAIN = 'Choose your photos again: a browser does not keep them after a refused form.';
 
+/**
+ * The refusal for a gallery name the member already uses with other hashtags.
+ * The Share page's live preview and the save both show this one sentence.
+ */
+function heldGalleryRefusal(held: { name: string; criteriaTags: string[] }): string {
+  return `You already have a gallery named "${held.name}", with the hashtags ${held.criteriaTags.join(' ')}. Choose another name, or use that gallery's hashtags.`;
+}
+
 function sameTagSet(a: string[], b: string[]): boolean {
   const x = a.map((t) => t.toLowerCase()).sort();
   const y = b.map((t) => t.toLowerCase()).sort();
@@ -5198,22 +5333,26 @@ function shareLandingHref(galleryId: string | null, mediaId: string): string {
  * Order: every local check first, writing nothing (hashtags, the gallery name,
  * each photo's size and type, the submit's count and total); a named gallery
  * whose recorded preview is missing or stale returns the preview to confirm;
- * a video link is asked of its platform; then the gallery is created through
- * `createGallery`, so it stands even if every photo is then refused; then each
- * photo is shared on its own, a refused one named in `rejected` while the rest
- * go on. Rate limits, repeats and compensation are those of the methods it
- * calls.
+ * beside a named gallery, a video's link, caption and External URL, or the
+ * External URL of the photos, are checked as that item's counted attempt; then
+ * the gallery is created through `createGallery`, so it stands even if every
+ * photo is then refused; then each photo is shared on its own, a refused one
+ * named in `rejected` while the rest go on. A refused External URL is every
+ * item's, so it refuses the submit on its own field. Rate limits, repeats and
+ * compensation are those of the methods it calls.
  */
 export async function shareMemberMedia(
   svc: CuratorMediaService,
   input: ShareMemberMediaInput,
 ): Promise<ShareMemberMediaResult> {
   const isPhoto = input.mediaType !== 'video';
-  const refuse = (message: string, field?: string, httpStatus: 422 | 429 = 422): ShareMemberMediaResult => ({
+  const refuse = (
+    message: string, field?: string, httpStatus: 422 | 429 = 422, fieldMessage = message,
+  ): ShareMemberMediaResult => ({
     status: 'refused',
     httpStatus,
     message: isPhoto && input.photos.length > 0 ? `${message} ${SHARE_CHOOSE_AGAIN}` : message,
-    ...(field ? { fieldErrors: { [field]: message } } : {}),
+    ...(field ? { fieldErrors: { [field]: fieldMessage } } : {}),
   });
 
   // 1. Local checks, writing nothing.
@@ -5249,11 +5388,7 @@ export async function shareMemberMedia(
     const sameName = ownGalleries.find((g) => g.name === galleryName);
     if (sameName) {
       if (!sameTagSet(sameName.criteriaTags, preview.tags)) {
-        const theirs = sameName.criteriaTags.join(' ');
-        return refuse(
-          `You already have a gallery named "${galleryName}", with the hashtags ${theirs}. Choose another name, or use that gallery's hashtags.`,
-          'galleryName',
-        );
+        return refuse(heldGalleryRefusal(sameName), 'galleryName');
       }
       heldGallery = sameName;
     }
@@ -5270,18 +5405,59 @@ export async function shareMemberMedia(
   const { rejected, goodPhotos } = isPhoto
     ? splitSharedPhotos(input.photos, input.limitExceeded, photoMaxBytes(input.actorIsAdmin))
     : { rejected: [], goodPhotos: [] };
+  const reasonsLine = () => rejected.map((r) => (r.filename ? `${r.filename}: ${r.reason}` : r.reason)).join(' ');
+
+  // Shared items carry the typed hashtags, or the one made from the name.
+  const itemTags = preview?.defaultTagUsed ? preview.tags.slice(1) : tags;
+  const typedCaption = (raw: string) => (raw.trim().length === 0 ? null : raw.trim());
+  const photoInput = (photo: SharedPhotoFile): MemberPhotoInput => ({
+    memberId: input.memberId,
+    actorIsAdmin: input.actorIsAdmin,
+    slug: input.slug,
+    photoBuffer: photo.buffer,
+    sourceFilename: photo.filename,
+    caption: typedCaption(photo.caption),
+    tags: itemTags,
+    ...(externalUrl !== null && { externalUrl }),
+  });
+  const videoInput: MemberVideoInput | null = videoPlatform && {
+    memberId: input.memberId,
+    actorIsAdmin: input.actorIsAdmin,
+    slug: input.slug,
+    videoUrl,
+    videoPlatform,
+    caption: typedCaption(input.videoCaption),
+    tags: itemTags,
+    ...(externalUrl !== null && { externalUrl }),
+  };
+  // A refusal that stops the whole submit, on the field it belongs to. Photos
+  // already refused for their size are still named beside it.
+  const refuseItem = (err: ValidationError): ShareMemberMediaResult => {
+    const field = err.fieldErrors?.externalUrl ? 'externalUrl' : err.fieldErrors?.caption ? 'videoCaption' : 'videoUrl';
+    const message = rejected.length > 0 ? `Not shared: ${reasonsLine()} ${err.message}` : err.message;
+    return refuse(message, field, 422, err.message);
+  };
 
   // 2. A named gallery's address and hashtags are shown before they are saved.
   if (preview && !heldGallery && input.galleryPreview.trim() !== newGalleryPreviewToken(preview)) {
     return { status: 'confirm_gallery', preview };
   }
 
-  // 3. A video link is asked of its platform before anything is written. Only
-  // a named gallery is written before the video, so only then is it asked
-  // here; otherwise the submit asks it itself, after recognising a repeat.
-  if (videoPlatform && preview) {
-    const deadLink = await svc.checkMemberVideoLink(videoUrl, videoPlatform);
-    if (deadLink) return refuse(deadLink, 'videoUrl');
+  // 3. What would refuse the video, or every photo, is asked before anything is
+  // written. Only a named gallery is written before the items, so only then is
+  // it asked here; otherwise the submit asks it itself.
+  let attemptCounted = false;
+  if (preview) {
+    try {
+      if (videoInput) {
+        ({ attemptCounted } = await svc.precheckMemberVideo(videoInput));
+      } else if (externalUrl !== null && goodPhotos.length > 0) {
+        ({ attemptCounted } = await svc.precheckMemberPhotoLink(photoInput(goodPhotos[0])));
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) return refuseItem(err);
+      throw err;
+    }
   }
 
   // 4. The gallery, through the one create path.
@@ -5328,8 +5504,6 @@ export async function shareMemberMedia(
       }
     }
   }
-  // Shared items carry the typed hashtags, or the one made from the name.
-  const itemTags = preview?.defaultTagUsed ? preview.tags.slice(1) : tags;
 
   if (!hasMedia) {
     const g = gallery as SharedGallery;
@@ -5343,19 +5517,12 @@ export async function shareMemberMedia(
   if (isPhoto) {
     for (let i = 0; i < goodPhotos.length; i += 1) {
       const photo = goodPhotos[i];
-      const captionRaw = photo.caption.trim();
       try {
         const result = await svc.uploadPhotoForMember({
-          memberId: input.memberId,
-          actorIsAdmin: input.actorIsAdmin,
-          slug: input.slug,
-          photoBuffer: photo.buffer,
-          sourceFilename: photo.filename,
-          caption: captionRaw.length === 0 ? null : captionRaw,
-          tags: itemTags,
-          ...(externalUrl !== null && { externalUrl }),
+          ...photoInput(photo), attemptCounted: attemptCounted && i === 0,
         });
-        mediaIds.push(result.mediaId);
+        // The same photo chosen twice in one submit is one item, reported once.
+        if (!mediaIds.includes(result.mediaId)) mediaIds.push(result.mediaId);
         if (!result.repeat) everyItemRepeat = false;
       } catch (err) {
         everyItemRepeat = false;
@@ -5366,15 +5533,17 @@ export async function shareMemberMedia(
           if (mediaIds.length === 0 && !gallery) {
             // Every photo refused, as the all-refused form below reports it,
             // with the wait the limit sets.
-            const reasons = rejected.map((r) => (r.filename ? `${r.filename}: ${r.reason}` : r.reason)).join(' ');
             return {
-              ...(refuse(`Not shared: ${reasons}`, 'photoFiles', 429) as Extract<ShareMemberMediaResult, { status: 'refused' }>),
+              ...(refuse(`Not shared: ${reasonsLine()}`, 'photoFiles', 429) as Extract<ShareMemberMediaResult, { status: 'refused' }>),
               retryAfterSeconds: err.retryAfterSeconds,
             };
           }
           break;
         }
         if (err instanceof ValidationError) {
+          // Every photo carries the one External URL, so its refusal is the
+          // submit's while nothing has been written.
+          if (!gallery && mediaIds.length === 0 && err.fieldErrors?.externalUrl) return refuseItem(err);
           rejected.push({ filename: photo.filename, reason: err.message });
           continue;
         }
@@ -5382,23 +5551,13 @@ export async function shareMemberMedia(
       }
     }
   } else {
-    const captionRaw = input.videoCaption.trim();
     try {
-      const result = await svc.submitVideoForMember({
-        memberId: input.memberId,
-        actorIsAdmin: input.actorIsAdmin,
-        slug: input.slug,
-        videoUrl,
-        videoPlatform: videoPlatform as VideoPlatform,
-        caption: captionRaw.length === 0 ? null : captionRaw,
-        tags: itemTags,
-        ...(externalUrl !== null && { externalUrl }),
-      });
+      const result = await svc.submitVideoForMember({ ...(videoInput as MemberVideoInput), attemptCounted });
       mediaIds.push(result.mediaId);
       if (!result.repeat) everyItemRepeat = false;
     } catch (err) {
       everyItemRepeat = false;
-      if (!gallery && err instanceof ValidationError) return refuse(err.message, 'videoUrl');
+      if (!gallery && err instanceof ValidationError) return refuseItem(err);
       if (!gallery && err instanceof RateLimitedError) {
         return { status: 'refused', httpStatus: 429, message: err.message, retryAfterSeconds: err.retryAfterSeconds };
       }
@@ -5429,8 +5588,7 @@ export async function shareMemberMedia(
     }
     // Every photo was refused and nothing else was asked for: the form comes
     // back with each reason, so the member can fix and choose them again.
-    const reasons = rejected.map((r) => (r.filename ? `${r.filename}: ${r.reason}` : r.reason)).join(' ');
-    return refuse(`Not shared: ${reasons}`, 'photoFiles');
+    return refuse(`Not shared: ${reasonsLine()}`, 'photoFiles');
   }
 
   return {
@@ -6059,8 +6217,25 @@ export interface CuratorGalleryEditContent {
   // Non-null only when an administrator is looking at somebody else's gallery,
   // which is moderation rather than authorship: the words stay theirs, so the
   // form offers removal and not rewriting.
-  moderation: { ownerDisplayName: string } | null;
+  moderation: CuratorGalleryModeration | null;
   reasonRaw: string;
+}
+
+/**
+ * The moderation half of the gallery edit form: whose gallery it is, what can be
+ * taken off, and which of those boxes a refused save brings back ticked.
+ */
+export interface CuratorGalleryModeration {
+  ownerDisplayName: string;
+  clearName: boolean;
+  clearDescription: boolean;
+  links: Array<{
+    id: string;
+    label: string;
+    url: string;
+    quarantineReason: string | null;
+    remove: boolean;
+  }>;
 }
 
 export interface CuratorJobStatusContent {
@@ -6089,15 +6264,23 @@ export interface CuratorJobStatusContent {
  * Whether this edit is moderation, and whose words are being moderated. A
  * gallery of Footbag Hacky's is the administrator's own to author, and an
  * administrator editing a gallery they own themselves is an owner like any
- * other member.
+ * other member. `ticked` is what a refused save had ticked; a first visit has
+ * nothing ticked.
  */
 export function curatorGalleryModerationView(
   gallery: CuratorGalleryEditView,
   actorMemberId: string,
-): { ownerDisplayName: string } | null {
+  ticked?: GalleryModerationInput,
+): CuratorGalleryModeration | null {
   if (gallery.isSystemOwned) return null;
   if (gallery.ownerMemberId === actorMemberId) return null;
-  return { ownerDisplayName: gallery.ownerDisplayName };
+  const removeLinkIds = new Set(ticked?.removeLinkIds);
+  return {
+    ownerDisplayName: gallery.ownerDisplayName,
+    clearName: ticked?.clearName ?? false,
+    clearDescription: ticked?.clearDescription ?? false,
+    links: gallery.externalLinks.map((link) => ({ ...link, remove: removeLinkIds.has(link.id) })),
+  };
 }
 
 /**
@@ -6449,11 +6632,12 @@ export function getCuratorGalleryEditPage(
       // so the form never carries it back.
       criteriaTagsString: g.criteriaTagsDisplayString,
       excludeTagsString: g.excludeTags.join(' '),
+      isDefault: g.isDefault,
     },
     ...coverChoiceFor(g, moderation),
     currentItemsTruncated: g.currentItemsTruncated,
     uploadWithTagsHref: curatorUploadWithTagsHref(galleryId, g.isSystemOwned),
-    externalLinkSlots: buildExternalLinkSlots(null, g.externalLinks),
+    externalLinkSlots: moderation ? [] : buildExternalLinkSlots(null, g.externalLinks),
     isFhOwned: g.isSystemOwned,
     moderation,
     reasonRaw: '',
@@ -6482,18 +6666,22 @@ export function getCuratorGalleryEditErrorPage(
     reasonRaw?: string;
     /** The cover the refused form submitted; undefined when it offered none. */
     coverMediaId?: string;
+    /** The removal boxes the refused form had ticked. */
+    moderation?: GalleryModerationInput;
   },
 ): PageViewModel<CuratorGalleryEditContent> {
   let currentItems: CuratorGalleryEditView['currentItems'] = [];
   let coverChoice = NO_COVER_CHOICE;
   let currentItemsTruncated = false;
   let isFhOwned = true;
-  let moderation: { ownerDisplayName: string } | null = null;
+  let isDefault = false;
+  let moderation: CuratorGalleryModeration | null = null;
   try {
     const reread = svc.getGalleryForEdit(submitted.galleryId, undefined, {
       selectedCoverMediaId: submitted.coverMediaId,
     });
-    moderation = curatorGalleryModerationView(reread, actorMemberId);
+    moderation = curatorGalleryModerationView(reread, actorMemberId, submitted.moderation);
+    isDefault = reread.isDefault;
     ({ currentItems, coverChoice } = coverChoiceFor(reread, moderation));
     currentItemsTruncated = reread.currentItemsTruncated;
     isFhOwned = reread.isSystemOwned;
@@ -6514,12 +6702,13 @@ export function getCuratorGalleryEditErrorPage(
       sortOrder: submitted.sortOrderRaw,
       criteriaTagsString: submitted.criteriaTagsRaw,
       excludeTagsString: submitted.excludeTagsRaw,
+      isDefault,
     },
     currentItems,
     currentItemsTruncated,
     coverChoice,
     uploadWithTagsHref: curatorUploadWithTagsHref(submitted.galleryId, isFhOwned),
-    externalLinkSlots: buildExternalLinkSlots(submitted.externalLinks, [], submitted.fieldErrors),
+    externalLinkSlots: moderation ? [] : buildExternalLinkSlots(submitted.externalLinks, [], submitted.fieldErrors),
     isFhOwned,
     moderation,
     reasonRaw: submitted.reasonRaw ?? '',
@@ -6905,7 +7094,12 @@ export function getMemberMediaUploadPage(
         // A member's address already taken takes the next `_2`, `_3`.
         takenIds: owned.map((g) => g.id),
         takenRefused: false,
+        // A name the member already uses is that gallery, not a new address.
+        ownGalleries: owned.filter((g) => !g.isDefault).map((g) => ({
+          name: g.name, id: g.id, tags: g.criteriaTags, refusal: heldGalleryRefusal(g),
+        })),
         personalGalleryId: buildMemberGalleryId(memberSlug, PERSONAL_GALLERY_NAME, 0),
+        trickTags: trickTagsForPreview(),
         photoCaptions: formValues.photoCaptions ?? {},
         ...shareLimitData(limits),
       }),
@@ -7045,6 +7239,7 @@ export function getCuratorSharePage(
         takenIds: galleries.map((g) => g.id),
         takenRefused: true,
         personalGalleryId: null,
+        trickTags: trickTagsForPreview(),
         photoCaptions: formValues.photoCaptions ?? {},
         ...shareLimitData(limits),
       }),
@@ -7156,6 +7351,8 @@ const TEACHING_TAG_LIMIT = 8;
 
 /** One of the member's galleries as the list renders it. */
 export interface MemberGalleryListRow extends CuratorGallerySummary {
+  /** The sort order in the edit form's words. */
+  sortOrderLabel: string;
   editHref: string;
   deleteHref: string;
   isConfirmDelete: boolean;
@@ -7199,6 +7396,7 @@ function memberGalleryRows(
   return summaries.map((g) => ({
     coverThumbUrl: covers.get(g.id) ?? null,
     ...g,
+    sortOrderLabel: GALLERY_SORT_LABELS[g.sortOrder] ?? g.sortOrder,
     editHref: `/members/${memberKey}/galleries/${g.id}/edit`,
     deleteHref: `/members/${memberKey}/galleries/${g.id}/delete`,
     // The default gallery cannot be deleted, so it never offers the

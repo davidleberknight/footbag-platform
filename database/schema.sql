@@ -3144,14 +3144,14 @@ CREATE TABLE media_items (
   -- curator seeder from the manifest entry (photo_source / video_source).
   -- Among system-member-owned active rows, this is the stable identifier
   -- used by landing-page services to find a curator slot photo or video
-  -- (see ux_media_items_curator_filename).
+  -- (see ux_media_items_source_filename_per_uploader).
   source_filename TEXT,
 
   -- SHA-256 (lowercase hex) of the bytes a member uploaded for a photo, taken
-  -- before any processing. With the uploader and source_filename it is the
-  -- photo's natural identity: the same upload submitted twice matches it and
-  -- reports the first upload, while a different photo under the same filename
-  -- does not. NULL on curator rows and on videos, which host no member bytes.
+  -- before any processing. The same upload submitted twice matches it, with the
+  -- same caption, hashtags and link, and reports the first upload; different
+  -- photos may share a filename. NULL on curator rows, on avatars and on
+  -- videos, which host no member bytes.
   source_sha256 TEXT,
 
   -- Curator-reference-media provenance + clip range; populated by the
@@ -3275,14 +3275,16 @@ CREATE TABLE gallery_external_links (
 CREATE INDEX        idx_media_uploader          ON media_items(uploader_member_id);
 CREATE INDEX        idx_media_moderation        ON media_items(moderation_status) WHERE moderation_status = 'active';
 CREATE UNIQUE INDEX ux_media_avatar_per_member  ON media_items(uploader_member_id) WHERE is_avatar = 1;
--- Curator slot identity: among an uploader's active rows, the source filename
--- is unique. Landing-page services query system-owned rows by source_filename
--- to find the canonical asset for a slot (e.g. demo loop, headline photo).
--- Member-uploaded rows are also constrained to one active row per filename
--- per uploader, which prevents accidental duplicate uploads.
+-- Curator slot identity: among an uploader's active rows with no upload hash
+-- (curated items and avatars), the source filename is unique. Landing-page
+-- services query system-owned rows by source_filename to find the canonical
+-- asset for a slot (e.g. demo loop, headline photo). A member photo carries
+-- source_sha256 and is outside this index, because phones give different
+-- photos the same filename; a repeated upload is recognised by that hash.
 CREATE UNIQUE INDEX ux_media_items_source_filename_per_uploader
   ON media_items(uploader_member_id, source_filename)
   WHERE source_filename IS NOT NULL
+    AND source_sha256 IS NULL
     AND moderation_status = 'active';
 -- A media source's video URL identifies one active media item: no two active
 -- rows share the same (source_id, video_url) when both are set. The curator seed

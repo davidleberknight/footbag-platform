@@ -258,6 +258,6 @@ describe('promotion cannot create a club with no country', () => {
     const { ValidationError } = await import('../../src/services/serviceErrors');
     const attempt = svc.promoteCandidate(candidateId, actor, { actorType: 'member', region: 'Rhone' });
     await expect(attempt).rejects.toBeInstanceOf(ValidationError);
-    await expect(attempt).rejects.toThrow('Country is required.');
+    await expect(attempt).rejects.toThrow('names no country');
   });
 });

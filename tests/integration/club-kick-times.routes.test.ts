@@ -159,6 +159,28 @@ describe('a co-leader’s edit', () => {
   });
 });
 
+describe('a kicking place that holds a contact detail', () => {
+  const kicksLine = (html: string): string | undefined => html.match(/id="club-kicks">([^<]*)</)?.[1];
+
+  // Defect caught: a phone number typed as the place is published to everyone,
+  // when the same number in the club's description is kept to members.
+  it('is shown to members only, and a visitor still sees the days and time', async () => {
+    const club = seedClub({ ...TIMES, kick_place: 'Park, call Dave 555-123-4567' });
+    const sessions = SHOWN.replace(', Memorial Park', '');
+    expect(kicksLine((await request(createApp()).get(club.path)).text)).toBe(sessions);
+    completeOnboarding(db, club.leader);
+    const member = await request(createApp()).get(club.path).set('Cookie', cookieFor(club.leader));
+    expect(kicksLine(member.text)).toBe(`${sessions}, Park, call Dave 555-123-4567`);
+  });
+
+  it('leaves no empty line for a visitor when the place is all the club gave', async () => {
+    const club = seedClub({ kick_place: 'Mail dave@example.com' });
+    const page = (await request(createApp()).get(club.path)).text;
+    expect(page).not.toContain('dave@example.com');
+    expect(page).not.toContain('id="club-kicks"');
+  });
+});
+
 describe('an administrator’s correction', () => {
   // Defect caught: the confirm step drops the days, so what is written is not
   // what was reviewed.

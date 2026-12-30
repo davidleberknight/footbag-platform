@@ -22,6 +22,7 @@ import { cachedGet } from '../fixtures/cachedGet';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
+  insertEvent,
   insertMember,
   insertTag,
   insertFreeformTag,
@@ -65,6 +66,14 @@ beforeAll(async () => {
 
   const tagEventOld = insertTag(db, { tag_normalized: '#event_2019_early_open', tag_display: '#event_2019_early_open', standard_type: 'event' });
   const tagEventNew = insertTag(db, { tag_normalized: '#event_2026_late_open', tag_display: '#event_2026_late_open', standard_type: 'event' });
+  insertEvent(db, { title: 'Early Open', start_date: '2019-05-01', end_date: '2019-05-02', status: 'completed', hashtag_tag_id: tagEventOld });
+  insertEvent(db, { title: 'Late Open', start_date: '2026-05-01', end_date: '2026-05-02', status: 'completed', hashtag_tag_id: tagEventNew });
+  // Events with no public page, whose organizers have tagged media all the same.
+  const unpublished = (['draft', 'pending_approval', 'canceled'] as const).map((status) => {
+    const tag = insertTag(db, { tag_normalized: `#event_2027_${status}_meet`, tag_display: `#event_2027_${status}_meet`, standard_type: 'event' });
+    insertEvent(db, { title: `${status} meet`, start_date: '2027-05-01', end_date: '2027-05-02', status, hashtag_tag_id: tag });
+    return tag;
+  });
   // An event tag nobody has tagged media with: no gallery behind it, so it is
   // not offered as a destination.
   insertTag(db, { tag_normalized: '#event_2022_unused_open', tag_display: '#event_2022_unused_open', standard_type: 'event' });
@@ -77,6 +86,8 @@ beforeAll(async () => {
   attachMediaTag(db, curatedItem, tagEventOld);
   attachMediaTag(db, curatedItem, tagEventNew);
   attachMediaTag(db, curatedItem, tagClub);
+  const organizerItem = insertMediaItem(db, { uploader_member_id: memberA, caption: 'organizer-item' });
+  for (const tag of unpublished) attachMediaTag(db, organizerItem, tag);
 
   const itemA = insertMediaItem(db, { uploader_member_id: memberA, caption: 'a-item' });
   const itemB = insertMediaItem(db, { uploader_member_id: memberB, caption: 'b-item' });
@@ -176,6 +187,15 @@ describe('GET /media/browse — recent events', () => {
     expect(buttons).toEqual(['/freestyle/media', '#browse-tags-help-heading']);
     expect(res.text).toContain(HELP_HEADING);
     expect((await page('/freestyle/media')).status).toBe(200);
+  });
+
+  // Defect caught: an organizer's photo gives away the name and year of an event
+  // that is still a draft, awaiting approval or canceled, to every visitor.
+  it('omits the hashtag of an event with no public page, though media carries it', async () => {
+    const res = await page('/media/browse');
+    const section = res.text.slice(res.text.indexOf(EVENTS_HEADING), res.text.indexOf(ALL_HEADING));
+    expect(section).toContain('#event_2026_late_open');
+    expect(section).not.toContain('#event_2027_');
   });
 
   it('omits an event hashtag with no media, and every club hashtag', async () => {

@@ -3,14 +3,15 @@
  *
  * The browser PUTs source bytes directly to S3, then POSTs to /finalize, which
  * calls markPendingTranscode. The web container HTTP-pushes the job id to the
- * transcode worker, which calls claimForProcessing, runs ffmpeg, and finally
+ * transcode worker, which queues it while isAwaitingTranscode holds, calls
+ * claimForProcessing once it has the encoding slot, runs ffmpeg, and finally
  * calls markSucceeded or markFailed. A retry-eligible failure parks the row
  * back in pending_transcode with retry_count incremented; the worker re-claims
  * it immediately, and boot recovery picks up rows parked by a crash. State
  * changes are broadcast back to the web container via /ipc/job-events; this
  * service does not know about the event bus, only about persistence.
  *
- * Recovery: recoverOrphanedProcessingJobs resets rows whose dispatch lease has
+ * Recovery: recoverOrphanedProcessingJobs resets rows whose claim lease has
  * expired (worker crashed or restarted mid-transcode). It runs at worker
  * startup and again on a recurring reap cycle, because a row claimed shortly
  * before a restart still holds a live lease at boot and its lease then expires
@@ -148,6 +149,8 @@ export interface RecoverResult {
 export interface MediaJobService {
   createPendingUploadJob(input: CreatePendingUploadJobInput): { id: string };
   markPendingTranscode(jobId: string, adminMemberId: string): void;
+  /** Whether the job is ready to encode and nobody has claimed it. */
+  isAwaitingTranscode(jobId: string): boolean;
   claimForProcessing(jobId: string, leaseExpiresAtIso: string): MediaJobRow | null;
   markSucceeded(jobId: string, mediaId: string): void;
   markFailed(jobId: string, errorMessage: string, maxRetries: number): MarkFailedResult;
@@ -211,6 +214,11 @@ export function createMediaJobService(): MediaJobService {
       throw new ConflictError(
         `Cannot transition job ${jobId} from ${existing.state} to pending_transcode.`,
       );
+    },
+
+    isAwaitingTranscode(jobId) {
+      const row = mediaJobs.findById.get(jobId) as MediaJobRow | undefined;
+      return row?.state === 'pending_transcode';
     },
 
     claimForProcessing(jobId, leaseExpiresAtIso) {

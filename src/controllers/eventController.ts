@@ -247,6 +247,7 @@ function toFormValues(typed: Partial<Record<string, string>>): EventFormValues {
     isWorlds: typed.is_worlds === '1',
     competitorFee: typed.competitor_fee ?? '',
     spectatorFee: typed.spectator_fee ?? '',
+    hostClubId: '',
   };
 }
 

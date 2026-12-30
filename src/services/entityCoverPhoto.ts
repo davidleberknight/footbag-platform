@@ -139,9 +139,9 @@ export function isCoverCandidate(mediaId: string, tagNormalized: string): boolea
 /**
  * Upload a photo as the uploader's own, tagged with the entity's hashtag,
  * through the Share Media photo path and its checks: Tier 1 benefits, the
- * per-photo size limit, the accepted formats, the upload rate limit and the
- * one-file-name-per-uploader rule. The same file submitted again returns the
- * photo the first submit stored. A refusal carries the upload's own message.
+ * per-photo size limit, the accepted formats and the upload rate limit. The
+ * same file submitted again returns the photo the first submit stored. A
+ * refusal carries the upload's own message.
  * An outage of the image worker or of photo storage is not a refusal and is
  * thrown as it arrives.
  */

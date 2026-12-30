@@ -61,6 +61,7 @@ import {
   insertFreeformTag,
   attachMediaTag,
   insertMemberGallery,
+  insertGalleryExternalLink,
   insertEvent,
   insertTag,
 } from '../fixtures/factories';
@@ -248,6 +249,28 @@ describe('GET /members/:memberKey/galleries', () => {
     expect(res.text).toContain('Demo Reel');
     expect(res.text).toMatch(/href="\/members\/mg_owner\/galleries\/gallery_mg_owner_[a-z0-9_]+\/edit"/);
     expect(res.text).toMatch(/action="\/members\/mg_owner\/galleries\/gallery_mg_owner_[a-z0-9_]+\/delete"/);
+  });
+
+  // Defect caught: a member reads the stored sort code ("upload_desc") where the
+  // edit form tells them the order in words.
+  it('names each gallery\'s sort order as its edit form does', async () => {
+    const orders = ['upload_desc', 'upload_asc', 'caption_asc'];
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    try {
+      orders.forEach((sort_order, i) => insertMemberGallery(db, {
+        id: `gallery_sorted_${i}`, owner_member_id: OWNER_ID, name: `Sorted ${i}`, sort_order,
+      }));
+    } finally { db.close(); }
+    const list = await request(createApp()).get(`/members/${OWNER_SLUG}/galleries`).set('Cookie', ownerCookie());
+    expect(list.status).toBe(200);
+    for (const [i, order] of orders.entries()) {
+      const form = await request(createApp())
+        .get(`/members/${OWNER_SLUG}/galleries/gallery_sorted_${i}/edit`).set('Cookie', ownerCookie());
+      const label = form.text.match(new RegExp(`<option value="${order}"[^>]*>([^<]+)</option>`))?.[1];
+      expect(label, order).toBeTruthy();
+      expect(list.text, order).toContain(`<td>${label}</td>`);
+      expect(list.text, order).not.toContain(`>${order}<`);
+    }
   });
 
   it('redirects unauthenticated requests to /login', async () => {
@@ -977,6 +1000,210 @@ describe('POST /members/:memberKey/galleries/:id/edit', () => {
   });
 });
 
+// ── An administrator on a member's gallery: links, and the Personal Gallery ──
+
+describe('/admin/curator/galleries/:id/edit on a member\'s gallery', () => {
+  const ALBUM = { id: 'glk-mod-album', label: 'Trip album', url: 'https://album.example.test/trip', sort_order: 0 };
+  const FLAGGED = { id: 'glk-mod-flagged', label: 'Prize draw', url: 'https://prize.example.test/win', sort_order: 1 };
+  const LINK_IDS = [ALBUM.id, FLAGGED.id];
+
+  function withDb<T>(read: (db: BetterSqlite3.Database) => T): T {
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    try { return read(db); } finally { db.close(); }
+  }
+
+  /** A named gallery of the owner's, with one good link and one flagged one. */
+  async function galleryWithLinks(name: string): Promise<string> {
+    await createGalleryViaApi(name);
+    const id = findGalleryIdByName(name)!;
+    withDb((db) => {
+      insertGalleryExternalLink(db, { ...ALBUM, gallery_id: id });
+      insertGalleryExternalLink(db, {
+        ...FLAGGED, gallery_id: id, validated_at: null, quarantine_reason: 'malware',
+      });
+    });
+    return id;
+  }
+
+  /** The Personal Gallery as a member gets it: made by their first upload. */
+  async function personalGalleryId(): Promise<string> {
+    const jpeg = await sharp({
+      create: { width: 256, height: 256, channels: 3, background: { r: 3, g: 200, b: 17 } },
+    }).jpeg().toBuffer();
+    expect((await request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'photo')
+      .attach('photoFiles', jpeg, 'moderated-personal.jpg')).status).toBe(303);
+    return withDb((db) => (db.prepare(
+      'SELECT id FROM member_galleries WHERE owner_member_id = ? AND is_default = 1',
+    ).get(OWNER_ID) as { id: string }).id);
+  }
+
+  const linksOf = (id: string) => withDb((db) => db.prepare(
+    'SELECT id, label, url, quarantine_reason FROM gallery_external_links WHERE gallery_id = ? ORDER BY sort_order, id',
+  ).all(id) as Array<{ id: string; label: string; url: string; quarantine_reason: string | null }>);
+
+  const wordsOf = (id: string) => withDb((db) => db.prepare(
+    'SELECT name, description FROM member_galleries WHERE id = ?',
+  ).get(id));
+
+  const describeRudely = (id: string) => withDb((db) => db.prepare(
+    "UPDATE member_galleries SET description = 'rude words' WHERE id = ?",
+  ).run(id));
+
+  const moderationsOf = (id: string) => withDb((db) => db.prepare(
+    'SELECT id, reason_text, metadata_json FROM audit_entries'
+    + " WHERE action_type = 'media.member_gallery_moderated' AND entity_id = ?",
+  ).all(memberGalleryAuditId(id)) as Array<{ id: string; reason_text: string | null; metadata_json: string }>);
+
+  const page = (id: string) => request(createApp())
+    .get(`/admin/curator/galleries/${id}/edit`).set('Cookie', adminCookie());
+
+  const moderate = (id: string, name: string, extra: Record<string, string | string[]> = {}) => request(createApp())
+    .post(`/admin/curator/galleries/${id}/edit`)
+    .set('Cookie', adminCookie())
+    .type('form')
+    .send({ name, description: '', sortOrder: 'upload_desc', criteriaTags: '#tag1', excludeTags: '', ...extra });
+
+  /** Every tick box on the page, by name, with its value and whether it is ticked. */
+  function tickBoxes(html: string): Array<{ name: string; value: string; checked: boolean }> {
+    return (html.match(/<input\b[^>]*type="checkbox"[^>]*>/g) ?? []).map((tag) => ({
+      name: tag.match(/name="([^"]*)"/)?.[1] ?? '',
+      value: tag.match(/value="([^"]*)"/)?.[1] ?? '',
+      checked: /\schecked\b/.test(tag),
+    }));
+  }
+  const linkBoxes = (html: string) => tickBoxes(html).filter((b) => b.name.startsWith('removeLink'));
+
+  // Defect caught: an administrator can retype a member's link under the
+  // member's name, or is given no way to take a bad one off.
+  it('offers each link as a tick box to remove, with no box to type a link in', async () => {
+    const id = await galleryWithLinks('Links Offered');
+    const res = await page(id);
+    expect(res.status).toBe(200);
+    expect(linkBoxes(res.text).map((b) => b.value)).toEqual(LINK_IDS);
+    for (const link of [ALBUM, FLAGGED]) {
+      expect(res.text).toContain(link.label);
+      expect(res.text).toContain(link.url);
+    }
+    expect(res.text, 'a flagged link still says why').toContain('malware');
+    expect(res.text).not.toMatch(/name="externalLink(Label|Url)\d/);
+    // The owner keeps the boxes the administrator does not get.
+    const owned = await request(createApp())
+      .get(`/members/${OWNER_SLUG}/galleries/${id}/edit`).set('Cookie', ownerCookie());
+    expect(owned.text).toMatch(/name="externalLinkUrl0"/);
+    expect(linkBoxes(owned.text)).toEqual([]);
+  });
+
+  // Defect caught: the ticked link stays on the member's public gallery, the
+  // other link goes with it, or the owner is never told.
+  it('removes the ticked link alone, records it, and tells the owner, with no reason given', async () => {
+    const id = await galleryWithLinks('One Link Off');
+    const [album] = linksOf(id);
+    expect((await moderate(id, 'One Link Off', { removeLink: FLAGGED.id })).status).toBe(303);
+    expect(linksOf(id), 'the kept link is the same row, untouched').toEqual([album]);
+
+    const [audit, ...others] = moderationsOf(id);
+    expect(others).toEqual([]);
+    expect(audit!.reason_text).toBeNull();
+    const meta = JSON.parse(audit!.metadata_json) as {
+      fields: string[]; before: { externalLinks: string[] }; after: { externalLinks: string[] };
+    };
+    expect(meta.fields).toEqual(['externalLinks']);
+    expect(meta.before.externalLinks.join('\n')).toContain(FLAGGED.url);
+    expect(meta.after.externalLinks).toEqual([`${ALBUM.label} ${ALBUM.url}`]);
+    expect(withDb((db) => db.prepare('SELECT COUNT(*) AS n FROM outbox_emails WHERE idempotency_key = ?')
+      .get(`gallery_moderated_member:${audit!.id}:${OWNER_ID}`))).toEqual({ n: 1 });
+
+    // The same form sent twice: the link is already gone, so nothing more is
+    // recorded and nobody is written to again.
+    expect((await moderate(id, 'One Link Off', { removeLink: FLAGGED.id })).status).toBe(303);
+    expect(moderationsOf(id)).toHaveLength(1);
+  });
+
+  // Defect caught: a hand-built post puts an administrator's link on a member's
+  // gallery, or a save that says nothing about links strips the member's own.
+  it('ignores links typed into a moderation, and keeps the stored ones', async () => {
+    const id = await galleryWithLinks('Forged Links');
+    const before = linksOf(id);
+    // One well-formed link, then one an owner's save would refuse: neither is read.
+    for (const [sortOrder, externalLinkUrl0] of [['upload_asc', 'https://forged.example.test/buy'], ['upload_desc', '']] as const) {
+      const res = await moderate(id, 'Forged Links', { sortOrder, externalLinkLabel0: 'Buy here', externalLinkUrl0 });
+      expect(res.status, sortOrder).toBe(303);
+      expect(linksOf(id), sortOrder).toEqual(before);
+    }
+    const audits = moderationsOf(id);
+    expect(audits.map((a) => (JSON.parse(a.metadata_json) as { fields: string[] }).fields))
+      .toEqual([['sortOrder'], ['sortOrder']]);
+  });
+
+  // Defect caught: a crafted id takes a link off a gallery nobody is looking at.
+  it('leaves another gallery\'s link alone when its id is posted', async () => {
+    const id = await galleryWithLinks('Links Kept Elsewhere');
+    await createGalleryViaApi('Posted Against', '#elsewhere');
+    const target = findGalleryIdByName('Posted Against')!;
+    // The order changes too, so the save has something of its own to write.
+    expect((await moderate(target, 'Posted Against', {
+      criteriaTags: '#elsewhere', sortOrder: 'upload_asc', removeLink: ALBUM.id,
+    })).status).toBe(303);
+    expect(linksOf(id).map((l) => l.id)).toEqual(LINK_IDS);
+    expect(moderationsOf(target).map((a) => (JSON.parse(a.metadata_json) as { fields: string[] }).fields))
+      .toEqual([['sortOrder']]);
+  });
+
+  // Defect caught: a refused moderation comes back with its boxes empty, so the
+  // administrator types the reason, saves, and the abusive words stay up.
+  it.each([
+    ['the reason is missing', '', [FLAGGED.id]],
+    ['a field is sent twice', ['Insulting.', 'Insulting.'], [FLAGGED.id]],
+    ['a field is sent twice and both links are ticked', ['Insulting.', 'Insulting.'], LINK_IDS],
+  ])('comes back with every tick kept when %s, and saves them once corrected', async (_why, reason, removeLink) => {
+    const id = await galleryWithLinks('Ticks Kept');
+    describeRudely(id);
+    const ticks = { clearName: '1', clearDescription: '1', removeLink };
+    const refused = await moderate(id, 'Ticks Kept', { description: 'rude words', ...ticks, reason });
+    expect(refused.status).toBe(422);
+    const kept = LINK_IDS.filter((linkId) => !removeLink.includes(linkId));
+    const boxes = tickBoxes(refused.text);
+    expect(boxes.filter((b) => b.checked).map((b) => [b.name, b.value])).toEqual([
+      ['clearName', '1'], ['clearDescription', '1'], ...removeLink.map((linkId) => ['removeLink', linkId]),
+    ]);
+    expect(boxes.filter((b) => !b.checked).map((b) => b.value)).toEqual(kept);
+    expect(linksOf(id)).toHaveLength(2);
+
+    expect((await moderate(id, 'Ticks Kept', { ...ticks, reason: 'The words insult another member.' })).status).toBe(303);
+    expect(linksOf(id).map((l) => l.id)).toEqual(kept);
+    expect(wordsOf(id)).toEqual({ name: 'Gallery', description: '' });
+  });
+
+  // Defect caught: the form offers to clear the one gallery name nobody may
+  // change, or hashtag boxes whose every use is refused.
+  it('offers neither the name nor the hashtags of a Personal Gallery, and still clears its description', async () => {
+    const id = await personalGalleryId();
+    describeRudely(id);
+    const res = await page(id);
+    expect(res.status).toBe(200);
+    expect(tickBoxes(res.text)).toEqual([{ name: 'clearDescription', value: '1', checked: false }]);
+    expect(res.text).not.toMatch(/name="(criteriaTags|excludeTags)"/);
+
+    // The form as it renders, refused first for its missing reason.
+    const asRendered = { description: 'rude words', criteriaTags: '', clearDescription: '1' };
+    const refused = await moderate(id, 'Personal Gallery', asRendered);
+    expect(refused.status).toBe(422);
+    expect(tickBoxes(refused.text)).toEqual([{ name: 'clearDescription', value: '1', checked: true }]);
+    expect(refused.text).not.toMatch(/name="(criteriaTags|excludeTags)"/);
+
+    expect((await moderate(id, 'Personal Gallery', { ...asRendered, reason: 'Insulting.' })).status).toBe(303);
+    expect(wordsOf(id)).toEqual({ name: 'Personal Gallery', description: '' });
+
+    // A named gallery's name can still be cleared.
+    await createGalleryViaApi('Clearable Name');
+    const named = await page(findGalleryIdByName('Clearable Name')!);
+    expect(tickBoxes(named.text).map((b) => b.name)).toContain('clearName');
+  });
+});
+
 // ── POST /members/:memberKey/galleries/:id/delete ──────────────────────────
 
 describe('POST /members/:memberKey/galleries/:id/delete', () => {
@@ -1509,9 +1736,13 @@ describe('POST /members/:memberKey/galleries — submitted twice', () => {
 describe('the member Personal Gallery is protected from rename and deletion', () => {
   const PERSONAL = 'Personal Gallery';
 
+  // Each call sends a different picture: the same one again is a repeat of the
+  // first upload, which adds nothing, whatever its file name.
+  let picture = 0;
   async function uploadOnePhoto(filename: string): Promise<TestResponse> {
+    picture += 1;
     const jpeg = await sharp({
-      create: { width: 256, height: 256, channels: 3, background: { r: 50, g: 100, b: 150 } },
+      create: { width: 256, height: 256, channels: 3, background: { r: 10 * picture, g: 100, b: 150 } },
     }).jpeg().toBuffer();
     return request(createApp())
       .post(`/members/${OWNER_SLUG}/media/upload`)

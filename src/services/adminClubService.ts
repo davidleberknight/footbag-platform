@@ -12,7 +12,13 @@
  *
  * Audience: admin only. A club carries no personal data of its own, so the
  * record is not a privacy surface; the route gate still stands in front of it,
- * because everything it offers is a write on somebody else's club.
+ * because everything it offers is a write on somebody else's club. A correction
+ * of a club's details or hashtag asks again, at the write, whether the actor is
+ * still an administrator.
+ *
+ * A refused correction brings the record back with that form open and holding
+ * everything typed. The record lists as co-leaders exactly the people a
+ * correction is emailed to.
  *
  * The lookup reads every club rather than a public listing view, because the
  * record exists to reach exactly the clubs those listings exclude: an inactive
@@ -41,12 +47,13 @@ import {
   PossibleDuplicateError, findPossibleDuplicates,
   type DuplicateSide, type IndistinctClubError, type PossibleDuplicate,
 } from './clubDuplicates';
+import { assertAdministrator } from './adminActGuards';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { auditHistoryHref } from './auditLogService';
 import { optionalReason } from '../lib/textSanitizer';
 import { typedQuery } from '../lib/nameSearch';
 import {
-  kickTimesFormView, kickTimesHiddenFields, type KickTimesFormView, type KickTimesInput,
+  kickTimesFormView, kickTimesFrom, kickTimesHiddenFields, type KickTimesFormView, type KickTimesInput,
 } from '../lib/kickTimesForm';
 import { kickDaysPhrase, kickTimesPhrase } from '../lib/placeTime';
 import { formatDateDisplay } from './dateFormat';
@@ -165,7 +172,7 @@ export interface AdminClubRecordContent {
   details: FactRow[];
   leaders: Array<{ displayName: string; roleLabel: string; recordHref: string }>;
   hasLeaders: boolean;
-  /** Current values, so the correction form opens on what the club holds. */
+  /** What the club holds, or for the form just refused, what was typed. */
   form: {
     name: string;
     description: string;
@@ -176,6 +183,11 @@ export interface AdminClubRecordContent {
     kick: KickTimesFormView;
     /** Without the '#club_' and country the platform owns, which do not move. */
     hashtagSlug: string;
+    contentReason: string;
+    hashtagReason: string;
+    /** The form just refused is drawn open, with its values in view. */
+    contentOpen: boolean;
+    hashtagOpen: boolean;
   };
   /** The fixed part in front of the hashtag field: '#club_' and the club's country. */
   hashtagPrefix: string;
@@ -189,6 +201,13 @@ export interface AdminClubRecordContent {
   errorMessage?: string;
   /** The club already holding a refused name, linked so it can be opened. */
   errorMatches?: ClubMatchList;
+}
+
+/** A refused correction: which form it was, and its fields by their form names.
+ *  A field that arrived unreadable is absent and shows the stored value. */
+export interface RefusedCorrection {
+  form: 'content' | 'hashtag';
+  values: Partial<Record<string, string>>;
 }
 
 export interface AdminClubConfirmContent {
@@ -274,6 +293,7 @@ const CLUB_FIELD_LABEL: Record<string, string> = {
   time_zone:    'Time zone',
   kick_place:   'Kicking place',
   external_url: 'Website',
+  external_url_shown: 'Website on the club page',
   hashtag:      'Hashtag',
 };
 
@@ -394,9 +414,10 @@ function duplicatesAfter(row: AdminClubRow, moved: ClubFieldChange[]): PossibleD
 
 function changeRows(changed: ClubFieldChange[]): ChangeRow[] {
   // The days are stored as a list of codes and read as the club page names them.
-  const shown = (c: ClubFieldChange, value: unknown): string => displayFieldValue(
-    c.field === 'kick_days' ? kickDaysPhrase(value as string | null) : value,
-  );
+  const shown = (c: ClubFieldChange, value: unknown): string => {
+    if (c.field === 'external_url_shown') return value ? 'Shown' : 'Hidden';
+    return displayFieldValue(c.field === 'kick_days' ? kickDaysPhrase(value as string | null) : value);
+  };
   return changed.map((c) => ({
     label:  CLUB_FIELD_LABEL[c.field] ?? c.field,
     before: shown(c, c.before),
@@ -704,11 +725,18 @@ export const adminClubService = {
   /** The club record: everything an administrator acts on, in one place. */
   getClubRecordPage(
     clubId: string,
-    opts: { outcome?: string | null; errorMessage?: string; errorMatches?: PossibleDuplicate[] } = {},
+    opts: {
+      outcome?: string | null; errorMessage?: string; errorMatches?: PossibleDuplicate[];
+      refused?: RefusedCorrection;
+    } = {},
   ): PageViewModel<AdminClubRecordContent> {
     const row = readClub(clubId);
     const clubKey = clubKeyOf(row);
-    const leaderRows = clubLeaders.listLeadersWithNames.all(row.id) as Array<{
+    const typedContent = opts.refused?.form === 'content' ? opts.refused.values : {};
+    const typedHashtag = opts.refused?.form === 'hashtag' ? opts.refused.values : {};
+    // The co-leaders a correction is emailed to, which leaves out somebody who
+    // has died or deleted their account though their row is kept.
+    const leaderRows = clubLeaders.listCurrentLeadersForClubPage.all(row.id) as Array<{
       member_id: string;
       role: string;
       display_name: string;
@@ -772,14 +800,18 @@ export const adminClubService = {
         })),
         hasLeaders: leaderRows.length > 0,
         form: {
-          name:        row.name,
-          description: row.description ?? '',
-          city:        row.city,
-          region:      row.region ?? '',
-          country:     row.country,
-          externalUrl: row.external_url ?? '',
-          kick:        kickTimesFormView(storedKickTimes(row)),
-          hashtagSlug: hashtagPartAfterCountry(row.tag_normalized, row.country),
+          name:        typedContent['name'] ?? row.name,
+          description: typedContent['description'] ?? row.description ?? '',
+          city:        typedContent['city'] ?? row.city,
+          region:      typedContent['region'] ?? row.region ?? '',
+          country:     typedContent['country'] ?? row.country,
+          externalUrl: typedContent['external_url'] ?? row.external_url ?? '',
+          kick:        kickTimesFormView(kickTimesFrom(typedContent) ?? storedKickTimes(row)),
+          hashtagSlug: typedHashtag['hashtag_slug'] ?? hashtagPartAfterCountry(row.tag_normalized, row.country),
+          contentReason: typedContent['reason'] ?? '',
+          hashtagReason: typedHashtag['reason'] ?? '',
+          contentOpen: opts.refused?.form === 'content',
+          hashtagOpen: opts.refused?.form === 'hashtag',
         },
         hashtagPrefix: `#club_${countrySlug(row.country)}_`,
         hashtagCountryToken: countrySlug(row.country),
@@ -852,6 +884,7 @@ export const adminClubService = {
     input: ClubContentCorrectionInput,
     rawReason: string,
   ): Promise<ClubCorrectionOutcome> {
+    assertAdministrator(actorId);
     const row = readClub(clubId);
     const reason = optionalReason(rawReason, MAX_REASON);
 
@@ -928,6 +961,7 @@ export const adminClubService = {
     newSlug: string,
     rawReason: string,
   ): ClubCorrectionOutcome {
+    assertAdministrator(actorId);
     const row = readClub(clubId);
     const reason = optionalReason(rawReason, MAX_REASON);
     // Resolved first so a submission that would move nothing writes nothing:

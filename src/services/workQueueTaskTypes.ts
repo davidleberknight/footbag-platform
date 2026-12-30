@@ -749,7 +749,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
     // bytes are still served to anyone holding their address. Without a card the
     // only record is a log line and a banner in one administrator's browser,
     // both gone the moment they close the tab. It closes as soon as a retry
-    // removes the files.
+    // removes the files, or when the item itself is deleted.
     actions: [{
       kind:  'elsewhere',
       label: 'Retry on the Flagged Media Page',

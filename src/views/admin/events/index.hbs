@@ -23,6 +23,7 @@
     </div>
 
     {{#if content.hasResults}}
+      {{#if content.moreNote}}<p>{{content.moreNote}}</p>{{/if}}
       <div class="search-box-results">
         {{#each content.results}}
           <div class="search-box-result">

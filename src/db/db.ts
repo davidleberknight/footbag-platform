@@ -76,7 +76,7 @@ import {
 } from '../services/eventVisibility';
 import { PUBLIC_FREESTYLE_RECORD_CONFIDENCES } from '../services/freestyleRecordVisibility';
 import { descriptionMentionsIndividuals } from '../lib/clubDescriptionPrivacy';
-import { nameMatchRank } from '../lib/nameSearch';
+import { letterSortKey, nameMatchRank } from '../lib/nameSearch';
 import {
   NEVER_VERIFYING_PASSWORD_HASH,
   PRODUCTION_COPY_CONFIG_KEY,
@@ -439,6 +439,11 @@ export const db: SqliteDatabase = openDatabase(DB_FILENAME);
 // fold what a person types.
 db.function('lower_unicode', { deterministic: true }, (text: unknown) =>
   text === null ? null : String(text).toLowerCase());
+
+// The order a reader calls A to Z: capitals and accents aside. NOCASE folds only the
+// unaccented letters, and leaves every accented one after Z.
+db.function('letter_sort_key', { deterministic: true }, (text: unknown) =>
+  text === null ? null : letterSortKey(String(text)));
 
 // The one comparison every search by name uses: name_match(name, typed text) is
 // 2 where the name holds the text as typed, 1 where it does only once accents and
@@ -1712,8 +1717,8 @@ export const legacyPersonClubAffiliations = {
   // historical fact while dropping the row from the current-roster filter).
   // Guarded by resolution_status='pending' so confirmed/declined rows are
   // never touched and the action is safe to re-run. Stamps updated_by /
-  // updated_at / version per affected row for the audit trail; .run().changes
-  // gives the number of rows de-listed.
+  // updated_at / version per affected row, and returns the id of each, so the
+  // audit entry can name what a mistaken de-listing would have to put back.
   get delistResidueByClub() { return db.prepare(`
     UPDATE legacy_person_club_affiliations
        SET resolution_status = 'former_only',
@@ -1724,28 +1729,27 @@ export const legacyPersonClubAffiliations = {
        AND legacy_club_candidate_id IN (
          SELECT id FROM legacy_club_candidates WHERE mapped_club_id = ?
        )
+    RETURNING id
   `); },
 
-  // Leaving a club retires the imported row the member once confirmed, the
-  // same way the admin de-list retires an unconfirmed one: 'former_only' keeps
-  // the historical fact that they were in the club and drops them from the
-  // current-roster filter. Without it a member who leaves stays on the club's
-  // roster permanently, since the de-list above only ever touches 'pending'
-  // rows and nothing else can reach a confirmed one. Matched through the
-  // member's own historical person, which is the only link between a live
-  // member and their imported affiliation.
-  get delistConfirmedForMemberClub() { return db.prepare(`
+  // A member whose membership of a club ends, by leaving or by an
+  // administrator's removal, has every imported row the club's roster would
+  // show as theirs retired: 'former_only' keeps the historical fact that they
+  // were in the club and drops them from the roster. The rows are found by the
+  // roster's own rules (the club its candidate maps to, the statuses it lists,
+  // and the member it resolves a name to), so nothing it shows can be missed.
+  // A row awaiting an administrator's decision is not on the roster and stays.
+  get retireRosterRowsForMemberAtClub() { return db.prepare(`
     UPDATE legacy_person_club_affiliations
        SET resolution_status = 'former_only',
-           updated_at        = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+           updated_at        = ?,
            updated_by        = ?,
            version           = version + 1
-     WHERE resolution_status = 'confirmed_current'
-       AND resolved_club_id  = ?
-       AND historical_person_id IN (
-         SELECT historical_person_id FROM members
-          WHERE id = ? AND historical_person_id IS NOT NULL
+     WHERE resolution_status IN ('confirmed_current', 'promoted', 'pending')
+       AND legacy_club_candidate_id IN (
+         SELECT id FROM legacy_club_candidates WHERE mapped_club_id = ?
        )
+       AND ${rosterMemberIdSql('legacy_person_club_affiliations')} = ?
   `); },
 };
 
@@ -2031,8 +2035,13 @@ export const clubLeaders = {
     ORDER BY m.display_name COLLATE NOCASE
   `); },
 
+  // One member's leadership row with their name, whatever became of the account:
+  // the row outlives it, and an administrator removing it must see whose it is.
   get findLeaderRow() { return db.prepare(`
-    SELECT id, role FROM club_leaders WHERE club_id = ? AND member_id = ?
+    SELECT cl.id, cl.role, m.display_name
+      FROM club_leaders AS cl
+      INNER JOIN members AS m ON m.id = cl.member_id
+     WHERE cl.club_id = ? AND cl.member_id = ?
   `); },
 
   get deleteLeaderRow() { return db.prepare(`
@@ -2146,20 +2155,16 @@ export const memberClubAffiliations = {
      WHERE member_id = ? AND club_id = ? AND is_current = 1
   `); },
 
-  // The people a club currently has, live rows only. Archiving is refused while
-  // this is non-zero: a club somebody still belongs to is not a club to retire,
-  // and nothing but the member's own leave can end an affiliation, so an
-  // archive would strand them on a club they cannot reach or leave.
+  // The people a club has now. Archiving is refused while this is non-zero: a
+  // club somebody still belongs to is not a club to retire, and an archive
+  // would strand them on a club they cannot reach or leave. Somebody who has
+  // died or deleted their account keeps their rows but is not counted, because
+  // nothing would ever clear those rows and the club could never be archived.
   get countCurrentPeopleForClub() { return db.prepare(`
-    SELECT
-      (SELECT COUNT(*) FROM member_club_affiliations
-        WHERE club_id = ? AND is_current = 1) AS member_count,
-      -- Deliberately the raw table, unlike the viability and needs-leader reads.
-      -- This one guards archiving, and archiving a club whose leadership row
-      -- still exists would strand that row pointing at an archived club. The
-      -- demote path removes the row first, so counting rows rather than people
-      -- able to act is the right question here.
-      (SELECT COUNT(*) FROM club_leaders WHERE club_id = ?) AS leader_count
+    SELECT ${currentMemberCountSql('c.id')} AS member_count,
+           (SELECT COUNT(*) FROM club_leaders_current AS lc WHERE lc.club_id = c.id) AS leader_count
+      FROM clubs AS c
+     WHERE c.id = ?
   `); },
 
   // Rejoin after leave: the table-level UNIQUE(member_id, club_id) keeps
@@ -2600,10 +2605,12 @@ export const clubMemberReports = {
            c.name AS club_name, c.city, c.region, c.country, c.status,
            EXISTS (SELECT 1 FROM member_club_affiliations AS mca
                     WHERE mca.club_id = c.id AND mca.member_id = m.id
-                      AND mca.is_current = 1)                       AS is_current_member,
+                      AND mca.is_current = 1 AND m.is_deceased = 0) AS is_current_member,
+           -- Somebody who has died keeps their affiliation row, so theirs reads
+           -- as former: they were in the club, and their report still counts.
            EXISTS (SELECT 1 FROM member_club_affiliations AS mca
                     WHERE mca.club_id = c.id AND mca.member_id = m.id
-                      AND mca.is_current = 0)                       AS is_former_member,
+                      AND (mca.is_current = 0 OR m.is_deceased = 1)) AS is_former_member,
            EXISTS (SELECT 1 FROM legacy_person_club_affiliations AS lpca
                     LEFT JOIN legacy_club_candidates AS lcc
                            ON lcc.id = lpca.legacy_club_candidate_id
@@ -5843,6 +5850,19 @@ export const auditEntries = {
     LIMIT 1
   `); },
 
+  // Did this club hold this hashtag before an administrator moved it? The move
+  // is the only way a club gives one up, and its audit row names what it left.
+  // Params: clubId, tagNormalized.
+  get clubGaveUpHashtag() { return db.prepare(`
+    SELECT 1 AS held
+      FROM audit_entries
+     WHERE entity_type = 'club'
+       AND entity_id = ?
+       AND action_type = 'club.hashtag_corrected'
+       AND json_extract(metadata_json, '$.old_tag') = ?
+     LIMIT 1
+  `); },
+
   // The latest row for any of a set of actions on one entity, whoever did it.
   // The caller compares its actor with the current one.
   get findLatestForEntity() { return db.prepare(`
@@ -6671,13 +6691,14 @@ export const media = {
               'active', ?, ?, ?)
   `); },
 
-  // The uploader's active photo with this filename, and the hash of the bytes
-  // it was made from: what a repeated upload is matched against.
-  get findActiveMemberPhotoByFilename() { return db.prepare(`
-    SELECT id, source_sha256, s3_key_display
+  // Every active photo the uploader made from these same bytes, which differ in
+  // caption, hashtags or link: what a repeated upload is matched against.
+  get listActiveMemberPhotosBySha256() { return db.prepare(`
+    SELECT id, s3_key_display
     FROM media_items
-    WHERE uploader_member_id = ? AND source_filename = ?
+    WHERE uploader_member_id = ? AND source_sha256 = ?
       AND moderation_status = 'active' AND media_type = 'photo'
+    ORDER BY id
   `); },
 
   // The uploader's active video for one platform video id: what a repeated
@@ -6758,7 +6779,8 @@ export const media = {
   // find the canonical demo loop / headline photo / illustration for a slot.
   // Filename is the stable identity (tags are gallery membership, not
   // identity). The unique partial index ux_media_items_source_filename_per_uploader
-  // guarantees at most one active row per (uploader, source_filename).
+  // guarantees at most one active row per (uploader, source_filename) among rows
+  // with no upload hash, which every curated row is.
   get getCuratorMediaByFilename() { return db.prepare(`
     SELECT mi.id, mi.media_type, mi.video_platform, mi.video_id, mi.video_url,
            mi.thumbnail_url, mi.caption, mi.s3_key_thumb, mi.s3_key_display,
@@ -7370,6 +7392,10 @@ export const media = {
     DELETE FROM gallery_external_links WHERE gallery_id = ?
   `); },
 
+  get deleteGalleryExternalLink() { return db.prepare(`
+    DELETE FROM gallery_external_links WHERE id = ? AND gallery_id = ?
+  `); },
+
   get insertGalleryExternalLink() { return db.prepare(`
     INSERT INTO gallery_external_links (
       id, created_at, created_by, updated_at, updated_by, version,
@@ -7437,9 +7463,8 @@ export function queryCuratorMediaTags(
 }
 
 // Resolve a set of tag_normalized strings (with leading '#') to tag rows.
-// Used by /media/browse to convert URL tag tokens into tag ids before
-// running queryGalleryItemsByCriteria. Unknown normalized forms have no
-// row and are silently dropped by the caller.
+// Converts URL tag tokens into tag ids before a media query runs. An unknown
+// normalized form has no row, and the caller decides what its absence means.
 export function queryTagIdsByNormalized(
   normalizedForms: string[],
 ): { id: string; tag_normalized: string; tag_display: string }[] {
@@ -7546,39 +7571,53 @@ export function queryGalleryItemsByCriteria(
   `).all(...tagIds, ...excludeTagIds, tagIds.length, limit, offset) as CuratorGalleryRow[];
 }
 
-// OR-group variant of queryGalleryItemsByCriteria. Each inner array is an
-// OR-group: an item must carry at least one tag from EVERY group (groups AND
-// together, tags within a group OR). A single-tag group is identical to the flat
-// AND match, so this is a strict generalization used only by /media/browse to
-// let a search term also match its set-tag alias, without touching the AND-only
-// callers (named galleries, clubs, events). Same visibility filters and ordering.
+// The WHERE conditions of a hashtag-group match, with their parameters in order.
+// Each inner array is an OR-group: an item must carry at least one tag from EVERY
+// group (groups AND together, tags within a group OR) and none of the excluded
+// ones. A single-tag group is an exact match. Null when nothing can match: no
+// groups at all, or a group with no tag, which is a required hashtag no media
+// carries.
+function tagGroupMatch(
+  tagIdGroups: string[][],
+  excludeTagIds: string[],
+): { sql: string; params: string[] } | null {
+  if (tagIdGroups.length === 0 || tagIdGroups.some((g) => g.length === 0)) return null;
+  const marks = (ids: string[]) => ids.map(() => '?').join(',');
+  const clauses = tagIdGroups.map((g) =>
+    `AND EXISTS (SELECT 1 FROM media_tags mtg WHERE mtg.media_id = mi.id AND mtg.tag_id IN (${marks(g)}))`);
+  if (excludeTagIds.length > 0) {
+    clauses.push(`AND NOT EXISTS (SELECT 1 FROM media_tags mtex WHERE mtex.media_id = mi.id AND mtex.tag_id IN (${marks(excludeTagIds)}))`);
+  }
+  return {
+    sql: `mi.moderation_status = 'active'
+      AND mi.is_avatar = 0
+      ${clauses.join('\n      ')}`,
+    params: [...tagIdGroups.flat(), ...excludeTagIds],
+  };
+}
+
+// OR-group variant of queryGalleryItemsByCriteria, a strict generalization used
+// by /media/browse to let one search word match every hashtag that names it,
+// without touching the AND-only callers (named galleries, clubs, events). Same
+// visibility filters and ordering.
 export function queryGalleryItemsByTagGroups(
   tagIdGroups: string[][],
   limit: number,
   offset: number,
   excludeTagIds: string[] = [],
 ): CuratorGalleryRow[] {
-  const groups = tagIdGroups.filter((g) => g.length > 0);
-  if (groups.length === 0) return [];
-  const groupClauses = groups
-    .map((g) => `AND EXISTS (SELECT 1 FROM media_tags mtg WHERE mtg.media_id = mi.id AND mtg.tag_id IN (${g.map(() => '?').join(',')}))`)
-    .join('\n      ');
-  const excludeClause = excludeTagIds.length === 0
-    ? ''
-    : `AND NOT EXISTS (SELECT 1 FROM media_tags mtex WHERE mtex.media_id = mi.id AND mtex.tag_id IN (${excludeTagIds.map(() => '?').join(',')}))`;
+  const match = tagGroupMatch(tagIdGroups, excludeTagIds);
+  if (!match) return [];
   return db.prepare(`
     SELECT mi.id, mi.media_type, mi.caption, mi.uploaded_at,
            mi.s3_key_thumb, mi.s3_key_display,
            mi.video_platform, mi.video_id, mi.video_url, mi.thumbnail_url,
            mi.width_px, mi.height_px, mi.start_seconds, mi.end_seconds
     FROM media_items mi
-    WHERE mi.moderation_status = 'active'
-      AND mi.is_avatar = 0
-      ${groupClauses}
-      ${excludeClause}
+    WHERE ${match.sql}
     ORDER BY mi.uploaded_at DESC, mi.id DESC
     LIMIT ? OFFSET ?
-  `).all(...groups.flat(), ...excludeTagIds, limit, offset) as CuratorGalleryRow[];
+  `).all(...match.params, limit, offset) as CuratorGalleryRow[];
 }
 
 // Count counterpart to queryGalleryItemsByTagGroups (same OR-group AND match).
@@ -7586,22 +7625,13 @@ export function countGalleryItemsByTagGroups(
   tagIdGroups: string[][],
   excludeTagIds: string[] = [],
 ): number {
-  const groups = tagIdGroups.filter((g) => g.length > 0);
-  if (groups.length === 0) return 0;
-  const groupClauses = groups
-    .map((g) => `AND EXISTS (SELECT 1 FROM media_tags mtg WHERE mtg.media_id = mi.id AND mtg.tag_id IN (${g.map(() => '?').join(',')}))`)
-    .join('\n      ');
-  const excludeClause = excludeTagIds.length === 0
-    ? ''
-    : `AND NOT EXISTS (SELECT 1 FROM media_tags mtex WHERE mtex.media_id = mi.id AND mtex.tag_id IN (${excludeTagIds.map(() => '?').join(',')}))`;
+  const match = tagGroupMatch(tagIdGroups, excludeTagIds);
+  if (!match) return 0;
   const row = db.prepare(`
     SELECT COUNT(*) AS n
     FROM media_items mi
-    WHERE mi.moderation_status = 'active'
-      AND mi.is_avatar = 0
-      ${groupClauses}
-      ${excludeClause}
-  `).get(...groups.flat(), ...excludeTagIds) as { n: number };
+    WHERE ${match.sql}
+  `).get(...match.params) as { n: number };
   return row.n;
 }
 
@@ -7636,7 +7666,7 @@ export function queryRecentCommunityMedia(
  * Tag-AND-of-N gallery query for the grouped /media/<id> view. Items appear
  * grouped by their canonical trick tag. Ordering is controlled by the
  * gallery's `sort_order` column: 'upload_desc' (default), 'upload_asc',
- * 'caption_asc' (number-aware and case-free). Callers pass an explicit LIMIT; nothing enforces a small
+ * 'caption_asc' (number-aware, ignoring case and accents). Callers pass an explicit LIMIT; nothing enforces a small
  * corpus, so an unbounded fetch on this public route would be a
  * resource-exhaustion vector once the corpus grows.
  */
@@ -7655,10 +7685,10 @@ const GALLERY_ORDER_CLAUSE: Record<GallerySortOrder, string> = {
   upload_asc:  'mi.uploaded_at ASC, mi.id ASC',
   // A caption led by a number sorts first, by that number's value (SQLite's
   // CAST reads the leading integer of "12 - Cloud" as 12), so a series needs
-  // no zero padding; every other caption follows A to Z ignoring case.
+  // no zero padding; every other caption follows A to Z ignoring case and accents.
   caption_asc: "(COALESCE(mi.caption, '') GLOB '[0-9]*') DESC, "
     + 'CAST(mi.caption AS INTEGER) ASC, '
-    + "COALESCE(mi.caption, '') COLLATE NOCASE ASC, mi.id ASC",
+    + "letter_sort_key(COALESCE(mi.caption, '')) ASC, mi.id ASC",
 };
 
 export function queryGalleryItemsByCriteriaGrouped(
@@ -7716,29 +7746,27 @@ export function queryGalleryItemNeighbours(
   excludeTagIds: string[],
   mediaId: string,
 ): GalleryItemNeighbours | null {
-  if (tagIds.length === 0) return null;
-  const placeholders = tagIds.map(() => '?').join(',');
+  return queryTagGroupItemNeighbours(tagIds.map((id) => [id]), sortOrder, excludeTagIds, mediaId);
+}
+
+// The same place in a set matched by hashtag groups, as queryGalleryItemsByTagGroups
+// matches it, so an item opened from a search walks the results that search listed.
+export function queryTagGroupItemNeighbours(
+  tagIdGroups: string[][],
+  sortOrder: GallerySortOrder,
+  excludeTagIds: string[],
+  mediaId: string,
+): GalleryItemNeighbours | null {
+  const match = tagGroupMatch(tagIdGroups, excludeTagIds);
+  if (!match) return null;
   const orderBy = GALLERY_ORDER_CLAUSE[sortOrder];
-  const excludeClause = excludeTagIds.length === 0
-    ? ''
-    : `AND NOT EXISTS (
-         SELECT 1 FROM media_tags mtex
-         WHERE mtex.media_id = mi.id
-           AND mtex.tag_id IN (${excludeTagIds.map(() => '?').join(',')})
-       )`;
   const rows = db.prepare(`
     WITH ranked AS (
       SELECT mi.id,
              ROW_NUMBER() OVER (ORDER BY ${orderBy}) AS rn,
              COUNT(*) OVER () AS total
       FROM media_items mi
-      JOIN media_tags mt ON mt.media_id = mi.id
-      WHERE mi.moderation_status = 'active'
-        AND mi.is_avatar = 0
-        AND mt.tag_id IN (${placeholders})
-        ${excludeClause}
-      GROUP BY mi.id
-      HAVING COUNT(DISTINCT mt.tag_id) = ?
+      WHERE ${match.sql}
     ),
     target AS (SELECT rn, total FROM ranked WHERE id = ?)
     SELECT ranked.id, ranked.rn, ranked.total
@@ -7748,7 +7776,7 @@ export function queryGalleryItemNeighbours(
       CASE WHEN target.rn = 1 THEN target.total ELSE target.rn - 1 END,
       CASE WHEN target.rn = target.total THEN 1 ELSE target.rn + 1 END
     )
-  `).all(...tagIds, ...excludeTagIds, tagIds.length, mediaId) as Array<{ id: string; rn: number; total: number }>;
+  `).all(...match.params, mediaId) as Array<{ id: string; rn: number; total: number }>;
   const self = rows.find((r) => r.id === mediaId);
   if (!self) return null;
   const at = (rn: number): string => rows.find((r) => r.rn === rn)?.id ?? mediaId;
@@ -7984,40 +8012,27 @@ export function isGalleryCoverCandidate(
   return row !== undefined;
 }
 
-// Tags that co-occur on the items matching the current criteria/exclude set,
-// ranked by how many matching items carry them. Feeds the editable filter's
-// suggestion row so a viewer narrows by tags that actually appear in the
-// current result set rather than a static popular list. Drops tags already
-// active (criteria or exclude) and uploader markers (#by_*). Empty criteria →
-// empty (the suggestion row only renders in
-// results mode, which has at least one criterion).
+// Tags that co-occur on the items matching the current hashtag groups and
+// excludes, ranked by how many matching items carry them. Feeds the editable
+// filter's suggestion row so a viewer narrows by tags that actually appear in the
+// current result set rather than a static popular list. Drops the tags already
+// asked for (`activeTagIds`), the excluded ones and uploader markers (#by_*). A
+// tag that is only one way a group can match is still offered, because choosing
+// it narrows the set. A set nothing can match has no suggestions.
 export function queryCooccurringTags(
-  tagIds: string[],
+  tagIdGroups: string[][],
+  activeTagIds: string[],
   excludeTagIds: string[],
   limit: number,
 ): { id: string; tag_normalized: string; tag_display: string; n: number }[] {
-  if (tagIds.length === 0) return [];
-  const placeholders = tagIds.map(() => '?').join(',');
-  const excludeClause = excludeTagIds.length === 0
-    ? ''
-    : `AND NOT EXISTS (
-         SELECT 1 FROM media_tags mtex
-         WHERE mtex.media_id = mi.id
-           AND mtex.tag_id IN (${excludeTagIds.map(() => '?').join(',')})
-       )`;
-  const activeIds = [...tagIds, ...excludeTagIds];
-  const activePlaceholders = activeIds.map(() => '?').join(',');
+  const match = tagGroupMatch(tagIdGroups, excludeTagIds);
+  if (!match) return [];
+  const hiddenIds = JSON.stringify([...activeTagIds, ...excludeTagIds]);
   return db.prepare(`
     WITH matching AS (
       SELECT mi.id
       FROM media_items mi
-      JOIN media_tags mt ON mt.media_id = mi.id
-      WHERE mi.moderation_status = 'active'
-        AND mi.is_avatar = 0
-        AND mt.tag_id IN (${placeholders})
-        ${excludeClause}
-      GROUP BY mi.id
-      HAVING COUNT(DISTINCT mt.tag_id) = ?
+      WHERE ${match.sql}
     )
     SELECT t.id, t.tag_normalized,
            MAX(mt.tag_display) AS tag_display,
@@ -8025,7 +8040,7 @@ export function queryCooccurringTags(
     FROM matching m
     JOIN media_tags mt ON mt.media_id = m.id
     JOIN tags t ON t.id = mt.tag_id
-    WHERE t.id NOT IN (${activePlaceholders})
+    WHERE t.id NOT IN (SELECT value FROM json_each(?))
       AND substr(t.tag_normalized, 1, 4) <> '#by_'
     GROUP BY t.id
     -- Only tags that split the set are useful filters: drop any tag carried by
@@ -8033,10 +8048,7 @@ export function queryCooccurringTags(
     HAVING COUNT(DISTINCT mt.media_id) < (SELECT COUNT(*) FROM matching)
     ORDER BY n DESC, t.tag_normalized ASC
     LIMIT ?
-  `).all(
-    ...tagIds, ...excludeTagIds, tagIds.length,
-    ...activeIds, limit,
-  ) as { id: string; tag_normalized: string; tag_display: string; n: number }[];
+  `).all(...match.params, hiddenIds, limit) as { id: string; tag_normalized: string; tag_display: string; n: number }[];
 }
 
 export interface MemberByTagRow {
@@ -8173,7 +8185,8 @@ export const mediaTags = {
   // A club hashtag move carries everything tagged with the old hashtag onto the
   // new tag row, display copy included, so media and galleries follow the club
   // while the old row stays behind to keep the old hashtag reserved. The new
-  // row is fresh, so no item or gallery already carries it.
+  // row is fresh, or one this club gave up, which nothing can carry since, so
+  // no item or gallery already carries it.
   get moveMediaTagsToTag() { return db.prepare(`
     UPDATE media_tags
        SET tag_id      = ?,
@@ -8626,7 +8639,9 @@ export const tagStats = {
   // Event hashtags that carry media, newest first. The event tag embeds its own
   // year (#event_{year}_{slug}), so a descending sort on the normalized form
   // orders by year without joining the events table; ordering within a year is
-  // by slug and carries no recency meaning.
+  // by slug and carries no recency meaning. Only an event with a public page is
+  // listed: its organizer may tag media while it is a draft, and the list is
+  // open to every visitor.
   get listRecentEventTagsWithMedia() { return db.prepare(`
     SELECT t.id AS tag_id, t.tag_normalized, t.tag_display, ts.usage_count
     FROM tags t
@@ -8634,6 +8649,8 @@ export const tagStats = {
     WHERE t.is_standard = 1
       AND t.standard_type = 'event'
       AND ts.usage_count > 0
+      AND EXISTS (SELECT 1 FROM events e WHERE e.hashtag_tag_id = t.id
+                    AND e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL}))
     ORDER BY t.tag_normalized DESC
     LIMIT ?
   `); },
@@ -8689,9 +8706,12 @@ export const tagStats = {
     LIMIT ?
   `); },
 
-  // The hashtags of public events starting inside a window (from, to), newest
-  // first, whether or not any media carries them yet, so a member can tag an
-  // event before anyone else has. Only the statuses a public event page shows.
+  // The hashtags of public events starting inside a window, whether or not any
+  // media carries them yet, so a member can tag an event before anyone else has.
+  // Events already started come first, newest first, because people mostly share
+  // from events they have been to; the soonest upcoming ones fill what is left.
+  // Only the statuses a public event page shows.
+  // Params: from, to, today, today, limit.
   get listRecentPublicEventTags() { return db.prepare(`
     SELECT t.tag_normalized, t.tag_display
     FROM events e
@@ -8701,7 +8721,9 @@ export const tagStats = {
       AND t.standard_type = 'event'
       AND e.start_date >= ?
       AND e.start_date <= ?
-    ORDER BY e.start_date DESC, e.id DESC
+    ORDER BY e.start_date > ? ASC,
+             CASE WHEN e.start_date <= ? THEN e.start_date END DESC,
+             e.start_date ASC, e.id ASC
     LIMIT ?
   `); },
 };
@@ -8712,8 +8734,10 @@ export const tagStats = {
 // modifier (so typing "pixie" surfaces modifier-carrying folk names like
 // #pigbeater, which do not share the `#pixie` prefix). A term that is no
 // modifier gains nothing from that branch, so ordinary prefix suggestions are
-// unchanged. A tag nobody may apply is never suggested: a retired one, or a
-// club hashtag no club holds. The tag that is exactly the term sorts first, so
+// unchanged. A tag leading to an empty gallery is not suggested: it needs live
+// media (a recorded use), or a public event or open club that holds it, whose
+// hashtag is offered before its first use. A tag nobody may apply is never
+// suggested: a retired one, or a club hashtag no club holds. The tag that is exactly the term sorts first, so
 // more popular longer tags never push it past the limit.
 export function suggestTagsForTerm(term: string, limit: number): TagSuggestRow[] {
   const escaped = term.replace(/[%_\\]/g, c => '\\' + c);
@@ -8733,6 +8757,10 @@ export function suggestTagsForTerm(term: string, limit: number): TagSuggestRow[]
       )
       AND t.tag_normalized NOT LIKE '#by\\_%' ESCAPE '\\'
       AND t.retired_at IS NULL
+      AND (COALESCE(ts.usage_count, 0) > 0
+           OR EXISTS (SELECT 1 FROM events e WHERE e.hashtag_tag_id = t.id
+                        AND e.status IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL}))
+           OR EXISTS (SELECT 1 FROM clubs_open c WHERE c.hashtag_tag_id = t.id))
       AND NOT (t.is_standard = 1 AND t.standard_type = 'club'
                AND NOT EXISTS (SELECT 1 FROM clubs_all c WHERE c.hashtag_tag_id = t.id))
       -- The hashtag of an event whose page is not public (a draft, a pending
@@ -12982,10 +13010,14 @@ export const candidateCleanupResolutions = {
 // person holds one place in a club. The Active Player ledger is append-only, so
 // it goes on naming the club that earned each entry.
 export const clubCombine = {
-  // The people currently in the extra club, with whether they are already in
-  // the kept one. Params: keptClubId, extraClubId.
+  // The places held in the extra club, with whether their holders are already in
+  // the kept one. is_current_person is 0 for somebody who has died or deleted
+  // their account: their row moves with the rest, and nobody is counted or told.
+  // Params: keptClubId, extraClubId.
   get listCurrentMembers() { return db.prepare(`
     SELECT mca.member_id, mca.is_primary, m.display_name,
+           EXISTS (SELECT 1 FROM members_onboarded AS om
+                    WHERE om.id = m.id AND om.is_deceased = 0) AS is_current_person,
            kept.id         AS kept_affiliation_id,
            kept.is_current AS kept_is_current
       FROM member_club_affiliations AS mca
@@ -13006,7 +13038,11 @@ export const clubCombine = {
 
   // Longest-serving first, which decides who keeps a place under the limit.
   get listLeaders() { return db.prepare(`
-    SELECT id, member_id FROM club_leaders WHERE club_id = ? ORDER BY added_at, id
+    SELECT cl.id, cl.member_id,
+           EXISTS (SELECT 1 FROM club_leaders_current AS lc WHERE lc.id = cl.id) AS is_current_person
+      FROM club_leaders AS cl
+     WHERE cl.club_id = ?
+     ORDER BY cl.added_at, cl.id
   `); },
 
   get moveLeader() { return db.prepare(`
@@ -13243,7 +13279,7 @@ export const clubCleanupPredicates = {
       )
   `); },
 
-  // Every active club with a co-leader able to act, with the latest moment the
+  // Every active club with a current co-leader, with the latest moment the
   // site saw a sign of life from it: an event it hosts (posted, or begun), a
   // member joining (a return to a club left earlier keeps its first affiliation
   // row, so its date is the join's audit row), a co-leader added, a member's own
@@ -13466,15 +13502,27 @@ export const eventOrganizers = {
     SELECT COUNT(*) AS c FROM event_organizers_current WHERE event_id = ?
   `); },
 
-  // Events an administrator has to find someone for. An event whose organizer
-  // rows all point at deleted or deceased members belongs here exactly as much
-  // as one with no rows at all.
+  // Events an administrator has to find someone for: with no current organizer,
+  // and either still to be run or once run by somebody. An event whose organizer
+  // rows all point at deleted or deceased members lost its last one; so did one
+  // whose last row an administrator removed, which its open queue item records.
+  // A completed event that never had an organizer, as every imported one, has
+  // nothing left to run and is left out.
   get listEventsNeedingOrganizer() { return db.prepare(`
     SELECT e.id, e.title, e.start_date, e.status
     FROM events AS e
     WHERE NOT EXISTS (
       SELECT 1 FROM event_organizers_current AS eo WHERE eo.event_id = e.id
     )
+      AND (
+        e.status <> 'completed'
+        OR EXISTS (SELECT 1 FROM event_organizers AS past WHERE past.event_id = e.id)
+        OR EXISTS (
+          SELECT 1 FROM work_queue_items AS wq
+          WHERE wq.task_type = 'needs_organizer' AND wq.entity_type = 'event'
+            AND wq.entity_id = e.id AND wq.status = 'open'
+        )
+      )
     ORDER BY e.start_date DESC, e.id
   `); },
 
@@ -13760,6 +13808,36 @@ export const eventWrites = {
      WHERE id = ?
   `); },
 
+  // The club an event names as its host, and the old club record an imported
+  // event names while that record is not a listed club.
+  get findHost() { return db.prepare(`
+    SELECT e.host_club_id, hc.name AS host_club_name,
+           e.host_legacy_club_candidate_id, lc.display_name AS old_record_name
+    FROM events AS e
+    LEFT JOIN clubs AS hc ON hc.id = e.host_club_id
+    LEFT JOIN legacy_club_candidates AS lc ON lc.id = e.host_legacy_club_candidate_id
+    WHERE e.id = ?
+  `); },
+
+  // The clubs an administrator can name as an event's host: every club still
+  // open, and the event's own host whatever has become of it.
+  // Params: (storedHostClubId).
+  get listHostClubs() { return db.prepare(`
+    SELECT id, name, city, country, status
+    FROM clubs_all
+    WHERE id IN (SELECT id FROM clubs_open) OR id = ?
+    ORDER BY name COLLATE NOCASE, id
+  `); },
+
+  // An event names a club or an old club record, never both.
+  // Params: (hostClubId, now, actorId, eventId).
+  get setHostClub() { return db.prepare(`
+    UPDATE events
+       SET host_club_id = ?, host_legacy_club_candidate_id = NULL,
+           updated_at = ?, updated_by = ?, version = version + 1
+     WHERE id = ?
+  `); },
+
   // Events an administrator can open for correction, any status, newest first,
   // titles found only by converting last.
   // Params: (titleAsTyped, hashtagLikePattern, exactId, limit).
@@ -13929,6 +14007,15 @@ export const eventRegistrations = {
     WHERE id = ? AND is_deceased = 0
   `); },
 
+  // The member an existing registration belongs to, whatever has become of
+  // their account since: an administrator corrects the entry of a competitor
+  // who has died or left.
+  get findRegistrantById() { return db.prepare(`
+    SELECT id, display_name, slug, gender, city, region, country
+    FROM members_all
+    WHERE id = ?
+  `); },
+
   // A member chosen from the member search, as a doubles partner or a
   // co-organizer, by id: only a member the search can offer is taken.
   get findSearchableMemberById() { return db.prepare(`
@@ -14066,11 +14153,11 @@ export const eventRegistrations = {
     ORDER BY day
   `); },
 
-  // An administrator's removal of a division whose entries are confirmed:
-  // the entries go with it. Listed first, so the preview and the audit row
-  // can name them.
+  // The entries an administrator's correction of a division takes with it, or
+  // takes the partners off. Listed first, so the preview and the audit row can
+  // name them.
   get listSelectionsForDivision() { return db.prepare(`
-    SELECT rds.id, rds.registration_id, r.member_id, r.status
+    SELECT rds.id, rds.registration_id, r.member_id, r.status, rds.partner_member_id
     FROM registration_discipline_selections AS rds
     INNER JOIN registrations AS r ON r.id = rds.registration_id
     WHERE rds.discipline_id = ?
@@ -14078,6 +14165,14 @@ export const eventRegistrations = {
   `); },
   get deleteSelectionsForDivision() { return db.prepare(`
     DELETE FROM registration_discipline_selections WHERE discipline_id = ?
+  `); },
+
+  // A division that is no longer doubles names no partners.
+  // Params: (now, actorId, disciplineId).
+  get clearDivisionPartners() { return db.prepare(`
+    UPDATE registration_discipline_selections
+       SET partner_member_id = NULL, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE discipline_id = ? AND partner_member_id IS NOT NULL
   `); },
 
   // A registration's entries are replaced whole when the member registers again.
@@ -14094,7 +14189,7 @@ export const eventRegistrations = {
 
   get listSelectionsForRegistration() { return db.prepare(`
     SELECT rds.discipline_id, ed.name AS division_name, ed.sort_order, ed.team_type,
-           rds.partner_member_id, rds.enters_as_amateur,
+           rds.partner_member_id, rds.enters_as_amateur, ed.offers_prize_money,
            p.display_name AS partner_member_name, p.slug AS partner_member_slug
     FROM registration_discipline_selections AS rds
     INNER JOIN event_disciplines AS ed ON ed.id = rds.discipline_id

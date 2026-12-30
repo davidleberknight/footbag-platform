@@ -438,3 +438,238 @@ describe('tag-chips.js refusals the server would give', () => {
     expect(field.chips()).toEqual(['a'.repeat(room)]);
   });
 });
+
+describe('tag-chips.js typing, suggestions and submit', () => {
+  // Each request the script opens, with its address, answered by the case.
+  class AnsweredRequest {
+    static opened: AnsweredRequest[] = [];
+    url = '';
+    status = 0;
+    responseText = '';
+    onload: (() => void) | null = null;
+    open(_method: string, url: string): void { this.url = url; AnsweredRequest.opened.push(this); }
+    setRequestHeader(): void { /* headers are not under test */ }
+    send(): void { /* answered later by answer() */ }
+    answer(body: unknown): void {
+      this.status = 200;
+      this.responseText = JSON.stringify(body);
+      this.onload?.();
+    }
+  }
+
+  beforeEach(() => {
+    AnsweredRequest.opened = [];
+    vi.stubGlobal('XMLHttpRequest', AnsweredRequest);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  // A field as a page draws it, with whatever its markup says about its kind.
+  function mountAs(attrs: string, value = '', wrap: (field: string) => string = (field) => field): Field {
+    document.body.innerHTML = `<form>${wrap(
+      `<input type="text" id="tags" name="tags" value="${value}" data-tag-chips ${attrs}>`)}</form>`;
+    // eslint-disable-next-line no-new-func
+    new Function(FOLD_SRC)();
+    (window as unknown as { footbagFold: { useTable(m: Record<string, string>): void } })
+      .footbagFold.useTable(TABLE.map);
+    // eslint-disable-next-line no-new-func
+    new Function(CHIPS_SRC)();
+    return {
+      text: document.getElementById('tags') as HTMLInputElement,
+      hidden: document.querySelector('input[type="hidden"][name="tags"]') as HTMLInputElement,
+      note: document.querySelector('[data-fold-note]') as HTMLElement,
+      chips: () => Array.from(document.querySelectorAll('.tag-chip-input-chip')).map((c) => c.getAttribute('data-tag') ?? ''),
+    };
+  }
+  const MEDIA = 'data-tag-entry data-hashtag-kind="tags"';
+
+  function submit(): Event {
+    const e = new Event('submit', { bubbles: true, cancelable: true });
+    document.querySelector('form')!.dispatchEvent(e);
+    return e;
+  }
+  function press(field: Field, key: string): KeyboardEvent {
+    const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    field.text.dispatchEvent(e);
+    return e;
+  }
+  /** Types into the focused box and waits out the pause before it asks. */
+  function ask(field: Field, value: string): AnsweredRequest {
+    field.text.focus();
+    field.text.value = value;
+    field.text.dispatchEvent(new Event('input', { bubbles: true }));
+    const before = AnsweredRequest.opened.length;
+    vi.runAllTimers();
+    expect(AnsweredRequest.opened).toHaveLength(before + 1);
+    return AnsweredRequest.opened[before];
+  }
+  const listed = () => Array.from(document.querySelectorAll('.tag-chip-autocomplete-item'))
+    .map((li) => li.getAttribute('data-normalized'));
+  /** What the site's own suggestion chips send the field when clicked. */
+  function clickSuggested(field: Field, tag: string): void {
+    field.hidden.dispatchEvent(new CustomEvent('tag-chips:add', { detail: tag, cancelable: true }));
+  }
+  const CHINLONE = [{ normalized: '#chinlone', display: '#chinlone', usageCount: 3 }];
+
+  // Defect caught: a member's own #WorldsJapan is saved and shown as
+  // #worldsjapan, or opening an item's edit form strips the capitals it had.
+  it('keeps the capitals of a member\'s own hashtag in every field that saves hashtags', () => {
+    for (const attrs of [MEDIA, 'data-hashtag-kind="query"']) {
+      const field = mountAs(attrs, '#BeachDay');
+      type(field, '#WorldsJapan');
+      expect(field.chips(), attrs).toEqual(['BeachDay', 'WorldsJapan']);
+      expect(field.hidden.value, attrs).toBe('#BeachDay #WorldsJapan');
+      // The same hashtag in other capitals is the same hashtag.
+      type(field, 'worldsjapan');
+      expect(field.chips(), attrs).toEqual(['BeachDay', 'WorldsJapan']);
+    }
+  });
+
+  // Defect caught: an event's or club's hashtag is saved with capitals, or a
+  // search field starts showing hashtags in capitals it does not match by.
+  it('lowers the hashtags the site defines, and every hashtag in a search field', () => {
+    const field = mountAs(MEDIA);
+    type(field, '#Event_2026_Worlds #Club_Wellington #Player_Ann');
+    expect(field.chips()).toEqual(['event_2026_worlds', 'club_wellington', 'player_ann']);
+    const search = mountAs('data-hashtag-kind="filter"');
+    type(search, '#WorldsJapan');
+    expect(search.chips()).toEqual(['worldsjapan']);
+  });
+
+  // Defect caught: the photo is shared without the hashtag, and nothing says so.
+  it('stops the form over a hashtag it refuses, says why beside the box, and lets it go once cleared', () => {
+    for (const refused of ['#tokyo東京', '#by_x', '!!!', `#${'a'.repeat(TOKEN_RULES.tagMaxLength)}`]) {
+      const field = mountAs(MEDIA);
+      field.text.value = refused;
+      expect(submit().defaultPrevented, refused).toBe(true);
+      expect(field.text.value, refused).toBe(refused);
+      expect(document.activeElement, refused).toBe(field.text);
+      expect(field.note.textContent, refused).not.toBe('');
+
+      field.text.value = '#golf';
+      expect(submit().defaultPrevented, refused).toBe(false);
+      expect(field.hidden.value, refused).toBe('#golf');
+    }
+  });
+
+  // Defect caught: a good hashtag typed after the refused one wipes the reason,
+  // so the member sees a form that will not send and no explanation.
+  it('keeps the reason for a refused hashtag when a good one follows it', () => {
+    const field = mountAs(MEDIA);
+    field.text.value = '#tokyo東京 #golf';
+    expect(submit().defaultPrevented).toBe(true);
+    expect(field.chips()).toEqual(['golf']);
+    expect(field.text.value).toBe('#tokyo東京');
+    expect(field.note.textContent).toBe(tagRuleRefusal('#tokyo東京'));
+  });
+
+  // Defect caught: the refused box sits in a closed section, so the form does
+  // nothing when sent and the member cannot see why.
+  it('opens the closed section a refused hashtag is in', () => {
+    const field = mountAs('data-hashtag-kind="query"', '', (f) => `<details><summary>Advanced</summary>${f}</details>`);
+    field.text.value = '#tokyo東京';
+    submit();
+    expect((document.querySelector('details') as HTMLDetailsElement).open).toBe(true);
+  });
+
+  // Defect caught: Enter adds the half-typed text, not the suggestion the member
+  // moved to, so the photo misses the gallery they meant.
+  it('takes the suggestion lit with the arrow keys, on Enter and on Tab', () => {
+    for (const key of ['Enter', 'Tab']) {
+      const field = mountAs(MEDIA);
+      ask(field, 'chin').answer(CHINLONE);
+      expect(listed(), key).toEqual(['#chinlone']);
+      press(field, 'ArrowDown');
+      expect(press(field, key).defaultPrevented, key).toBe(true);
+      expect(field.chips(), key).toEqual(['chinlone']);
+      expect(field.text.value, key).toBe('');
+    }
+  });
+
+  // Defect caught: a suggestion lit for the earlier text is taken in place of
+  // what the member went on to type.
+  it('takes the typed text when typing went on after a suggestion was lit', () => {
+    const field = mountAs(MEDIA);
+    ask(field, 'chin').answer(CHINLONE);
+    press(field, 'ArrowDown');
+    field.text.value = 'chin_up';
+    field.text.dispatchEvent(new Event('input', { bubbles: true }));
+    press(field, 'Enter');
+    expect(field.chips()).toEqual(['chin_up']);
+  });
+
+  // Defect caught: clicking a suggested hashtag, or Use It, wipes a hashtag the
+  // member had typed but not finished.
+  it('adds a clicked suggestion beside a hashtag still being typed', () => {
+    const field = mountAs(MEDIA, '#golf');
+    field.text.value = '#beaver open';
+    clickSuggested(field, '#tutorial');
+    clickSuggested(field, '#golf');
+    expect(field.chips()).toEqual(['golf', 'tutorial']);
+    expect(field.text.value).toBe('#beaver open');
+
+    field.text.value = 'worlds';
+    press(field, 'Enter');
+    const offer = AnsweredRequest.opened.filter((r) => r.url.endsWith('didYouMean=worlds'));
+    expect(offer).toHaveLength(1);
+    offer[0].answer([{ normalized: '#event_2026_worlds', display: '#event_2026_worlds', name: 'Worlds 2026' }]);
+    field.text.value = '#beaver open';
+    (document.querySelector('[data-did-you-mean] button') as HTMLButtonElement).click();
+    expect(field.chips()).toEqual(['golf', 'tutorial', 'event_2026_worlds']);
+    expect(field.text.value).toBe('#beaver open');
+    submit();
+    expect(field.hidden.value).toBe('#golf #tutorial #event_2026_worlds #beaver_open');
+  });
+
+  // Defect caught: a list of suggestions opens over the form for text already
+  // made a hashtag, or after the member has moved to another field.
+  it('opens no list for text already committed, or in a field since left', () => {
+    const field = mountAs(MEDIA);
+    const list = document.querySelector('.tag-chip-autocomplete') as HTMLElement;
+
+    const committed = ask(field, 'chin');
+    press(field, 'Enter');
+    committed.answer(CHINLONE);
+    expect(list.style.display).toBe('none');
+
+    const left = ask(field, 'chi');
+    field.text.blur();
+    left.answer(CHINLONE);
+    expect(list.style.display).toBe('none');
+
+    // Leaving the field before the pause is over asks nothing.
+    field.text.focus();
+    field.text.value = 'ch';
+    field.text.dispatchEvent(new Event('input', { bubbles: true }));
+    const asked = AnsweredRequest.opened.length;
+    field.text.blur();
+    vi.runAllTimers();
+    expect(AnsweredRequest.opened).toHaveLength(asked);
+
+    // The list still opens for the text being typed.
+    const live = mountAs(MEDIA);
+    ask(live, 'chin').answer(CHINLONE);
+    expect(listed()).toEqual(['#chinlone']);
+
+    // It closes for a hashtag the field already has, as for a new one.
+    const again = mountAs(MEDIA, '#chin');
+    ask(again, 'chin').answer(CHINLONE);
+    expect(listed()).toEqual(['#chinlone']);
+    press(again, 'Enter');
+    expect(listed()).toEqual([]);
+  });
+
+  // Defect caught: an organizer clicks the hashtag of their own draft event, as
+  // the form offers it, and is told no event has it.
+  it('checks a typed event hashtag, never one the site itself offered', () => {
+    const field = mountAs(MEDIA);
+    clickSuggested(field, '#event_2027_lakeside_jam');
+    expect(field.chips()).toEqual(['event_2027_lakeside_jam']);
+    expect(AnsweredRequest.opened).toHaveLength(0);
+    type(field, '#event_2027_lakeside_jma');
+    expect(AnsweredRequest.opened.map((r) => r.url)).toEqual(['/tags/suggest?standard=event_2027_lakeside_jma']);
+  });
+});

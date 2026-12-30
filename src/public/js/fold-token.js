@@ -46,6 +46,14 @@
     return body ? '#' + body : '';
   }
 
+  // A typed hashtag in the form a field that saves hashtags sends it: capitals
+  // kept, except on the kinds the site itself defines (an event's, club's or
+  // player's, an uploader's, the curator's), which are lowercase everywhere.
+  function keptTag(raw) {
+    var tag = typedTagForDisplay(raw);
+    return /^#(?:(?:event|club|player|by)_|curated$)/i.test(tag) ? tag.toLowerCase() : tag;
+  }
+
   // Whether text holds a letter or digit with no a to z form even after the
   // table (a word in Han or Cyrillic script, say). The server refuses such a
   // hashtag or slug rather than folding part of it away, and so does a preview.
@@ -113,7 +121,7 @@
 
   window.footbagFold = {
     ready: ready, isLoaded: isLoaded, slugify: slugify, typedTag: typedTag,
-    typedTagForDisplay: typedTagForDisplay, hasUnconvertible: hasUnconvertible,
+    typedTagForDisplay: typedTagForDisplay, keptTag: keptTag, hasUnconvertible: hasUnconvertible,
     splitHashtags: splitHashtags, useTable: useTable, attachNote: attachNote,
   };
 })();

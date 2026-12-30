@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
-import { clubService, COLEAD_CAP_VOLUNTEER_REFUSAL, NO_LEADER_JOIN_REFUSAL } from '../services/clubService';
+import {
+  clubService, CLUB_CAP_JOIN_REFUSAL, COLEAD_CAP_VOLUNTEER_REFUSAL, NO_LEADER_JOIN_REFUSAL,
+} from '../services/clubService';
 import { PossibleDuplicateError } from '../services/clubDuplicates';
 import { ForbiddenError, RateLimitedError, ValidationError } from '../services/serviceErrors';
 import { handleControllerError, renderForbidden, renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited } from '../lib/controllerErrors';
@@ -245,6 +247,8 @@ export const clubController = {
   async postContentEdit(req: Request, res: Response, next: NextFunction): Promise<void> {
     const parsed = parseFormBody(contentEditForm, req.body);
     try {
+      const clubId = clubService.resolveClubIdByKey(req.params.key);
+      clubService.assertMayEditContent(clubId, req.user!.userId);
       if (!parsed.ok) {
         const vm = clubService.getPublicClubPage(
           req.params.key,
@@ -255,7 +259,6 @@ export const clubController = {
         res.status(422).render('clubs/detail', vm);
         return;
       }
-      const clubId = clubService.resolveClubIdByKey(req.params.key);
       const fields = parsed.data;
       const ending = await clubService.editClubContentAsLeader(
         clubId,
@@ -298,6 +301,13 @@ export const clubController = {
           return;
         }
         res.status(422).render('clubs/detail', vm);
+        return;
+      }
+      if (err instanceof ForbiddenError) {
+        // Someone who stopped co-leading while the form was open is told so on the club's page.
+        res.status(403).render('clubs/detail', clubService.getPublicClubPage(
+          req.params.key, req.isMember, req.user?.userId, { notice: { text: err.message, tone: 'no' } },
+        ));
         return;
       }
       handleControllerError(err, res, next, 'clubs controller');
@@ -383,7 +393,7 @@ export const clubController = {
       if (result.branch === 'no_leader') {
         writeFlash(res, req, FLASH_KIND.CLUB_ACTION, outcomePayload('no', NO_LEADER_JOIN_REFUSAL));
       } else if (result.branch === 'cap_reached') {
-        writeFlash(res, req, FLASH_KIND.CLUB_ACTION, outcomePayload('no', 'You are already in 3 clubs. Leave one before joining another.'));
+        writeFlash(res, req, FLASH_KIND.CLUB_ACTION, outcomePayload('no', CLUB_CAP_JOIN_REFUSAL));
       } else if (result.branch === 'already_member') {
         writeFlash(res, req, FLASH_KIND.CLUB_ACTION, outcomePayload('info', 'You are already a member of this club.'));
       } else {
@@ -411,7 +421,7 @@ export const clubController = {
           clubName: result.clubName,
           isSoleCoLeader: result.isSoleCoLeader,
           leaveHref: `/clubs/${key}/leave`,
-          manageCoLeadersHref: `/clubs/${key}`,
+          clubHref: `/clubs/${key}`,
           cancelHref: `/members/${encodeURIComponent(req.user!.slug)}`,
         });
         return;
@@ -554,7 +564,6 @@ export const clubController = {
           clubName: result.clubName,
           isSoleCoLeader: result.isSoleCoLeader,
           stepDownHref: `/clubs/${key}/step-down`,
-          manageCoLeadersHref: `/clubs/${key}`,
           cancelHref: `/members/${encodeURIComponent(req.user!.slug)}`,
         });
         return;

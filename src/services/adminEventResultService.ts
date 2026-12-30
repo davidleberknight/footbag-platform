@@ -121,7 +121,8 @@ export interface AdminEventResultsFinderContent {
   hasQuery: boolean;
   results: FinderResultView[];
   hasResults: boolean;
-  resultSummary: string;
+  /** What the search found; null when the search was refused. */
+  resultSummary: string | null;
   errorMessage?: string;
 }
 
@@ -725,8 +726,9 @@ export const adminEventResultService = {
     let results: FinderResultView[] = [];
     let hasMore = false;
     let errorMessage = opts.errorMessage;
+    const tooShort = query !== '' && query.length < MIN_LOOKUP_QUERY;
 
-    if (query !== '' && query.length < MIN_LOOKUP_QUERY) {
+    if (tooShort) {
       errorMessage = `Enter at least ${MIN_LOOKUP_QUERY} characters, or a year.`;
     } else if (query !== '') {
       const year = /^\d{4}$/.test(query) ? query : null;
@@ -734,18 +736,21 @@ export const adminEventResultService = {
       hasMore = rows.length > LOOKUP_LIMIT;
       results = rows.slice(0, LOOKUP_LIMIT).map((r) => ({
         title: r.title,
-        facts: [r.start_date, `${r.city}, ${r.country}`, r.entry_count === 1 ? '1 result' : `${r.entry_count} results`],
+        facts: [r.start_date, [r.city, r.country].filter(Boolean).join(', '), r.entry_count === 1 ? '1 result' : `${r.entry_count} results`],
         resultsHref: resultsHref(r.event_id),
       }));
     }
 
-    const resultSummary = query === ''
-      ? 'Search for an event by part of its name, or by the year it started.'
-      : results.length === 0
-        ? 'No event with published results matches that search.'
-        : hasMore
-          ? `More than ${LOOKUP_LIMIT} events match. Narrow the search to see the rest.`
-          : results.length === 1 ? 'One event matches.' : `${results.length} events match.`;
+    // A refused search has no outcome to report.
+    const resultSummary = tooShort
+      ? null
+      : query === ''
+        ? 'Search for an event by part of its name, or by the year it started.'
+        : results.length === 0
+          ? 'No event with published results matches that search.'
+          : hasMore
+            ? `More than ${LOOKUP_LIMIT} events match. Narrow the search to see the rest.`
+            : results.length === 1 ? 'One event matches.' : `${results.length} events match.`;
 
     return {
       seo:  { title, noindex: true },

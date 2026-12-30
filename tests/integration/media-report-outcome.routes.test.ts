@@ -1,13 +1,16 @@
 /**
  * The outcome mail to each member who reported a media item, sent when an
- * administrator decides the item on the takedown queue.
+ * administrator decides the item on the takedown queue or clears the last
+ * report open on it.
  *
  * A reporter is told the outcome, removed or left up, and nothing else: the
  * administrator's reason is addressed to the uploader. Only the members whose
  * reports the decision closes are told, so a reporter whose report was already
- * cleared hears nothing more, and an administrator who reported the item and
- * then decided it is not mailed about their own decision. A decision repeated
- * on an item already settled tells nobody a second time.
+ * cleared hears nothing more. Clearing one report while others are open tells
+ * nobody; clearing the last tells its reporter the item stays up. An
+ * administrator who reported the item and then decided it is not mailed about
+ * their own decision. A decision repeated on an item already settled tells
+ * nobody a second time.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -163,5 +166,70 @@ describe('a No Action decision tells each reporter the item stays up', () => {
     await decide(ITEM_KEPT, 'no-action', KEEP_REASON);
     expect([REPORTER_A, REPORTER_B].map((r) => outcomeMail(r).length)).toEqual(before);
     expect(decisionAuditId(ITEM_KEPT, 'media.flag_resolved')).toHaveLength(1);
+  });
+});
+
+describe('clearing the last open report tells its reporter the item stays up', () => {
+  const ITEM_TWO_REPORTS = 'media_ro_clear_two';
+  const ITEM_ADMIN_REPORT = 'media_ro_clear_admin';
+  const CLEAR_REASON = 'Internal note about this report.';
+
+  const clear = (flagId: string) => request(createApp())
+    .post(`/admin/media-flags/flags/${flagId}/clear`)
+    .set('Cookie', admin()).type('form').send({ reason: CLEAR_REASON });
+
+  let flagA = '';
+  let flagB = '';
+  let flagAdmin = '';
+
+  beforeAll(() => {
+    const db = new BetterSqlite3(dbPath);
+    for (const id of [ITEM_TWO_REPORTS, ITEM_ADMIN_REPORT]) {
+      insertMediaItem(db, { id, uploader_member_id: UPLOADER_ID, caption: `Caption ${id}`, tags: ['#by_ro_uploader'] });
+    }
+    flagA = insertMediaFlag(db, { media_id: ITEM_TWO_REPORTS, reporter_member_id: REPORTER_A, reason_code: 'spam' });
+    flagB = insertMediaFlag(db, { media_id: ITEM_TWO_REPORTS, reporter_member_id: REPORTER_B, reason_code: 'spam' });
+    flagAdmin = insertMediaFlag(db, { media_id: ITEM_ADMIN_REPORT, reporter_member_id: ADMIN_ID, reason_code: 'spam' });
+    db.close();
+  });
+
+  // Defect caught: a member gets a receipt for their report and then silence.
+  it('mails nobody while another report is open, then the reporter of the last one, once', async () => {
+    const counts = () => [REPORTER_A, REPORTER_B, UPLOADER_ID].map((r) => outcomeMail(r).length);
+    const [a, b, uploader] = counts();
+    expect((await clear(flagA)).status).toBe(303);
+    expect(counts()).toEqual([a, b, uploader]);
+
+    const auditBefore = decisionAuditId(ITEM_TWO_REPORTS, 'media.flag_cleared');
+    expect((await clear(flagB)).status).toBe(303);
+    expect(counts()).toEqual([a, b + 1, uploader]);
+    const [auditId] = decisionAuditId(ITEM_TWO_REPORTS, 'media.flag_cleared').filter((id) => !auditBefore.includes(id));
+    const mail = outcomeMail(REPORTER_B).filter((m) => m.idempotency_key.includes(auditId));
+    expect(mail).toHaveLength(1);
+    expect(mail[0].body_text).toContain('decided to leave it up.');
+    expect(mail[0].body_text).not.toContain(CLEAR_REASON);
+
+    // Clearing it again settles nothing and tells nobody.
+    expect((await clear(flagB)).status).toBe(303);
+    expect(counts()).toEqual([a, b + 1, uploader]);
+  });
+
+  it('does not mail an administrator who clears a report of their own', async () => {
+    expect((await clear(flagAdmin)).status).toBe(303);
+    expect(decisionAuditId(ITEM_ADMIN_REPORT, 'media.flag_cleared')).toHaveLength(1);
+    expect(outcomeMail(ADMIN_ID)).toHaveLength(0);
+  });
+
+  // Defect caught: a member whose report is cleared on an item already taken
+  // down is told it was left up.
+  it('does not tell a reporter that an item already taken down stays up', async () => {
+    const db = new BetterSqlite3(dbPath);
+    const item = insertMediaItem(db, { uploader_member_id: UPLOADER_ID, moderation_status: 'removed_by_admin' });
+    const flag = insertMediaFlag(db, { media_id: item, reporter_member_id: REPORTER_A, reason_code: 'spam' });
+    db.close();
+    const before = outcomeMail(REPORTER_A).length;
+    expect((await clear(flag)).status).toBe(303);
+    expect(decisionAuditId(item, 'media.flag_cleared')).toHaveLength(1);
+    expect(outcomeMail(REPORTER_A)).toHaveLength(before);
   });
 });

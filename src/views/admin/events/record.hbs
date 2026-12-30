@@ -35,11 +35,20 @@
   <section>
     <div class="section-heading"><h2>Corrections</h2></div>
 
-    <details class="admin-action-disclosure">
+    <details class="admin-action-disclosure"{{#if content.detailsOpen}} open{{/if}}>
       <summary>Correct the Event's Details</summary>
       <p class="fs-sm">The event's organizers are the ordinary path for these fields. Every value is held to the rules their own form applies.</p>
       <form method="POST" action="{{content.detailsAction}}" class="form-block">
         {{> event-details-fields values=content.values countryOptions=content.countryOptions timeZoneOptions=content.timeZoneOptions showRegistrationOptions=true showFees=true canEditFees=true cityOptional=content.cityOptional yearOnlyDates=content.yearOnlyDates}}
+        <div class="form-field">
+          <label for="host_club">Host club <span class="text-muted">(optional)</span></label>
+          <select id="host_club" name="host_club"{{#if content.oldHostHint}} aria-describedby="host_club_hint"{{/if}}>
+            {{#each content.hostClubOptions}}
+              <option value="{{this.value}}" {{#if this.selected}}selected{{/if}}>{{this.label}}</option>
+            {{/each}}
+          </select>
+          {{#if content.oldHostHint}}<small class="form-hint" id="host_club_hint">{{content.oldHostHint}}</small>{{/if}}
+        </div>
         {{#if content.sanctionOptions}}
           <div class="form-field">
             <label for="sanction_state">IFPA sanction</label>
@@ -55,7 +64,7 @@
         {{/if}}
         <div class="form-field">
           <label for="details_reason">Reason (required to revoke the sanction or clear the description)</label>
-          <input type="text" id="details_reason" name="reason" maxlength="500" />
+          <input type="text" id="details_reason" name="reason" value="{{content.detailsReason}}" maxlength="500" />
         </div>
         <button type="submit" class="btn btn-primary">Review the Event Correction</button>
       </form>

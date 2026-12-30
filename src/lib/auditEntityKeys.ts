@@ -13,11 +13,13 @@ export const AUDIT_ENTITY_KEYS: Readonly<Record<string, readonly string[]>> = {
   member: AUDIT_MEMBER_KEYS,
   club: [
     'club_id', 'resolved_club_id', 'old_primary_club_id', 'new_primary_club_id', 'promoted_primary_club_id',
+    'host_club_id',
   ],
   club_leader: ['club_leader_id'],
   club_bootstrap_leader: ['bootstrap_leader_id'],
   legacy_club_candidate: [
     'legacy_club_candidate_id', 'candidate_id', 'adopted_candidate_id', 'moved_old_record_ids',
+    'host_legacy_club_candidate_id',
   ],
   member_club_affiliation: ['affiliation_id', 'club_affiliation_id', 'new_affiliation_id'],
   event: ['event_id', 'moved_event_ids'],

@@ -65,6 +65,15 @@ function anchorFor(memberId: string): string {
   return `lm-${memberId}`;
 }
 
+function seedAdministrator(): string {
+  _n += 1;
+  const memberId = `cll-admin-${_n}`;
+  insertMember(db, {
+    id: memberId, slug: `cll_admin_${_n}`, login_email: `${memberId}@example.com`, is_admin: 1,
+  });
+  return memberId;
+}
+
 function seedMember(): string {
   _n += 1;
   const memberId = `cll-mem-${_n}`;
@@ -467,7 +476,7 @@ describe('leader contact is member-visible by role', () => {
 
 describe('revival on admin leader assignment', () => {
   it('assigning a leader to an inactive club returns it to active with a revival audit row', () => {
-    const adminId = seedMember();
+    const adminId = seedAdministrator();
     const memberId = seedMember();
     const clubId = seedClub('inactive');
 
@@ -481,7 +490,7 @@ describe('revival on admin leader assignment', () => {
   });
 
   it('assigning to an already-active club writes no revival audit', () => {
-    const adminId = seedMember();
+    const adminId = seedAdministrator();
     const memberId = seedMember();
     const clubId = seedClub('active');
 
@@ -502,7 +511,7 @@ describe('admin leadership writes keep the one-primary rule', () => {
   }
 
   it('a member with no club assigned as co-leader holds that club as primary', () => {
-    const adminId = seedMember();
+    const adminId = seedAdministrator();
     const memberId = seedMember();
     const clubId = seedClub('active');
 
@@ -516,7 +525,7 @@ describe('admin leadership writes keep the one-primary rule', () => {
   });
 
   it('a member who already has a primary club takes the assigned club as secondary', () => {
-    const adminId = seedMember();
+    const adminId = seedAdministrator();
     const memberId = seedMember();
     const firstClub = seedClub('active');
     const secondClub = seedClub('active');
@@ -531,7 +540,7 @@ describe('admin leadership writes keep the one-primary rule', () => {
   });
 
   it('reactivating a lapsed affiliation restores it as primary when it is the member\'s only club', () => {
-    const adminId = seedMember();
+    const adminId = seedAdministrator();
     const memberId = seedMember();
     const clubId = seedClub('active');
     insertMemberClubAffiliation(db, memberId, clubId, { is_current: 0, is_primary: 0 });
@@ -545,7 +554,7 @@ describe('admin leadership writes keep the one-primary rule', () => {
   });
 
   it('removing an affiliation promotes the surviving club to primary', () => {
-    const adminId = seedMember();
+    const adminId = seedAdministrator();
     const memberId = seedMember();
     const ledClub = seedClub('active');
     const otherClub = seedClub('active');
@@ -564,7 +573,7 @@ describe('admin leadership writes keep the one-primary rule', () => {
   });
 
   it('removing an affiliation when no club survives promotes nothing', () => {
-    const adminId = seedMember();
+    const adminId = seedAdministrator();
     const memberId = seedMember();
     const ledClub = seedClub('active');
     insertMemberClubAffiliation(db, memberId, ledClub, { is_current: 1, is_primary: 1 });
@@ -578,7 +587,7 @@ describe('admin leadership writes keep the one-primary rule', () => {
   });
 
   it('demoting to ordinary member leaves the affiliation and its primary flag alone', () => {
-    const adminId = seedMember();
+    const adminId = seedAdministrator();
     const memberId = seedMember();
     const ledClub = seedClub('active');
     insertMemberClubAffiliation(db, memberId, ledClub, { is_current: 1, is_primary: 1 });

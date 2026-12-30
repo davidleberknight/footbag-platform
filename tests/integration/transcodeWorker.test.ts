@@ -207,6 +207,104 @@ describe('POST /transcode/dispatch — happy path', () => {
   });
 });
 
+/**
+ * One encode runs at a time. A job behind another waits for the slot without
+ * being claimed: waiting is pressure, not failure, so it spends no attempt,
+ * runs down no lease and tells the admin nothing went wrong.
+ */
+describe('a job waiting for the transcode slot', () => {
+  // Each finalize call waits to be let go, so a case holds the slot itself.
+  function gatedFinalize() {
+    const running: Array<{ job: MediaJobRow; finish: () => void }> = [];
+    const finalize = (job: MediaJobRow) => new Promise<{ mediaId: string }>((resolve) => {
+      running.push({ job, finish: () => resolve({ mediaId: 'media_default' }) });
+    });
+    return { running, finalize };
+  }
+
+  // Defect caught: a second upload sent during a long encode is marked failed,
+  // or loses one of its attempts, only because it had to wait.
+  it('outlasts any number of waits unclaimed, then runs with its own full lease and every attempt left', async () => {
+    const start = Date.parse('2026-03-01T00:00:00.000Z');
+    vi.useFakeTimers({ now: start });
+    try {
+      const { config } = await import('../../src/config/env');
+      const jobIds = [seedPendingTranscode(), seedPendingTranscode()];
+      const events: CapturedEvent[] = [];
+      const { running, finalize } = gatedFinalize();
+      const w = makeWorker({ finalize, events, maxRetries: 1 });
+      const { reclaimedIds } = await w.recoverOnBoot();
+      expect([...reclaimedIds].sort()).toEqual([...jobIds].sort());
+
+      // Four times the wait limit the worker is built with.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(running).toHaveLength(1);
+      const holder = running[0]!.job.id;
+      const waiting = jobIds.find((id) => id !== holder)!;
+      expect(readRow(waiting)).toMatchObject({
+        state: 'pending_transcode', retry_count: 0, last_error: null, lease_expires_at: null,
+      });
+      expect(events).toEqual([expect.objectContaining({ jobId: holder, state: 'claimed' })]);
+
+      running[0]!.finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(running.map((r) => r.job.id)).toEqual([holder, waiting]);
+      expect(Date.parse(running[1]!.job.lease_expires_at!)).toBe(start + 20_000 + config.mediaJobLeaseSeconds * 1000);
+      running[1]!.finish();
+      await w.pendingForTests();
+
+      expect(readRow(waiting)).toMatchObject({ state: 'succeeded', retry_count: 0 });
+      expect(events.filter((e) => e.jobId === waiting).map((e) => e.state)).toEqual(['claimed', 'succeeded']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Defect caught: a finalize sent twice while the job waits queues it twice,
+  // so one upload is encoded and stored twice.
+  it('refuses a second dispatch of the waiting job and runs it once', async () => {
+    const jobIds = [seedPendingTranscode(), seedPendingTranscode()];
+    const { running, finalize } = gatedFinalize();
+    const w = makeWorker({ finalize });
+    const dispatch = (jobId: string) => request(w.app)
+      .post('/transcode/dispatch').set('x-internal-secret', SECRET).send({ jobId });
+    expect((await dispatch(jobIds[0]!)).status).toBe(202);
+    expect((await dispatch(jobIds[1]!)).status).toBe(202);
+    expect((await dispatch(jobIds[1]!)).status).toBe(409);
+    expect(readRow(jobIds[1]!)?.state).toBe('pending_transcode');
+
+    running[0]!.finish();
+    await vi.waitFor(() => expect(running).toHaveLength(2));
+    running[1]!.finish();
+    await w.pendingForTests();
+    expect(running.map((r) => r.job.id)).toEqual(jobIds);
+    expect(readRow(jobIds[1]!)?.state).toBe('succeeded');
+  });
+
+  // Defect caught: a job another process took while it waited here is encoded a
+  // second time, or the slot is never given back and every later upload hangs.
+  it('gives the slot back when the waiting job was taken elsewhere', async () => {
+    const jobIds = [seedPendingTranscode(), seedPendingTranscode(), seedPendingTranscode()];
+    const events: CapturedEvent[] = [];
+    const { running, finalize } = gatedFinalize();
+    const w = makeWorker({ finalize, events });
+    for (const jobId of jobIds) {
+      const res = await request(w.app)
+        .post('/transcode/dispatch').set('x-internal-secret', SECRET).send({ jobId });
+      expect(res.status).toBe(202);
+    }
+    createMediaJobService().claimForProcessing(jobIds[1]!, '2099-01-01T00:00:00.000Z');
+    running[0]!.finish();
+    await vi.waitFor(() => expect(running).toHaveLength(2));
+    expect(running.map((r) => r.job.id)).toEqual([jobIds[0], jobIds[2]]);
+    running[1]!.finish();
+    await w.pendingForTests();
+    expect(running).toHaveLength(2);
+    expect(events.filter((e) => e.jobId === jobIds[1])).toEqual([]);
+    expect(readRow(jobIds[1]!)?.state).toBe('processing');
+  });
+});
+
 describe('POST /transcode/dispatch — failure path', () => {
   it('emits failed event and writes failed state when finalize throws', async () => {
     expectLoggedError('transcodeWorker: finalize failed');

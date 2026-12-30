@@ -61,6 +61,9 @@
         <div class="form-field">
           <label for="share-video-caption">Caption (optional, up to 500 characters):</label>
           <textarea id="share-video-caption" name="videoCaption" maxlength="500" rows="3">{{c.formValues.videoCaption}}</textarea>
+          {{#if c.fieldErrors.videoCaption}}
+          <p class="form-field-error" role="alert">{{c.fieldErrors.videoCaption}}</p>
+          {{/if}}
         </div>
         {{#if c.curator}}
         <details class="gallery-advanced"{{#if (or c.fieldErrors.startSeconds (or c.fieldErrors.endSeconds c.fieldErrors.primarySlug))}} open{{/if}}>
@@ -222,6 +225,9 @@
       <label for="share-external-url">External URL (optional, link to source page or creator):</label>
       <input id="share-external-url" type="url" name="externalUrl" value="{{c.formValues.externalUrl}}"
              placeholder="https://example.com/article">
+      {{#if c.fieldErrors.externalUrl}}
+      <p class="form-field-error" role="alert">{{c.fieldErrors.externalUrl}}</p>
+      {{/if}}
     </div>
   </fieldset>
 

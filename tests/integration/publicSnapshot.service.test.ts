@@ -121,6 +121,22 @@ describe('the public snapshot: what it holds', () => {
       .toEqual([['club-flagged', ''], ['club-open', 'Kicking in the park since 1999.']]);
   });
 
+  // Defect caught: a phone number typed as a club's kicking place, which the site
+  // keeps from visitors, goes to every developer.
+  it('keeps an ordinary kicking place and empties one holding a contact detail', async () => {
+    const result = await build((s) => {
+      const place = s.prepare('UPDATE clubs SET kick_place = ? WHERE id = ?');
+      place.run('Memorial Park', 'club-open');
+      place.run('Park, call Dave 555-123-4567', 'club-flagged');
+    });
+    expect(result.code, result.err).toBe(0);
+    const file = new BetterSqlite3(result.file, { readonly: true });
+    try {
+      expect(file.prepare('SELECT id, kick_place FROM clubs ORDER BY id').raw().all())
+        .toEqual([['club-flagged', null], ['club-open', 'Memorial Park']]);
+    } finally { file.close(); }
+  });
+
   // Defect caught: developers learn who is recorded as deceased, which no public
   // page says.
   it('says of no person that they are deceased', async () => {

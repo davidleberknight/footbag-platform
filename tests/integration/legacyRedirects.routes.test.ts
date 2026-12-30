@@ -66,6 +66,7 @@ const EXACT_EVENTS: ReadonlyArray<readonly [string, string]> = [
   ['/events/show/1417735560', '/events/event_2015_worlds_denmark'],
   ['/events/show/1471686537', '/events/event_2017_worlds_united_states'],
   ['/events/show/1768955907', '/events/event_2026_worlds_japan'],
+  ['/events/show/857875468', '/events/event_1997_u_s_open_footbag_net_championships'],
 ];
 
 /** One old address of each shape the section redirects answer. */

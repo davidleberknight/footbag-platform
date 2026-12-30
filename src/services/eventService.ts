@@ -118,6 +118,15 @@
  *   - A division's name is generated from its parts (class, gender, entry size,
  *     game), offering only what its game admits in `discipline_games`. A division
  *     with a confirmed registration is not changed or removed here.
+ *   - An administrator's correction of a competition takes its sport as recorded
+ *     and leaves a class or gender its source never gave empty unless one is
+ *     chosen. It makes a new name only when the class, gender or entry size
+ *     changes; a competition with no game always keeps its own. Correcting
+ *     doubles to another entry size clears the partner on every entry in the
+ *     same transaction, and the audit row names each.
+ *   - Host club: of the event forms, only an administrator's correction sets it,
+ *     to an active or inactive club or to none. Naming a club clears the old
+ *     club record an imported event names, and the audit row keeps both.
  *   - Team is the entry size of a historical team contest only: an organizer is
  *     offered singles or doubles, and an administrator's correction of a team
  *     division may keep team but never gives it to another division.
@@ -365,7 +374,8 @@
  *   whether one was ever written, which keeps the event),
  *   media_items and media_tags (read for the cover; a cover upload writes them
  *   through CuratorMediaService), news_items (through NewsService),
- *   event_results_exceptions.
+ *   event_results_exceptions, clubs and legacy_club_candidates (read: the host
+ *   club and the old club record an event names).
  *
  * Side effects:
  *   - audit_entries append (event.created, event.details_edited,
@@ -1076,14 +1086,27 @@ export interface EventFormValues {
   isWorlds: boolean;
   competitorFee: string;
   spectatorFee: string;
+  /** An administrator's correction only: the host club's id, blank for none. */
+  hostClubId: string;
 }
+
+/** An event's host: the club it names, or the old club record an imported event names. */
+export interface EventHostRow {
+  host_club_id: string | null;
+  host_club_name: string | null;
+  host_legacy_club_candidate_id: string | null;
+  old_record_name: string | null;
+}
+
+/** A club an administrator can name as an event's host. */
+export interface HostClubRow { id: string; name: string; city: string; country: string; status: string }
 
 export function emptyEventForm(): EventFormValues {
   return {
     title: '', description: '', startDate: '', endDate: '', startTime: '', endTime: '', timeZone: '', city: '', region: '', country: '',
     registrationDeadline: '', tshirtSizeCollected: false, attendeeRegistrationOpen: false,
     slug: '', eventType: 'free', isWorlds: false,
-    competitorFee: '', spectatorFee: '',
+    competitorFee: '', spectatorFee: '', hostClubId: '',
   };
 }
 
@@ -1924,6 +1947,7 @@ function eventRowToForm(event: EventRow): EventFormValues {
     isWorlds: false,
     competitorFee: centsToInput(event.competitor_fee_cents),
     spectatorFee: centsToInput(event.attendee_fee_cents),
+    hostClubId: '',
   };
 }
 
@@ -2094,6 +2118,22 @@ function resolveDivisionGame(source: { gameId: string | null; customName: string
   return { gameId: null, customName, discipline, gameName: customName, game: null };
 }
 
+/**
+ * The game of a stored competition being corrected, taken as recorded: an
+ * imported one may be filed under a sport no new competition is offered, or
+ * name no game, and then goes by its own name.
+ */
+function storedDivisionGame(division: DivisionRow): Pick<ResolvedGame, 'gameName' | 'game'> {
+  return division.game_id
+    ? resolveDivisionGame({ gameId: division.game_id, customName: null, customDiscipline: null })
+    : { gameName: division.custom_game_name ?? division.name, game: null };
+}
+
+/** Whether a competition names a game, listed or its own, so its name is made from its parts. */
+function hasGame(division: DivisionRow): boolean {
+  return division.game_id !== null || division.custom_game_name !== null;
+}
+
 /** The game a new competition's form names, on the list or typed with its sport. */
 function gameSourceOf(input: DivisionInput): { gameId: string | null; customName: string | null; customDiscipline: string | null } {
   return input.gameId
@@ -2116,34 +2156,46 @@ function admits(game: GameRow | null, flag: PartFlag): boolean {
   return game === null || game[flag] === 1;
 }
 
-function validateDivisionParts(resolved: ResolvedGame, input: DivisionInput, correcting: DivisionRow | null = null): {
-  teamType: string; gender: string; divisionClass: string; offersPrizeMoney: boolean;
-} {
+interface DivisionParts { teamType: string; gender: string; divisionClass: string; offersPrizeMoney: boolean }
+
+/** A corrected competition's parts: a class or gender its source never gave may stay empty. */
+type CorrectedDivisionParts = Omit<DivisionParts, 'gender' | 'divisionClass'> & { gender: string | null; divisionClass: string | null };
+
+function validateDivisionParts(resolved: ResolvedGame, input: DivisionInput): DivisionParts;
+function validateDivisionParts(
+  resolved: Pick<ResolvedGame, 'gameName' | 'game'>, input: DivisionInput, correcting: DivisionRow,
+): CorrectedDivisionParts;
+function validateDivisionParts(
+  resolved: Pick<ResolvedGame, 'gameName' | 'game'>, input: DivisionInput, correcting: DivisionRow | null = null,
+): CorrectedDivisionParts {
   const keepsTeam = correcting?.team_type === HISTORICAL_TEAM.value && input.teamType === HISTORICAL_TEAM.value;
   const teamType = keepsTeam ? HISTORICAL_TEAM : TEAM_TYPES.find((t) => t.value === input.teamType);
   const gender = GENDERS.find((g) => g.value === input.gender);
   const divisionClass = CLASSES.find((c) => c.value === input.divisionClass);
+  const keepsNoGender = correcting?.gender_eligibility === null && input.gender === '';
+  const keepsNoClass = correcting?.division_class === null && input.divisionClass === '';
   if (!teamType || ('flag' in teamType && !admits(resolved.game, teamType.flag))) {
     throw new ValidationError(`Choose singles or doubles, as ${resolved.gameName} is played.`);
   }
-  if (!gender || !admits(resolved.game, gender.flag)) {
+  if (!keepsNoGender && (!gender || !admits(resolved.game, gender.flag))) {
     throw new ValidationError(`Choose who may enter, from what ${resolved.gameName} offers.`);
   }
-  if (gender.value === 'mixed' && teamType.value === 'singles') {
+  if (gender?.value === 'mixed' && teamType.value === 'singles') {
     throw new ValidationError('A mixed competition is played in doubles.');
   }
-  if (!divisionClass || !admits(resolved.game, divisionClass.flag)) {
+  if (!keepsNoClass && (!divisionClass || !admits(resolved.game, divisionClass.flag))) {
     throw new ValidationError(`Choose a player class ${resolved.gameName} offers.`);
   }
   return {
-    teamType: teamType.value, gender: gender.value, divisionClass: divisionClass.value,
+    teamType: teamType.value, gender: gender?.value ?? null, divisionClass: divisionClass?.value ?? null,
     offersPrizeMoney: input.offersPrizeMoney,
   };
 }
 
 // The division form's second step: the parts the chosen game admits, preset to
 // an existing division's own when it is being changed. Only an administrator's
-// correction offers a historical team division its own team entry size.
+// correction offers a historical division what its record holds and a new one
+// never does: the team entry size, or no class or gender.
 function divisionPartsStep(
   base: string,
   games: GameRow[],
@@ -2157,17 +2209,21 @@ function divisionPartsStep(
   if (source.gameId && !game) return null;
   const gameName = game ? game.name : (source.customName ?? '');
   if (!game && !gameName) return null;
+  const unrecorded = (stored: string | null | undefined) =>
+    correcting && stored === null ? { value: '', label: 'Not recorded' } : null;
   const choose = <T extends { value: string; label: string; flag: PartFlag }>(
-    list: readonly T[], current: string | null,
+    list: readonly T[], current: string | null, historical: { value: string; label: string } | null = null,
   ): ChoiceView[] => {
-    const allowed = list.filter((p) => admits(game, p.flag));
+    const allowed: Array<{ value: string; label: string }> = [
+      ...(historical ? [historical] : []), ...list.filter((p) => admits(game, p.flag)),
+    ];
     // A refused choice the game does not offer has no button to check, so the
     // form falls back on the first, as a new one does.
     const start = typed && !allowed.some((p) => p.value === current) ? null : current;
     return allowed.map((p, i) => ({
       value: p.value,
       label: p.label,
-      checked: start ? p.value === start : i === 0,
+      checked: start !== null ? p.value === start : i === 0,
     }));
   };
   return {
@@ -2178,11 +2234,12 @@ function divisionPartsStep(
     gameId: game?.id ?? '',
     customName: game ? '' : gameName,
     customDiscipline: game ? '' : (source.customDiscipline ?? ''),
-    teamTypes: correcting && existing?.team_type === HISTORICAL_TEAM.value
-      ? [{ value: HISTORICAL_TEAM.value, label: HISTORICAL_TEAM.label, checked: true }, ...choose(TEAM_TYPES, existing.team_type)]
-      : choose(TEAM_TYPES, typed?.teamType ?? existing?.team_type ?? null),
-    genders: choose(GENDERS, typed?.gender ?? existing?.gender_eligibility ?? null),
-    classes: choose(CLASSES, typed?.divisionClass ?? existing?.division_class ?? null),
+    teamTypes: choose(
+      TEAM_TYPES, typed?.teamType ?? existing?.team_type ?? null,
+      correcting && existing?.team_type === HISTORICAL_TEAM.value ? HISTORICAL_TEAM : null,
+    ),
+    genders: choose(GENDERS, typed?.gender ?? existing?.gender_eligibility ?? null, unrecorded(existing?.gender_eligibility)),
+    classes: choose(CLASSES, typed?.divisionClass ?? existing?.division_class ?? null, unrecorded(existing?.division_class)),
     offersPrizeMoney: typed ? typed.offersPrizeMoney : existing?.offers_prize_money === 1,
     submitLabel: existing ? 'Save Competition' : 'Add Competition',
   };
@@ -2390,6 +2447,7 @@ interface SelectionRow {
   team_type: string;
   partner_member_id: string | null;
   enters_as_amateur: number;
+  offers_prize_money: number;
   partner_member_name: string | null;
   partner_member_slug: string | null;
 }
@@ -3175,7 +3233,14 @@ interface EntrySnapshot {
 interface ResolvedEntry {
   division: DivisionRow;
   partner: { id: string; display_name: string } | null;
+  /** The answer to store, which outlasts the competition's prize money. */
   amateur: boolean;
+}
+
+// Whether an entry reads as an Amateur's: the answer means nothing in a
+// competition that offers no prize money.
+function readsAsAmateur(e: ResolvedEntry): boolean {
+  return e.amateur && e.division.offers_prize_money === 1;
 }
 
 function snapshotOf(
@@ -3221,11 +3286,13 @@ function sameSnapshot(a: EntrySnapshot, b: EntrySnapshot): boolean {
 
 // The entry as the member's own registration summary reads it, for the
 // confirm page's before and after.
-function entriesText(s: EntrySnapshot, divisionName: (id: string) => string, memberName: (id: string) => string): string {
+function entriesText(
+  s: EntrySnapshot, divisionName: (id: string) => string, memberName: (id: string) => string, forPrize: (id: string) => boolean,
+): string {
   if (s.division_ids.length === 0) return '(none)';
   return s.division_ids.map((id) => {
     const partner = s.partners[id];
-    return `${divisionName(id)}${partner ? ` with ${memberName(partner)}` : ''}${amateurIn(s, id) ? ', as an Amateur' : ''}`;
+    return `${divisionName(id)}${partner ? ` with ${memberName(partner)}` : ''}${forPrize(id) && amateurIn(s, id) ? ', as an Amateur' : ''}`;
   }).join(', ');
 }
 
@@ -3555,6 +3622,8 @@ const CORRECTION_LABELS: Record<string, string> = Object.fromEntries([
   ['offers_prize_money', 'prize money'],
   ['division', 'competition'],
   ['division_entries', 'entries in the competition'],
+  ['division_partners', 'partners named in entries'],
+  ['host_club_id', 'host club'],
 ]);
 
 const FLAG_FIELDS = new Set(['is_tshirt_size_collected', 'is_attendee_registration_open', 'payment_enabled', 'offers_prize_money']);
@@ -3564,10 +3633,14 @@ const FEE_FIELDS = new Set(['competitor_fee_cents', 'attendee_fee_cents']);
 // audit row and readable values for the preview.
 class CorrectionChanges {
   private readonly stored: Record<string, { before: unknown; after: unknown }> = {};
+  private readonly named: Record<string, { before: unknown; after: unknown }> = {};
   constructor(private readonly currency: string) {}
 
-  note(field: string, before: unknown, after: unknown): void {
-    if (before !== after) this.stored[field] = { before, after };
+  /** `named` is what the preview shows of a field stored as an id. */
+  note(field: string, before: unknown, after: unknown, named?: { before: unknown; after: unknown }): void {
+    if (before === after) { delete this.stored[field]; return; }
+    this.stored[field] = { before, after };
+    if (named) this.named[field] = named;
   }
 
   isEmpty(): boolean {
@@ -3589,10 +3662,11 @@ class CorrectionChanges {
       outcome: preview ? 'preview' : this.isEmpty() ? 'unchanged' : 'corrected',
       changes: Object.entries(this.stored).map(([field, v]) => {
         const label = CORRECTION_LABELS[field] ?? field;
+        const shown = this.named[field] ?? v;
         return {
           label: label.charAt(0).toUpperCase() + label.slice(1),
-          before: this.show(field, v.before),
-          after: this.show(field, v.after),
+          before: this.show(field, shown.before),
+          after: this.show(field, shown.after),
         };
       }),
     };
@@ -3933,7 +4007,7 @@ export class EventService {
       SelectionRow & { registration_id: string }
     >) {
       const list = entriesByRegistration.get(row.registration_id) ?? [];
-      list.push(toEntryView({ ...row, enters_as_amateur: 0 }));
+      list.push(toEntryView({ ...row, enters_as_amateur: 0, offers_prize_money: 0 }));
       entriesByRegistration.set(row.registration_id, list);
     }
 
@@ -6640,7 +6714,7 @@ export class EventService {
     eventKey: string, organizerId: string, registrationId: string, form?: EntryFormState, picker?: PickerRequest,
   ): PageViewModel<EntryFormContent> {
     const event = this.requireOrganizedEvent(eventKey, organizerId);
-    const entry = this.requireEditableEntry(event, registrationId);
+    const entry = this.requireEditableEntry(event, registrationId, 'organizer');
     this.assertCorrectionsOpen(event, 'organizer');
     const base = eventBasePath(event);
     const content = this.entryFormContent(event, { kind: 'organizer', memberId: organizerId }, entry, form, picker, {
@@ -6670,7 +6744,7 @@ export class EventService {
     adminMemberId: string, eventId: string, registrationId: string | null, form?: EntryFormState, picker?: PickerRequest,
   ): { eventTitle: string; content: EntryFormContent } {
     const event = this.requireEventById(eventId);
-    const entry = registrationId === null ? null : this.requireEditableEntry(event, registrationId);
+    const entry = registrationId === null ? null : this.requireEditableEntry(event, registrationId, 'admin');
     this.assertCorrectionsOpen(event, 'admin');
     const base = `/admin/events/${encodeURIComponent(event.id)}`;
     return {
@@ -6762,14 +6836,17 @@ export class EventService {
 
   // A confirmed competitor registration of the event, with its member and
   // entries: the only kind an entry edit reaches. Anything else is not found.
-  private requireEditableEntry(event: EventRow, registrationId: string): {
+  // An administrator also corrects the entry of a competitor who has since died
+  // or left, whom the organizers' participant list no longer shows.
+  private requireEditableEntry(event: EventRow, registrationId: string, by: EventActor['kind']): {
     reg: EventRegistrationRow; entrant: MemberRow; held: SelectionRow[];
   } {
     const reg = eventRegistrations.findForEventById.get(registrationId, event.id) as EventRegistrationRow | undefined;
     if (!reg || reg.status !== 'confirmed' || reg.registration_type !== 'competitor') {
       throw new NotFoundError('Registration not found.');
     }
-    const entrant =eventRegistrations.findMemberById.get(reg.member_id) as MemberRow | undefined;
+    const entrant = (by === 'admin' ? eventRegistrations.findRegistrantById : eventRegistrations.findMemberById)
+      .get(reg.member_id) as MemberRow | undefined;
     if (!entrant) throw new NotFoundError('Registration not found.');
     return { reg, entrant, held: eventRegistrations.listSelectionsForRegistration.all(reg.id) as SelectionRow[] };
   }
@@ -6801,10 +6878,16 @@ export class EventService {
   // partner the actor's own form could show, never the entrant, eligible by
   // gender with the entrant. A doubles division may be left with no partner,
   // which the participant list flags. An Amateur choice is taken only where
-  // the division offers prize money. An unchanged entry in a division that
+  // the division offers prize money; elsewhere the form does not ask, so an
+  // answer already stored stays. An unchanged entry in a division that
   // has results is taken as stored, so a partner who can no longer be chosen
   // does not stop a correction to another division. Its Amateur choice stays as
-  // stored for an organizer, and is the administrator's to change.
+  // stored for an organizer, and is the administrator's to change. An unchanged
+  // entry of a competitor who has died or left is taken as stored too, because
+  // erasing their profile clears the gender the check reads. Where only its
+  // partner changes, the competitor still counts as eligible for a division they
+  // were already in. A women's division still checks the new partner's gender; a
+  // mixed one cannot, having nothing to compare it with.
   private resolveEntry(
     actor: EventActor, event: EventRow, entrant: MemberRow, input: EntryInput, held: readonly SelectionRow[],
   ): ResolvedEntry[] {
@@ -6813,17 +6896,19 @@ export class EventService {
     const chosen = divisions.filter((d) => input.divisionIds.includes(d.id));
     if (chosen.length === 0) throw new ValidationError('Choose at least one competition to enter.');
     const withResults = divisionIdsWithResults(event.id);
+    const departed = !eventRegistrations.findMemberById.get(entrant.id);
     return chosen.map((division) => {
       const chosenId = (input.partners.find((p) => p.divisionId === division.id)?.memberId ?? '').trim();
-      const stored = withResults.has(division.id) ? held.find((s) => s.discipline_id === division.id) : undefined;
+      const current = held.find((s) => s.discipline_id === division.id);
+      const amateur = division.offers_prize_money === 1
+        ? input.amateurIds.includes(division.id) : current?.enters_as_amateur === 1;
+      const stored = departed || withResults.has(division.id) ? current : undefined;
       if (stored && (stored.partner_member_id ?? '') === chosenId) {
         return {
           division,
           partner: stored.partner_member_id === null
             ? null : { id: stored.partner_member_id, display_name: stored.partner_member_name ?? 'A member' },
-          amateur: actor.kind === 'admin'
-            ? division.offers_prize_money === 1 && input.amateurIds.includes(division.id)
-            : stored.enters_as_amateur === 1,
+          amateur: actor.kind === 'admin' ? amateur : stored.enters_as_amateur === 1,
         };
       }
       let partner: MemberRow | null = null;
@@ -6838,28 +6923,34 @@ export class EventService {
           }
         }
       }
-      const refusal = checkDivisionEligibility(division, entrant.gender, partner && { gender: partner.gender }, entrant.display_name);
+      const genderErased = departed && current !== undefined && declaredGender(entrant.gender) === null;
+      const refusal = genderErased && division.gender_eligibility === 'mixed' ? null : checkDivisionEligibility(
+        division, genderErased ? 'female' : entrant.gender, partner && { gender: partner.gender }, entrant.display_name,
+      );
       if (refusal) throw new ValidationError(refusal);
-      const amateur = division.offers_prize_money === 1 && input.amateurIds.includes(division.id);
       return { division, partner, amateur };
     });
   }
 
-  // Names for an entry's ids, for the preview and the change line.
-  private entryNamers(event: EventRow): { divisionName: (id: string) => string; memberName: (id: string) => string } {
-    const divisions = new Map((eventWrites.listDivisions.all(event.id) as DivisionRow[]).map((d) => [d.id, d.name]));
+  // Names for an entry's ids, and whether a division offers prize money, for
+  // the preview and the change line.
+  private entryNamers(event: EventRow): {
+    divisionName: (id: string) => string; memberName: (id: string) => string; forPrize: (id: string) => boolean;
+  } {
+    const divisions = new Map((eventWrites.listDivisions.all(event.id) as DivisionRow[]).map((d) => [d.id, d]));
     return {
-      divisionName: (id) => divisions.get(id) ?? 'A removed competition',
+      divisionName: (id) => divisions.get(id)?.name ?? 'A removed competition',
+      forPrize: (id) => divisions.get(id)?.offers_prize_money === 1,
       memberName: (id) => (eventRegistrations.findMemberById.get(id) as MemberRow | undefined)?.display_name ?? 'A member',
     };
   }
 
   private entryChanges(event: EventRow, before: EntrySnapshot | null, after: EntrySnapshot): EntryChanges {
-    const { divisionName, memberName } = this.entryNamers(event);
+    const { divisionName, memberName, forPrize } = this.entryNamers(event);
     const changes: EntryChanges = [{
       label: 'Competitions',
-      before: before ? entriesText(before, divisionName, memberName) : '(none)',
-      after: entriesText(after, divisionName, memberName),
+      before: before ? entriesText(before, divisionName, memberName, forPrize) : '(none)',
+      after: entriesText(after, divisionName, memberName, forPrize),
     }];
     if (hasFees(event)) {
       changes.push({
@@ -6968,9 +7059,10 @@ export class EventService {
     const registrationId = own?.id ?? `reg_${newId()}`;
     transaction(() => {
       if (own) {
-        // A member who withdrew or was canceled comes back on the same row.
+        // A member who withdrew or was canceled comes back on the same row,
+        // with the t-shirt size they gave: neither entry form asks for it.
         const paymentId = paymentToLink(event.id, entrant.id, 'competitor');
-        if (eventRegistrations.reactivate.run('competitor', 'confirmed', null, now, paymentId, now, actor.memberId, own.id).changes !== 1) {
+        if (eventRegistrations.reactivate.run('competitor', 'confirmed', own.tshirt_size, now, paymentId, now, actor.memberId, own.id).changes !== 1) {
           throw new Error(`registration ${own.id} changed between its read and its reactivation`);
         }
       } else {
@@ -6999,8 +7091,8 @@ export class EventService {
           eventTitle: event.title,
           eventDates: eventDatesPhrase(event.start_date, event.end_date),
           registrationSummary: registrationSummary(event, 'competitor', entries.map((e) => ({
-            divisionName: e.division.name, partnerName: e.partner?.display_name ?? null, partnerHref: null, isAmateur: e.amateur,
-          })), null),
+            divisionName: e.division.name, partnerName: e.partner?.display_name ?? null, partnerHref: null, isAmateur: readsAsAmateur(e),
+          })), own?.tshirt_size ?? null),
           byAdministrator: actor.kind === 'admin',
           reason,
         },
@@ -7017,7 +7109,7 @@ export class EventService {
   private correctEntryAs(
     actor: EventActor, event: EventRow, registrationId: string, input: EntryInput, rawReason: string, confirmed: boolean,
   ): CorrectEntryResult {
-    const { reg, entrant, held } = this.requireEditableEntry(event, registrationId);
+    const { reg, entrant, held } = this.requireEditableEntry(event, registrationId, actor.kind);
     const entries = this.resolveEntry(actor, event,entrant, input, held);
     // Paid at the event is offered only where a fee applies; elsewhere the
     // mark stands as it is.
@@ -7100,7 +7192,7 @@ export class EventService {
           eventDates,
           whatChanged: `${whatChanged}.`,
           registrationSummary: registrationSummary(event, 'competitor', entries.map((e) => ({
-            divisionName: e.division.name, partnerName: e.partner?.display_name ?? null, partnerHref: null, isAmateur: e.amateur,
+            divisionName: e.division.name, partnerName: e.partner?.display_name ?? null, partnerHref: null, isAmateur: readsAsAmateur(e),
           })), reg.tshirt_size),
           byAdministrator,
           reason,
@@ -8136,8 +8228,8 @@ export class EventService {
   // current organizers.
 
   /**
-   * Correct an event's details, fees and, once it has opened, its sanction
-   * state: granting sanction to a free event or revoking an approved one.
+   * Correct an event's details, host club, fees and, once it has opened, its
+   * sanction state: granting sanction to a free event or revoking an approved one.
    */
   correctEventDetails(
     adminMemberId: string, eventId: string, values: EventFormValues, sanctionState: string,
@@ -8151,6 +8243,10 @@ export class EventService {
     const isSanctioned = sanctionEditable ? nextSanction === 'approved' : !isFreeEvent(event);
     const fieldErrors: Record<string, string> = {};
     const details = readEventDetails(values, isSanctioned, fieldErrors, event);
+    const host = eventWrites.findHost.get(event.id) as EventHostRow;
+    const hostClubId = values.hostClubId.trim() || null;
+    const hostClub = (eventWrites.listHostClubs.all(host.host_club_id) as HostClubRow[]).find((c) => c.id === hostClubId);
+    if (hostClubId && !hostClub) fieldErrors.host_club = 'Choose a host club from the list.';
     if (Object.keys(fieldErrors).length > 0) throw new ValidationError('Please fix the errors below.', { fieldErrors });
     const paymentEnabled = sanctionEditable
       ? (nextSanction === 'approved' && (details.competitorFeeCents !== null || details.attendeeFeeCents !== null) ? 1 : 0)
@@ -8172,6 +8268,7 @@ export class EventService {
     changes.note('is_attendee_registration_open', event.is_attendee_registration_open, details.attendeeRegistrationOpen ? 1 : 0);
     changes.note('competitor_fee_cents', event.competitor_fee_cents, details.competitorFeeCents);
     changes.note('attendee_fee_cents', event.attendee_fee_cents, details.attendeeFeeCents);
+    changes.note('host_club_id', host.host_club_id, hostClubId, { before: host.host_club_name, after: hostClub?.name ?? null });
     changes.note('sanction_status', event.sanction_status, nextSanction);
     changes.note('payment_enabled', event.payment_enabled, paymentEnabled);
     const after = { sanctionStatus: nextSanction, description: details.description };
@@ -8199,6 +8296,7 @@ export class EventService {
         nextSanction, paymentEnabled,
         now, adminMemberId, event.id,
       );
+      if (hostClubId !== host.host_club_id) eventWrites.setHostClub.run(hostClubId, now, adminMemberId, event.id);
       const auditId = appendAuditEntry({
         actionType: 'event.corrected',
         actorType: 'admin',
@@ -8206,7 +8304,15 @@ export class EventService {
         entityType: 'event',
         entityId: event.id,
         reasonText: reason,
-        metadata: { changes: changes.forAudit() },
+        metadata: {
+          changes: {
+            ...changes.forAudit(),
+            // Naming a club replaces the old club record the event named.
+            ...(hostClubId !== null && host.host_legacy_club_candidate_id !== null
+              ? { host_legacy_club_candidate_id: { before: host.host_legacy_club_candidate_id, after: null } }
+              : {}),
+          },
+        },
       });
       this.rewordNewsInTx(event, details, adminMemberId, now);
       this.notifyOrganizersOfCorrectionInTx(event, `its ${changes.phrase()}`, reason, auditId);
@@ -8246,7 +8352,11 @@ export class EventService {
     return changes.result(false);
   }
 
-  /** Correct a division's parts, including one whose entries are confirmed. */
+  /**
+   * Correct a division's parts, including one whose entries are confirmed. It
+   * is renamed only when a part of its name changes, and one that stops being
+   * doubles takes the partner off every entry.
+   */
   correctDivision(
     adminMemberId: string, eventId: string, input: DivisionInput & { divisionId: string },
     rawReason: string, opts: { preview: boolean },
@@ -8256,12 +8366,16 @@ export class EventService {
     const divisions = eventWrites.listDivisions.all(event.id) as DivisionRow[];
     const existing = divisions.find((d) => d.id === input.divisionId);
     if (!existing) throw new ValidationError('That competition is no longer on this event.');
-    const resolved = resolveDivisionGame({
-      gameId: existing.game_id, customName: existing.custom_game_name, customDiscipline: existing.discipline_category,
-    });
+    const resolved = storedDivisionGame(existing);
     const parts = validateDivisionParts(resolved, input, existing);
-    const name = divisionName(parts.divisionClass, parts.gender, parts.teamType, resolved.gameName);
-    const clash = divisions.find((d) => d.name.toLowerCase() === name.toLowerCase() && d.id !== existing.id);
+    const nameChanges = parts.divisionClass !== existing.division_class
+      || parts.gender !== existing.gender_eligibility || parts.teamType !== existing.team_type;
+    const name = nameChanges && hasGame(existing) && parts.divisionClass !== null
+      ? divisionName(parts.divisionClass, parts.gender ?? '', parts.teamType, resolved.gameName)
+      : existing.name;
+    const clash = name === existing.name
+      ? undefined
+      : divisions.find((d) => d.name.toLowerCase() === name.toLowerCase() && d.id !== existing.id);
     if (clash) throw new ValidationError(`This event already has a competition named ${clash.name}.`);
 
     const changes = new CorrectionChanges(event.currency);
@@ -8270,9 +8384,23 @@ export class EventService {
     changes.note('gender_eligibility', existing.gender_eligibility, parts.gender);
     changes.note('division_class', existing.division_class, parts.divisionClass);
     changes.note('offers_prize_money', existing.offers_prize_money, parts.offersPrizeMoney ? 1 : 0);
+    // Only a doubles entry names a partner. Read again inside the write's
+    // transaction, so a partner named meanwhile is recorded too.
+    const readPartners = () => {
+      const named = existing.team_type === 'doubles' && parts.teamType !== 'doubles'
+        ? (eventRegistrations.listSelectionsForDivision.all(existing.id) as Array<{
+          registration_id: string; member_id: string; partner_member_id: string | null;
+        }>).filter((e) => e.partner_member_id !== null)
+        : [];
+      changes.note('division_partners', named.length, 0);
+      return named;
+    };
+    readPartners();
     if (opts.preview || changes.isEmpty()) return changes.result(opts.preview);
     const now = new Date().toISOString();
     transaction(() => {
+      const cleared = readPartners();
+      if (cleared.length > 0) eventRegistrations.clearDivisionPartners.run(now, adminMemberId, existing.id);
       eventWrites.updateDivision.run(
         name, parts.teamType, parts.gender, parts.divisionClass, parts.offersPrizeMoney ? 1 : 0,
         now, adminMemberId, existing.id, event.id,
@@ -8284,7 +8412,17 @@ export class EventService {
         entityType: 'event',
         entityId: event.id,
         reasonText: reason,
-        metadata: { division_id: existing.id, changes: changes.forAudit() },
+        metadata: {
+          division_id: existing.id,
+          changes: changes.forAudit(),
+          ...(cleared.length > 0
+            ? {
+              partners_cleared: cleared.map((e) => ({
+                registration_id: e.registration_id, member_id: e.member_id, partner_member_id: e.partner_member_id,
+              })),
+            }
+            : {}),
+        },
       });
       this.notifyOrganizersOfCorrectionInTx(event, `the competition ${existing.name}`, reason, auditId);
     });
@@ -8376,20 +8514,24 @@ export class EventService {
     return changes.result(false);
   }
 
-  /** The parts form for an administrator's correction of one division. */
-  getDivisionCorrectionStep(eventId: string, divisionId: string): { eventTitle: string; divisionName: string; step: DivisionPartsStep } {
+  /** The parts form for an administrator's correction of one division, or a refused one as submitted. */
+  getDivisionCorrectionStep(eventId: string, divisionId: string, submitted: DivisionInput | null = null): {
+    eventTitle: string; divisionName: string; namedFromParts: boolean; isDoubles: boolean; step: DivisionPartsStep;
+  } {
     const event = this.requireEventById(eventId);
     const division = (eventWrites.listDivisions.all(event.id) as DivisionRow[]).find((d) => d.id === divisionId);
     if (!division) throw new NotFoundError('Competition not found.');
     const games = eventWrites.listGames.all() as GameRow[];
     const adminBase = `/admin/events/${encodeURIComponent(event.id)}`;
     const step = divisionPartsStep(adminBase, games, {
-      gameId: division.game_id, customName: division.custom_game_name, customDiscipline: division.discipline_category,
-    }, division, true);
+      gameId: division.game_id, customName: storedDivisionGame(division).gameName, customDiscipline: division.discipline_category,
+    }, division, true, submitted);
     if (!step) throw new NotFoundError('Competition not found.');
     return {
       eventTitle: event.title,
       divisionName: division.name,
+      namedFromParts: hasGame(division),
+      isDoubles: division.team_type === 'doubles',
       step: {
         ...step,
         action: `${adminBase}/divisions/${encodeURIComponent(division.id)}`,

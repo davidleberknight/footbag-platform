@@ -15,9 +15,7 @@ export const mediaFlagController = {
    *
    *  The item page is the only destination either way: a recorded report and a
    *  repeat of one the same member already filed both leave that page saying the
-   *  item has been reported, which is the whole of what the reporter is owed.
-   *  Nothing tells them what happened to it afterwards, deliberately: the
-   *  decision is the uploader's to hear about, not the reporter's. */
+   *  item has been reported. The outcome reaches the reporter by email. */
   submit(req: Request, res: Response, next: NextFunction): void {
     const mediaId = req.params['mediaId'] ?? '';
     const itemHref = `/media/item/${encodeURIComponent(mediaId)}`;

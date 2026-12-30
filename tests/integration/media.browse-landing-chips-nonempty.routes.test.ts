@@ -11,7 +11,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, insertTag, insertFreeformTag, insertMediaItem, attachMediaTag } from '../fixtures/factories';
+import { insertEvent, insertMember, insertTag, insertFreeformTag, insertMediaItem, attachMediaTag } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3424');
 
@@ -52,6 +52,7 @@ beforeAll(async () => {
   // An event tag carrying media, so the recent-events highlight has something
   // to render and its chips are crawled too.
   const eventTag = insertTag(db, { tag_normalized: '#event_2099_test_open', tag_display: '#event_2099_test_open', standard_type: 'event' });
+  insertEvent(db, { title: 'Test Open', start_date: '2099-05-01', end_date: '2099-05-02', status: 'reg_open', hashtag_tag_id: eventTag });
   attachMediaTag(db, insertMediaItem(db, { uploader_member_id: memberA, caption: 'event shot' }), eventTag);
 
   // One ordinary member's own tag. It carries media, so a live-media check

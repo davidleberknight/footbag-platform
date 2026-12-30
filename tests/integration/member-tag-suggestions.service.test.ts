@@ -82,6 +82,14 @@ beforeAll(async () => {
   insertRegistration(db, ownEvent('mts-own-pending', '#event_2026_own_pending', '2026-12-15', 'reg_open'), own, { status: 'pending' });
   placeIn('mts-worlds');
   placeIn('mts-old');
+
+  // A later year on its own: two events already held, and more upcoming ones
+  // than the list has room for beside them.
+  event('mts-l-held', '#event_2029_just_held', '2029-12-20', 'completed');
+  event('mts-l-before', '#event_2029_midsummer', '2029-06-20', 'completed');
+  for (let month = 2; month <= 7; month++) {
+    event(`mts-l-${month}`, `#event_2030_future_${month}`, `2030-0${month}-10`, 'reg_open');
+  }
   db.close();
 
   hashtagDiscoveryService = (await import('../../src/services/hashtagDiscoveryService')).hashtagDiscoveryService;
@@ -127,12 +135,25 @@ describe('recent events suggested to a member', () => {
   // Defect caught: a member sharing from an event nobody has tagged yet cannot
   // pick its hashtag, because suggestions only offer hashtags media already
   // carries; or a draft's hashtag, or a long-past event's, is offered.
-  it('offers public events within a year either side, media or not, newest first, never a draft', () => {
+  it('offers public events within a year either side, media or not, those already held first, never a draft', () => {
     const offered = hashtagDiscoveryService
       .getTagSuggestionsForMember('mts-a', 'mts_a', NOW)
       .recentEventTags.map((t) => t.normalized);
-    // ordering-is-the-contract: newest start date first.
-    expect(offered).toEqual(['#event_2027_spring_jam', '#event_2026_own_pending', '#event_2026_worlds_japan']);
+    // ordering-is-the-contract: events already held, then the soonest upcoming.
+    expect(offered).toEqual(['#event_2026_worlds_japan', '#event_2026_own_pending', '#event_2027_spring_jam']);
+  });
+
+  // Defect caught: a season of scheduled events fills the short list, so a member
+  // home from last week's event is not offered its hashtag.
+  it('puts events already held first, newest first, and fills the rest with the soonest upcoming', () => {
+    const offered = hashtagDiscoveryService
+      .getTagSuggestionsForMember('mts-a', 'mts_a', new Date('2029-12-29T12:00:00.000Z'))
+      .recentEventTags.map((t) => t.normalized);
+    // ordering-is-the-contract: the order decides which events make the list.
+    expect(offered).toEqual([
+      '#event_2029_just_held', '#event_2029_midsummer',
+      '#event_2030_future_2', '#event_2030_future_3', '#event_2030_future_4', '#event_2030_future_5',
+    ]);
   });
 });
 

@@ -165,6 +165,29 @@ describe('finding an event', () => {
     expect(byYear.text).toContain(`href="/admin/events/${published.eventId}/results"`);
   });
 
+  it('reports no outcome for a search it refused', async () => {
+    // Defect caught: a one-character search is refused and also told that no
+    // event matches, though nothing was searched.
+    const { adminEventResultService } = await import('../../src/services/adminEventResultService');
+    const noMatch = adminEventResultService.getResultsFinderPage('qqzzqq').content.resultSummary;
+    expect(noMatch).toBeTruthy();
+    expect((await get('/admin/events/results?q=qqzzqq')).text).toContain(noMatch);
+
+    const refused = await get('/admin/events/results?q=z');
+    expect(refused.text).toContain('class="form-error-banner"');
+    expect(refused.text).not.toContain(noMatch);
+  });
+
+  it('shows only the country of an event with no city', async () => {
+    // Defect caught: an imported event with no city reads ", United States".
+    const s = seedEvent({ title: 'Placeless Finder Cup' });
+    db((conn) => conn.prepare("UPDATE events SET city = '' WHERE id = ?").run(s.eventId));
+    const res = await get('/admin/events/results?q=placeless');
+    expect(res.text).toContain(`href="/admin/events/${s.eventId}/results"`);
+    expect(res.text).toContain('United States');
+    expect(res.text).not.toContain(', United States');
+  });
+
   it('opens with the instructions block', async () => {
     // Defect caught: the page loses the block that tells an administrator what
     // the screen does and which events it reaches.

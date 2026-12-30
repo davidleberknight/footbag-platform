@@ -28,6 +28,10 @@ const OWNER_SLUG = 'owner_link_owner';
 const MEMBER_ID = 'owner-link-member';
 const PENDING_ID = 'owner-link-pending';
 const GALLERY_ID = 'gallery_owner_link';
+// The ordinary named gallery: the owner's uploader tag plus a topic.
+const TOPIC_GALLERY_ID = 'gallery_owner_link_topic';
+const HONOREE_GALLERY_ID = 'gallery_owner_link_honoree';
+const HONOREE_SLUG = 'owner_link_honoree';
 const OWNER_PROFILE_LINK = `href="/members/${OWNER_SLUG}"`;
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
@@ -51,6 +55,17 @@ beforeAll(async () => {
   insertMemberGallery(db, { id: GALLERY_ID, owner_member_id: OWNER_ID, created_by: OWNER_ID, name: 'Owner Link Gallery' });
   insertGalleryCriterionTag(db, GALLERY_ID, byTag);
   attachMediaTag(db, insertMediaItem(db, { uploader_member_id: OWNER_ID }), byTag);
+
+  const topicTag = insertFreeformTag(db, { tag_normalized: '#owner_link_topic', tag_display: '#owner_link_topic' });
+  insertMemberGallery(db, { id: TOPIC_GALLERY_ID, owner_member_id: OWNER_ID, created_by: OWNER_ID, name: 'Topic Gallery' });
+  insertGalleryCriterionTag(db, TOPIC_GALLERY_ID, byTag);
+  insertGalleryCriterionTag(db, TOPIC_GALLERY_ID, topicTag);
+
+  const honoree = insertMember(db, { id: 'owner-link-honoree', slug: HONOREE_SLUG, display_name: 'Honoree Owner', is_hof: 1 });
+  const byHonoree = insertFreeformTag(db, { tag_normalized: `#by_${HONOREE_SLUG}`, tag_display: `#by_${HONOREE_SLUG}` });
+  insertMemberGallery(db, { id: HONOREE_GALLERY_ID, owner_member_id: honoree, created_by: honoree, name: 'Honoree Gallery' });
+  insertGalleryCriterionTag(db, HONOREE_GALLERY_ID, byHonoree);
+  insertGalleryCriterionTag(db, HONOREE_GALLERY_ID, topicTag);
 
   db.close();
   createApp = await importApp();
@@ -93,5 +108,39 @@ describe('GET /media/:galleryId identity header', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Gallery Owner');
     expect(res.text).not.toContain(OWNER_PROFILE_LINK);
+  });
+});
+
+describe('GET /media/:galleryId owner name on a gallery with a topic', () => {
+  /** Where the owner's name in the header leads. */
+  const ownerHref = (html: string, name: string): string | undefined =>
+    html.match(new RegExp(`by <a href="([^"]*)">${name}</a>`))?.[1].replace(/&#x3D;/g, '=');
+
+  // Defect caught: a member reading a gallery cannot reach the person who made
+  // it, because the name only ever leads to more of their media.
+  it('leads a member to the owner\'s profile', async () => {
+    const res = await request(createApp()).get(`/media/${TOPIC_GALLERY_ID}`).set('Cookie', cookieFor(MEMBER_ID));
+    expect(res.status).toBe(200);
+    expect(ownerHref(res.text, 'Gallery Owner')).toBe(`/members/${OWNER_SLUG}`);
+  });
+
+  it('leads everyone who cannot open that profile to the owner\'s media', async () => {
+    const visitor = await request(createApp()).get(`/media/${TOPIC_GALLERY_ID}`);
+    const pending = await request(createApp()).get(`/media/${TOPIC_GALLERY_ID}`).set('Cookie', cookieFor(PENDING_ID));
+    for (const res of [visitor, pending]) {
+      expect(res.status).toBe(200);
+      expect(ownerHref(res.text, 'Gallery Owner')).toBe(`/media/browse?tag=by_${OWNER_SLUG}`);
+    }
+  });
+
+  it('leads a visitor to an honoree\'s profile, which is public', async () => {
+    const res = await request(createApp()).get(`/media/${HONOREE_GALLERY_ID}`);
+    expect(ownerHref(res.text, 'Honoree Owner')).toBe(`/members/${HONOREE_SLUG}`);
+  });
+
+  it('leaves the name on a hashtag search leading to the member\'s media', async () => {
+    const res = await request(createApp())
+      .get(`/media/browse?tag=by_${OWNER_SLUG}&tag=owner_link_topic`).set('Cookie', cookieFor(MEMBER_ID));
+    expect(ownerHref(res.text, 'Gallery Owner')).toBe(`/media/browse?tag=by_${OWNER_SLUG}`);
   });
 });

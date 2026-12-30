@@ -391,6 +391,19 @@ describe('what a deletion leaves behind', () => {
     expect(closedBy(cardOfLeaver)).toEqual({ status: 'resolved', administrator: null });
   });
 
+  // Defect caught: a removed photo whose files would not delete leaves a card
+  // nobody can close once its uploader's account, files and all, is gone.
+  it('closes the card for stored files owed on a removed item deleted with the account', async () => {
+    const own = insertMember(db, { id: 'mas_del_files', slug: 'mas_del_files', login_email: 'mas-del-files@example.com' });
+    const photo = insertMediaItem(db, { uploader_member_id: own, moderation_status: 'removed_by_admin' });
+    const owed = insertWorkQueueItem(db, { task_type: 'media_takedown_storage_removal', entity_type: 'media_item', entity_id: photo });
+    const other = insertWorkQueueItem(db, { task_type: 'media_takedown_storage_removal', entity_type: 'media_item', entity_id: 'another_item' });
+    const { getDefaultAccountDeletionService } = await import('../../src/services/accountDeletionService');
+    expect((await getDefaultAccountDeletionService().requestAccountDeletion({ memberId: own })).status).toBe('deleted');
+    expect(closedBy(owed)).toEqual({ status: 'resolved', administrator: null });
+    expect(closedBy(other)).toEqual({ status: 'open', administrator: null });
+  });
+
   // Defect caught: a director who leaves the platform, or is put out of it,
   // goes on holding Tier 3 and the board badge.
   it('ends a director\'s board standing in the same act, on the ledger and in the log', async () => {

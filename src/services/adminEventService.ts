@@ -25,13 +25,17 @@
  *     nothing. Which corrections need a reason is EventService's to decide, for
  *     the preview and the write alike.
  *
- * Persistence: reads events, event_disciplines, event_organizers and
- *   registrations; writes nothing itself.
+ *   - A refused event-details or competition correction shows its form again
+ *     with everything submitted.
+ *
+ * Persistence: reads events, event_disciplines, event_organizers,
+ *   registrations, clubs and old club records; writes nothing itself.
  */
 import { eventOrganizers, eventRegistrations, eventWrites } from '../db/db';
 import {
   eventService, emptyEventForm, entrySearchRefusal, type EventCorrection, type EventFormValues, type DivisionPartsStep,
-  type EntryFormContent, type EntryFormState, type PickerRequest, type RegistrationSummaryContent,
+  type DivisionInput, type EntryFormContent, type EntryFormState, type EventHostRow, type HostClubRow, type PickerRequest,
+  type RegistrationSummaryContent,
 } from './eventService';
 import { NotFoundError } from './serviceErrors';
 import { canonicalCountryName } from './countryUtils';
@@ -81,6 +85,8 @@ export interface AdminEventLookupContent {
   query: string;
   results: Array<{ title: string; recordHref: string; facts: string[]; statusLabel: string }>;
   hasResults: boolean;
+  /** Said above the results when more events match than are listed. */
+  moreNote: string | null;
   emptyMessage: string;
 }
 
@@ -102,6 +108,13 @@ export interface AdminEventRecordContent {
   /** The event was imported with only its year, which a date box cannot show. */
   yearOnlyDates: boolean;
   timeZoneOptions: Array<{ value: string; label: string; selected: boolean }>;
+  hostClubOptions: Array<{ value: string; label: string; selected: boolean }>;
+  /** Shown while an imported event names an old club record as its host. */
+  oldHostHint: string | null;
+  /** The reason as typed on a refused details form. */
+  detailsReason: string;
+  /** The details form was refused, so it opens with the page. */
+  detailsOpen: boolean;
   /** Offered once the event has opened: grant or revoke its sanction. */
   sanctionOptions: Array<{ value: string; label: string; selected: boolean }> | null;
   clearDescriptionAction: string | null;
@@ -128,9 +141,14 @@ export interface AdminEventRecordContent {
   cancelEventAction: string | null;
 }
 
+/** A details form as it was submitted, shown again when it is refused. */
+export interface SubmittedDetails { values: EventFormValues; sanctionState: string; reason: string }
+
 export interface AdminEventDivisionContent {
   eventTitle: string;
   divisionName: string;
+  errorMessage: string | null;
+  reason: string;
   step: DivisionPartsStep;
 }
 
@@ -164,7 +182,7 @@ function centsInput(cents: number | null): string {
   return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
 }
 
-function formOf(row: AdminEventRow): EventFormValues {
+function formOf(row: AdminEventRow, host: EventHostRow): EventFormValues {
   return {
     ...emptyEventForm(),
     title: row.title,
@@ -182,7 +200,13 @@ function formOf(row: AdminEventRow): EventFormValues {
     attendeeRegistrationOpen: row.is_attendee_registration_open === 1,
     competitorFee: centsInput(row.competitor_fee_cents),
     spectatorFee: centsInput(row.attendee_fee_cents),
+    hostClubId: host.host_club_id ?? '',
   };
+}
+
+function hostClubLabel(club: HostClubRow): string {
+  const place = [club.name, club.city, canonicalCountryName(club.country) ?? club.country].filter(Boolean).join(', ');
+  return club.status === 'active' ? place : `${place} (${club.status})`;
 }
 
 /** The submitted details as hidden fields, so the confirm step re-posts exactly what was previewed. */
@@ -203,6 +227,7 @@ export function detailsHiddenFields(values: EventFormValues, sanctionState: stri
     { name: 'attendee_registration_open', value: values.attendeeRegistrationOpen ? '1' : '0' },
     { name: 'competitor_fee', value: values.competitorFee },
     { name: 'spectator_fee', value: values.spectatorFee },
+    { name: 'host_club', value: values.hostClubId },
     { name: 'sanction_state', value: sanctionState },
     { name: 'reason', value: reason },
   ];
@@ -228,9 +253,10 @@ export const adminEventService = {
     const q = query.trim();
     const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     // Like the club lookup, the page lists only what a search finds.
-    const rows = (q ? eventWrites.searchForAdmin.all(q, like, q, LOOKUP_LIMIT) : []) as Array<{
+    const found = (q ? eventWrites.searchForAdmin.all(q, like, q, LOOKUP_LIMIT + 1) : []) as Array<{
       id: string; title: string; start_date: string; city: string; country: string; status: string; tag_normalized: string;
     }>;
+    const rows = found.slice(0, LOOKUP_LIMIT);
     return {
       seo: { title: 'Event Records', noindex: true },
       page: {
@@ -248,10 +274,16 @@ export const adminEventService = {
         results: rows.map((r) => ({
           title: r.title,
           recordHref: recordHref(r.id),
-          facts: [r.start_date, `${r.city}, ${canonicalCountryName(r.country) ?? r.country}`, r.tag_normalized],
+          facts: [
+            r.start_date,
+            [r.city, canonicalCountryName(r.country) ?? r.country].filter(Boolean).join(', '),
+            r.tag_normalized,
+          ],
           statusLabel: STATUS_LABELS[r.status] ?? r.status,
         })),
         hasResults: rows.length > 0,
+        moreNote: found.length > LOOKUP_LIMIT
+          ? `More than ${LOOKUP_LIMIT} events match. Narrow the search to see the rest.` : null,
         emptyMessage: q ? 'No event matches that search.' : 'Search by part of an event\'s title or hashtag, or paste its id.',
       },
     };
@@ -260,7 +292,7 @@ export const adminEventService = {
   /** One event's record and the corrections an administrator can make on it. */
   getEventRecordPage(
     eventId: string,
-    opts: { notice?: OutcomeNoticeView | null; errorMessage?: string; values?: EventFormValues } = {},
+    opts: { notice?: OutcomeNoticeView | null; errorMessage?: string; submitted?: SubmittedDetails } = {},
   ): PageViewModel<AdminEventRecordContent> {
     const row = readEvent(eventId);
     const base = recordHref(row.id);
@@ -272,7 +304,9 @@ export const adminEventService = {
     const correctionsOpen = eventService.correctionsOpenById(row.id);
     const isOpen = ['reg_open', 'closed', 'completed'].includes(row.status);
     const isTerminal = row.status === 'completed' || row.status === 'canceled';
-    const values = opts.values ?? formOf(row);
+    const host = eventWrites.findHost.get(row.id) as EventHostRow;
+    const values = opts.submitted?.values ?? formOf(row, host);
+    const sanction = opts.submitted?.sanctionState || (row.sanction_status === 'approved' ? 'approved' : 'none');
     return {
       seo: { title: row.title, noindex: true },
       page: {
@@ -320,10 +354,21 @@ export const adminEventService = {
         cityOptional: row.city === '',
         yearOnlyDates: /^\d{4}$/.test(row.start_date),
         timeZoneOptions: timeZoneOptions(values.timeZone),
+        hostClubOptions: [
+          { value: '', label: 'None recorded', selected: values.hostClubId === '' },
+          ...(eventWrites.listHostClubs.all(host.host_club_id) as HostClubRow[]).map((c) => ({
+            value: c.id, label: hostClubLabel(c), selected: c.id === values.hostClubId,
+          })),
+        ],
+        oldHostHint: host.old_record_name === null
+          ? null
+          : `This event was imported with an old club record as its host: ${host.old_record_name}. Choosing a club here replaces it.`,
+        detailsReason: opts.submitted?.reason ?? '',
+        detailsOpen: opts.submitted !== undefined,
         sanctionOptions: isOpen
           ? [
-            { value: 'approved', label: 'Sanctioned by IFPA', selected: row.sanction_status === 'approved' },
-            { value: 'none', label: 'Not sanctioned', selected: row.sanction_status !== 'approved' },
+            { value: 'approved', label: 'Sanctioned by IFPA', selected: sanction === 'approved' },
+            { value: 'none', label: 'Not sanctioned', selected: sanction !== 'approved' },
           ]
           : null,
         clearDescriptionAction: row.description !== '' ? `${base}/description/clear` : null,
@@ -360,9 +405,11 @@ export const adminEventService = {
     };
   },
 
-  /** The parts form for correcting one division. */
-  getDivisionPage(eventId: string, divisionId: string): PageViewModel<AdminEventDivisionContent> {
-    const found = eventService.getDivisionCorrectionStep(eventId, divisionId);
+  /** The parts form for correcting one division, or a refused one as it was submitted. */
+  getDivisionPage(
+    eventId: string, divisionId: string, refused?: { input: DivisionInput; reason: string; errorMessage: string },
+  ): PageViewModel<AdminEventDivisionContent> {
+    const found = eventService.getDivisionCorrectionStep(eventId, divisionId, refused?.input);
     const title = `Correct ${found.divisionName}`;
     return {
       seo: { title, noindex: true },
@@ -374,11 +421,22 @@ export const adminEventService = {
           what: `Correct the parts of a competition of ${found.eventTitle}.`,
           why: 'An organizer cannot change a competition once a registration in it is confirmed.',
           how: 'Choose the corrected parts, give a reason if you wish, and review the change before it is written.',
-          headsUp: ['The competition\'s name is generated from its parts, and every entry in it stays.'],
+          headsUp: [
+            found.namedFromParts
+              ? 'Changing the player class, who may enter, or singles or doubles gives the competition a new name made from them. Every entry in it stays.'
+              : 'The competition keeps its name, and every entry in it stays.',
+            ...(found.isDoubles ? ['Changing doubles to singles takes the partner off every entry.'] : []),
+          ],
         },
       },
       navigation: { contextLinks: [{ label: `Back to ${found.eventTitle}`, href: recordHref(eventId) }] },
-      content: { eventTitle: found.eventTitle, divisionName: found.divisionName, step: found.step },
+      content: {
+        eventTitle: found.eventTitle,
+        divisionName: found.divisionName,
+        errorMessage: refused?.errorMessage ?? null,
+        reason: refused?.reason ?? '',
+        step: found.step,
+      },
     };
   },
 

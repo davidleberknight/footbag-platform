@@ -37,6 +37,7 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import sharp from 'sharp';
 import { PHOTO_TOO_TALL_MESSAGE, PHOTO_TOO_WIDE_MESSAGE } from '../../src/lib/imageProcessing';
+import { FACEBOOK_LINK_MESSAGE } from '../../src/lib/externalUrlShape';
 import { notAPictureMessage } from '../../src/lib/photoRefusalText';
 import { verifyExternalVideoUrl } from '../../src/lib/videoUrlVerifier';
 
@@ -47,6 +48,8 @@ import {
   createTestSessionJwt,
   insertSystemConfig,
   insertMemberGallery,
+  insertMediaItem,
+  insertFreestyleTrick,
 } from '../fixtures/factories';
 import { STORAGE_FAILURE_LOG, whileStorageRefuses } from '../fixtures/failingMediaStorage';
 import { expectLoggedError } from '../setup-env';
@@ -76,6 +79,13 @@ async function makeJpeg(background = { r: 200, g: 80, b: 80 }): Promise<Buffer> 
   return sharp({
     create: { width: 256, height: 256, channels: 3, background },
   }).jpeg().toBuffer();
+}
+
+// The same picture as different bytes: a decoder stops at the end-of-image
+// marker, so a trailing number makes each one a photo of its own, which a case
+// that counts uploads needs because the same bytes sent again are a repeat.
+function photoNumber(jpeg: Buffer, n: number): Buffer {
+  return Buffer.concat([jpeg, Buffer.from(String(n))]);
 }
 
 // Calls the suite's video-URL verifier stub has answered, so a case can show
@@ -699,33 +709,39 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
     expect(res.status).toBe(404);
   });
 
-  // A different photo under a name the member already uploaded would silently
-  // shadow the first, so it is refused with the name; the same photo again is a
-  // repeat and is covered with the submitted-twice cases.
-  it('uploading a different photo under an already-used file name -> 422 naming it, first kept', async () => {
+  // Defect caught: a phone that names every photo image.jpg gets only the first
+  // one shared, and every later one refused.
+  it('a different photo under an already-used file name is shared beside the first', async () => {
     const app = createApp();
-    const first = await request(app)
+    const share = async (background: { r: number; g: number; b: number }) => request(app)
       .post(`/members/${OWNER_SLUG}/media/upload`)
       .set('Cookie', ownerCookie())
       .field('mediaType', 'photo')
-      .attach('photoFiles', await makeJpeg(), 'duplicate.jpg');
-    expect(first.status).toBe(303);
+      .attach('photoFiles', await makeJpeg(background), 'duplicate.jpg');
+    expect((await share({ r: 200, g: 80, b: 80 })).status).toBe(303);
+    expect((await share({ r: 10, g: 200, b: 10 })).status).toBe(303);
+    expect(ownerPhotoRows('duplicate.jpg')).toHaveLength(2);
+  });
 
-    const second = await request(app)
+  // Defect caught: a member whose profile picture came from the same phone
+  // cannot share a photo, because both files are called image.jpg.
+  it('a photo may share its file name with the member\'s own avatar', async () => {
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    insertMediaItem(db, { uploader_member_id: OWNER_ID, is_avatar: 1, source_filename: 'avatar-twin.jpg' });
+    db.close();
+    const res = await request(createApp())
       .post(`/members/${OWNER_SLUG}/media/upload`)
       .set('Cookie', ownerCookie())
       .field('mediaType', 'photo')
-      .attach('photoFiles', await makeJpeg({ r: 10, g: 200, b: 10 }), 'duplicate.jpg');
-    expect(second.status).toBe(422);
-    expect(second.text).toContain('already uploaded');
-    expect(second.text).toContain('duplicate.jpg');
-    expect(ownerPhotoRows('duplicate.jpg')).toHaveLength(1);
+      .attach('photoFiles', await makeJpeg({ r: 61, g: 62, b: 63 }), 'avatar-twin.jpg');
+    expect(res.status).toBe(303);
+    expect(ownerPhotoRows('avatar-twin.jpg')).toHaveLength(2);
   });
 
   // Defect caught: re-sending the same file with a new caption or new tags is
   // reported as uploaded while the change is silently dropped, so the member
   // believes their caption or tags were saved.
-  it('the same photo under the same name with a changed caption or tags -> 422, first kept unchanged', async () => {
+  it('the same photo with a changed caption or tags is a new item, the first kept unchanged', async () => {
     const app = createApp();
     const jpeg = await makeJpeg({ r: 30, g: 30, b: 200 });
     const upload = (caption: string, tags: string) => request(app)
@@ -736,25 +752,29 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
       .field('tags', tags)
       .attach('photoFiles', jpeg, 'recaptioned.jpg');
 
+    const captionsById = (): Map<string, string> => {
+      const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+      try {
+        return new Map((db.prepare(
+          "SELECT id, caption FROM media_items WHERE uploader_member_id = ? AND source_filename = 'recaptioned.jpg'",
+        ).all(OWNER_ID) as Array<{ id: string; caption: string }>).map((r) => [r.id, r.caption]));
+      } finally { db.close(); }
+    };
+
     expect((await upload('First caption', '#first')).status).toBe(303);
-    const rows = ownerPhotoRows('recaptioned.jpg');
-    expect(rows).toHaveLength(1);
+    const firstId = mediaIdByFilename('recaptioned.jpg');
 
-    const changedCaption = await upload('A different caption', '#first');
-    expect(changedCaption.status).toBe(422);
-    expect(changedCaption.text).toContain('recaptioned.jpg');
+    expect((await upload('A different caption', '#first')).status).toBe(303);
+    expect((await upload('First caption', '#second')).status).toBe(303);
+    expect([...captionsById().values()].sort()).toEqual(['A different caption', 'First caption', 'First caption']);
+    expect(captionsById().get(firstId)).toBe('First caption');
 
-    const changedTags = await upload('First caption', '#second');
-    expect(changedTags.status).toBe(422);
-
-    const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
-    const caption = (db.prepare('SELECT caption FROM media_items WHERE id = ?').get(rows[0]!.id) as { caption: string }).caption;
-    db.close();
-    expect(ownerPhotoRows('recaptioned.jpg')).toHaveLength(1);
-    expect(caption).toBe('First caption');
-
-    // The unchanged form is still the repeat it was.
+    // Each form sent again unchanged is still the repeat it was, whichever of
+    // the items made from these bytes it matches.
     expect((await upload('First caption', '#first')).status).toBe(303);
+    expect((await upload('A different caption', '#first')).status).toBe(303);
+    expect((await upload('First caption', '#second')).status).toBe(303);
+    expect(captionsById().size).toBe(3);
   });
 
   it('a photo past the default 30 in the hour -> 429 with Retry-After', async () => {
@@ -765,14 +785,14 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
         .post(`/members/${OWNER_SLUG}/media/upload`)
         .set('Cookie', ownerCookie())
         .field('mediaType', 'photo')
-        .attach('photoFiles', jpeg, `r${i}.jpg`);
+        .attach('photoFiles', photoNumber(jpeg, i), `r${i}.jpg`);
       expect(ok.status).toBe(303);
     }
     const blocked = await request(app)
       .post(`/members/${OWNER_SLUG}/media/upload`)
       .set('Cookie', ownerCookie())
       .field('mediaType', 'photo')
-      .attach('photoFiles', jpeg, 'r31.jpg');
+      .attach('photoFiles', photoNumber(jpeg, 31), 'r31.jpg');
     expect(blocked.status).toBe(429);
     expect(blocked.headers['retry-after']).toBeDefined();
   });
@@ -786,7 +806,7 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
         .post(`/members/${ADMIN_SLUG}/media/upload`)
         .set('Cookie', adminCookie())
         .field('mediaType', 'photo')
-        .attach('photoFiles', jpeg, `admin-r${i}.jpg`);
+        .attach('photoFiles', photoNumber(jpeg, i), `admin-r${i}.jpg`);
       expect(res.status).toBe(303);
     }
   });
@@ -808,14 +828,14 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
           .post(`/members/${OWNER_SLUG}/media/upload`)
           .set('Cookie', ownerCookie())
           .field('mediaType', 'photo')
-          .attach('photoFiles', jpeg, `t${i}.jpg`);
+          .attach('photoFiles', photoNumber(jpeg, i), `t${i}.jpg`);
         expect(ok.status).toBe(303);
       }
       const blocked = await request(app)
         .post(`/members/${OWNER_SLUG}/media/upload`)
         .set('Cookie', ownerCookie())
         .field('mediaType', 'photo')
-        .attach('photoFiles', jpeg, 't3.jpg');
+        .attach('photoFiles', photoNumber(jpeg, 3), 't3.jpg');
       expect(blocked.status).toBe(429);
     } finally {
       // Restore the platform-epoch seeded default so later tests see 30/hr.
@@ -944,8 +964,8 @@ describe('POST /members/:memberKey/media/upload (photo)', () => {
 
       // One slot spent so far, so the second of two still lands; the next
       // proves the limit of two is the one in force.
-      expect((await upload(jpeg, 'after-twice.jpg')).status).toBe(303);
-      expect((await upload(jpeg, 'past-limit.jpg')).status).toBe(429);
+      expect((await upload(photoNumber(jpeg, 1), 'after-twice.jpg')).status).toBe(303);
+      expect((await upload(photoNumber(jpeg, 2), 'past-limit.jpg')).status).toBe(429);
     } finally {
       const restoreDb = new BetterSqlite3(TEST_DB_PATH);
       insertSystemConfig(restoreDb, {
@@ -1059,7 +1079,7 @@ describe('POST /members/:memberKey/media/upload (Share Media: several photos, a 
   // Defect caught: photos sent under one file name (a phone browser names
   // every photo image.jpg) all take the last photo's caption, because the
   // caption was looked up by the file's name.
-  it('keeps the first photo\'s caption when two photos arrive under one file name', async () => {
+  it('shares two photos sent under one file name, each with its own caption', async () => {
     const res = await request(createApp())
       .post(`/members/${OWNER_SLUG}/media/upload`)
       .set('Cookie', ownerCookie())
@@ -1069,7 +1089,30 @@ describe('POST /members/:memberKey/media/upload (Share Media: several photos, a 
       .attach('photoFiles', await makeJpeg({ r: 31, g: 2, b: 2 }), 'same-name.jpg')
       .attach('photoFiles', await makeJpeg({ r: 2, g: 31, b: 2 }), 'same-name.jpg');
     expect(res.status).toBe(303);
-    expect(captionOf(mediaIdByFilename('same-name.jpg'))).toBe('caption of the first');
+    expect(ownerPhotoRows('same-name.jpg').map((r) => captionOf(r.id)).sort())
+      .toEqual(['caption of the first', 'caption of the second']);
+  });
+
+  // Defect caught: one photo chosen twice in a submit is stored once but
+  // reported to the member as two shared.
+  it('counts a photo chosen twice in one submit once', async () => {
+    const jpeg = await makeJpeg({ r: 41, g: 42, b: 43 });
+    const share = (second: Buffer, name: string) => request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'photo')
+      .attach('photoFiles', jpeg, name)
+      .attach('photoFiles', second, `second-${name}`);
+    const two = await share(await makeJpeg({ r: 44, g: 45, b: 46 }), 'chosen-two.jpg');
+    const twice = await share(jpeg, 'chosen-two.jpg');
+    expect(two.status).toBe(303);
+    expect(twice.status).toBe(303);
+    expect(ownerPhotoRows('chosen-two.jpg')).toHaveLength(1);
+    expect(ownerPhotoRows('second-chosen-two.jpg')).toHaveLength(1);
+    const reportedCount = (res: { headers: Record<string, unknown> }): string | undefined =>
+      /"count":(\d+)/.exec(decodeURIComponent(decodeURIComponent(flashOf(res) ?? '')))?.[1];
+    expect(reportedCount(two)).toBe('2');
+    expect(reportedCount(twice)).toBe('1');
   });
 
   // Defect caught: one bad file blocks the good ones, or is dropped without
@@ -1208,6 +1251,92 @@ describe('POST /members/:memberKey/media/upload (Share Media: several photos, a 
     expect(res.headers.location).toBe(`/media/${gallery.id}/${mediaId}`);
     expect(auditCountFor('media.member_gallery_created', memberGalleryAuditId(gallery.id))).toBe(1);
     expect(auditCountFor('media.member_uploaded', mediaId)).toBe(1);
+  });
+
+  // Defect caught: a member's own hashtag loses its capitals, or a trick's or an
+  // event's hashtag is shown with whatever capitals one member typed.
+  it('saves a member\'s own hashtag as typed, and a trick\'s or an event\'s in lowercase', async () => {
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    try {
+      insertFreestyleTrick(db, { slug: 'capswalk', canonical_name: 'capswalk', adds: '3', base_trick: 'capswalk', trick_family: 'capswalk', category: 'compound' });
+    } finally { db.close(); }
+    const res = await request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'photo')
+      .field('tags', '#CapsJapan #Capswalk #Event_2026_Caps')
+      .field('galleryName', 'Caps')
+      .field('galleryPreview', await previewToken('Caps', '#CapsJapan #Capswalk #Event_2026_Caps'))
+      .attach('photoFiles', await makeJpeg(), 'caps.jpg');
+    expect(res.status).toBe(303);
+    const shown = (sql: string, id: string): string[] => {
+      const read = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+      try {
+        return (read.prepare(sql).all(id) as Array<{ tag_display: string }>).map((r) => r.tag_display).sort();
+      } finally { read.close(); }
+    };
+    const want = ['#CapsJapan', `#by_${OWNER_SLUG}`, '#capswalk', '#event_2026_caps'].sort();
+    expect(shown('SELECT tag_display FROM media_tags WHERE media_id = ?', mediaIdByFilename('caps.jpg'))).toEqual(want);
+    expect(shown('SELECT t.tag_display FROM member_gallery_tags g JOIN tags t ON t.id = g.tag_id WHERE g.gallery_id = ?',
+      galleryRow(OWNER_ID, 'Caps')!.id)).toEqual(want);
+  });
+
+  // Defect caught: the member is shown a gallery with #Ripwalk and gets one with
+  // #ripwalk, so what they approved is not what was saved.
+  it('shows a new gallery\'s hashtags in the capitals it saves them with, and tells the browser which are lowercase', async () => {
+    const db = new BetterSqlite3(TEST_DB_PATH);
+    try {
+      insertFreestyleTrick(db, { slug: 'previewalk', canonical_name: 'previewalk', adds: '3', base_trick: 'previewalk', trick_family: 'previewalk', category: 'compound' });
+    } finally { db.close(); }
+    const proposed = async (tags: string, galleryName: string): Promise<string> => {
+      const res = await request(createApp())
+        .post(`/members/${OWNER_SLUG}/media/upload`)
+        .set('Cookie', ownerCookie())
+        .field('mediaType', 'photo')
+        .field('tags', tags)
+        .field('galleryName', galleryName);
+      const value = /name="galleryPreview" value="([^"]*)"/.exec(res.text)?.[1] ?? '';
+      return value.replace(/&#x23;/g, '#');
+    };
+    expect(await proposed('#MyDay #Previewalk #Event_2026_Shown', 'Shown'))
+      .toBe(`gallery_${OWNER_SLUG}_shown #by_${OWNER_SLUG} #MyDay #previewalk #event_2026_shown`);
+    // With no hashtags typed, the one made from the name.
+    expect(await proposed('', 'Previewalk')).toBe(`gallery_${OWNER_SLUG}_previewalk #by_${OWNER_SLUG} #previewalk`);
+
+    const page = await request(createApp()).get(`/members/${OWNER_SLUG}/media/upload`).set('Cookie', ownerCookie());
+    const island = JSON.parse(/id="share-media-data">([^]*?)<\/script>/.exec(page.text)?.[1] ?? '{}');
+    expect(island.trickTags).toContain('#previewalk');
+  });
+
+  // Defect caught: the Share page does not know the member's own galleries, or
+  // words the refusal of a used name otherwise than the server does.
+  it('gives the browser each gallery the member has, with the refusal the server gives for its name', async () => {
+    const id = `gallery_${OWNER_SLUG}_known_name`;
+    const made = await request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'photo')
+      .field('tags', '#known_tag')
+      .field('galleryName', 'Known Name')
+      .field('galleryPreview', await previewToken('Known Name', '#known_tag'));
+    expect(made.status).toBe(303);
+    const page = await request(createApp()).get(`/members/${OWNER_SLUG}/media/upload`).set('Cookie', ownerCookie());
+    const island = JSON.parse(/id="share-media-data">([^]*?)<\/script>/.exec(page.text)?.[1] ?? '{}');
+    const own = (island.ownGalleries ?? []).filter((g: { name: string }) => g.name === 'Known Name');
+    expect(own).toHaveLength(1);
+    expect(own[0].id).toBe(id);
+    expect([...own[0].tags].sort()).toEqual([`#by_${OWNER_SLUG}`, '#known_tag'].sort());
+
+    const refused = await request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'photo')
+      .field('tags', '#something_else')
+      .field('galleryName', 'Known Name');
+    expect(refused.status).toBe(422);
+    const plain = refused.text.replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&#x23;/g, '#');
+    expect(own[0].refusal).not.toBe('');
+    expect(plain).toContain(own[0].refusal);
   });
 
   // Defect caught: with no hashtags typed the gallery is saved with only the
@@ -1717,6 +1846,168 @@ describe('POST /members/:memberKey/media/upload (video)', () => {
     } finally { db.close(); }
   });
 
+  // Tunes one limit for the length of a case, then puts the seeded default
+  // back. The latest-dated row wins, so the day is later than any earlier
+  // case's row for that limit and before any later case's.
+  async function withLimit(key: string, value: string, day: string, restored: string, run: () => Promise<void>): Promise<void> {
+    const set = (v: string, createdAt: string): void => {
+      const db = new BetterSqlite3(TEST_DB_PATH);
+      insertSystemConfig(db, { config_key: key, value_json: v, effective_start_at: createdAt });
+      db.close();
+    };
+    withLimitCalls += 1;
+    const second = String(withLimitCalls).padStart(2, '0');
+    set(value, `${day}T00:00:${second}.000Z`);
+    try {
+      await run();
+    } finally {
+      set(restored, `${day}T00:00:${second}.500Z`);
+    }
+  }
+  let withLimitCalls = 0;
+
+  async function previewTokenFor(name: string, tags: string): Promise<string> {
+    const svc = await import('../../src/services/curatorMediaService');
+    const p = svc.previewNewMemberGallery(OWNER_SLUG, name, svc.parseTagList(tags), () => false);
+    if ('refusal' in p) throw new Error(p.refusal);
+    return svc.newGalleryPreviewToken(p);
+  }
+
+  function ownerGalleryCount(name: string): number {
+    const db = new BetterSqlite3(TEST_DB_PATH, { readonly: true });
+    try {
+      return (db.prepare('SELECT COUNT(*) AS n FROM member_galleries WHERE owner_member_id = ? AND name = ?')
+        .get(OWNER_ID, name) as { n: number }).n;
+    } finally { db.close(); }
+  }
+
+  // The error line drawn in the same form field as a control, '' when none is.
+  function errorBeside(html: string, controlId: string): string {
+    const field = new RegExp(`id="${controlId}"(?:(?!<div class="form-field")[^])*`).exec(html)?.[0] ?? '';
+    return /class="form-field-error"[^>]*>([^<]*)</.exec(field)?.[1] ?? '';
+  }
+
+  async function shareVideoWithGallery(videoUrl: string, name: string, extra: Record<string, string> = {}) {
+    const req = request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', 'video')
+      .field('videoUrl', videoUrl)
+      .field('tags', '#precheck')
+      .field('galleryName', name)
+      .field('galleryPreview', await previewTokenFor(name, '#precheck'));
+    for (const [k, v] of Object.entries(extra)) void req.field(k, v);
+    return req;
+  }
+
+  // Defect caught: naming a gallery beside a dead video link asks the platform
+  // without counting an attempt, so one member can send any number of requests
+  // to the platform through the site.
+  it('dead video links with a gallery named stop asking the platform at the hourly limit', async () => {
+    await withLimit('video_submission_rate_limit_per_hour', '2', '2026-05-10', '20', async () => {
+      const before = videoVerifierCalls;
+      expect((await shareVideoWithGallery('https://www.youtube.com/watch?v=removeddea1', 'Dead One')).status).toBe(422);
+      expect((await shareVideoWithGallery('https://www.youtube.com/watch?v=removeddea2', 'Dead Two')).status).toBe(422);
+      expect(ownerGalleryCount('Dead One') + ownerGalleryCount('Dead Two')).toBe(0);
+      expect(videoVerifierCalls - before).toBe(2);
+      await shareVideoWithGallery('https://www.youtube.com/watch?v=removeddea3', 'Dead Three');
+      expect(videoVerifierCalls - before, 'past the limit the platform is not asked').toBe(2);
+      expect(ownerVideoRows('removeddea3')).toHaveLength(0);
+    });
+  });
+
+  // Defect caught: checking a link before the gallery is made counts the share
+  // twice, so a member gets half their hourly videos; or the same submit sent
+  // again is refused at the limit although it is already saved.
+  it('a video shared with a new gallery takes one attempt, and its repeat takes none', async () => {
+    await withLimit('video_submission_rate_limit_per_hour', '2', '2026-05-10', '20', async () => {
+      const share = () => shareVideoWithGallery('https://www.youtube.com/watch?v=oneattemptx', 'One Attempt');
+      const first = await share();
+      expect(first.status).toBe(303);
+      expect(ownerVideoRows('oneattemptx')).toHaveLength(1);
+      const asked = videoVerifierCalls;
+      const again = await share();
+      expect(flashOf(again)).toBe(flashOf(first));
+      expect(videoVerifierCalls).toBe(asked);
+      expect((await shareVideoWithGallery('https://www.youtube.com/watch?v=secondslotx', 'One Attempt')).status).toBe(303);
+      expect(ownerVideoRows('secondslotx')).toHaveLength(1);
+      await shareVideoWithGallery('https://www.youtube.com/watch?v=thirdslotxx', 'One Attempt');
+      expect(ownerVideoRows('thirdslotxx')).toHaveLength(0);
+    });
+  });
+
+  // Defect caught: a refused External URL is blamed on the video link or the
+  // photos, and the gallery named beside it is left behind with nothing in it.
+  it.each([
+    ['a video', 'with a gallery named', 'video', 'Refused Link V'],
+    ['a video', 'with no gallery', 'video', ''],
+    ['photos', 'with a gallery named', 'photo', 'Refused Link P'],
+    ['photos', 'with no gallery', 'photo', ''],
+  ])('a refused External URL on %s %s is reported on its own field and writes nothing', async (_what, _case, mediaType, name) => {
+    const req = request(createApp())
+      .post(`/members/${OWNER_SLUG}/media/upload`)
+      .set('Cookie', ownerCookie())
+      .field('mediaType', mediaType)
+      .field('tags', '#precheck')
+      .field('galleryName', name)
+      .field('galleryPreview', name ? await previewTokenFor(name, '#precheck') : '')
+      .field('externalUrl', 'https://www.facebook.com/somepage');
+    if (mediaType === 'video') void req.field('videoUrl', 'https://www.youtube.com/watch?v=refusedlink');
+    else {
+      void req.attach('photoFiles', await makeJpeg({ r: 71, g: 72, b: 73 }), 'refused-link-a.jpg');
+      void req.attach('photoFiles', await makeJpeg({ r: 74, g: 75, b: 76 }), 'refused-link-b.jpg');
+    }
+    const res = await req;
+    expect(res.status).toBe(422);
+    expect(errorBeside(res.text, 'share-external-url')).toContain(FACEBOOK_LINK_MESSAGE);
+    expect(errorBeside(res.text, 'share-video-url')).toBe('');
+    expect(ownerGalleryCount(name)).toBe(0);
+    expect(ownerVideoRows('refusedlink')).toHaveLength(0);
+    expect(ownerPhotoRows('refused-link-a.jpg')).toHaveLength(0);
+  });
+
+  // Defect caught: a caption that is too long is blamed on the video link, and
+  // the gallery named beside it is left behind empty.
+  it.each([['with a gallery named', 'Long Caption Set'], ['with no gallery', '']])(
+    'a video caption past the limit is reported on its own field, %s', async (_case, name) => {
+      const res = await request(createApp())
+        .post(`/members/${OWNER_SLUG}/media/upload`)
+        .set('Cookie', ownerCookie())
+        .field('mediaType', 'video')
+        .field('videoUrl', 'https://www.youtube.com/watch?v=longcaption')
+        .field('videoCaption', 'x'.repeat(501))
+        .field('tags', '#precheck')
+        .field('galleryName', name)
+        .field('galleryPreview', name ? await previewTokenFor(name, '#precheck') : '');
+      expect(res.status).toBe(422);
+      expect(errorBeside(res.text, 'share-video-caption')).toContain('500');
+      expect(errorBeside(res.text, 'share-video-url')).toBe('');
+      expect(ownerGalleryCount(name)).toBe(0);
+      expect(ownerVideoRows('longcaption')).toHaveLength(0);
+    });
+
+  // Defect caught: the photo whose link was checked before the gallery was made
+  // is counted twice, or not counted, against the hourly photo limit.
+  it('photos with an External URL and a new gallery take one attempt each', async () => {
+    await withLimit('photo_upload_rate_limit_per_hour', '2', '2026-06-10', '30', async () => {
+      const res = await request(createApp())
+        .post(`/members/${OWNER_SLUG}/media/upload`)
+        .set('Cookie', ownerCookie())
+        .field('mediaType', 'photo')
+        .field('tags', '#precheck')
+        .field('galleryName', 'Linked Photos')
+        .field('galleryPreview', await previewTokenFor('Linked Photos', '#precheck'))
+        .field('externalUrl', 'https://example.org/linked')
+        .attach('photoFiles', await makeJpeg({ r: 81, g: 1, b: 1 }), 'linked-1.jpg')
+        .attach('photoFiles', await makeJpeg({ r: 82, g: 1, b: 1 }), 'linked-2.jpg')
+        .attach('photoFiles', await makeJpeg({ r: 83, g: 1, b: 1 }), 'linked-3.jpg');
+      expect(res.status).toBe(303);
+      expect(ownerPhotoRows('linked-1.jpg')).toHaveLength(1);
+      expect(ownerPhotoRows('linked-2.jpg')).toHaveLength(1);
+      expect(ownerPhotoRows('linked-3.jpg')).toHaveLength(0);
+    });
+  });
+
   // Defect caught: the platform is no longer chosen, so a link it cannot be
   // read from must be refused rather than stored under a guessed platform.
   it('a link that is neither YouTube nor Vimeo -> 422, nothing written, verifier not asked', async () => {
@@ -1924,8 +2215,8 @@ describe('a member upload or gallery create submitted twice', () => {
   });
 
   // Defect caught: the two submits of a double click both look for the first
-  // one's item before either has written it, so a video is added twice, a photo
-  // is refused as "already uploaded", and a gallery as "already exists".
+  // one's item before either has written it, so a video or a photo is added
+  // twice, and a gallery is refused as "already exists".
   it('overlapping double submits of a video, a photo and a gallery each end at one item', async () => {
     const svc = await service();
     const video = { memberId: OWNER_ID, slug: OWNER_SLUG, videoPlatform: 'youtube' as const,
@@ -1936,9 +2227,12 @@ describe('a member upload or gallery create submitted twice', () => {
 
     const photo = { memberId: OWNER_ID, slug: OWNER_SLUG, photoBuffer: await makeJpeg(),
       sourceFilename: 'overlap.jpg', caption: null, tags: [] };
+    const storedBefore = storedFileCount();
     const [p1, p2] = await Promise.all([svc.uploadPhotoForMember(photo), svc.uploadPhotoForMember(photo)]);
     expect(p2.mediaId).toBe(p1.mediaId);
     expect(ownerPhotoRows('overlap.jpg')).toHaveLength(1);
+    // A thumbnail and a display copy: the second submit's own pair is taken back.
+    expect(storedFileCount() - storedBefore).toBe(2);
 
     const gallery = { actorMemberId: OWNER_ID, actorIsAdmin: false, ownerMemberId: OWNER_ID, ownerSlug: OWNER_SLUG,
       updates: { name: 'Overlap Gallery', description: '', sortOrder: 'upload_desc', criteriaTags: ['#overlap'], excludeTags: [] } };

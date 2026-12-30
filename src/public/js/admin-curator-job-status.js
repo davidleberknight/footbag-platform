@@ -20,7 +20,9 @@
     return (root || document).querySelector(selector);
   }
 
-  function setSectionState(section, state, errorMessage) {
+  function setSectionState(section, reported, errorMessage) {
+    // The worker reports a claim as its own event; the job is processing from then.
+    var state = reported === 'claimed' ? 'processing' : reported;
     section.dataset.state = state || '';
     var html = '';
     if (state === 'pending_upload') {

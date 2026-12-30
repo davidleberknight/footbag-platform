@@ -78,6 +78,7 @@ export const mediaController = {
       const vm = mediaService.getMediaItemPage(
         {
           mediaId: req.params.mediaId,
+          rawContext: collectQueryArg(req.query.context),
           rawTags: collectQueryArg(req.query.tag),
           rawExcludes: collectQueryArg(req.query.exclude),
           rawSort: req.query.sort,

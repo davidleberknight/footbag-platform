@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { adminEventService, detailsHiddenFields } from '../services/adminEventService';
-import { eventService, emptyEventForm, type EventFormValues } from '../services/eventService';
+import { adminEventService, detailsHiddenFields, type SubmittedDetails } from '../services/adminEventService';
+import { eventService, emptyEventForm, type DivisionInput, type EventFormValues } from '../services/eventService';
 import { NotFoundError, ValidationError } from '../services/serviceErrors';
 import { FLASH_KIND, readFlash, clearFlash } from '../lib/flashCookie';
 import { redirectWithOutcome, type ActionEnding } from '../lib/actionOutcome';
@@ -37,6 +37,7 @@ const detailsForm = z.object({
   attendee_registration_open: formCheckbox('Let spectators register too', '0'),
   competitor_fee: formText('Competitor fee'),
   spectator_fee: formText('Spectator fee'),
+  host_club: formText('Host club'),
   sanction_state: formText('IFPA sanction'),
   reason: formText('Reason'),
 });
@@ -92,6 +93,7 @@ function detailsValues(form: z.output<typeof detailsForm>): EventFormValues {
     attendeeRegistrationOpen: form.attendee_registration_open === '1',
     competitorFee: form.competitor_fee,
     spectatorFee: form.spectator_fee,
+    hostClubId: form.host_club,
   };
 }
 
@@ -101,18 +103,36 @@ function flashTo(req: Request, res: Response, eventId: string, ending: ActionEnd
 
 // A refused correction comes back on the record, carrying the message; an
 // unknown event is the standard not-found.
-function renderRefused(req: Request, res: Response, next: NextFunction, eventId: string, err: unknown, values?: EventFormValues): void {
+function renderRefused(req: Request, res: Response, next: NextFunction, eventId: string, err: unknown, submitted?: SubmittedDetails): void {
   if (err instanceof NotFoundError) { handleControllerError(err, res, next, CONTEXT); return; }
   if (err instanceof ValidationError) {
     // A field error that only repeats the message is not said twice.
     const fields = Object.values(err.fieldErrors ?? {}).filter((text) => text !== err.message).join(' ');
     res.status(422).render('admin/events/record', adminEventService.getEventRecordPage(eventId, {
       errorMessage: fields ? `${err.message} ${fields}` : err.message,
-      values,
+      submitted,
     }));
     return;
   }
   handleControllerError(err, res, next, CONTEXT);
+}
+
+// A refused competition correction shows its own form again as submitted, or
+// the event's record when the competition has gone from it.
+function renderRefusedDivision(
+  req: Request, res: Response, next: NextFunction, eventId: string, err: unknown,
+  submitted?: { input: DivisionInput & { divisionId: string }; reason: string },
+): void {
+  if (err instanceof ValidationError && submitted) {
+    try {
+      const page = adminEventService.getDivisionPage(eventId, submitted.input.divisionId, { ...submitted, errorMessage: err.message });
+      res.status(422).render('admin/events/division', page);
+      return;
+    } catch (pageErr) {
+      if (!(pageErr instanceof NotFoundError)) { handleControllerError(pageErr, res, next, CONTEXT); return; }
+    }
+  }
+  renderRefused(req, res, next, eventId, err);
 }
 
 // The entry form's fields as the confirm page re-posts them, so the write
@@ -179,10 +199,11 @@ export const adminEventController = {
   details(confirm: boolean) {
     return (req: Request, res: Response, next: NextFunction): void => {
       const eventId = param(req, 'eventId');
-      let values: EventFormValues | undefined;
+      let submitted: SubmittedDetails | undefined;
       try {
         const form = readForm(detailsForm, req);
-        values = detailsValues(form);
+        const values = detailsValues(form);
+        submitted = { values, sanctionState: form.sanction_state, reason: form.reason };
         const correction = eventService.correctEventDetails(
           req.user!.userId, eventId, values, form.sanction_state, form.reason, { preview: !confirm },
         );
@@ -202,7 +223,7 @@ export const adminEventController = {
         flashTo(req, res, eventId, correction.outcome === 'corrected' ? 'advance' : 'already_held',
           correction.outcome === 'corrected' ? CORRECTED_TEXT : UNCHANGED_TEXT);
       } catch (err) {
-        renderRefused(req, res, next, eventId, err, values);
+        renderRefused(req, res, next, eventId, err, submitted);
       }
     };
   },
@@ -287,18 +308,23 @@ export const adminEventController = {
     return (req: Request, res: Response, next: NextFunction): void => {
       const eventId = param(req, 'eventId');
       const divisionId = param(req, 'divisionId');
+      let submitted: { input: DivisionInput & { divisionId: string }; reason: string } | undefined;
       try {
         const form = readForm(divisionForm, req);
-        const correction = eventService.correctDivision(req.user!.userId, eventId, {
-          divisionId,
-          gameId: '',
-          customName: '',
-          customDiscipline: '',
-          teamType: form.team_type,
-          gender: form.gender,
-          divisionClass: form.division_class,
-          offersPrizeMoney: form.offers_prize_money === '1',
-        }, form.reason, { preview: !confirm });
+        submitted = {
+          input: {
+            divisionId,
+            gameId: '',
+            customName: '',
+            customDiscipline: '',
+            teamType: form.team_type,
+            gender: form.gender,
+            divisionClass: form.division_class,
+            offersPrizeMoney: form.offers_prize_money === '1',
+          },
+          reason: form.reason,
+        };
+        const correction = eventService.correctDivision(req.user!.userId, eventId, submitted.input, form.reason, { preview: !confirm });
         if (!confirm) {
           res.render('admin/events/confirm', adminEventService.correctionConfirmPage({
             eventId,
@@ -321,7 +347,7 @@ export const adminEventController = {
         flashTo(req, res, eventId, correction.outcome === 'corrected' ? 'advance' : 'already_held',
           correction.outcome === 'corrected' ? CORRECTED_TEXT : UNCHANGED_TEXT);
       } catch (err) {
-        renderRefused(req, res, next, eventId, err);
+        renderRefusedDivision(req, res, next, eventId, err, submitted);
       }
     };
   },

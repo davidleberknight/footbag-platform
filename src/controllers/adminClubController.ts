@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { adminClubService, type ClubContentCorrectionInput } from '../services/adminClubService';
+import { adminClubService, type ClubContentCorrectionInput, type RefusedCorrection } from '../services/adminClubService';
 import { PossibleDuplicateError } from '../services/clubDuplicates';
 import { NotFoundError, ValidationError, ConflictError } from '../services/serviceErrors';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
@@ -49,17 +49,25 @@ function contentInputFrom(form: z.output<typeof contentForm>): ClubContentCorrec
   };
 }
 
+/** What a refused form held, whether the shape check or the service refused it. */
+function refusedValues(schema: z.ZodType<Partial<Record<string, string>>>, req: Request): Partial<Record<string, string>> {
+  const parsed = parseFormBody(schema, req.body);
+  return parsed.ok ? parsed.data : parsed.submitted;
+}
+
 /**
  * Re-render the club record carrying the error, so a refused correction comes
- * back on the page the administrator was working on with the record still in
- * front of them. An unknown club id is a 404; a fixable submission is a 422.
+ * back on the page the administrator was working on, its form open and holding
+ * what they typed. An unknown club id is a 404; a fixable submission is a 422.
  */
 function renderRecordError(
+  req: Request,
   res: Response,
-  clubId: string,
+  form: RefusedCorrection['form'],
   err: NotFoundError | ValidationError | ConflictError,
   next: NextFunction,
 ): void {
+  const clubId = req.params['clubId'] ?? '';
   if (err instanceof NotFoundError) {
     handleControllerError(err, res, next, CONTEXT);
     return;
@@ -69,6 +77,7 @@ function renderRecordError(
     page = adminClubService.getClubRecordPage(clubId, {
       errorMessage: err.message,
       errorMatches: err instanceof PossibleDuplicateError ? err.matches : [],
+      refused: { form, values: refusedValues(form === 'content' ? contentForm : hashtagForm, req) },
     });
   } catch (pageErr) {
     // A form refused before the service ran can name a club that does not exist.
@@ -122,7 +131,7 @@ export const adminClubController = {
         clubId, contentInputFrom(form), form.reason,
       ));
     } catch (err) {
-      if (isHandled(err)) { renderRecordError(res, clubId, err, next); return; }
+      if (isHandled(err)) { renderRecordError(req, res, 'content', err, next); return; }
       handleControllerError(err, res, next, CONTEXT);
     }
   },
@@ -138,7 +147,7 @@ export const adminClubController = {
       writeFlash(res, req, FLASH_KIND.CLUB_RECORD_CORRECTED, outcome);
       res.redirect(303, `/admin/clubs/${clubId}`);
     } catch (err) {
-      if (isHandled(err)) { renderRecordError(res, clubId, err, next); return; }
+      if (isHandled(err)) { renderRecordError(req, res, 'content', err, next); return; }
       handleControllerError(err, res, next, CONTEXT);
     }
   },
@@ -152,7 +161,7 @@ export const adminClubController = {
         clubId, form.hashtag_slug, form.reason,
       ));
     } catch (err) {
-      if (isHandled(err)) { renderRecordError(res, clubId, err, next); return; }
+      if (isHandled(err)) { renderRecordError(req, res, 'hashtag', err, next); return; }
       handleControllerError(err, res, next, CONTEXT);
     }
   },
@@ -168,7 +177,7 @@ export const adminClubController = {
       writeFlash(res, req, FLASH_KIND.CLUB_RECORD_CORRECTED, outcome);
       res.redirect(303, `/admin/clubs/${clubId}`);
     } catch (err) {
-      if (isHandled(err)) { renderRecordError(res, clubId, err, next); return; }
+      if (isHandled(err)) { renderRecordError(req, res, 'hashtag', err, next); return; }
       handleControllerError(err, res, next, CONTEXT);
     }
   },

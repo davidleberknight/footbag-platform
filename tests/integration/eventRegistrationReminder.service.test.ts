@@ -146,6 +146,25 @@ describe('the reminder pass', () => {
     expect(outboxFor(s.memberId)).toHaveLength(1);
   });
 
+  it('says who entered as an Amateur only while the competition offers prize money', () => {
+    const y = nextYear();
+    const [paying, plain] = ([1, 0] as const).map((prize) => {
+      const s = seed({ startDate: y.start });
+      withDb((db) => {
+        const division = insertDiscipline(db, s.eventId, { name: `Prize ${prize} Net`, offers_prize_money: prize });
+        insertRegistrationDisciplineSelection(db, s.registrationId, division, { enters_as_amateur: 1 });
+      });
+      return s;
+    });
+
+    reminders.runDailyPass({ now: y.at('04') });
+
+    // Prize money taken off a competition leaves its entrants told they play it as Amateurs.
+    expect(outboxFor(paying.memberId)[0].body_text).toContain('Prize 1 Net, as an Amateur');
+    expect(outboxFor(plain.memberId)[0].body_text).toContain('Prize 0 Net');
+    expect(outboxFor(plain.memberId)[0].body_text).not.toContain('Amateur');
+  });
+
   it('sends nothing before the window opens, still sends after a missed day, and nothing from the start date on', () => {
     const early = nextYear();
     const a = seed({ startDate: early.start });

@@ -11,7 +11,9 @@ import request from 'supertest';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   insertMember,
+  insertClub,
   insertEvent,
+  insertFreeformTag,
   insertTag,
   insertMediaItem,
   insertFreestyleTrick,
@@ -70,8 +72,8 @@ beforeAll(async () => {
   // modifier, none of which share the `#<term>` prefix.
   insertTag(db, { id: 'tag-set-pixie',     tag_normalized: '#set_pixie',          tag_display: '#set_pixie' });
   insertTag(db, { id: 'tag-concept-pixie', tag_normalized: '#concept_pixie_sets', tag_display: '#concept_pixie_sets' });
-  insertTag(db, { id: 'tag-pixie-barrage', tag_normalized: '#pixie_barrage',      tag_display: '#pixie_barrage' });
-  insertTag(db, { id: 'tag-pigbeater',     tag_normalized: '#pigbeater',          tag_display: '#pigbeater' });
+  attachMediaTag(db, m1, insertTag(db, { id: 'tag-pixie-barrage', tag_normalized: '#pixie_barrage', tag_display: '#pixie_barrage' }));
+  attachMediaTag(db, m1, insertTag(db, { id: 'tag-pigbeater', tag_normalized: '#pigbeater', tag_display: '#pigbeater' }));
   insertFreestyleTrick(db, { slug: 'pigbeater', canonical_name: 'pigbeater', adds: '4', base_trick: 'eggbeater', trick_family: 'legover', category: 'compound' });
   insertFreestyleTrickModifier(db, { slug: 'pixie', modifier_name: 'pixie', add_bonus: 1, add_bonus_rotational: 1, modifier_type: 'set', notes: '' });
   insertFreestyleTrickModifierLink(db, 'pigbeater', 'pixie');
@@ -100,6 +102,17 @@ beforeAll(async () => {
     start_date: '2025-08-10',
     end_date: '2025-08-15',
     hashtag_tag_id: insertTag(db, { id: 'tag-event-japan', tag_normalized: '#event_2025_worlds_japan', tag_display: '#event_2025_worlds_japan' }),
+  });
+
+  // Hashtags of one stem: one on live media, one left behind by a deleted item,
+  // one whose only item was taken down, and an open club's nobody has used yet.
+  attachMediaTag(db, m1, insertFreeformTag(db, { tag_normalized: '#quay_live', tag_display: '#quay_live' }));
+  insertFreeformTag(db, { tag_normalized: '#quay_orphan', tag_display: '#quay_orphan' });
+  attachMediaTag(db, insertMediaItem(db, { uploader_member_id: memberA, moderation_status: 'removed_by_admin' }),
+    insertFreeformTag(db, { tag_normalized: '#quay_removed', tag_display: '#quay_removed' }));
+  insertClub(db, {
+    name: 'Harbour Kickers', city: 'Lisbon',
+    hashtag_tag_id: insertTag(db, { tag_normalized: '#club_quayside', tag_display: '#club_quayside', standard_type: 'club' }),
   });
 
   // A plain hashtag that a word of many event names also matches: #net carried
@@ -216,6 +229,31 @@ describe('GET /tags/suggest', () => {
       // The events a word of whose name matched still follow it.
       expect(res.body.some((t: { kind?: string }) => t.kind === 'event'), `q=${q}`).toBe(true);
     }
+  });
+
+  // Defect caught: a hashtag left over from a deleted item, a corrected typo or
+  // a taken-down photo is offered, and choosing it leads to an empty gallery.
+  it('offers a hashtag live media carries, and never one that no media carries any more', async () => {
+    const res = await request(createApp()).get('/tags/suggest?q=quay');
+    const normalized = res.body.map((t: { normalized: string }) => t.normalized);
+    expect(normalized).toContain('#quay_live');
+    expect(normalized).not.toContain('#quay_orphan');
+    expect(normalized).not.toContain('#quay_removed');
+  });
+
+  // Defect caught: the first member to share from a club or an event cannot find
+  // its hashtag by typing the start of it, because no media carries it yet.
+  it('offers an open club\'s and a public event\'s hashtag before any media carries it', async () => {
+    // Two letters: from three on, the search of event and club names finds them too.
+    const offered = async (q: string, tag: string) => {
+      const res = await request(createApp()).get(`/tags/suggest?q=${q}`);
+      return res.body.some((t: { normalized: string }) => t.normalized === tag);
+    };
+    expect({
+      club: await offered('cl', '#club_quayside'),
+      event: await offered('ev', '#event_2026_worlds'),
+      draft: await offered('ev', '#event_2026_secret_draft'),
+    }).toEqual({ club: true, event: true, draft: false });
   });
 
   it('does not over-expand a plain term with no modifier matches', async () => {

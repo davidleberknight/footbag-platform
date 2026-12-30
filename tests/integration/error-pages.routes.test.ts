@@ -82,18 +82,18 @@ describe('a state-changing request from a foreign origin', () => {
 describe('an admin submission that fails validation', () => {
   it('answers 422 and displays 422', async () => {
     const res = await request(createApp())
-      .post('/admin/club-cleanup/any-club-id/resolve')
+      .post('/admin/alarms/any-alarm-id/acknowledge')
       .set('Cookie', ADMIN_COOKIE)
-      .send({ action: 'not-a-real-action', predicate: 'not-a-real-predicate' });
+      .send({ note: ['sent', 'twice'] });
     expect(res.status).toBe(422);
     expect(displayedCode(res.text)).toBe('422');
   });
 
   it('does not tell the admin the page does not exist', async () => {
     const res = await request(createApp())
-      .post('/admin/club-cleanup/any-club-id/resolve')
+      .post('/admin/alarms/any-alarm-id/acknowledge')
       .set('Cookie', ADMIN_COOKIE)
-      .send({ action: 'not-a-real-action', predicate: 'not-a-real-predicate' });
+      .send({ note: ['sent', 'twice'] });
     expect(res.text).not.toMatch(/does not exist on footbag\.org/);
     expect(res.text).not.toContain('data-linked-paragraph');
   });

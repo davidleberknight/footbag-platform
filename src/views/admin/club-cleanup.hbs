@@ -113,6 +113,8 @@
           {{/if}}
           <form method="POST" action="/admin/club-cleanup/bulk-resolve" class="cleanup-action-form mt-2">
             <input type="hidden" name="group" value="{{this.predicate}}" />
+            <input type="hidden" name="category" value="{{@root.content.filters.category}}" />
+            <input type="hidden" name="region" value="{{@root.content.filters.region}}" />
             <label>Action <select name="action" class="cleanup-action-select">
               <option value="park">Park All</option>
             </select></label>
@@ -209,6 +211,8 @@
     <p class="fs-sm">Activity signals members left about club candidates that have no live club row yet, so the viability gates cannot evaluate them. One signal per member; a member's latest signal wins. Dismiss is terminal; parked flags wait without a deadline and stay listed with who parked them. Promoting the candidate moves its signals to the live club's viability evaluation.</p>
     <form method="POST" action="/admin/club-cleanup/bulk-resolve" class="cleanup-action-form mt-2">
       <input type="hidden" name="group" value="candidate_flag" />
+      <input type="hidden" name="category" value="{{content.filters.category}}" />
+      <input type="hidden" name="region" value="{{content.filters.region}}" />
       <label>Action <select name="action" class="cleanup-action-select">
         <option value="park">Park All</option>
       </select></label>

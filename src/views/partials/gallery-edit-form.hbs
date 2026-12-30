@@ -34,12 +34,18 @@
         shape expects them; the service derives the new values from the clear
         boxes and discards whatever these carry. }}
     <div class="form-field">
-      <span class="form-sublabel">Name, written by {{moderation.ownerDisplayName}}</span>
-      <p class="form-hint"><strong>{{gallery.name}}</strong></p>
-      <label>
-        <input type="checkbox" name="clearName" value="1">
-        Clear this name
-      </label>
+      {{#if gallery.isDefault}}
+        {{! This name is the site's, fixed for every member, so there is nothing to clear. }}
+        <span class="form-sublabel">Name</span>
+        <p class="form-hint"><strong>{{gallery.name}}</strong></p>
+      {{else}}
+        <span class="form-sublabel">Name, written by {{moderation.ownerDisplayName}}</span>
+        <p class="form-hint"><strong>{{gallery.name}}</strong></p>
+        <label>
+          <input type="checkbox" name="clearName" value="1"{{#if moderation.clearName}} checked{{/if}}>
+          Clear this name
+        </label>
+      {{/if}}
       <input type="hidden" name="name" value="{{gallery.name}}">
     </div>
     <div class="form-field">
@@ -47,7 +53,7 @@
       {{#if gallery.description}}
         <p class="form-hint">{{gallery.description}}</p>
         <label>
-          <input type="checkbox" name="clearDescription" value="1">
+          <input type="checkbox" name="clearDescription" value="1"{{#if moderation.clearDescription}} checked{{/if}}>
           Clear this description
         </label>
       {{else}}
@@ -119,6 +125,30 @@
     {{/unless}}
   </details>
 
+  {{#if moderation.links.length}}
+    {{! The member's links, like their words: each can be taken off, and none can
+        be typed in or changed. }}
+    <fieldset class="form-fieldset">
+      <legend>External links, written by {{moderation.ownerDisplayName}}</legend>
+      {{#each moderation.links}}
+        <div class="form-field gallery-external-link-row{{#if quarantineReason}} gallery-external-link-row-quarantined{{/if}}">
+          {{#if quarantineReason}}
+            <p class="form-field-warning">
+              <strong>Flagged by Safe Browsing, not shown publicly.</strong>
+              Reason: {{quarantineReason}}.
+            </p>
+          {{/if}}
+          <span class="form-sublabel">{{label}}</span>
+          <p class="form-hint">{{url}}</p>
+          <label>
+            <input type="checkbox" name="removeLink" value="{{id}}"{{#if remove}} checked{{/if}}>
+            Remove this link
+          </label>
+        </div>
+      {{/each}}
+    </fieldset>
+  {{/if}}
+
   {{#if externalLinkSlots.length}}
     <fieldset class="form-fieldset">
       <legend>External links (optional)</legend>
@@ -163,7 +193,7 @@
     {{! Moderating somebody else's gallery means taking off what is wrong, never
         adding to it under their name. }}
     <div class="form-field">
-      <label for="gallery-moderation-reason">Reason (required to clear the name or description)</label>
+      <label for="gallery-moderation-reason">Reason (required to clear the {{#unless gallery.isDefault}}name or {{/unless}}description)</label>
       <input type="text" id="gallery-moderation-reason" name="reason"
              value="{{reasonRaw}}" maxlength="500">
       <small class="form-hint">

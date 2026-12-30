@@ -10,6 +10,7 @@ export const LEGACY_EVENT_KEYS: Readonly<Record<string, string>> = Object.freeze
   '857852604': 'event_1997_southern_california_footbag_championships',
   '857874500': 'event_1997_university_of_oregon_footbag_tournament',
   '857875120': 'event_1997_western_regional_footbag_championships',
+  '857875468': 'event_1997_u_s_open_footbag_net_championships',
   '857876215': 'event_1997_state_games_of_oregon_footbag_tournament',
   '857876517': 'event_1997_worlds_united_states',
   '857876870': 'event_1997_eugene_celebration_footbag_tournament',

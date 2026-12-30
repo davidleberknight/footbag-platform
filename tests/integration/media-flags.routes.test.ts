@@ -45,6 +45,10 @@ const GALLERY_ID = 'gallery_mf_uploader';
 const ITEM_ID = 'media_mf_main';
 const OWN_ITEM_ID = 'media_mf_own';
 const SPARE_ITEMS = ['media_mf_r1', 'media_mf_r2', 'media_mf_r3'];
+// Reported only by the rate-limit case.
+const LIMIT_ITEM = 'media_mf_limit';
+// Taken down before anyone reports it.
+const REMOVED_ITEM = 'media_mf_removed';
 
 function cookieFor(memberId: string): string {
   return `__Host-footbag_session=${createTestSessionJwt({ memberId, role: 'member' })}`;
@@ -110,7 +114,11 @@ beforeAll(async () => {
 
   insertMediaItem(db, { id: ITEM_ID, uploader_member_id: UPLOADER_ID, caption: 'A shred line', tags: ['#by_mf_uploader'] });
   insertMediaItem(db, { id: OWN_ITEM_ID, uploader_member_id: REPORTER_ID, caption: 'My own photo', tags: ['#by_mf_reporter'] });
-  for (const id of SPARE_ITEMS) {
+  insertMediaItem(db, {
+    id: REMOVED_ITEM, uploader_member_id: UPLOADER_ID, caption: 'Taken down',
+    tags: ['#by_mf_uploader'], moderation_status: 'removed_by_admin',
+  });
+  for (const id of [...SPARE_ITEMS, LIMIT_ITEM]) {
     insertMediaItem(db, { id, uploader_member_id: UPLOADER_ID, caption: `Spare ${id}`, tags: ['#by_mf_uploader'] });
   }
   // A named gallery holding the uploader's items, so the item page is also
@@ -359,13 +367,30 @@ describe('POST /media/item/:mediaId/flag — the reporter\'s words are cleaned',
   });
 });
 
+describe('POST /media/item/:mediaId/flag — an item already taken down', () => {
+  // Defect caught: a member with the page still open reports a removed item, the
+  // takedown queue gains a report that Remove cannot close, and closing it with
+  // no action tells the uploader their removed item was left alone.
+  it('answers as for an item that does not exist, and records nothing', async () => {
+    const report = (mediaId: string) => request(createApp())
+      .post(`/media/item/${mediaId}/flag`)
+      .set('Cookie', cookieFor(REPORTER_ID))
+      .type('form')
+      .send({ reason_code: 'spam' });
+    expect((await report('media_mf_never_existed')).status).toBe(404);
+    expect((await report(REMOVED_ITEM)).status).toBe(404);
+    expect(flagsFor(REMOVED_ITEM)).toHaveLength(0);
+    expect(queueRowsFor(REMOVED_ITEM)).toHaveLength(0);
+    expect(auditRowsFor(REMOVED_ITEM)).toHaveLength(0);
+  });
+});
+
 describe('POST /media/item/:mediaId/flag — the rate limit', () => {
   it('refuses a member past the hourly ceiling with 429 and Retry-After', async () => {
     // The ceiling is two an hour in this fixture, and the buckets are cleared
-    // between tests, so the ceiling is reached inside this one. The middle
-    // request is a repeat on an item this member already reported: it records
-    // nothing and still spends an attempt, which is what stops a repeat from
-    // being a free way to keep posting.
+    // between tests, so the ceiling is reached inside this one. A repeat on an
+    // item this member already reported lands on the report they filed, so it
+    // spends none of the allowance, before the ceiling or at it.
     const first = await request(createApp())
       .post(`/media/item/${SPARE_ITEMS[1]}/flag`)
       .set('Cookie', cookieFor(REPORTER2_ID))
@@ -373,12 +398,16 @@ describe('POST /media/item/:mediaId/flag — the rate limit', () => {
       .send({ reason_code: 'spam' });
     expect(first.status).toBe(303);
 
-    const repeat = await request(createApp())
-      .post(`/media/item/${ITEM_ID}/flag`)
+    const report = (mediaId: string) => request(createApp())
+      .post(`/media/item/${mediaId}/flag`)
       .set('Cookie', cookieFor(REPORTER2_ID))
       .type('form')
       .send({ reason_code: 'spam' });
-    expect(repeat.status).toBe(303);
+    expect((await report(SPARE_ITEMS[1])).status).toBe(303);
+    // The member's second new report of the hour, still within the two.
+    expect((await report(LIMIT_ITEM)).status).toBe(303);
+    expect(flagsFor(LIMIT_ITEM)).toHaveLength(1);
+    expect((await report(LIMIT_ITEM)).status).toBe(303);
 
     const overLimit = await request(createApp())
       .post(`/media/item/${SPARE_ITEMS[2]}/flag`)

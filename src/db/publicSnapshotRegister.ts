@@ -232,12 +232,13 @@ export const PUBLIC_SNAPSHOT_REGISTER: Readonly<Record<string, SnapshotEntry>> =
   clubs: {
     rows: publicClub('clubs'),
     keep: ['id', 'created_at', 'updated_at', 'version', 'name', 'city', 'region', 'country',
-      'kick_days', 'kick_time', 'kick_place', 'time_zone', 'status', 'hashtag_tag_id'],
+      'kick_days', 'kick_time', 'time_zone', 'status', 'hashtag_tag_id'],
     clear: ['external_url_quarantine_reason'],
     rewrite: {
       ...AUTHORS,
-      // The site shows one naming people or their contacts to members only.
+      // The site shows either one, when it names people or their contacts, to members only.
       description: `CASE WHEN description_names_people(description) THEN '' ELSE description END`,
+      kick_place: `CASE WHEN description_names_people(kick_place) THEN NULL ELSE kick_place END`,
       cover_media_id: onlyIfKept('cover_media_id', MEDIA),
       external_url: `CASE WHEN external_url_validated_at IS NOT NULL AND external_url_quarantine_reason IS NULL THEN external_url END`,
       external_url_validated_at: `CASE WHEN external_url_quarantine_reason IS NULL THEN external_url_validated_at END`,

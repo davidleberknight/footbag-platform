@@ -28,13 +28,14 @@ import {
   getCuratorJobStatusPage,
   getCuratorJobNotFoundPage,
   type CuratorMediaEditInput,
+  type GalleryModerationInput,
   parseExternalLinkInputs,
   changedTypedTags,
   typedClipBound,
 } from '../services/curatorMediaService';
 import { NotFoundError, RateLimitedError, ValidationError } from '../services/serviceErrors';
 import { z } from 'zod';
-import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
+import { parseFormBody, formList, formText, formOptionalText } from '../lib/parseFormBody';
 import { getDefaultMediaModerationService, MODERATED_PARTS } from '../services/mediaModerationService';
 import { outcomeNotice } from '../lib/outcomeNotice';
 import { redirectWithOutcome } from '../lib/actionOutcome';
@@ -85,6 +86,18 @@ for (let i = 0; i < config.galleryMaxExternalLinks; i++) {
   galleryLinkFields[`externalLinkUrl${i}`] = formText(`Link ${i + 1} URL`);
 }
 
+/** The moderation boxes a submitted gallery form had ticked. */
+function galleryModerationInput(
+  fields: { clearName?: string; clearDescription?: string },
+  removeLinkIds: string[],
+): GalleryModerationInput {
+  return {
+    clearName:        fields.clearName === '1',
+    clearDescription: fields.clearDescription === '1',
+    removeLinkIds,
+  };
+}
+
 // The gallery edit form. The moderation boxes carry no hidden 0, so an
 // unticked box arrives absent and reads as blank.
 const curatorGalleryEditForm = z.object({
@@ -98,6 +111,8 @@ const curatorGalleryEditForm = z.object({
   coverMediaId: formOptionalText('Cover'),
   clearName: formText('Clear the name'),
   clearDescription: formText('Clear the description'),
+  // One box per stored link, each carrying the link's id.
+  removeLink: formList('Remove this link'),
   ...galleryLinkFields,
 });
 
@@ -588,6 +603,10 @@ export const adminCuratorController = {
             fieldErrors: parsed.fieldErrors,
             reasonRaw: typed.reason ?? '',
             coverMediaId: typed.coverMediaId,
+            moderation: galleryModerationInput(
+              typed,
+              parsed.submittedLists.removeLink ?? (typed.removeLink ? [typed.removeLink] : []),
+            ),
           }, actorMemberId);
         } catch (err) {
           if (err instanceof NotFoundError) {
@@ -607,8 +626,9 @@ export const adminCuratorController = {
       const externalLinks = parseExternalLinkInputs(form);
       const reasonRaw = form.reason;
       const coverMediaId = form.coverMediaId;
+      const moderation = galleryModerationInput(form, form.removeLink);
 
-      // The reason and the clear flags ride along on every submission; the
+      // The reason and the moderation boxes ride along on every submission; the
       // service ignores them unless this is a member's own gallery, which is
       // the only door they mean anything on.
       const result = await updateCuratorGallery(buildSvc(), {
@@ -618,10 +638,7 @@ export const adminCuratorController = {
           name, description, sortOrder: sortOrderRaw, criteriaTags, excludeTags, externalLinks, coverMediaId,
         },
         reason: reasonRaw,
-        moderation: {
-          clearName:        form.clearName === '1',
-          clearDescription: form.clearDescription === '1',
-        },
+        moderation,
       });
       if (result.status === 'not_found') {
         res.status(404).render('admin/curator/galleries/edit', getCuratorGalleryNotFoundPage(galleryId));
@@ -639,6 +656,7 @@ export const adminCuratorController = {
           fieldErrors: result.fieldErrors,
           reasonRaw,
           coverMediaId,
+          moderation,
         }, actorMemberId);
         return;
       }
@@ -920,6 +938,8 @@ interface CuratorGalleryEditErrorContext {
   reasonRaw?: string;
   // The cover the refused form submitted, so it comes back still chosen.
   coverMediaId?: string;
+  // The removal boxes the refused form had ticked, so they come back ticked.
+  moderation: GalleryModerationInput;
 }
 
 function renderCuratorGalleryEditError(

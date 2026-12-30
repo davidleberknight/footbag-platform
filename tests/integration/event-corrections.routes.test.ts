@@ -937,6 +937,47 @@ describe('corrections while only some divisions have results', () => {
     expect(entriesOf(reg)).toEqual([{ discipline_id: ev.doubles, partner_member_id: gone }]);
   });
 
+  it('says nothing of an Amateur once the competition offers no prize money, and keeps the stored answer', async () => {
+    // Defect caught: an entry made as an Amateur is still called one, in the
+    // member's email and the administrator's preview, after prize money is taken
+    // off; or an unchanged entry is reported as changed; or correcting something
+    // else erases the answer, in a competition with results or without, with
+    // nothing in the log to show it.
+    const ev = seedEvent({ startInDays: -1 });
+    const [played, open] = [prizeDivision(ev), prizeDivision(ev, 'Open Singles Circle Contest', 4)];
+    const both = [played, open].sort();
+    const reg = withDb((db) => {
+      const id = insertRegistration(db, ev.id, ada, { status: 'confirmed' });
+      for (const d of both) insertRegistrationDisciplineSelection(db, id, d, { enters_as_amateur: 1 });
+      return id;
+    });
+    publish(ev, played);
+    const adminPath = `${ev.record}/registrations/${reg}/edit`;
+    const preview = () => post(adam, adminPath, { division: [...both, ev.singles], amateur: both }, true);
+    expect((await preview()).text).toContain('Open Singles Routines, as an Amateur');
+    withDb((db) => db.prepare('UPDATE event_disciplines SET offers_prize_money = 0 WHERE event_id = ?').run(ev.id));
+
+    const changed = (await preview()).text;
+    expect(changed).toContain('Open Singles Routines');
+    expect(changed).not.toContain('as an Amateur');
+    const before = writes(ev.id);
+    await post(adam, `${adminPath}/confirm`, { division: both }, true);
+    expect(writes(ev.id)).toBe(before);
+
+    expect((await post(olive, `${ev.base}/participants/${reg}/edit`, { division: [...both, ev.singles] })).status).toBe(303);
+    const mail = mailBody('event_registration_corrected', ada, ev.id);
+    expect(mail).toContain('Open Singles Routines');
+    expect(mail).not.toContain('as an Amateur');
+    expect(amateursOf(reg)).toEqual(both);
+    const logged = JSON.parse(one<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE action_type = 'event.registration_corrected' AND entity_id = ?", ev.id,
+    ).metadata_json) as Record<'before' | 'after', { amateur_division_ids: string[] }>;
+    expect([logged.before.amateur_division_ids, logged.after.amateur_division_ids]).toEqual([both, both]);
+
+    expect((await post(adam, `${adminPath}/confirm`, { division: both }, true)).status).toBe(303);
+    expect(amateursOf(reg)).toEqual(both);
+  });
+
   it('offers no cancellation on the edit form once the event is completed', async () => {
     // Defect caught: the form offers a button that is always refused, since a
     // completed event's registrations are not canceled.

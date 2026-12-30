@@ -9,7 +9,8 @@
  * description or removes a division that has entries. It previews without
  * writing, refusing there what the write would refuse, writes nothing when
  * nothing changes, records each changed value before and after against the
- * administrator, and emails the event's current organizers.
+ * administrator, and emails the event's current organizers. A refused form
+ * comes back as it was submitted.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
@@ -26,6 +27,8 @@ import {
   insertDiscipline,
   insertRegistration,
   insertRegistrationDisciplineSelection,
+  insertClub,
+  insertLegacyClubCandidate,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4982');
@@ -591,5 +594,503 @@ describe('canceling as an administrator', () => {
     await request(createApp()).post(`/events/${tag}/registrations/${theirs}/cancel`).set('Cookie', cookieFor(olive))
       .type('form').send({ reason: 'x', confirmed: '1' });
     expect(one<{ status: string }>('SELECT status FROM registrations WHERE id = ?', theirs).status).toBe('confirmed');
+  });
+});
+
+/** The value of the checked radio of one name, or null when none is. */
+function checkedValue(html: string, name: string): string | null {
+  return new RegExp(`name="${name}" value="([^"]*)" checked`).exec(html)?.[1] ?? null;
+}
+
+/** The value of the selected option of one select, or null when none is. */
+function selectedValue(html: string, id: string): string | null {
+  const select = new RegExp(`<select id="${id}"[\\s\\S]*?</select>`).exec(html)?.[0] ?? '';
+  return /<option value="([^"]*)"\s+selected/.exec(select)?.[1] ?? null;
+}
+
+function fieldValue(html: string, id: string): string | null {
+  const input = new RegExp(`<input[^>]*id="${id}"[^>]*>`).exec(html)?.[0] ?? '';
+  return /value="([^"]*)"/.exec(input)?.[1] ?? null;
+}
+
+/** The last correction of a competition of the event, as its audit row holds it. */
+function divisionAudit(eventId: string): { changes: Record<string, unknown>; [k: string]: unknown } {
+  return JSON.parse(one<{ metadata_json: string }>(
+    "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.division_corrected'", eventId).metadata_json);
+}
+
+describe('correcting an imported competition', () => {
+  function pastEvent(o: Parameters<typeof insertDiscipline>[2], neighbour?: Parameters<typeof insertDiscipline>[2]) {
+    return withDb((db) => {
+      const id = insertEvent(db, { status: 'completed', start_date: '1999-07-01', end_date: '1999-07-01' });
+      const division = insertDiscipline(db, id, { created_by: 'seed_loader', ...o });
+      if (neighbour) insertDiscipline(db, id, { created_by: 'seed_loader', ...neighbour });
+      return { id, division, form: `/admin/events/${id}/divisions/${division}` };
+    });
+  }
+  const getForm = (path: string) => request(createApp()).get(path).set('Cookie', cookieFor(adam, true));
+  const stored = (id: string) => one(
+    'SELECT name, team_type, gender_eligibility, division_class, offers_prize_money FROM event_disciplines WHERE id = ?', id);
+
+  // Defect caught: a consecutives or X-Square competition, whose sport is the
+  // family the old data recorded, can never be corrected: the form asks for a
+  // sport it has no field for.
+  it('corrects a competition filed under the old consecutives and X-Square family', async () => {
+    const ev = pastEvent({
+      name: 'Open Singles Consecutive Kicks', discipline_category: 'sideline', custom_game_name: 'Consecutive Kicks',
+      gender_eligibility: 'open', division_class: 'open',
+    });
+    const body = { team_type: 'singles', gender: 'women', division_class: 'open', offers_prize_money: '0', reason: '' };
+    expect((await adminPost(ev.form, body)).status).toBe(200);
+    expect((await adminPost(`${ev.form}/confirm`, body)).status).toBe(303);
+    expect(stored(ev.division)).toMatchObject({ name: "Open Women's Singles Consecutive Kicks", gender_eligibility: 'women' });
+    expect(one('SELECT discipline_category c FROM event_disciplines WHERE id = ?', ev.division)).toEqual({ c: 'sideline' });
+  });
+
+  // Defect caught: adding prize money to an imported competition silently
+  // rewrites the name it was held under, or is refused because the made-up
+  // name belongs to its neighbour.
+  it('keeps the original name, whatever its neighbours are called, until a part of the name changes', async () => {
+    const net = { discipline_category: 'net', game_id: 'game_footbag_net', gender_eligibility: 'open', division_class: 'open' } as const;
+    const ev = pastEvent({ ...net, name: 'Advanced Singles Net' }, { ...net, name: 'Open Singles Net' });
+    const same = { team_type: 'singles', gender: 'open', division_class: 'open', offers_prize_money: '1', reason: '' };
+    const preview = await adminPost(ev.form, same);
+    expect(preview.status).toBe(200);
+    expect(preview.text).not.toContain('Open Singles Net');
+    expect((await adminPost(`${ev.form}/confirm`, same)).status).toBe(303);
+    expect(stored(ev.division)).toMatchObject({ name: 'Advanced Singles Net', offers_prize_money: 1 });
+    expect(divisionAudit(ev.id).changes).toEqual({ offers_prize_money: { before: 0, after: 1 } });
+
+    // A change of class still names it from its parts.
+    expect((await adminPost(`${ev.form}/confirm`, { ...same, division_class: 'novice' })).status).toBe(303);
+    expect(stored(ev.division)).toMatchObject({ name: 'Novice Singles Net', division_class: 'novice' });
+  });
+
+  // Defect caught: an overall standing or a one-off contest offers a Correct
+  // link that opens a not-found page, or saving it invents a class and a gender
+  // the source never gave, or renames it.
+  it('opens and saves a competition with no game, inventing nothing it does not state', async () => {
+    const shapes = [
+      { name: "Men's Overall", discipline_category: null, is_aggregate_standing: 1 as const },
+      { name: "Net Score Keeper's Contest", discipline_category: 'net' },
+    ];
+    for (const shape of shapes) {
+      const ev = pastEvent(shape);
+      const page = await getForm(ev.form);
+      expect(page.status, shape.name).toBe(200);
+      expect([checkedValue(page.text, 'division_class'), checkedValue(page.text, 'gender'), checkedValue(page.text, 'team_type')], shape.name)
+        .toEqual(['', '', 'singles']);
+
+      const asRendered = { team_type: 'singles', gender: '', division_class: '', offers_prize_money: '1', reason: '' };
+      expect((await adminPost(ev.form, asRendered)).status, shape.name).toBe(200);
+      expect((await adminPost(`${ev.form}/confirm`, asRendered)).status, shape.name).toBe(303);
+      expect(stored(ev.division), shape.name).toEqual({
+        name: shape.name, team_type: 'singles', gender_eligibility: null, division_class: null, offers_prize_money: 1,
+      });
+
+      expect((await adminPost(`${ev.form}/confirm`, { ...asRendered, division_class: 'open' })).status, shape.name).toBe(303);
+      expect(stored(ev.division), shape.name).toMatchObject({ name: shape.name, division_class: 'open' });
+    }
+  });
+
+  // Defect caught: a class or gender on record can be blanked by a crafted form.
+  it('refuses to empty a part the competition states', async () => {
+    const ev = seedEvent();
+    const form = `${ev.record}/divisions/${ev.singles}`;
+    const page = await getForm(form);
+    expect(page.text).not.toContain('name="division_class" value=""');
+    expect(page.text).not.toContain('name="gender" value=""');
+    const good = { team_type: 'singles', gender: 'open', division_class: 'open', offers_prize_money: '0', reason: '' };
+    for (const blank of [{ division_class: '' }, { gender: '' }]) {
+      expect((await adminPost(`${form}/confirm`, { ...good, ...blank })).status).toBe(422);
+    }
+    expect(stored(ev.singles)).toMatchObject({ gender_eligibility: 'open', division_class: 'open' });
+  });
+});
+
+describe('correcting a competition people have entered', () => {
+  function doublesEvent(prize: 0 | 1 = 0) {
+    const ev = seedEvent();
+    return withDb((db) => {
+      const doubles = insertDiscipline(db, ev.id, {
+        name: 'Open Doubles Net', discipline_category: 'net', game_id: 'game_footbag_net', team_type: 'doubles',
+        gender_eligibility: 'open', division_class: 'open', offers_prize_money: prize, sort_order: 2,
+      });
+      const regs = [[ada, olive], [olive, ada]].map(([member, partner]) => {
+        const reg = insertRegistration(db, ev.id, member, { status: 'confirmed' });
+        insertRegistrationDisciplineSelection(db, reg, doubles, { partner_member_id: partner, enters_as_amateur: prize });
+        return reg;
+      });
+      const tag = (db.prepare('SELECT t.tag_normalized AS t FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?')
+        .get(ev.id) as { t: string }).t.slice(1);
+      return { ...ev, doubles, regs, form: `${ev.record}/divisions/${doubles}`, page: `/events/${tag}` };
+    });
+  }
+  const partners = (doubles: string) => withDb((db) => db.prepare(
+    'SELECT partner_member_id p FROM registration_discipline_selections WHERE discipline_id = ?').all(doubles) as Array<{ p: string | null }>)
+    .map((r) => r.p).sort();
+  const own = async (page: string) => {
+    const res = await request(createApp()).get(page).set('Cookie', cookieFor(ada));
+    return /<div id="your-registration">[\s\S]*?<\/ul>/.exec(res.text)?.[0] ?? '';
+  };
+
+  // Defect caught: a competition corrected to singles still shows each entrant
+  // with a partner, or the partners go with no record of who they were.
+  it('takes the partners off when doubles becomes singles, recording each', async () => {
+    const ev = doublesEvent();
+    const body = { team_type: 'singles', gender: 'open', division_class: 'intermediate', offers_prize_money: '0', reason: '' };
+    expect(await own(ev.page)).toContain('with Member ar-olive');
+
+    const before = written(ev.id);
+    const preview = await adminPost(ev.form, body);
+    expect(preview.status).toBe(200);
+    expect(preview.text).toContain('Partners named in entries');
+    expect(written(ev.id)).toEqual(before);
+    expect(partners(ev.doubles)).toEqual([ada, olive].sort());
+
+    expect((await adminPost(`${ev.form}/confirm`, body)).status).toBe(303);
+    expect(partners(ev.doubles)).toEqual([null, null]);
+    expect(await own(ev.page)).toContain('Intermediate Singles Net');
+    expect(await own(ev.page)).not.toContain('with Member ar-olive');
+    const audit = divisionAudit(ev.id);
+    expect(audit.changes.division_partners).toEqual({ before: 2, after: 0 });
+    expect(new Set((audit.partners_cleared as object[]).map((p) => JSON.stringify(p)))).toEqual(new Set([
+      JSON.stringify({ registration_id: ev.regs[0], member_id: ada, partner_member_id: olive }),
+      JSON.stringify({ registration_id: ev.regs[1], member_id: olive, partner_member_id: ada }),
+    ]));
+  });
+
+  // Defect caught: any correction of a doubles competition loses its pairs.
+  it('keeps the partners while the competition stays doubles', async () => {
+    const ev = doublesEvent();
+    await adminPost(`${ev.form}/confirm`, { team_type: 'doubles', gender: 'open', division_class: 'novice', offers_prize_money: '0', reason: '' });
+    expect(partners(ev.doubles)).toEqual([ada, olive].sort());
+    expect(divisionAudit(ev.id).partners_cleared).toBeUndefined();
+  });
+
+  // Defect caught: an entrant still reads that they compete as an Amateur in a
+  // competition that no longer offers prize money.
+  it('stops calling an entrant an Amateur once prize money is taken off', async () => {
+    const ev = doublesEvent(1);
+    expect(await own(ev.page)).toContain('Amateur');
+    expect((await adminPost(`${ev.form}/confirm`, {
+      team_type: 'doubles', gender: 'open', division_class: 'open', offers_prize_money: '0', reason: '',
+    })).status).toBe(303);
+    const after = await own(ev.page);
+    expect(after).toContain('Open Doubles Net');
+    expect(after).not.toContain('Amateur');
+  });
+});
+
+describe('a refused correction keeps what was typed', () => {
+  // Defect caught: one wrong choice sends the administrator back to the event
+  // with the form gone and every choice and the reason to make again.
+  it('shows the competition form again with every choice and the reason', async () => {
+    const ev = seedEvent();
+    const form = `${ev.record}/divisions/${ev.singles}`;
+    const refused = { team_type: 'singles', gender: 'mixed', division_class: 'novice', offers_prize_money: '1', reason: 'Entered "wrong"' };
+    for (const path of [form, `${form}/confirm`]) {
+      const before = written(ev.id);
+      const page = await adminPost(path, refused);
+      expect(page.status, path).toBe(422);
+      expect(page.text).toContain(`action="${form}"`);
+      expect(page.text).toContain('class="form-error-banner"');
+      expect([checkedValue(page.text, 'team_type'), checkedValue(page.text, 'gender'), checkedValue(page.text, 'division_class')])
+        .toEqual(['singles', 'mixed', 'novice']);
+      expect(checkedValue(page.text, 'offers_prize_money')).toBe('1');
+      expect(fieldValue(page.text, 'division_reason')).toBe('Entered &quot;wrong&quot;');
+      expect(written(ev.id)).toEqual(before);
+    }
+    expect((await adminPost(form, { ...refused, team_type: 'doubles' })).status).toBe(200);
+  });
+
+  // Defect caught: a competition removed meanwhile answers with a broken page.
+  it('answers on the event record when the competition has gone', async () => {
+    const ev = seedEvent();
+    const page = await adminPost(`${ev.record}/divisions/gone`, {
+      team_type: 'singles', gender: 'open', division_class: 'open', offers_prize_money: '0', reason: '',
+    });
+    expect(page.status).toBe(422);
+    expect(page.text).toContain('That competition is no longer on this event.');
+  });
+
+  // Defect caught: a mistyped fee puts the sanction choice back, so sending the
+  // corrected form again grants or revokes nothing.
+  it('keeps the sanction choice and the reason of a refused details form, and shows the form', async () => {
+    const granting = seedEvent({ title: 'Grant Refused' });
+    const revoking = seedEvent({ title: 'Revoke Refused', sanctioned: true });
+    const cases = [
+      { ev: granting, body: detailsBody({ title: 'Grant Refused', sanction_state: 'approved', competitor_fee: '2o', reason: 'Board said yes' }) },
+      { ev: revoking, body: detailsBody({ title: 'Revoke Refused', sanction_state: 'none', reason: '' }) },
+    ];
+    for (const { ev, body } of cases) {
+      const fresh = await request(createApp()).get(ev.record).set('Cookie', cookieFor(adam, true));
+      expect(fresh.text).not.toMatch(/<details[^>]*\sopen/);
+      const page = await adminPost(`${ev.record}/details`, body);
+      expect(page.status).toBe(422);
+      expect(selectedValue(page.text, 'sanction_state')).toBe(body.sanction_state);
+      expect(fieldValue(page.text, 'details_reason') ?? '').toBe(body.reason);
+      expect(fieldValue(page.text, 'competitor_fee')).toBe(body.competitor_fee);
+      expect(page.text).toMatch(/<details[^>]*\sopen/);
+    }
+  });
+});
+
+describe('correcting the host club', () => {
+  const hostOf = (id: string) => one('SELECT host_club_id club, host_legacy_club_candidate_id record FROM events WHERE id = ?', id);
+  const recordPage = (ev: SeededEvent) => request(createApp()).get(ev.record).set('Cookie', cookieFor(adam, true));
+  const publicPage = async (id: string) => {
+    const tag = one<{ t: string }>('SELECT t.tag_normalized AS t FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?', id).t.slice(1);
+    return (await request(createApp()).get(`/events/${tag}`)).text;
+  };
+  const changesOf = (id: string) => withDb((db) => (db.prepare(
+    "SELECT metadata_json m FROM audit_entries WHERE entity_id = ? AND action_type = 'event.corrected'").all(id) as Array<{ m: string }>)
+    .map((r) => JSON.parse(r.m).changes));
+
+  // Defect caught: a wrong or missing host club, shown to every visitor, cannot
+  // be put right by anybody, or the correction leaves no record of what it was.
+  it('sets, changes and clears it, on the public page at once', async () => {
+    const ev = seedEvent({ title: 'Hosted Open' });
+    const [first, second] = withDb((db) => [
+      insertClub(db, { name: 'Alpha Kickers', city: 'Austin' }), insertClub(db, { name: 'Beta Kickers', city: 'Boise', status: 'inactive' }),
+    ]);
+    const body = (host: string) => detailsBody({ title: 'Hosted Open', host_club: host, reason: '' });
+    expect(selectedValue((await recordPage(ev)).text, 'host_club')).toBe('');
+
+    const preview = await adminPost(`${ev.record}/details`, body(first));
+    expect(preview.text).toContain('Alpha Kickers');
+    expect(preview.text).toContain(`name="host_club" value="${first}"`);
+    expect(hostOf(ev.id)).toEqual({ club: null, record: null });
+
+    const steps: Array<[string, string | null, string | null]> = [[first, null, first], [second, first, second], ['', second, null]];
+    for (const [posted, before, after] of steps) {
+      expect((await adminPost(`${ev.record}/details/confirm`, body(posted))).status).toBe(303);
+      expect(hostOf(ev.id)).toEqual({ club: after, record: null });
+      expect(changesOf(ev.id)).toContainEqual({ host_club_id: { before, after } });
+      expect(selectedValue((await recordPage(ev)).text, 'host_club')).toBe(posted);
+      const page = await publicPage(ev.id);
+      expect([page.includes('Alpha Kickers'), page.includes('Beta Kickers')]).toEqual([after === first, after === second]);
+    }
+    expect(correctionMail(ev.id)).toHaveLength(3);
+  });
+
+  // Defect caught: any id is stored as the host, or a host that has since been
+  // archived blocks every other correction of its event.
+  it('takes only a listed club, and keeps an archived one it already names', async () => {
+    const ev = seedEvent({ title: 'Archived Host Open' });
+    const [archived, other] = withDb((db) => {
+      const a = insertClub(db, { name: 'Closed Kickers', status: 'archived' });
+      db.prepare('UPDATE events SET host_club_id = ? WHERE id = ?').run(a, ev.id);
+      return [a, insertClub(db, { name: 'Other Closed', status: 'archived' })];
+    });
+    expect(selectedValue((await recordPage(ev)).text, 'host_club')).toBe(archived);
+    for (const bad of [other, 'no-such-club']) {
+      const refused = await adminPost(`${ev.record}/details/confirm`, detailsBody({ title: 'Archived Host Open', host_club: bad }));
+      expect(refused.status, bad).toBe(422);
+    }
+    expect((await adminPost(`${ev.record}/details/confirm`, detailsBody({ title: 'Archived Host Classic', host_club: archived }))).status).toBe(303);
+    expect(hostOf(ev.id)).toEqual({ club: archived, record: null });
+    expect(changesOf(ev.id)).toEqual([{ title: { before: 'Archived Host Open', after: 'Archived Host Classic' } }]);
+  });
+
+  // Defect caught: naming the club that hosted an imported event fails on the
+  // old club record it carries, or another correction drops that record.
+  it('replaces an old club record only when a club is chosen, keeping what it was', async () => {
+    const ev = seedEvent({ title: 'Old Record Open' });
+    const { club, record } = withDb((db) => {
+      const r = insertLegacyClubCandidate(db, { display_name: 'Sole Purpose Old', classification: 'dormant' });
+      db.prepare('UPDATE events SET host_legacy_club_candidate_id = ? WHERE id = ?').run(r, ev.id);
+      return { club: insertClub(db, { name: 'Sole Purpose New' }), record: r };
+    });
+    expect((await recordPage(ev)).text).toContain('Sole Purpose Old');
+    expect((await adminPost(`${ev.record}/details/confirm`, detailsBody({ title: 'Old Record Classic', host_club: '' }))).status).toBe(303);
+    expect(hostOf(ev.id)).toEqual({ club: null, record });
+    expect((await adminPost(`${ev.record}/details/confirm`, detailsBody({ title: 'Old Record Classic', host_club: club }))).status).toBe(303);
+    expect(hostOf(ev.id)).toEqual({ club, record: null });
+    expect(changesOf(ev.id)).toContainEqual({
+      host_club_id: { before: null, after: club }, host_legacy_club_candidate_id: { before: record, after: null },
+    });
+  });
+
+  // Defect caught: the history of a club, or of an old club record, says
+  // nothing of the correction that made it an event's host or took it off.
+  it('appears in the audit history of the club named and of the old record replaced', async () => {
+    const ev = seedEvent({ title: 'Audited Host Open' });
+    const { club, record } = withDb((db) => {
+      const r = insertLegacyClubCandidate(db, { display_name: 'Audited Host Old', classification: 'dormant' });
+      db.prepare('UPDATE events SET host_legacy_club_candidate_id = ? WHERE id = ?').run(r, ev.id);
+      return { club: insertClub(db, { name: 'Audited Host New' }), record: r };
+    });
+    expect((await adminPost(`${ev.record}/details/confirm`, detailsBody({ title: 'Audited Host Open', host_club: club }))).status).toBe(303);
+    const found = async (type: string, id: string) => (await request(createApp())
+      .get(`/admin/audit-log?entityType=${type}&entityId=${id}`).set('Cookie', cookieFor(adam, true))).text.includes(ev.id);
+    expect({ club: await found('club', club), record: await found('legacy_club_candidate', record) }).toEqual({ club: true, record: true });
+  });
+});
+
+describe('what the lookup shows', () => {
+  function lookup(q: string) {
+    return request(createApp()).get(`/admin/events?q=${encodeURIComponent(q)}`).set('Cookie', cookieFor(adam, true));
+  }
+  const rowsOn = (html: string): number => html.split('class="search-box-result"').length - 1;
+
+  it('says there are more only when more match than it lists', async () => {
+    // Defect caught: an administrator searching a common word sees a full list
+    // and concludes the event they want does not exist.
+    const add = (n: number) => withDb((db) => {
+      insertEvent(db, { title: `Crowded Lookup ${n}`, city: 'Boulder', country: 'United States' });
+    });
+    for (let n = 1; n <= 50; n += 1) add(n);
+    const full = (await lookup('Crowded Lookup')).text;
+    expect(rowsOn(full)).toBe(50);
+    expect(full).not.toContain('More than 50');
+
+    add(51);
+    const over = (await lookup('Crowded Lookup')).text;
+    expect(rowsOn(over)).toBe(50);
+    expect(over).toContain('More than 50');
+  });
+
+  it('shows only the country of an event with no city', async () => {
+    // Defect caught: an imported event with no city reads ", United States".
+    withDb((db) => insertEvent(db, { title: 'Placeless Record Cup', city: '', country: 'United States' }));
+    const page = (await lookup('Placeless Record')).text;
+    expect(rowsOn(page)).toBe(1);
+    expect(page).toContain('>United States<');
+    expect(page).not.toContain(', United States');
+  });
+});
+
+describe('an entry whose competitor has died', () => {
+  it('opens and saves, and emails nobody who has died', async () => {
+    // Defect caught: the record offers Edit Entry on a past event and the link
+    // opens the not-found page; or the notice goes to a deceased member.
+    const ev = seedEvent({ startInDays: -30 });
+    const doubles = withDb((db) => {
+      db.prepare("UPDATE events SET status = 'completed' WHERE id = ?").run(ev.id);
+      return insertDiscipline(db, ev.id, { name: 'Intermediate Singles', discipline_category: 'net', team_type: 'singles', gender_eligibility: 'open', division_class: 'intermediate', sort_order: 2 });
+    });
+    const died = makeMember('ar-died');
+    const living = makeMember('ar-living');
+    const entries = { [died]: register(ev, died), [living]: register(ev, living) };
+    withDb((db) => db.prepare('UPDATE members SET is_deceased = 1, deceased_at = ? WHERE id = ?').run(isoDaysFromNow(-1), died));
+
+    const record = await request(createApp()).get(ev.record).set('Cookie', cookieFor(adam, true));
+    for (const [memberId, reg] of Object.entries(entries)) {
+      const edit = `${ev.record}/registrations/${reg}/edit`;
+      expect(record.text).toContain(edit);
+      const form = await request(createApp()).get(edit).set('Cookie', cookieFor(adam, true));
+      expect(form.status).toBe(200);
+      expect(form.text).toContain(`Member ${memberId}`);
+      expect((await adminPost(`${edit}/confirm`, { division: doubles, reason: '' })).status).toBe(303);
+      expect(one<{ discipline_id: string }>(
+        'SELECT discipline_id FROM registration_discipline_selections WHERE registration_id = ?', reg,
+      ).discipline_id).toBe(doubles);
+    }
+    expect(mailTo('event_registration_corrected', living)).toBe(1);
+    expect(mailTo('event_registration_corrected', died)).toBe(0);
+  });
+
+  it("keeps the women's and mixed competitions already on it once their profile is erased", async () => {
+    // Defect caught: erasing the profile clears the gender those competitions
+    // are checked against, so no correction to the entry can be saved.
+    const ev = seedEvent();
+    const add = (name: string, team_type: string, gender_eligibility: string, sort_order: number) => withDb((db) => insertDiscipline(
+      db, ev.id, { name, discipline_category: 'net', team_type, gender_eligibility, division_class: 'open', sort_order } as Parameters<typeof insertDiscipline>[2],
+    ));
+    const women = add("Women's Singles", 'singles', 'women', 2);
+    const mixed = add('Mixed Doubles', 'doubles', 'mixed', 3);
+    const otherWomen = add("Women's Routines", 'singles', 'women', 4);
+    const erased = makeMember('ar-erased');
+    const partner = makeMember('ar-erased-partner');
+    const reg = register(ev, erased);
+    withDb((db) => {
+      insertRegistrationDisciplineSelection(db, reg, women);
+      insertRegistrationDisciplineSelection(db, reg, mixed, { partner_member_id: partner });
+      db.prepare('UPDATE members SET is_deceased = 1, deceased_at = ?, gender = NULL WHERE id = ?').run(isoDaysFromNow(-1), erased);
+    });
+    const save = (division: string[]) => request(createApp()).post(`${ev.record}/registrations/${reg}/edit/confirm`)
+      .set('Cookie', cookieFor(adam, true)).type('form')
+      .send({ division, partner_division: mixed, partner, reason: '' });
+    const held = () => withDb((db) => db.prepare(
+      'SELECT discipline_id, partner_member_id FROM registration_discipline_selections WHERE registration_id = ?',
+    ).all(reg));
+
+    // Leaving the open singles competition is the correction; the other two stay.
+    expect((await save([women, mixed])).status).toBe(303);
+    const kept = [{ discipline_id: women, partner_member_id: null }, { discipline_id: mixed, partner_member_id: partner }];
+    expect(held()).toHaveLength(2);
+    expect(held()).toEqual(expect.arrayContaining(kept));
+
+    // A women's competition they were never in is still refused.
+    expect((await save([women, mixed, otherWomen])).status).toBe(422);
+    expect(held()).toHaveLength(2);
+    expect(held()).toEqual(expect.arrayContaining(kept));
+  });
+
+  it("lets a women's or mixed partner be removed or replaced once their profile is erased", async () => {
+    // Defect caught: a partner named in error stays on the entry for good; or
+    // the check on the new partner is lost along with the erased gender.
+    const ev = seedEvent();
+    const add = (name: string, gender_eligibility: string, sort_order: number) => withDb((db) => insertDiscipline(
+      db, ev.id, { name, discipline_category: 'net', team_type: 'doubles', gender_eligibility, division_class: 'open', sort_order } as Parameters<typeof insertDiscipline>[2],
+    ));
+    const women = add("Women's Doubles", 'women', 2);
+    const mixed = add('Mixed Doubles', 'mixed', 3);
+    const [erased, first, woman, man] = ['ar-gone', 'ar-gone-first', 'ar-gone-woman', 'ar-gone-man'].map(makeMember);
+    const reg = register(ev, erased);
+    withDb((db) => {
+      insertRegistrationDisciplineSelection(db, reg, women, { partner_member_id: first });
+      insertRegistrationDisciplineSelection(db, reg, mixed, { partner_member_id: man });
+      const gender = db.prepare('UPDATE members SET gender = ? WHERE id = ?');
+      for (const [id, value] of [[first, 'female'], [woman, 'female'], [man, 'male']]) gender.run(value, id);
+      db.prepare('UPDATE members SET is_deceased = 1, deceased_at = ?, gender = NULL WHERE id = ?').run(isoDaysFromNow(-1), erased);
+    });
+    const save = async (womenPartner: string, mixedPartner: string) => (await request(createApp())
+      .post(`${ev.record}/registrations/${reg}/edit/confirm`).set('Cookie', cookieFor(adam, true)).type('form')
+      .send({ division: [women, mixed], partner_division: [women, mixed], partner: [womenPartner, mixedPartner], reason: '' })).status;
+    const partnerIn = (division: string) => one<{ partner_member_id: string | null }>(
+      'SELECT partner_member_id FROM registration_discipline_selections WHERE registration_id = ? AND discipline_id = ?', reg, division,
+    ).partner_member_id;
+
+    expect(await save(woman, '')).toBe(303);
+    expect([partnerIn(women), partnerIn(mixed)]).toEqual([woman, null]);
+    expect(await save(man, '')).toBe(422);
+    expect(partnerIn(women)).toBe(woman);
+  });
+
+  it("is not found on the organizers' own page", async () => {
+    // Defect caught: an organizer reaches the entry of a competitor who has
+    // died, whom their participant list leaves out.
+    const ev = seedEvent();
+    const living = makeMember('ar-org-living');
+    const died = makeMember('ar-org-died');
+    const entries = [register(ev, living), register(ev, died)];
+    withDb((db) => db.prepare('UPDATE members SET is_deceased = 1, deceased_at = ? WHERE id = ?').run(isoDaysFromNow(-1), died));
+    const tag = one<{ t: string }>('SELECT t.tag_normalized AS t FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?', ev.id).t.slice(1);
+    const answers: number[] = [];
+    for (const reg of entries) {
+      answers.push((await request(createApp()).get(`/events/${tag}/participants/${reg}/edit`).set('Cookie', cookieFor(olive))).status);
+    }
+    expect(answers).toEqual([200, 404]);
+  });
+});
+
+describe('adding back a member who withdrew', () => {
+  it('keeps the t-shirt size they gave, on the registration and in their email', async () => {
+    // Defect caught: the size is erased with nothing said, so the organizers
+    // order one shirt too few.
+    const ev = seedEvent();
+    const back = makeMember('ar-back');
+    const reg = withDb((db) => {
+      db.prepare('UPDATE events SET is_tshirt_size_collected = 1 WHERE id = ?').run(ev.id);
+      return insertRegistration(db, ev.id, back, { status: 'canceled', canceled_at: isoDaysFromNow(-1), tshirt_size: 'L' });
+    });
+    const res = await adminPost(`${ev.record}/registrations/add/confirm`, { member_id: back, division: ev.singles, reason: '' });
+    expect(res.status).toBe(303);
+    expect(one('SELECT status, tshirt_size FROM registrations WHERE id = ?', reg)).toEqual({ status: 'confirmed', tshirt_size: 'L' });
+    expect(one<{ body_text: string }>(
+      "SELECT body_text FROM outbox_emails WHERE template_key = 'event_registration_added' AND recipient_member_id = ?", back,
+    ).body_text).toContain('T-shirt size: L');
   });
 });

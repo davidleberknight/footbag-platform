@@ -75,7 +75,7 @@
             <label for="remove-reason-{{mediaId}}">Reason for removing the item, naming the Community Standard it broke</label>
             <textarea id="remove-reason-{{mediaId}}" name="reason" rows="2" maxlength="{{@root.content.reasonMaxLength}}" required placeholder="Sent to the uploader with the decision"></textarea>
           </div>
-          <p class="card-meta">Removing hides the item everywhere and deletes its stored files. Copies already cached at the edge can persist until they expire.</p>
+          <p class="card-meta">Removing hides the item everywhere, deletes its stored files and clears any cached copies.</p>
           <button type="submit" class="btn btn-primary btn-sm">Remove the Item</button>
         </form>
 

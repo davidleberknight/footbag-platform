@@ -8,6 +8,7 @@
 
 <div class="wrapper">
   {{> admin-instructions}}
+  {{> outcome-notice text=content.errorMessage tone='no'}}
 
   <section>
     <form method="POST" action="{{content.step.action}}" class="form-block">
@@ -39,7 +40,7 @@
       </div>
       <div class="form-field">
         <label for="division_reason">Reason (optional)</label>
-        <input type="text" id="division_reason" name="reason" maxlength="500" />
+        <input type="text" id="division_reason" name="reason" value="{{content.reason}}" maxlength="500" />
       </div>
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">{{content.step.submitLabel}}</button>
