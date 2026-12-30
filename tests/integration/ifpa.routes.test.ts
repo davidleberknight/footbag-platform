@@ -92,7 +92,7 @@ describe('GET /ifpa — IFPA governance hub', () => {
 
   it('highlights the IFPA nav entry as active', async () => {
     const res = await page('/ifpa');
-    expect(res.text).toMatch(/<a href="\/ifpa" class="active">IFPA<\/a>/);
+    expect(res.text).toMatch(/<a href="\/ifpa" class="active" aria-current="true">IFPA<\/a>/);
   });
 });
 

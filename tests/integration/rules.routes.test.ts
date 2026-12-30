@@ -33,7 +33,7 @@ describe('GET /rules', () => {
 
   it('highlights the Rules nav entry as active', async () => {
     const res = await page('/rules');
-    expect(res.text).toMatch(/<a href="\/rules" class="active">Rules<\/a>/);
+    expect(res.text).toMatch(/<a href="\/rules" class="active" aria-current="true">Rules<\/a>/);
   });
 
   it('does not contain any offsite link to Google Docs, footbag.org, or YouTube', async () => {

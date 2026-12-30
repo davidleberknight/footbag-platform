@@ -313,9 +313,7 @@ hero-mascot
 hero-sm
 hero-stats
 hero-subtitle
-hero-text
 hero-title-link
-hero-with-mascot
 hero-year-arrow
 identity-claim-link
 identity-fields
@@ -334,6 +332,7 @@ legal-last-updated
 legal-section
 legal-toc
 login-form
+login-icon
 longform-article
 m-0
 main-nav

@@ -102,7 +102,8 @@ and a heads-up list of consequences a reader would not guess (omitted when none)
 its heads-up is the page's existing caution, never a second copy.
 
 A public page's hero carries only breadcrumbs, the title, at most one plain sentence saying what the
-page is about, and a notice. Classifications, parents, dates, attribution,
+page is about, and a notice, on the content's left edge, plus at most one picture at its right edge
+on a section landing page. Classifications, parents, dates, attribution,
 sources, statistics and explanations belong in the body. Only event-management and admin pages may
 carry an eyebrow (a small line above the title). A page's own media hashtag sits in
 the media line (the `media-line` partial) beside its gallery link. Primary navigation, back links
@@ -239,11 +240,12 @@ area with rules of their own, listed last.
 - No italics in text the site writes: emphasis is `<strong>`, lesser text takes the muted colour. A
   member's post and an official document keep their own emphasis inside `.markdown-body`.
 - Links are green. A link in running text is underlined at rest, classed or not; a link in a list,
-  card or navigation is plain at rest and underlined on hover and focus. `.action-link`, chips,
+  card or navigation is plain at rest and underlined on hover and focus, except the header's current
+  item, which is underlined at rest. `.action-link`, chips,
   hashtags and buttons keep their own tier.
 - A link that leaves the site goes through `{{externalLink}}` (or `externalAnchor()` for stored
-  Markdown): new tab, the external-link icon, safe `rel`. A member's link adds `ugc nofollow`; an
-  administrator's or IFPA's does not.
+  Markdown): new tab, the external-link icon, safe `rel`. A member's link adds `nofollow`; in stored
+  Markdown, an administrator's or IFPA's does not.
 - Capitals: anything standing alone (heading, button, link in a list or card, label, tab) is Title
   Case through `toTitleCase()`; a link inside a sentence follows the sentence, but a site section or
   page name written in full (Trick Dictionary, Set Encyclopedia) is a proper name, spelled as its

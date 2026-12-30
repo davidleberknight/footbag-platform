@@ -17,14 +17,14 @@
 (function () {
   'use strict';
 
-  var CAPTURE_SCHEMA = 4;
+  var CAPTURE_SCHEMA = 5;
 
   // Must match STYLE_PROPS in renderedStyle.ts, entry for entry; a unit test compares them.
   var STYLE_PROPS = [
     'display', 'visibility', 'opacity', 'position', 'overflow-x',
     'color', 'background-color', 'background-image',
     'font-size', 'font-weight', 'font-family', 'font-style', 'line-height',
-    'text-decoration-line', 'text-transform', 'white-space', 'overflow-wrap', 'max-width',
+    'text-decoration-line', 'text-transform', 'white-space', 'overflow-wrap', 'max-width', 'min-height',
     'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
     'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
     'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',

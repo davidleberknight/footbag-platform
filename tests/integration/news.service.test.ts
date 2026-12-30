@@ -299,10 +299,10 @@ describe('shapeNewsItem', () => {
     }
   });
 
-  // Defect: a member's links are rendered as IFPA's own, or an administrator's as user content.
+  // Defect: a member's links are rendered as IFPA's own, or an administrator's as a member's.
   it('renders the body with the link marking of its voice', () => {
-    expect(newsMod.newsService.shapeNewsItem(row('community_post')).bodyHtml).toContain('rel="ugc nofollow noopener noreferrer"');
+    expect(newsMod.newsService.shapeNewsItem(row('community_post')).bodyHtml).toContain('rel="nofollow noopener noreferrer"');
     expect(newsMod.newsService.shapeNewsItem(row('announcement')).bodyHtml).toContain('rel="noopener noreferrer"');
-    expect(newsMod.newsService.shapeNewsItem(row('announcement')).bodyHtml).not.toContain('ugc');
+    expect(newsMod.newsService.shapeNewsItem(row('announcement')).bodyHtml).not.toContain('nofollow');
   });
 });

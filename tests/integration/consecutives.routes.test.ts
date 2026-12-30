@@ -278,7 +278,7 @@ describe('GET /consecutives', () => {
   // net, freestyle and other sport section landings carry theirs.
   it('carries the consecutives mascot in the hero', async () => {
     const res = await page('/consecutives');
-    const hero = res.text.slice(res.text.indexOf('<div class="hero hero-sm hero-with-mascot">'), res.text.indexOf('id="what-are-consecutives"'));
+    const hero = res.text.slice(res.text.indexOf('<div class="hero hero-sm">'), res.text.indexOf('id="what-are-consecutives"'));
     expect(hero).toContain('class="hero-mascot" src="/img/consecutives-mascot.svg');
     // And beside the explainer heading, as the other sport section pages show theirs.
     const explainer = res.text.match(/<section class="content-section" id="what-are-consecutives">[\s\S]*?<\/section>/)?.[0] ?? '';
@@ -337,7 +337,7 @@ describe('GET /consecutives', () => {
 
   it('highlights the Consecutives entry in the main nav as active', async () => {
     const res = await page('/consecutives');
-    expect(res.text).toMatch(/<a href="\/consecutives" class="active">Consecutives<\/a>/);
+    expect(res.text).toMatch(/<a href="\/consecutives" class="active" aria-current="true">Consecutives<\/a>/);
   });
 
   it('shows doubles holders joined with &', async () => {

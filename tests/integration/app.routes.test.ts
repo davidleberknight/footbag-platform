@@ -644,7 +644,7 @@ describe('game section pages (X-Square, Golf, Sideline)', () => {
       const res = await page(path);
       expect(res.status, path).toBe(200);
       expect(res.text, `${path} clip`).toContain(GAME_CLIPS[path]);
-      expect(res.text, path).toMatch(new RegExp(`<a href="${path}" class="active">${label}</a>`));
+      expect(res.text, path).toMatch(new RegExp(`<a href="${path}" class="active" aria-current="true">${label}</a>`));
     }
   });
 
@@ -737,7 +737,7 @@ describe('game section pages (X-Square, Golf, Sideline)', () => {
     expect(res.text).not.toContain('href="/sideline#');
     const entries = res.text.match(/<a href="\/sideline"[^>]*>[^<]*<\/a>/g) ?? [];
     expect(entries, 'one entry each in header and footer').toHaveLength(2);
-    for (const entry of entries) expect(entry).toBe('<a href="/sideline" class="active">Hack</a>');
+    for (const entry of entries) expect(entry).toBe('<a href="/sideline" class="active" aria-current="true">Hack</a>');
   });
 
   it('contains no offsite rules links (no Google Docs, no YouTube tutorial, no footbag.org/rules)', async () => {
@@ -790,12 +790,10 @@ describe('GET /clubs', () => {
     expect(res.text).not.toContain('Old Defunct Club');
   });
 
-  it('emits clubs-map-data JSON island carrying per-country memberCount + memberBin', async () => {
+  it('emits clubs-map-data JSON island carrying the club and member numbers per country', async () => {
     const res = await page('/clubs');
-    // The JSON island is a <script type="application/json" id="clubs-map-data">
-    // populated from CountrySummary → mapDataJson. The world-map JS consumes
-    // memberBin (0-4) to apply a sequential green choropleth class on each
-    // country's SVG <path>. Guard the shape so the JS stays compatible.
+    // The world-map script reads this island to light each country with a club,
+    // label it and link it. Guard the shape so the script stays compatible.
     const m = res.text.match(
       /<script[^>]*id="clubs-map-data"[^>]*>(.*?)<\/script>/s,
     );
@@ -808,9 +806,7 @@ describe('GET /clubs', () => {
       expect(row).toHaveProperty('name');
       expect(row).toHaveProperty('total');
       expect(row).toHaveProperty('memberCount');
-      expect(row).toHaveProperty('memberBin');
       expect(typeof row.memberCount).toBe('number');
-      expect([0, 1, 2, 3, 4, 5, 6]).toContain(row.memberBin);
     }
   });
 });

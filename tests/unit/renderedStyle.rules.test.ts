@@ -611,6 +611,19 @@ describe('spacing-off-rhythm', () => {
     expect(hits(card(18, divider), 'spacing-off-rhythm')).toEqual([]);
   });
 
+  it('leaves the slack in a hero at its minimum height, and judges a taller hero and any other box', () => {
+    // The banner keeps one height from section to section, so a short title sits in more space than a step;
+    // a hero grown past that height has only its padding around it, and drifted padding must still show.
+    const box = (cls: string, h: number, inset: number) => buildCapture(el('main', { rect: { h: 400 } },
+      el('div', { cls, rect: { y: 0, h }, style: { 'background-color': 'rgb(14, 128, 80)', 'min-height': '164px' } },
+        el('h1', { rect: { y: inset, h: h - inset * 2 }, text: 'Section' })),
+    ));
+    expect(hits(box('hero hero-sm', 164, 50), 'spacing-off-rhythm')).toEqual([]);
+    expect(hits(box('hero hero-sm', 164, 0), 'spacing-off-rhythm').map((f) => f.measured)).toEqual(['0px inside the top edge', '0px inside the bottom edge']);
+    expect(hits(box('hero hero-sm', 200, 50), 'spacing-off-rhythm')).toHaveLength(2);
+    expect(hits(box('card', 164, 50), 'spacing-off-rhythm')).toHaveLength(2);
+  });
+
   it('lets a stretched column pin its last item to the bottom, and nothing else', () => {
     // Cards in one row keep their buttons aligned; the gap above the button grows with the tallest card by design.
     const column = (parentDisplay: string) => buildCapture(el('main', { rect: { h: 300 }, style: { display: parentDisplay } },

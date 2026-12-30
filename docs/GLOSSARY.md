@@ -138,7 +138,7 @@
 
 **Gallery / Media Item / Media Collection / Archive**: A *gallery* (table `member_galleries`, route `/media/:galleryId`) is a browseable, named view of media; a *media item* (table `media_items`) is one photo or video shown within galleries and tag/browse pages. "Media collection" is an informal UI synonym for a member's own galleries. None of these is the *legacy archive*, which is the member-only read-only mirror of the old footbag.org site, a separate surface entirely.
 
-**Grace Period**: Time after a member deletes their account during which their personal details are kept so an administrator can reconcile audits and payments, after which they are purged; the account itself cannot be restored. Footbag.org uses a configurable grace period (default 90 days, `member_cleanup_grace_days`) for deleted member accounts. Photo and video deletions are immediate and permanent (no grace).
+**Grace Period**: Time after a member deletes their account during which their personal details are kept so an administrator can reconcile audits and payments, after which they are purged; the account itself cannot be restored. Footbag.org uses a configurable grace period (default 90 days, `member_cleanup_grace_days`) for deleted member accounts. Photo and video deletions are immediate and permanent (no grace), except a HoF or BAP honoree's profile photo, which stays.
 
 **Handlebars**: A simple templating system that generates HTML pages from templates plus data. Footbag.org controllers pass view models to Handlebars templates for server-side HTML rendering, keeping presentation logic separate from business logic.
 

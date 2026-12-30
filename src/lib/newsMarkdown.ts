@@ -12,10 +12,10 @@
  *   address (a script, data or mail scheme, a protocol-relative address)
  *   renders as its text alone. A link's Markdown title is not rendered.
  *   Every link carries `noopener noreferrer`; a
- *   member's post adds `ugc nofollow`, Google's marking for user-generated
- *   links. A link to another site opens in a new tab with its address on hover
- *   and the external-link class and icon, as every link that leaves the site
- *   does.
+ *   member's post adds `nofollow`, so the site passes no search credit to a
+ *   link a member chose. A link to another site opens in a new tab with its
+ *   address on hover and the external-link class and icon, as every link that
+ *   leaves the site does.
  * - Images render as their alt text and tables as their source text: posts
  *   carry text only.
  * - A level-1 heading renders as level 2, because the page's title is its one
@@ -32,7 +32,7 @@ import { Marked, type Token, type Tokens } from 'marked';
 import { externalAnchor, isExternalHref } from './externalLinkMarkup';
 
 export interface NewsMarkdownOptions {
-  /** True for a Community post: a member's words, whose links are marked as user content. */
+  /** True for a Community post: a member's words, whose links are marked `nofollow`. */
   memberAuthored: boolean;
 }
 
@@ -82,7 +82,7 @@ function safeHref(href: string): string | null {
 }
 
 function buildRenderer(memberAuthored: boolean): Marked {
-  const rel = memberAuthored ? 'ugc nofollow noopener noreferrer' : 'noopener noreferrer';
+  const rel = memberAuthored ? 'nofollow noopener noreferrer' : 'noopener noreferrer';
   return new Marked({
     gfm: true,
     breaks: false,

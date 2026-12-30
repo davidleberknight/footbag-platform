@@ -11,8 +11,12 @@
 <div class="wrapper">
 
   {{! Drawn at its final size from the first paint, so the country index below
-      never jumps when the script fills it in; hidden where scripting is off. }}
-  <div id="clubs-map"></div>
+      never jumps when the script fills it in. Whatever hides the map (a phone,
+      no scripting, a failed load) hides the line above it too. }}
+  <div id="clubs-map-section">
+    <p>{{content.mapHint}}</p>
+    <div id="clubs-map"></div>
+  </div>
 
   {{#if content.countries}}
   <ul class="club-country-index">

@@ -465,6 +465,11 @@ export function createApp(): express.Express {
     // Templates branch member-only chrome on this, never on isAuthenticated.
     res.locals.isMember = req.isMember;
     res.locals.currentUser = req.user;
+    // Every member's page sits under /members, so the header marks the viewer's
+    // own name as current only on their own pages, not on another member's.
+    const ownMemberPath = req.user ? `/members/${req.user.slug}` : null;
+    res.locals.isOwnMemberPage = ownMemberPath !== null
+      && (req.path === ownMemberPath || req.path.startsWith(`${ownMemberPath}/`));
     // Default social-preview image for the page head. Depends only on deploy
     // config, so it is set here like currentSection above. The self-referencing
     // canonical URL is set at render time below (it depends on the response

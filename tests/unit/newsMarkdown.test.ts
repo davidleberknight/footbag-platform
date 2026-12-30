@@ -132,10 +132,10 @@ describe('renderNewsMarkdown: nothing executable comes out', () => {
 describe('renderNewsMarkdown: link marking', () => {
   // Defect: an administrator's web link loses the site's opener protection,
   // or a member's link is passed search credit as if IFPA endorsed it.
-  it('marks a member\'s links as user content and an administrator\'s not', () => {
+  it('marks a member\'s links nofollow and an administrator\'s not', () => {
     const md = '[shop](https://example.com/shop)';
     expect(news(md)).toMatch(/<a href="https:\/\/example\.com\/shop" target="_blank" rel="noopener noreferrer" [^>]*class="external-link">shop/);
-    expect(community(md)).toMatch(/<a href="https:\/\/example\.com\/shop" target="_blank" rel="ugc nofollow noopener noreferrer" [^>]*class="external-link">shop/);
+    expect(community(md)).toMatch(/<a href="https:\/\/example\.com\/shop" target="_blank" rel="nofollow noopener noreferrer" [^>]*class="external-link">shop/);
   });
 
   // Defect: hovering an outside link in a post shows no address, so a reader
@@ -157,12 +157,12 @@ describe('renderNewsMarkdown: link marking', () => {
 
   // Defect: a link to a page of this site, pasted with its full address, opens
   // a new tab and is marked as leaving the site; or a member's loses its
-  // marking as user content.
+  // nofollow marking.
   it('renders this site\'s own full address as an ordinary link, in news and in a member\'s post', () => {
     const address = new URL('/events', config.publicBaseUrl).href;
     const md = `[events](${address})`;
     expect(news(md)).toBe(`<p><a href="${address}" rel="noopener noreferrer">events</a></p>\n`);
-    expect(community(md)).toBe(`<p><a href="${address}" rel="ugc nofollow noopener noreferrer">events</a></p>\n`);
+    expect(community(md)).toBe(`<p><a href="${address}" rel="nofollow noopener noreferrer">events</a></p>\n`);
   });
 
   // Defect: a link whose text is its own address carries a redundant icon.

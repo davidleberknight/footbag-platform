@@ -17,7 +17,7 @@
  * 16, 24 and 32px (24px at most on a phone).
  */
 
-export const CAPTURE_SCHEMA = 4 as const;
+export const CAPTURE_SCHEMA = 5 as const;
 
 /**
  * The computed properties every element records, in a fixed order. The
@@ -43,6 +43,7 @@ export const STYLE_PROPS = [
   'white-space',
   'overflow-wrap',
   'max-width',
+  'min-height',
   'padding-top',
   'padding-right',
   'padding-bottom',
@@ -1164,7 +1165,12 @@ export const RULES: readonly Rule[] = [
           if (Math.abs(gap) <= SPACING_SLACK_PX && joined(v, kids[k - 1].c, kids[k].c)) continue;
           if (offRhythm(gap, v.width)) out.push({ el: kids[k].c, measured: `${fmt(gap)}px below ${v.findingSelector(kids[k - 1].c).split('>').pop()}` });
         }
-        // Space inside a drawn box, from its edge to what it holds.
+        // Space inside a drawn box, from its edge to what it holds. A hero at
+        // its fixed minimum height holds a short title in more space than any
+        // step, by design, so there only content touching an edge is a fault.
+        const heroSlack = /(^|\s)hero(\s|$)/.test(box.cls) && v.px(box, 'min-height') > 0
+          && box.rect.h <= v.px(box, 'min-height') + SPACING_SLACK_PX;
+        const offInset = (inset: number) => (heroSlack ? inset < SPACING_STEPS[0] - SPACING_SLACK_PX : offRhythm(inset, v.width));
         if (kids.length === 0 || box.textLen > 0 || DRAWN_TAGS.has(box.tag) || !encloses(v, box)) continue;
         const first = kids.reduce((m, k) => (k.ink.y < m.ink.y ? k : m));
         const last = kids.reduce((m, k) => (k.ink.y + k.ink.h > m.ink.y + m.ink.h ? k : m));
@@ -1174,12 +1180,12 @@ export const RULES: readonly Rule[] = [
         // bleed, and content past the edge is clipped or scrolled; neither is spacing.
         const judged = (inset: number, edge: ElementRecord) =>
           inset >= -0.5 && !(inset <= SPACING_SLACK_PX && (DRAWN_TAGS.has(edge.tag) || encloses(v, edge)));
-        if (judged(top, first.c) && offRhythm(top, v.width)) out.push({ el: box, measured: `${fmt(top)}px inside the top edge` });
+        if (judged(top, first.c) && offInset(top)) out.push({ el: box, measured: `${fmt(top)}px inside the top edge` });
         // A box in a row or grid stretches to its tallest neighbour, so only
         // its top inset is set by spacing; below its content it can only be
         // judged for touching the edge.
         const inRow = !!parent && laysOutRows(v, parent);
-        const bottomOff = inRow ? bottom < SPACING_STEPS[0] - SPACING_SLACK_PX : offRhythm(bottom, v.width);
+        const bottomOff = inRow ? bottom < SPACING_STEPS[0] - SPACING_SLACK_PX : offInset(bottom);
         if (judged(bottom, last.c) && bottomOff) out.push({ el: box, measured: `${fmt(bottom)}px inside the bottom edge` });
       }
       return out;

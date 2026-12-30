@@ -223,7 +223,7 @@ describe('GET /equipment/patterns', () => {
     // to the patterns, sees another section highlighted, or has no way back.
     const footbags = equipment.text.match(/id="footbags">([\s\S]*?)<\/section>/)?.[1] ?? '';
     expect(footbags).toContain('href="/equipment/patterns"');
-    expect(res.text).toMatch(/<a href="\/equipment" class="active">Equipment<\/a>/);
+    expect(res.text).toMatch(/<a href="\/equipment" class="active" aria-current="true">Equipment<\/a>/);
     expect(mainOf(res.text)).toMatch(/<a href="\/equipment" class="action-link">/);
   });
 
@@ -259,9 +259,9 @@ describe('equipment as a top-level section', () => {
     const rules = await page('/rules');
     // A major page missing from the navigation is reachable only by deep
     // link; a highlight on the wrong page tells the visitor they are elsewhere.
-    expect(equipment.text).toMatch(/<a href="\/equipment" class="active">Equipment<\/a>/);
+    expect(equipment.text).toMatch(/<a href="\/equipment" class="active" aria-current="true">Equipment<\/a>/);
     expect(rules.text).toMatch(/<a href="\/equipment">Equipment<\/a>/);
-    expect(rules.text).not.toMatch(/<a href="\/equipment" class="active">/);
+    expect(rules.text).not.toMatch(/<a href="\/equipment"[^>]*(class="active"|aria-current)/);
   });
 
   it('opens the page and every section with orientation copy', async () => {

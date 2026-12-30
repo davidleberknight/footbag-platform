@@ -1587,34 +1587,14 @@ export interface CountrySummary {
   countrySlug: string;
   countryHref: string;
   total: number;
+  // Living members who joined one of the country's clubs here; imported names
+  // are never counted.
   memberCount: number;
-  memberBin: 0 | 1 | 2 | 3 | 4 | 5 | 6;
-}
-
-// Bin boundaries for the /clubs world-map choropleth. The input is a country's
-// count of living members who joined one of its clubs here; imported names are
-// never counted. Six lit bins + bin 0 (the country has clubs but no such
-// member) give a 6-step sequential green ramp. The boundaries are a fixed
-// editorial bucketing, not fitted to the current figures.
-//   0       no members         → no fill class beyond .has-clubs
-//   1-2     trace              → bin 1
-//   3-9     small              → bin 2
-//   10-29   medium-small       → bin 3
-//   30-99   medium             → bin 4
-//   100-299 large              → bin 5
-//   300+    outlier            → bin 6
-export function memberCountBin(n: number): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
-  if (n <= 0)   return 0;
-  if (n < 3)    return 1;
-  if (n < 10)   return 2;
-  if (n < 30)   return 3;
-  if (n < 100)  return 4;
-  if (n < 300)  return 5;
-  return 6;
 }
 
 export interface ClubsIndexContent {
   countries: CountrySummary[];
+  mapHint: string;
   // No total, of clubs or of countries. The directory lists every recorded club
   // whether or not anyone has confirmed it still exists, so a total would claim
   // a size for the active club network that this platform cannot know.
@@ -1823,15 +1803,13 @@ export class ClubService {
       }
 
       const countries: CountrySummary[] = [...countryTotals.entries()].map(([country, total]) => {
-        const memberCount = memberCounts.get(country) ?? 0;
         return {
           country,
           countryCode: countryCode(country),
           countrySlug: slugifyCountry(country),
           countryHref: `/clubs/${slugifyCountry(country)}`,
           total,
-          memberCount,
-          memberBin: memberCountBin(memberCount),
+          memberCount: memberCounts.get(country) ?? 0,
         };
       });
 
@@ -1845,9 +1823,10 @@ export class ClubService {
         },
         content: {
           countries,
+          mapHint: 'Select a green country to see its clubs.',
           mapDataJson: toJsonIsland(
-            countries.map(({ countryCode: code, countrySlug: slug, country: name, total, memberCount, memberBin }) =>
-              ({ code, slug, name, total, memberCount, memberBin }),
+            countries.map(({ countryCode: code, countrySlug: slug, country: name, total, memberCount }) =>
+              ({ code, slug, name, total, memberCount }),
             ),
           ),
         },

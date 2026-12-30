@@ -289,7 +289,7 @@ Backup and Replication:
 
 Photos are backed up separately from database via S3 cross-region replication. The primary media bucket (us-east-1) replicates automatically to a dedicated media disaster-recovery bucket (us-west-2) using One Zone-IA storage class. Delete markers are replicated so account-erasure deletions propagate. Replication is continuous; per-object propagation typically completes within minutes. S3 Replication Time Control (RTC) is not enabled, so there is no formal RPO SLA. No backup job required; S3 native cross-region replication handles this automatically. Bucket names follow the `<env>-media` (primary) and `<env>-media-dr` (DR) Terraform convention; the SQLite-snapshot DR bucket is a separate `<env>-db-snapshots-dr` bucket.
 
-Deletion and Retention: No referential integrity concerns from media deletion because media items are leaf nodes in the data model. When a member deletes their account, their media is automatically hard-deleted. Every deletion of a stored media file also clears that file's `/media-store/` address, with every query-string variant, from the CloudFront cache, so a deleted file stops serving from the edge at once rather than at the end of its one-year cache lifetime. System-account-owned media is not affected by member-erasure (see the System Member Account section).
+Deletion and Retention: No referential integrity concerns from media deletion because media items are leaf nodes in the data model. When a member deletes their account, their media is automatically hard-deleted, except a HoF or BAP honoree's profile photo. Every deletion of a stored media file also clears that file's `/media-store/` address, with every query-string variant, from the CloudFront cache, so a deleted file stops serving from the edge at once rather than at the end of its one-year cache lifetime. System-account-owned media is not affected by member-erasure (see the System Member Account section).
 
 Access Control:
 
@@ -1116,7 +1116,7 @@ Impact:
 
 ### Retention policy
 
-Member personal data: retained for a configurable grace period (Administrator-configurable default 90 days, parameter key: member_cleanup_grace_days) after soft delete, then purged from primary storage. Purge sets credential and contact fields (email, phone, passwordHash) to NULL. For non-nullable identity/location columns retained for referential integrity, the application overwrites values with anonymized placeholders (not original data). Exception: members with HoF or BAP flags keep the record the honor publishes after purge: slug, `displayName`, `bio`, country, both archival identity links, and their claim on the legacy account. Credential and contact fields are still nulled, the legal name is still replaced with a placeholder, and other required retained identity/location fields are anonymized as needed. The member row is retained as an anonymized record for referential integrity and audit history.
+Member personal data: retained for a configurable grace period (Administrator-configurable default 90 days, parameter key: member_cleanup_grace_days) after soft delete, then purged from primary storage. Purge sets credential and contact fields (email, phone, passwordHash) to NULL. For non-nullable identity/location columns retained for referential integrity, the application overwrites values with anonymized placeholders (not original data). Exception: members with HoF or BAP flags keep the record the honor publishes after purge: slug, `displayName`, `bio`, country, profile photo, both archival identity links, and their claim on the legacy account. Credential and contact fields are still nulled, the legal name is still replaced with a placeholder, and other required retained identity/location fields are anonymized as needed. The member row is retained as an anonymized record for referential integrity and audit history.
 
 - Deceased members: memberStatus="deceased" disables login immediately; private contact information is permanently removed after a configurable grace period (parameter key: `deceased_cleanup_grace_days`; in case of error), while historical contributions and honor data (HoF, BAP) are preserved.
 
@@ -2945,10 +2945,10 @@ Spacing comes from six role tokens, each with one job, applied by the shared com
 |---|---|---|
 | `--space-xs` | 4px | Inside one line or control: a label to its control, list item to list item, chip and icon gaps |
 | `--space-sm` | 8px | Within a group: a card title to its metadata, buttons in a row |
-| `--space-md` | 12px | Paragraph to paragraph; a heading to the content under it |
+| `--space-md` | 12px | Paragraph to paragraph; a heading to the content under it; a hero's own padding, top and bottom |
 | `--space-lg` | 16px | Form field to form field; card to card; card padding on a phone |
 | `--space-xl` | 24px | Between blocks inside a section (a table, a card grid, a form and what follows it); card padding on a wider screen |
-| `--space-2xl` | 32px | Between sections; the hero to the first block; the last block to the footer; a hero's own padding |
+| `--space-2xl` | 32px | Between sections; the hero to the first block; the last block to the footer |
 
 Rationale:
 
@@ -2964,7 +2964,7 @@ Requirements:
 
 - Every margin, padding and gap in the stylesheet is a spacing token, `0`, `auto`, or a percentage; a 1px border correction is the one raw length.
 
-- No gap between two content blocks is zero, and none exceeds `--space-2xl`.
+- No gap between two content blocks is zero, and none exceeds `--space-2xl`. The one exception is the hero: it has a fixed minimum height, so the banner keeps its size from section to section, and the space that height leaves around a short title is not a gap.
 
 - Spacing is set once, on the shared component: the hero, section, section heading, card, form field, table wrapper, notice and footer. A page does not add its own margin or padding to adjust the rhythm, and template spacing classes are not a tuning tool; a gap that looks wrong is fixed in the shared component, for every page.
 

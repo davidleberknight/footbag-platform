@@ -215,7 +215,7 @@ export const blogService = {
         },
         content: {
           dateText: newsDateText(row.published_at),
-          // A member's words: their links carry the user-content relation.
+          // A member's words: their links are marked nofollow.
           bodyHtml: renderNewsMarkdown(row.body, { memberAuthored: true }),
           author: authorOf(row, viewer),
           ownerEditHref: viewer.isMember && viewer.slug && viewer.memberId

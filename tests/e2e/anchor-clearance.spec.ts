@@ -79,10 +79,12 @@ test('a reader who has scrolled away is not pulled back when the header grows', 
   const scrollY = () => page.evaluate(() => window.scrollY);
   // A wheel sent while the jump is still scrolling can be lost to it.
   const landedAt = await scrollSettled(page);
-  await page.mouse.wheel(0, -600);
+  await page.mouse.wheel(0, -300);
   await expect.poll(scrollY).toBeLessThan(landedAt);
   // Let the wheel's own smooth scroll finish before taking the reader's spot.
   await scrollSettled(page);
+  // At the very top nothing is above the reader for the browser to hold still against.
+  expect(await scrollY(), 'the reader stopped short of the top of the page').toBeGreaterThan(0);
   // What the reader is looking at: the element at the middle of the screen.
   // The raw scroll position is not the measure, because when the header above
   // grows the browser's own scroll anchoring scrolls by that amount to keep

@@ -35,9 +35,9 @@
 
   <header class="site-header">
     <div class="wrapper">
-      {{! The account links sit beside the logo, centred with it, rather than in
-          the section list, so they never wrap onto a row of their own at the
-          end of it; on a screen too narrow for both, they drop below the logo. }}
+      {{! The account links sit at the right of the logo's row rather than in the
+          section list, so they never wrap onto a row of their own at the end of
+          it; on a screen too narrow for both, they drop below the logo. }}
       <div class="header-top">
         <a href="/" class="site-logo">IFPA <span>Footbag Worldwide</span></a>
         <div class="nav-auth">
@@ -45,17 +45,17 @@
             {{! A pending registrant has no profile page yet; the same href
                 routes them to their next wizard task, so the label names that
                 destination instead of implying a profile exists. }}
-            <a href="/members/{{currentUser.slug}}" {{#if (eq currentSection 'members')}}class="active"{{/if}}>
+            <a href="/members/{{currentUser.slug}}" {{#if isOwnMemberPage}}class="active" aria-current="true"{{/if}}>
               {{#if isMember}}{{#if currentUser.displayName}}{{currentUser.displayName}}{{else}}My Profile{{/if}}{{else}}Finish Onboarding{{/if}}
             </a>
             {{#if isAdmin}}
-              <a href="/admin" {{#if (eq currentSection 'admin')}}class="active"{{/if}}>Admin</a>
+              <a href="/admin" {{#if (eq currentSection 'admin')}}class="active" aria-current="true"{{/if}}>Admin</a>
             {{/if}}
             <form method="POST" action="/logout" class="nav-logout">
               <button type="submit" class="nav-logout-btn">Logout</button>
             </form>
           {{else}}
-            <a href="/login">Login</a>
+            <a href="/login"><svg class="login-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8" cy="5" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 14.5a5.5 5.5 0 0 1 11 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Login</a>
           {{/if}}
         </div>
       </div>
@@ -96,7 +96,7 @@
   <footer class="site-footer">
     <div class="wrapper">
       <div class="footer-brand-block">
-        <img src="{{{asset 'img/ifpa-logo-footer.png'}}}" alt="IFPA" class="footer-logo" width="175" height="59" />
+        <img src="{{{asset 'img/ifpa-logo-footer.png'}}}" alt="IFPA" class="footer-logo" width="240" height="81" />
         <div class="footer-tagline">International Footbag Players Association</div>
       </div>
       <div class="footer-links">

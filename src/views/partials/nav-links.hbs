@@ -1,7 +1,9 @@
 {{! Partial: nav-links
     Context: an array of { href, section, label, isActive, isExternal } objects.
-    Used by: layouts/main.hbs (header and footer). }}
+    Used by: layouts/main.hbs (header and footer).
+    A link is active across its whole section, so it is announced as the current
+    item of the list ("true"), never as the current page. }}
 
 {{#each this}}
-  {{#if isExternal}}{{{externalLink href label=label}}}{{else}}<a href="{{href}}"{{#if isActive}} class="active"{{/if}}>{{label}}</a>{{/if}}
+  {{#if isExternal}}{{{externalLink href label=label}}}{{else}}<a href="{{href}}"{{#if isActive}} class="active" aria-current="true"{{/if}}>{{label}}</a>{{/if}}
 {{/each}}
