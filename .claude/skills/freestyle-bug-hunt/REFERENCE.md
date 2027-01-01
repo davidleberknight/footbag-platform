@@ -173,8 +173,8 @@ agree with the registry and the operators table.
 - Display is governed by each alias's display flag, not its type: search resolves every
   alias; a typo, suppressed or technical alias never has its display flag set. Any other
   non-`common` alias (structural, historical, positional, ambiguous) with the flag set
-  must carry a non-empty `display_reason`: a curator may deliberately display one where
-  the equivalence is part of the public vocabulary, and that is correct.
+  must carry a non-empty `display_reason`. Judge whether a name should be shown by
+  `docs/FREESTYLE.md`, "Which names a trick shows".
 - A displayed alias renders inline beside the canonical name in quotes, never on a line
   of its own (`footbag-freestyle-dictionary` skill).
 - An alias resolves to an active canonical trick. An alias slug equal to an inactive

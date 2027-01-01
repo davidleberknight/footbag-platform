@@ -243,11 +243,13 @@ exactly two over its base, with no exceptions:
 | Atomic Symposium Butterfly | 5 | butterfly 3 | +2 |
 | Atomic Symposium Eggbeater | 5 | eggbeater 3 | +2 |
 | Atomic Symposium Paradon | 6 | paradon 4 | +2 |
-| Symposium Atomic Butterfly | 5 | butterfly 3 | +2 |
+| Legbreaker (Symposium Atomic Butterfly) | 5 | butterfly 3 | +2 |
 
-The shape is consistent too: the atomic dex is prepended and the base's leading
-dex becomes a no-plant `[BOD] [DEX]`, which is the symposium treatment and is
-exactly what flail is on its own.
+In the first five the atomic dex is prepended and the base's leading dex becomes a
+no-plant `[BOD] [DEX]`, which is the symposium treatment and is exactly what flail is
+on its own. In Legbreaker, the Flailing Butterfly, the no-plant is on the prepended
+atomic dex instead (curator ruling, `RED_RULINGS.md`), so the two orders of the words
+name different tricks.
 
 **A written Symposium adds +1.** The rules expert ruled that the written symposium
 in a flailing name adds an ADD to the first op-dex (`RED_RULINGS.md`), so it is a

@@ -84,8 +84,10 @@ defines the movement, and its weight where the weight is not yet evidenced.
   Mirage.
 - **Fyro.** Undefined. Affected names: Fyro Torque (the Pyro Torque spelling folds
   into this token), Fyro Double Legover, Fyro Mirage.
-- **Leaning.** Undefined. Affected names: Leaning Mirage, Leaning Osis (the "stepping
-  inspinning" reading is recorded, not confirmed).
+- **Leaning.** Undefined. Affected names: Leaning Mirage (Leaning Jowler), Leaning Osis
+  (Macon Bacon), Leaning Torque (Timberwulff). The "stepping inspinning" reading is
+  recorded, not confirmed; FootbagMoves writes all three that way,
+  `Clip > Op In (DEX) >> (front) Spin (BOD)` and then the base.
 - **Twisting.** A degenerate structure with no exemplar; Toe Spinning Toe and the
   "What!?" name hang on it (registry Q14).
 - **Twisted.** Undefined. Affected names: Twisted Butterfly, Twisted Mirage, Twisted
@@ -104,7 +106,8 @@ defines the movement, and its weight where the weight is not yet evidenced.
   total already reads it as gyro's +1, the plant scoring nothing. Ask: does the plant
   add anything? Its held names (spyro illusion, spyro mirage, spyro whirl, fairy
   spyro mirage) sit under registry Q14 with twisting, so they stay held until both
-  halves are answered; Colossus (`colossus`, 6 ADD, technical name Spyro Diving
+  halves are answered. Little Apple, FootbagMoves' "Spyro Symposium Mirage", is held with
+  them (curator ruling, 2026-12-31); Colossus (`colossus`, 6 ADD, technical name Spyro Diving
   Symposium Whirl) keeps its opening held until the weight is confirmed.
 - **Zipper.** Undefined. Affected name: Zipper Stepping Op Butterfly Zipper.
 - **Blistering.** Undefined, and open since the batch that answered its paired
@@ -138,8 +141,10 @@ defines the movement, and its weight where the weight is not yet evidenced.
   or defines it independently.
 - **Phasing.** Define: what is phasing structurally? The folk layer records
   per-compound aliases (Phase for Phasing Mirage, Spiral for Phasing Osis, Downward
-  Spiral for Phasing Dyno, Frankenstein for Phasing same-side Swirl), but none
-  decompose the operator itself. Affected names: Phasing Blender, Phasing Dyno,
+  Spiral for Phasing Dyno, Frankenstein for Phasing same-side Swirl). Two sources bear on
+  the operator itself: FootbagMoves opens its Phasing tricks
+  `Toe > Same Out (DEX) > Op Back Swirl (DEX)`, and PassBack gives "Phasing near Swirl" as
+  "Fairy near Swirling near Swirl". Affected names: Phasing Blender, Phasing Dyno,
   Phasing Mirage, Phasing Osis, Phasing Pickup, Phasing near Swirl, Phasing same-side
   Swirl. No canonical row; ADD unevidenced. Unlock: the movement and weight, which
   authors the phasing band. Close: Red defines phasing.
@@ -159,7 +164,8 @@ defines the movement, and its weight where the weight is not yet evidenced.
   operator or a name for the nuclear-inspinning movement (Tornado is a folk alias of
   Twinspinning Mirage). Affected names: Twinspinning Illusion, Twinspinning Legover,
   Twinspinning Mirage (Tornado), Twinspinning Pickup, Twinspinning same-side Mirage.
-  No canonical row; ADD unevidenced. Unlock: a twinspinning-equals-nuclear-inspinning
+  The spin is disputed: the nuclear-inspinning reading has a front spin, FootbagMoves'
+  Tornado a back spin. No canonical row; ADD unevidenced. Unlock: a twinspinning-equals-nuclear-inspinning
   ruling authors it off that structure; a distinct ruling needs its own movement and
   weight. Close: Red confirms the nuclear-inspinning reading or defines twinspinning
   independently.
@@ -170,11 +176,22 @@ Each is separable and answered on its own.
 
 - **Blurry names whose notation carries no paradox (registry Q01).** The rules expert
   ruled that blurry implies paradox. Blurriest (5 ADD, no paradox bracket), and
-  Blurrage, Ripwalk and Blizzard, which outside sources call Blurry Barrage, Blurry
-  Butterfly and Blurry Illusion, carry none. Does each carry a paradox its notation
-  omits, or is its blurry name looser usage? And is a paradox bracket physical content
-  in general, or a writer's convention? The answer settles whether each blurry-form
-  spelling of a live canonical is an alias or a distinct paradox-bearing variant.
+  Blurrage and Blizzard, which outside sources call Blurry Barrage and Blurry Illusion,
+  carry none. Does each carry a paradox its notation omits, or is its blurry name looser
+  usage? And is a paradox bracket physical content in general, or a writer's convention?
+  The answer settles whether each blurry-form spelling of a live canonical is an alias or
+  a distinct paradox-bearing variant. Ask for the rules expert (curator ruling, 2026-12-29):
+  - "When you say 'Blurry implies paradox', does this apply specifically to Blurry as a
+    structural descriptor, or also to established historical trick names and aliases?"
+  - "Is Blurriest an established exception? Both footbag.org and FootbagMoves describe it
+    without paradox, at 5 ADD."
+  - "Does your earlier ruling that Ripwalk is Stepping Butterfly remain valid under the later
+    Blurry ruling?" Ripwalk keeps its formula and 4 ADD meanwhile; the question only confirms.
+  - "footbag.org or FootbagMoves writes a paradox for Blizzard, Blurrage and Golden Shower,
+    but our notation has none. Does each have one? And is Golden Shower a Stepping Ducking
+    Paradox Eggbeater, or does it have a symposium instead?" Golden Shower's two sources may
+    be naming different tricks, so its identity comes before its formula. It stays a
+    provisional search-only name of Stepping Ducking Symposium Eggbeater (6).
 - **Osis spin-to-catch relationship (registry Q10).** What is the structural
   relationship between the osis spin and its catch (the Butterfly near Osis hold)?
   The same question decides `double_spinning_clipper` and `gyro_osis`, which share a
@@ -212,7 +229,12 @@ Each is separable and answered on its own.
   embedded base of an operator compound, entry-relative after stripping operator
   contacts, with or without the body-spin frame inversion. It decides the three
   base-label tension rows (shooting star, tapping double over down, venom; detail in
-  `DOWN_FAMILY.md`). No ADD changes ride on it.
+  `DOWN_FAMILY.md`). No ADD changes ride on it. Paradon's second dexterity is kept here
+  too: ours is `TOE > OP OUT [DEX] > OP OUT [DEX] > OP CLIP [XBD] [DEL]`, while footbag.org,
+  FootbagMoves and the Stanford list (`Z.-0+0-X`, "Double Butterfly") write the second as
+  same side. Our description and footbag.org's both have one leg circling twice, so the
+  difference may be only the frame the side is written in. This adds no question for the
+  rules expert.
 - **What distinguishes the gyro turn.** The rules expert ruled gyro and spinning
   compounds distinct, each adding one for its turn, without saying what distinguishes
   the turns. The ratified-rulings record reads gyro as spinning with the dexterity on
@@ -435,7 +457,11 @@ Each is separable and answered on its own.
     `SET > OP IN [DEX] > (no plant while) OP IN [BOD] [DEX] > OP CLIP [XBD] [DEL]`.
     Quantum Symposium Whirl (`TOE`, exact); Stepping Symposium Whirl (`CLIP`, exact).
   - Miraging Dyno (5): `SET > OP IN [DEX] > OP OUT [DEX] > (back) SPIN [BOD] > SAME CLIP [XBD] [DEL]`.
-    Stepping Dyno (`CLIP`, exact).
+    Stepping Dyno (`CLIP`, exact). FootbagMoves and PassBack both call Torquescrew "Miraging
+    Dyno", but FootbagMoves writes it with a front spin to the opposite clipper,
+    `Clip >> Op In (DEX) > Op Back Whirl (DEX) > (front) Spin (BOD) > Op Clip (XBD)(DEL)`, 5.
+    Torquescrew is under investigation here and leads to no trick (curator ruling,
+    2026-12-31). This adds no question for the rules expert.
   - Miraging Symposium Butterfly (5):
     `SET > OP IN [DEX] > (no plant while) OP OUT [BOD] [DEX] > OP CLIP [XBD] [DEL]`. None.
   - Miraging Symposium Eggbeater, alias Armaggedon (5):
@@ -523,6 +549,15 @@ Each is separable and answered on its own.
   miraging mirage"; Omelette, "a reverse miraging reverse mirage"). The curator record
   holds Omelette as Illusioning Pickup and files it on Atomic Illusion's formula.
 
+  Illusioning Symposium Eggbeater may not be the Atomic trick at all. PassBack gives
+  "(downtime) Illusioning Symp. Eggbeater" and "(downtime) Illusioning Symp. Illusioning
+  Legover" as names of Chainsaw Massacre (7), which FootbagMoves calls "Bubba Paradox
+  Symposium Eggbeater". Its mapping to Atomic Symposium Eggbeater is provisional (curator
+  ruling, 2026-12-31), and the entry "Chainsaw Massacre without bubba" above bears on it.
+  PassBack gives Mama Curve as "(downtime) Illusioning far Symp. Butterfly"; both names are
+  held here and lead to no trick (curator ruling, 2026-12-31).
+  Ask with the rest: is Illusioning Symposium Eggbeater another name for Chainsaw Massacre?
+
   Ask for the rules expert. Historical identity: given the ruling, are the four
   Illusioning names filed on Atomic tricks the same movements (synonyms), or distinct
   downtime movements that need their own formulas? Illusioning Osis: is it Flux, and
@@ -547,9 +582,26 @@ Each is separable and answered on its own.
   component sides relative to the planted foot. The same reading governs the
   tapping rows: the stored tapping definition writes the dexterity after the tap
   as SAME, which Tap, Tapping Legover, Tapping Illusion and Spinal Tap carry,
-  while tapping pickup, whirl, drifter, eggbeater, clipper and guay keep OP;
-  re-registering tapping guay would make it identical to tapping reverse guay.
-  Close condition: record the ruling and remove this entry.
+  while ten rows keep OP: Tapping Pickup, Whirl, Drifter, Eggbeater, Guay, Double Leg
+  Over, Symposium Whirl, Diving Mirage, Whirling Swirl and Double Over Down.
+  Re-registering tapping guay would make it identical to tapping reverse guay. The rules
+  expert's 2026-04-28 answer is "Tapping is essentially Atomic set to a same-side dex
+  (dexing again with the same foot)", and the Stanford list writes a same-side dexterity
+  after the tap on nine of the ten (it does not list Tapping Double Over Down). Ask with
+  it: "You told us Tapping is essentially Atomic set to a same-side dex, dexing again with
+  the same foot. Ten of our Tapping tricks, including Tapping Pickup and Tapping Whirl,
+  are written with an opposite-side dex after the tap. Should that dex be same side, or is
+  the side counted afresh from the planted foot?"
+  The name "Atomic Pickup (same side)" is held with this entry (curator ruling,
+  2026-12-30; not a launch blocker). Tapping Pickup
+  (`TOE > OP OUT [DEX] >> OP IN [DEX] > SAME TOE [DEL]`) differs from Scrambled Eggbeater
+  (`TOE >> OP OUT [DEX] > OP IN [DEX] > SAME TOE [DEL]`) only in where `>>` stands. The
+  sources keep the two apart by the second dexterity's leg: Stanford writes Tapping Pickup
+  `Z-0_.+1+Z` (same side, after a plant) and Scrambled Eggbeater `Z-0.-1+Z` (opposite
+  side), and PassBack's records give "Atomic Pickup (ss)" and "Atomic Pickup (op)". Our
+  Tapping Pickup formula was derived, not sourced. If the dexterity is ruled same side,
+  the overlap ends and the name goes to Tapping Pickup.
+  Close condition: record the ruling, dispose that name, and remove this entry.
 
 
 - **Spun Down compounds vs the Barfly cell: frame-inversion identity.** The
@@ -567,7 +619,32 @@ Each is separable and answered on its own.
   Bullwhip belongs to the same question: footbag.org move 290 gives it the gyro
   barfly notation exactly, its folk alias reads "spinning near double down", and
   the rules expert gave its base trick as gyro at 5 ADD. Whether Bullwhip, gyro
-  barfly and gyro double over down are one movement is this ruling's to make.
+  barfly and gyro double over down are one movement is this ruling's to make. Until then
+  "Spinning near Double Down" stays on Bullwhip provisionally, search-only (curator ruling,
+  2026-12-31).
+  Spinning Superfly and Spinning Symposium Double Over Down (both 6 ADD) are probably a
+  duplicate entry. The second name was found only in FootbagMoves, as its technical name
+  for Superduperfly; PassBack gives Superduperfly as "Spinning Superfly". The 7-ADD pair
+  has the same origin: Superdeeduperfly is "Spinning Ducking Symposium Double Over Down" in
+  FootbagMoves and "Spinning Ducking Superfly" in PassBack. So each pair looks like one
+  historical trick entered twice, once per source. The matching formulas do not prove it.
+  FootbagMoves writes the two dexterities of Superduperfly `Op Out > Op Out`, and those of
+  Superdeeduperfly `Op Out > Same Out`; ours are `SAME OUT > SAME OUT`. Spinning Symposium
+  Double Over Down was first stored with `OP OUT > OP OUT` and matches Spinning Superfly
+  only since the Down-grid correction. A video titled Superduperfly is listed in the legacy
+  footbag.org gallery; if the file survives, viewing it would show the sides. Superduperfly
+  stays on Spinning Superfly provisionally (curator ruling, 2026-12-31). Whether
+  they are one trick is held with this entry and adds no question for the rules expert. It does
+  not block launch.
+  Two more names wait here, adding no question for the rules expert (curator ruling,
+  2026-12-31). Scorpions Toe Nail is under investigation and leads to no trick:
+  FootbagMoves calls it "Toe set Spinning Double Over Down", 5,
+  `Toe >> (back) Spin (BOD) > Same Out (DEX) > Same Out (DEX) > Op Clip (XBD)(DEL)`, the
+  steps of Spinning Double Over Down from a toe set, where ours starts from a clipper; the
+  Stanford list has "Toe Spinning Double Down (Scorpion's Toe Nail)". Kiss of the Scorpion
+  is a provisional search-only name of Pixie Spinning Double Over Down (6): FootbagMoves
+  gives that name and ADD but writes the two Down dexterities `Op Out > Same Out`, where
+  ours are `SAME OUT > SAME OUT`.
   Within-segment bracket order is formatting, not evidence of structural
   difference ([DEL] [XBD] versus [XBD] [DEL]; [DEX] [BOD] versus [BOD] [DEX]).
   No merge, alias change, formula change, bracket-order normalization, scoring
@@ -588,9 +665,114 @@ Each is separable and answered on its own.
   qualifier on a nuclear butterfly or whirl move the catch as well as the dexterity?
   Both openings are held until it is ruled. Close condition: record the ruling, correct
   the two notations if the catch stays opposite, and remove this entry.
+- **What `>>` means.** The 1995 JOB article defines only `>`, "followed by", and the
+  footbag.org move list never writes `>>`. FootbagMoves writes both, and the saved copies
+  hold no key. It has `>>` where footbag.org has `(plant)` on Dimwalk, Parkwalk, Sidewalk,
+  Haze and Stepping Eggbeater, yet also writes `>>` straight before `(no plant while)`.
+  "Major sequence boundary" is this project's own wording. Ask for the rules expert: "In
+  JOB notation, does `>>` have a distinct mechanical meaning compared with `>`, or is it
+  simply a convention for separating parts of a trick? FootbagMoves uses both, sometimes
+  using `>>` where footbag.org writes `(plant)`." The curator holds any public definition
+  until it is ruled. Close: record the meaning and bring the notation paper into line; if
+  the mark is a mechanical distinction, review the formulas and identities that turn on it,
+  starting with Pigbeater, Paste, Lotus and Railing Legover (`RED_RULINGS.md`); then remove
+  this entry.
+- **What defines Weaving, and eight formulas that may not fit it.** A June 2026 audit note
+  attributes this definition to the rules expert: "a ducking set where the bag is caught on
+  the same foot that performed the set". PassBack defines Weaving by the bag's path
+  instead: "head moves towards the bag, bag falls to the same side the head moved". The
+  mirror rule copies the Ducking formula and adds `(same foot)`, so the mark can disagree
+  with the catch the formula writes. Read by the component-relative side markers, eight
+  rows end on the foot that did not set the bag: Weaving Legover, Weaving Pickup, Weaving
+  Drifter, Weaving Guay, Weaving Reverse Guay, Weaving Toe Stall, Fairy Weaving Clipper and
+  Stepping Weaving Mirage. Ask for the rules expert: "Is Weaving defined by the path of the
+  bag relative to the head and body, or does it specifically require the bag to be caught
+  on the same foot that performed the set? How should this apply to tricks such as Weaving
+  Legover?" Ask with it: "You have described Zulu and Weaving as ducking sets. Are these
+  variations of the ducking movement itself, launch sets in the same sense as Pixie and
+  Stepping, or movements that can serve either role depending on their position in a
+  trick?" No formula changes and no public definition of `(same foot)` until it is ruled.
+  The Weaving set page's formula is deferred with this entry on the terms in the Zulu entry
+  below. Close: record the definition, dispose each of the eight rows, settle the set
+  formula, bring `MIRROR_RULE.md` and the Weaving wording into line, and remove this entry.
+- **What defines Zulu.** The same note attributes to the rules expert "a ducking set where
+  the bag travels across the body, under the chin, before the duck", and the approved
+  meaning of `(across body)` follows it. The Zulu set page, modifier note and trick
+  descriptions instead put the bag over the opposite side of the neck and down the other
+  side. This is one investigation covering the movement, the set, the catch and the
+  classification. Evidence:
+  - Dictionary, Zulu Clipper, 3 ADD: `TOE > (across body) DUCK [BOD] > SAME CLIP [XBD] [DEL]`.
+    The mirror rule copied this from Ducking Clipper, so its `TOE` and `DUCK` are not
+    independent evidence about Zulu.
+  - FootbagMoves, Zulu Clipper, also named Red Ribbon, 3 ADD:
+    `Clip >> Dive (BOD) >> Op Clip (XBD)(DEL)`.
+  - The Stanford list has both as separate tricks, and its key reads `&` as a dive, `+` as
+    same side and `-` as opposite side: Zulu Clipper `Z&+X` (toe set, dive, same-side
+    clipper) and Zulu Far Clipper (Red Ribbon) `X&-X` (clipper set, dive, opposite-side
+    clipper). It separates Zulu Butterfly `Z&-0-X` from Zulu Infinity (Zulu Le Loup)
+    `X&+0-X` the same way, where FootbagMoves gives both names to one trick. The two lists
+    count as one line of evidence (`reconciliation/STANFORD.md`), so their shared dive is
+    one witness, not two. Zulu Le Loup is under investigation here and leads to no trick
+    (curator ruling, 2026-12-31). FootbagMoves writes it
+    `Clip >> Dive (BOD) >> Op Out (DEX) > Op Clip (XBD)(DEL)`, 4. This adds no question for
+    the rules expert.
+  - PassBack: "Zulu: head moves over the bag and under it back to the original position,
+    bag falls to the opposite side as the initial head movement". It gives Diving the same
+    head movement, with the bag falling to the same side, and calls Ducking, Diving,
+    Weaving and Zulu "all variations of the general ducking component".
+  - Two search names may join different tricks: Zulu Far Legover (`X&+0+Z`) and Zulu Far
+    Pickup (`X&+1+Z`) lead to the toe-set Zulu Legover (`Z&-0+Z`) and Zulu Pickup
+    (`Z&-1+Z`), so the set and the side of the dex both differ. They were filed as a
+    redundant "far"; in the Stanford list "Far" marks the clipper-set form.
+  - FootbagMoves lists Zulu Whirl at 5 ADD with no notation; the dictionary has 4.
+
+  Ask for the rules expert, with both complete formulas and the PassBack definition:
+  "1. What distinguishes Zulu mechanically from Ducking, Diving and Weaving? 2. Does the
+  head perform a duck or a dive, or is Zulu a distinct variation requiring its own
+  representation? 3. Is the defining distinction that the bag travels across the body,
+  under the chin, before the head movement? 4. Can Zulu be performed from either a toe or
+  clipper set? Are both of the cited Zulu Clipper formulas legitimate executions of the
+  same trick? 5. Is Zulu best understood as a set, a body movement, or something that can
+  serve either role?" No formula, ADD, classification, alias or public wording changes until
+  it is ruled. Keep three things apart when closing: which movement each name means, which
+  names are historical aliases, and whether the notation is right. Deferred with this entry
+  (curator ruling, 2026-12-29): the Zulu set page shows no general formula, not even a
+  provisional one, because formulas made by the mirror rule are not evidence for one. Once
+  the mechanics and classification are settled, decide whether a general formula fits or
+  needs a condition on a later component, as Blurry's does. Not a launch blocker. Close:
+  record the definition, settle the 25 formulas, the names above and the set formula, align
+  the public wording, and remove this entry.
 
 ## Individual held tricks
 
+- **Which trick Fracture is, and what "same side" changes after a Sailing set.** Three
+  sources give Fracture as the same-side Sailing Double Leg Over, 5 ADD: FootbagMoves
+  ("Sailing ss Double Legover"), the Stanford list ("Sailing ss DLO (Fracture)") and a 2018
+  PassBack record ("Sailing DLO (ss)"). That is a historical association, not an identity:
+  the written steps match neither of our tricks. All four versions start and end on the toe.
+  - FootbagMoves: same in, op out, same in, op out.
+  - Stanford, `Z+1-0_.+1+0+Z`: same in, op out, a plant, same in, same out. It writes the
+    last dexterity opposite side on its other two, Pixie ss DLO (`Z+1_.+1-0+Z`) and Fairy
+    ss DLO (`Z+0_.+1-0+Z`), so this may be a slip.
+  - Ours, Sailing Double Leg Over: same in, op out, op in, op out.
+  - Ours, Sailing Double Leg Over Same Side: same in, same out, same in, same out. Derived
+    by the distributive rule, which also turned the set's own second dexterity. The rules
+    expert ruled that dexterity atomic, written `OP OUT`, and both sources keep it opposite.
+    Five more same-side Sailing tricks (Butterfly, Illusion, Legover, Mirage, Pickup) were
+    derived the same way.
+
+  Ask for the rules expert: "Fracture is listed as the same-side Sailing Double Leg Over.
+  FootbagMoves writes it Toe, Same In, Op Out, Same In, Op Out, Same Toe. The Stanford list
+  ends it Same In, Same Out, Same Toe. 1. Taking the Sailing set by itself, is it Toe, Same
+  In, Op Out, and does it keep its own opposite-side second dex whatever trick follows? 2. In
+  a same-side Double Leg Over, which sides change: only the first dex, or both? 3. Are the
+  FootbagMoves and Stanford versions two different movements, or two descriptions of the
+  same one?"
+  Curator ruling, 2026-12-30: Fracture is linked to neither trick until he answers; its
+  consecutives record keeps its recorded name and source and is not reassigned. No formula
+  or ADD change, no new trick and no merge. Not a launch blocker. Close: record the ruling,
+  review the derived same-side formulas against it, dispose the name and the record's link,
+  and remove this entry.
 - **Miraging Pincher.** What is Miraging Pincher structurally: a Quantum-like uptime
   inward set directly into a Pincher or Squeeze catch, a complete Mirage relationship
   combined with a Pincher terminal, or the "Stepping opposite Squeeze" structure
@@ -609,12 +791,30 @@ Each is separable and answered on its own.
   Ask: is the first dexterity a body mark or a paradox, and is Vudoo Paradox Merlin?
   Close: record the answer, correct the first dexterity if it is a paradox, and remove
   this entry.
-- **Bill and Ted's X-Dex.** The rules expert ruled that the written symposium adds an
-  ADD, so Bill Ted's Excellent Adventure is 6 or 7. FootbagMoves writes an X-Dex on
-  the eggbeater's first dexterity:
-  `Toe > (no plant while) Op Out (DEX)(BOD) >> (no plant while) Same Out (DEX)(XDEX)(BOD) > Op Out (DEX) > Same Toe (DEL)`.
-  Ask: does that X-Dex score? The row (`bill_ted_s_excellent_adventure`, no notation)
-  stays held until ruled.
+- **The X-Dex on three same-side Flailing tricks.** The rules expert ruled that the
+  written symposium adds an ADD. What is open is whether a same-side dexterity after the
+  Flailing set scores an X-Dex as well:
+  - Bill Ted's Excellent Adventure, 6 or 7. FootbagMoves, at 7, writes an X-Dex on the
+    eggbeater's first dexterity:
+    `Toe > (no plant while) Op Out (DEX)(BOD) >> (no plant while) Same Out (DEX)(XDEX)(BOD) > Op Out (DEX) > Same Toe (DEL)`.
+    The held row (`bill_ted_s_excellent_adventure`, no notation) is stored at 6.
+  - Your Sister, 7 or 8. FootbagMoves calls it "Flailing ss Symposium Double Over Down" and,
+    at 8, writes the same X-Dex:
+    `Toe > (no plant while) Op Out (DEX)(BOD) >> (no plant while) Same Out (DEX)(XDEX)(BOD) > Same Out (DEX) > Op Clip (XBD)(DEL)`.
+    The Stanford list has the same steps as "Flailing Dolomite (Your Sister)",
+    `Z-!0.+!0+0-X`. Without the X-Dex it is double over down (4) + flailing (2) + symposium
+    (1) = 7.
+  - Flailing Same Side Symposium Whirl, probably 6. Only the Stanford list has it,
+    `Z-!0.+!1-X`, with no ADD; whirl (3) + flailing (2) + symposium (1) = 6. Its steps need
+    confirming too.
+
+  Ask for the rules expert: "Does the X-Dex score on the same-side outward dex in Flailing
+  ss Symposium Eggbeater (Bill and Ted's Excellent Adventure) and Flailing ss Symposium
+  Double Over Down (Your Sister), as FootbagMoves has it? And is Flailing ss Symposium Whirl
+  6 ADD, with no X-Dex: Toe, no-plant Op Out, no-plant Same In, Op Clipper?"
+  All three stay held until he answers (curator ruling, 2026-12-31). Not a launch blocker.
+  Close: record the ruling, add or release each trick at the ruled ADD, and remove this
+  entry.
 - **Whether Blizzard is already a symposium move.** Blizzard (`blizzard`, 3 ADD,
   stepping on illusion) stores `SET > OP IN [DEX] > OP OUT [DEX] > OP TOE [DEL]`, with
   the support foot planted, while its own opening, footbag.org's description, calls it
@@ -660,7 +860,13 @@ Each is separable and answered on its own.
   Double Whip carry the additional ambiguity of their "(rev)" annotation; both are
   records-only. The active row Trixie (`trixie`, 5 ADD, technical name Triple Pixie)
   waits on the same answer: its notation runs three pixie dexterities with an X-Dex on
-  the third, and its opening stays held until the triple count is ruled.
+  the third, and its opening stays held until the triple count is ruled. Toe set ss Triple
+  Over Down (Orpheus) is under investigation here and leads to no trick (curator ruling,
+  2026-12-31): FootbagMoves writes it
+  `Toe >> Same Out (DEX) > Same Out (DEX)(XDEX) >> Same Out (DEX) > Op Clip (XBD)(DEL)`, 6,
+  the steps of Fairy Double Over Down (5) exactly, apart from the X-Dex. Matching stored
+  formulas do not establish identity, least of all within the limits of the Down notation.
+  This adds no question for the rules expert.
 - **Repeated same-operator scoring (registry Q04).** When the same scored operator
   appears twice in one compound (miraging then miraging), does the second occurrence
   add again? Four rows sit in this gate, plus the active canonical paradox blur, a
@@ -729,13 +935,64 @@ in the maintainers' private tracker.
 
 ## With the curator
 
-- **Pigbeater and Pixie Eggbeater.** FootbagMoves gives Pigbeater's technical name as
-  Pixie Eggbeater, and the two rows differ only by Pigbeater's `>>` no-plant link
-  (`TOE > SAME IN [DEX] >> OP OUT [DEX] > OP OUT [DEX] > SAME TOE [DEL]`). Decide whether
-  the link marks a distinct movement or whether one row folds into the other. Sailing's
-  operator-reference entry (a pixie dexterity then an atomic one, by the rules
-  expert's ruling) is also still to write. Close: dispose the pair, write the entry,
-  and remove this entry.
+- **Catacomb and Pixie Reverse Swirl.** "Pixie near Drifter" (PassBack) and "Pixie ss
+  Drifter" (FootbagMoves, Stanford) are historical names of Catacomb, which has no
+  dictionary entry. FootbagMoves writes it `Toe > Same In (DEX) >> Same In (DEX) > Same
+  Clip (XBD)(DEL)`, the same on every component as our Pixie Reverse Swirl,
+  `TOE > SAME IN [DEX] >> SAME IN [DEX] > SAME CLIP [XBD] [DEL]`. That match is weak
+  evidence: our formula was derived, and was first written with an opposite-side back
+  swirl and an opposite clipper. The clash starts at the bases, since Drifter
+  (`SET > OP IN [DEX] > SAME CLIP`) with its dexterity made same side is written exactly
+  as Reverse Swirl (`SET > SAME IN [DEX] > SAME CLIP`). Stanford lists two tricks:
+  Catacomb `Z+1_.+1+X` (a plant, an in-out dexterity, same-side clipper) and Pixie
+  Reverse Swirl `Z+1.+9-X` (no plant, a front swirl, opposite-side clipper). It is the
+  only source found with a formula for the second. Decide whether a same-side Drifter and
+  a Reverse Swirl are one movement or two that our notation cannot tell apart. Until then
+  the names lead to neither Smoke nor Pixie Reverse Swirl; no merge and no formula change.
+  Casket, "Fairy ss Drifter" in the Stanford list (`Z+0_.+1+X`) and FootbagMoves, is the
+  same case against Fairy Reverse Swirl, and is held here too (curator ruling, 2026-12-31).
+  Not a launch blocker. Close: dispose the names, and remove this entry.
+- **Five formulas the sources write differently.** Possible defects in our formulas, not
+  confirmed errors (curator ruling, 2027-01-01). Each also carries a provisional search-only
+  name. The Stanford list and FootbagMoves count as one witness.
+  - Barrage (3): the first dexterity's side, and whether the set is only a clipper. Ours,
+    `CLIP > SAME IN [DEX] > SAME IN [DEX] > OP TOE [DEL]`, was derived from Paradox Barrage by
+    dropping its `[PDX]`. footbag.org: `SET > OP IN [DEX] > SAME IN [DEX] > OP TOE [DEL]`, "Set
+    from either clipper or toe", the support leg circling twice. FootbagMoves:
+    `Clip >> Op In (DEX) > Same In (DEX) >> Op Toe (DEL)`, with "Barrage (toe set)" listed too.
+    Stanford: `*.-1+1-Z`, any set. PassBack gives no steps: "double-dex Mirage".
+  - Warp (5): which dexterity has no plant, the second one's direction, and the set. Ours,
+    `SET > OP OUT [DEX] > (no plant while) OP IN [BOD] [DEX] > OP IN [DEX] > OP TOE [DEL]`, was
+    composed, not taken from a source. FootbagMoves:
+    `Toe > (no plant while) Op Out (DEX)(BOD) > Op Out (DEX)(XDEX) >> Op In (DEX)(XDEX) > Op Toe (DEL)`,
+    7 with two X-Dexes. Stanford: `Z-!0-0.-1-Z`. PassBack: "Warping Mirage, (uptime) Symp.
+    Illusioning Illusioning Mirage", two outward dexterities, the first without a plant.
+  - Fairy Merkon (4): the last dexterity's side. Ours,
+    `TOE > SAME OUT [DEX] > (back) SPIN [BOD] >> OP OUT [DEX] > SAME TOE [DEL]`, puts a fairy
+    set on our Merkon. footbag.org, "Fairy Spinning Legover":
+    `TOE > SAME OUT [DEX] > (back) SPIN [BOD] > SAME OUT [DEX] > SAME TOE [DEL]`. Stanford:
+    `Z+0.\+0+Z`.
+  - Big Papa Smurf (7): where the no-plant belongs, and an apparent extra inward movement.
+    Ours, `TOE > SAME OUT [DEX] > (no plant while) OP IN [BOD] > OP OUT [DEX] > OP IN [DEX] > (back) SPIN [BOD] > SAME CLIP [XBD] [DEL]`,
+    was composed. FootbagMoves, "Surfing ss Blender":
+    `Toe > Same Out (DEX) > (no plant while) Op Back Swirl (DEX)(BOD) >> Op Front Whirl (DEX) > (back) Spin (BOD) > Same Clip (XBD)(DEL)`.
+    Stanford: `Z+0-!6.-1\+X`. One witness in all.
+  - Paradox Blur (5): the first dexterity's side, and how the description, the two `[PDX]` and
+    the formula fit together. Ours, `CLIP > OP IN [DEX] [PDX] >> OP IN [DEX] [PDX] > OP TOE [DEL]`,
+    follows a curator ruling that placed the two `[PDX]`; our description has the setting leg
+    make the first circle. footbag.org, 4:
+    `CLIP > SAME IN [PDX] [DEX] > OP IN [DEX] > OP TOE [DEL]`. Stanford: `X+1.-1-Z`. The 1995 JOB
+    article: `clip > same in dex > op in dex > op toe`. Its ADD waits on registry Q04.
+  - How far it reaches: Atomic, Fairy, Fairy Gyro and Pogo Barrage and Blurrage write
+    Barrage's two dexterities as `SAME IN > SAME IN`, where the Stanford list writes the first
+    as opposite in all five. Surfing Osis and Surfing Pickup Same Side copy Big Papa Smurf's
+    `OP IN [BOD]`. Review them together. Every scored component is still counted, so no ADD
+    rides on the sides.
+
+  Not a launch blocker, and no question for the rules expert. Close: rule on each formula,
+  settle the provisional names, clear the review notices, and remove this entry.
+- **Sailing's operator-reference entry.** It is still to write: a pixie dexterity then an
+  atomic one, by the rules expert's ruling. Close: write the entry, and remove this entry.
 - **Orbit canonical name.** Direction is structural, so orbit and around-the-world
   are separate tricks; that is settled and not at issue. What is open is which name
   the orbit row carries as canonical. The dictionary names it by the folk name

@@ -58,6 +58,9 @@ zero new assumptions. The gate is the mirror's existence:
   governed by the alias and positional doctrines, not by this rule).
 - The more complex ducking compounds themselves (paradox / symposium / swirl / jump
   / barfly / reverse variants) where the ducking parent is not yet authored.
+- What defines Weaving and Zulu is an open question with the rules expert, and eight
+  Weaving formulas may not agree with their `(same foot)` mark (`RED_QUEUE.md`). No
+  formula changes until it is ruled.
 
 ## Notation of the distinguishing detail (settled)
 

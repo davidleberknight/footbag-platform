@@ -37,7 +37,8 @@ removed accordingly; slug resolution preserves the qualifier, matching the loade
 
 Scope: this doctrine governs identity only. It does not author tricks, set ADD, or
 decide X-Dex scoring (a separate receiver-gated rule; see the independence section
-below).
+below). Whether a trick's page shows a side-qualified name is decided by
+`docs/FREESTYLE.md`, "Which names a trick shows".
 
 ## The ratified vocabulary mapping
 
@@ -55,6 +56,11 @@ surface, or a naming variant. The operational notation's per-component `SAME` / 
 marker already encodes exactly this relationship, so the notation layer is the
 doctrine's implementation. The distinction is real even when ADD is equal: SAME and
 OP forms of the same base are different executions.
+
+The mapping is a naming convention, not sufficient evidence by itself of movement
+identity (curator ruling, 2026-12-30). A side-qualified name is matched to a trick by
+comparing complete formulas: setting surface, dexterity directions, component-relative
+sides and catching surface. Neither the name nor an equal ADD settles it alone.
 
 Caution for the down/barfly lineage: PassBack's near/far there is bag-relative rather
 than plant-relative, with a body-spin frame inversion — see `DOWN_FAMILY.md` for

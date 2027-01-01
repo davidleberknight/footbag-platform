@@ -61,6 +61,10 @@ frames are decoded:
   that contact leg. This decoding is forced by Barfly's own footbag.org prose
   ("bring the SETTING LEG straight from the clipper around the footbag from out to
   in twice").
+- **Five clipper names follow it** (curator ruling, 2026-12-29): Clipper far Double Down is
+  Barfly, Clipper near Double Down and Clipper set ss Double Over Down are Down Double-Down,
+  Clipper far Symp. Double Down is Superfly and Clipper near Symp. Double Down is Shaft
+  (`RED_RULINGS.md`).
 - **A body spin inverts the near/far frame** (physically: the unwind carries the bag
   to the other side of the body). Two independent exhibits support this (Scorpion's
   Tail and Bullwhip, each differing from a bare clipper row only by the leading

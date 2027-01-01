@@ -68,7 +68,7 @@ The single-mapping-site pattern: status enums, alias categories, media content-t
 
 ### Search resolves all aliases; display surfaces only what helps
 
-An alias carries a curator-set type (the `alias_type` classes in `database/schema.sql`) and, separately, a display flag (`alias_display`). Search resolves any alias to the canonical trick regardless of the flag, so a misspelling or an internal shorthand still finds the move. A trick's page renders one "Also called" list holding exactly the aliases whose display flag is set; a browse row prints only a shown community nickname beside the trick name. The type sets the flag's default (common and structural shown, every other class search-only). An alias whose flag differs from its class default carries a `display_reason` saying why; the trick editor refuses the save without one.
+An alias carries a curator-set type (the `alias_type` classes in `database/schema.sql`) and, separately, a display flag (`alias_display`). Search resolves any alias to the canonical trick regardless of the flag, so a misspelling or an internal shorthand still finds the move. A trick's page renders one "Also called" list holding exactly the aliases whose display flag is set; a browse row prints only a shown community nickname beside the trick name. The type sets the flag's default (common and structural shown, every other class search-only). An alias whose flag differs from its class default carries a `display_reason` saying why; the trick editor refuses the save without one. Which names to show is the policy in `docs/FREESTYLE.md`, "Which names a trick shows".
 
 ### The ontology is the joint model
 

@@ -593,6 +593,68 @@ rules do not name, and this guide is their authoritative definition. Genuine is
 Guiltless excluding the BOP tricks (Butterfly, Osis, Paradox Mirage). The public
 A–Z glossary and Freestyle Concepts render all of these for readers.
 
+### Which names a trick shows
+
+This is the one policy for which of a trick's other names its page shows and which are
+kept for search only. A curator's ruling on a particular name takes precedence over it,
+and the policy does not reopen one.
+
+Shown names:
+
+- Established nicknames with a confirmed movement identity.
+- Approved descriptive names that help players understand or recognize the trick.
+- Side words, where they make a meaningful distinction between tricks. They are written
+  out as Same Side or Opposite Side, never in source shorthand (near, far, ss, os, op).
+
+Search-only names:
+
+- Historical shorthand, abbreviations, spelling variants and superseded terminology.
+- Redundant side words.
+- Historical technical descriptions that do not improve the public presentation.
+- Provisional mappings a curator has explicitly approved.
+
+Unresolved identities:
+
+- A name is not shown while its association with the trick is unresolved.
+- Search-only status does not justify an uncertain mapping. Where conflicting mechanical
+  evidence makes the trick unreliable, the name leads to no trick, unless a curator has
+  explicitly approved a provisional mapping.
+- An open question about a trick's mechanics, notation or ADD does not by itself
+  invalidate an established name.
+
+This policy governs what a trick's page shows, not what the Name Archive lists. The
+archive preserves historical vocabulary: it keeps each name in its source's own spelling,
+and never drops one solely because the matching alias is search-only.
+
+### How Emerging Vocabulary classifies an unsettled name
+
+This is the one policy for a name in the Name Archive whose movement identity is not
+established. It carries one of two outcomes:
+
+- **Under investigation**, when a specific unresolved question is being investigated. The
+  name links to that investigation.
+- **Community name on record**, when the name is documented but its movement identity has
+  not been established.
+
+These principles govern both:
+
+- A documented community name does not need an established movement formula to appear in
+  the Name Archive.
+- Recognizable words inside a name are not enough evidence to construct a historical trick
+  formula.
+- Neither outcome implies recognition as an established dictionary trick, and the absence
+  of a dictionary entry does not mean a documented historical trick is invalid. Before one
+  is admitted, a curator assesses its movement identity, scoring, source reliability and
+  possible duplication.
+- No investigation is opened merely to give a community name a home. A community
+  submission, a video or a reliable written description can be enough to reconsider one.
+
+The Name Archive records genuine historical and community vocabulary. Source notation,
+pronunciation guides, movement descriptions, combinations and other non-name material
+belong in the supporting source records, not in the public list of names. This holds for
+every import and every curator workflow: such material is kept in the source records with
+the reason it is not listed, and no public outcome is added for it.
+
 ## 9. Operational safety
 
 Build, test, rebuild, deploy, backup, and rollback commands are owned by
@@ -611,7 +673,8 @@ Each document owns one thing:
 - `docs/FREESTYLE.md` (this guide) - freestyle orientation, authority boundaries,
   the table-level data model and code map, how notation and difficulty work, what
   an in-app edit does not reach, who decides, the trick publication gate, the
-  run-quality ladder, and the doc map.
+  run-quality ladder, which names a trick shows, how Emerging Vocabulary classifies
+  an unsettled name, and the doc map.
 - `database/schema.sql` - column-level table detail.
 - DEVOPS_GUIDE.md (private GitHub repo) - operational commands, the cutover
   model, deploy, backup, and rollback.
